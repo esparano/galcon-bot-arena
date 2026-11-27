@@ -179,6 +179,137 @@ DEFAULT_SCENARIOS: List[Dict[str, Any]] = [
             {"t": 0.50, "kind": "send", "from": "p2", "to": "mid2", "percent": 50},
         ],
     },
+    {
+        "name": "unit_count_below_17",
+        "description": "Verify 1:1 physical units for <=17 ships (5, 12, 16, 17) vs sqrt(17*n) above (18, 25)",
+        "duration": 8.0,
+        "planets": [
+            {"tag": "s5", "owner": "P1", "x": 80, "y": 40, "prod": 0, "ships": 5},
+            {"tag": "s12", "owner": "P1", "x": 80, "y": 95, "prod": 0, "ships": 12},
+            {"tag": "s16", "owner": "P1", "x": 80, "y": 150, "prod": 0, "ships": 16},
+            {"tag": "s17", "owner": "P1", "x": 80, "y": 205, "prod": 0, "ships": 17},
+            {"tag": "s18", "owner": "P1", "x": 80, "y": 260, "prod": 0, "ships": 18},
+            {"tag": "s25", "owner": "P1", "x": 150, "y": 290, "prod": 0, "ships": 25},
+            {"tag": "sink", "owner": "N", "x": 340, "y": 160, "prod": 50, "ships": 1000},
+        ],
+        "orders": [
+            {"t": 0.05, "kind": "send", "from": "s5", "to": "sink", "percent": 100},
+            {"t": 0.60, "kind": "send", "from": "s12", "to": "sink", "percent": 100},
+            {"t": 1.20, "kind": "send", "from": "s16", "to": "sink", "percent": 100},
+            {"t": 1.80, "kind": "send", "from": "s17", "to": "sink", "percent": 100},
+            {"t": 2.40, "kind": "send", "from": "s18", "to": "sink", "percent": 100},
+            {"t": 3.00, "kind": "send", "from": "s25", "to": "sink", "percent": 100},
+        ],
+    },
+    {
+        "name": "send_rounding_edges",
+        "description": "Fractional ship send rounding edge cases (10.9@100%, 10.9@50%, 1.9@50%, 0.9@100%)",
+        "duration": 2.5,
+        "planets": [
+            {"tag": "a", "owner": "P1", "x": 80, "y": 70, "prod": 100, "ships": 10},
+            {"tag": "b", "owner": "P1", "x": 80, "y": 135, "prod": 100, "ships": 10},
+            {"tag": "c", "owner": "P1", "x": 80, "y": 200, "prod": 100, "ships": 1},
+            {"tag": "d", "owner": "P1", "x": 80, "y": 265, "prod": 100, "ships": 0},
+            {"tag": "sink", "owner": "N", "x": 380, "y": 160, "prod": 50, "ships": 500},
+        ],
+        "orders": [
+            {"t": 0.45, "kind": "send", "from": "a", "to": "sink", "percent": 100},
+            {"t": 0.45, "kind": "send", "from": "b", "to": "sink", "percent": 50},
+            {"t": 0.45, "kind": "send", "from": "c", "to": "sink", "percent": 50},
+            {"t": 0.45, "kind": "send", "from": "d", "to": "sink", "percent": 100},
+        ],
+    },
+    {
+        "name": "opposing_fleets_crossing",
+        "description": "40 P1 ships and 40 P2 ships crossing head-on along the same corridor",
+        "duration": 8.5,
+        "planets": [
+            {"tag": "p1", "owner": "P1", "x": 80, "y": 160, "prod": 50, "ships": 40},
+            {"tag": "p2", "owner": "P2", "x": 360, "y": 160, "prod": 50, "ships": 40},
+        ],
+        "orders": [
+            {"t": 0.05, "kind": "send", "from": "p1", "to": "p2", "percent": 100},
+            {"t": 0.05, "kind": "send", "from": "p2", "to": "p1", "percent": 100},
+        ],
+    },
+    {
+        "name": "friendly_diff_target_crossing",
+        "description": "Two friendly 40-ship fleets crossing at 90 degrees toward different targets",
+        "duration": 9.0,
+        "planets": [
+            {"tag": "s1", "owner": "P1", "x": 80, "y": 70, "prod": 50, "ships": 40},
+            {"tag": "s2", "owner": "P1", "x": 80, "y": 250, "prod": 50, "ships": 40},
+            {"tag": "d1", "owner": "N", "x": 360, "y": 250, "prod": 50, "ships": 1000},
+            {"tag": "d2", "owner": "N", "x": 360, "y": 70, "prod": 50, "ships": 1000},
+        ],
+        "orders": [
+            {"t": 0.05, "kind": "send", "from": "s1", "to": "d1", "percent": 100},
+            {"t": 0.05, "kind": "send", "from": "s2", "to": "d2", "percent": 100},
+        ],
+    },
+    {
+        "name": "multi_redirect_chain",
+        "description": "35-ship fleet chained through 3 mid-flight redirects + 8-ship redirect around obstacle",
+        "duration": 11.0,
+        "planets": [
+            {"tag": "src", "owner": "P1", "x": 80, "y": 160, "prod": 50, "ships": 35},
+            {"tag": "wp1", "owner": "N", "x": 380, "y": 160, "prod": 50, "ships": 1000},
+            {"tag": "wp2", "owner": "N", "x": 320, "y": 50, "prod": 50, "ships": 1000},
+            {"tag": "wp3", "owner": "N", "x": 160, "y": 270, "prod": 50, "ships": 1000},
+            {"tag": "small", "owner": "P1", "x": 80, "y": 270, "prod": 30, "ships": 8},
+            {"tag": "obs", "owner": "N", "x": 220, "y": 160, "prod": 100, "ships": 500},
+        ],
+        "orders": [
+            {"t": 0.05, "kind": "send", "from": "src", "to": "wp1", "percent": 100, "fleet_tag": "chain"},
+            {"t": 0.05, "kind": "send", "from": "small", "to": "wp1", "percent": 100, "fleet_tag": "sm"},
+            {"t": 1.25, "kind": "redir", "fleet_tag": "chain", "to": "wp2"},
+            {"t": 2.75, "kind": "redir", "fleet_tag": "chain", "to": "wp3"},
+            {"t": 4.25, "kind": "redir", "fleet_tag": "chain", "to": "wp1"},
+            {"t": 2.00, "kind": "redir", "fleet_tag": "sm", "to": "wp2"},
+        ],
+    },
+    {
+        "name": "mini_skirmish_12pl",
+        "description": "15-second 12-planet symmetric 1v1 scripted skirmish (expansions, tunnels, redirects, combat)",
+        "duration": 15.0,
+        "planets": [
+            {"tag": "h1", "owner": "P1", "x": 70, "y": 160, "prod": 100, "ships": 100},
+            {"tag": "h2", "owner": "P2", "x": 410, "y": 160, "prod": 100, "ships": 100},
+            {"tag": "a1", "owner": "N", "x": 140, "y": 80, "prod": 65, "ships": 18},
+            {"tag": "a2", "owner": "N", "x": 340, "y": 240, "prod": 65, "ships": 18},
+            {"tag": "b1", "owner": "N", "x": 140, "y": 240, "prod": 50, "ships": 12},
+            {"tag": "b2", "owner": "N", "x": 340, "y": 80, "prod": 50, "ships": 12},
+            {"tag": "c1", "owner": "N", "x": 205, "y": 115, "prod": 80, "ships": 25},
+            {"tag": "c2", "owner": "N", "x": 275, "y": 205, "prod": 80, "ships": 25},
+            {"tag": "d1", "owner": "N", "x": 205, "y": 220, "prod": 40, "ships": 10},
+            {"tag": "d2", "owner": "N", "x": 275, "y": 100, "prod": 40, "ships": 10},
+            {"tag": "m1", "owner": "N", "x": 240, "y": 55, "prod": 90, "ships": 30},
+            {"tag": "m2", "owner": "N", "x": 240, "y": 265, "prod": 90, "ships": 30},
+        ],
+        "orders": [
+            {"t": 0.25, "kind": "send", "from": "h1", "to": "a1", "percent": 25},
+            {"t": 0.25, "kind": "send", "from": "h2", "to": "a2", "percent": 25},
+            {"t": 0.50, "kind": "send", "from": "h1", "to": "b1", "percent": 25},
+            {"t": 0.50, "kind": "send", "from": "h2", "to": "b2", "percent": 25},
+            {"t": 0.75, "kind": "send", "from": "h1", "to": "c1", "percent": 60, "fleet_tag": "p1_c1"},
+            {"t": 0.75, "kind": "send", "from": "h2", "to": "c2", "percent": 60, "fleet_tag": "p2_c2"},
+            {"t": 3.00, "kind": "send", "from": "b1", "to": "d1", "percent": 100},
+            {"t": 3.00, "kind": "send", "from": "b2", "to": "d2", "percent": 100},
+            {"t": 3.50, "kind": "send", "from": "h1", "to": "c1", "percent": 70},
+            {"t": 3.50, "kind": "send", "from": "h2", "to": "c2", "percent": 70},
+            {"t": 5.50, "kind": "send", "from": "a1", "to": "m1", "percent": 80, "fleet_tag": "p1_m1"},
+            {"t": 5.50, "kind": "send", "from": "a2", "to": "m2", "percent": 80},
+            {"t": 6.00, "kind": "send", "from": "c1", "to": "m1", "percent": 50},
+            {"t": 6.00, "kind": "send", "from": "c2", "to": "d1", "percent": 60, "fleet_tag": "p2_raid"},
+            {"t": 7.00, "kind": "redir", "fleet_tag": "p2_raid", "to": "c1"},
+            {"t": 8.50, "kind": "send", "from": "h1", "to": "c1", "percent": 80},
+            {"t": 8.50, "kind": "send", "from": "h2", "to": "c2", "percent": 80},
+            {"t": 9.50, "kind": "send", "from": "c1", "to": "d2", "percent": 60},
+            {"t": 9.50, "kind": "send", "from": "c2", "to": "d1", "percent": 60},
+            {"t": 11.00, "kind": "send", "from": "a1", "to": "c1", "percent": 75},
+            {"t": 11.00, "kind": "send", "from": "a2", "to": "c2", "percent": 75},
+        ],
+    },
 ]
 
 
@@ -234,13 +365,15 @@ def extract_probe_json_from_log(log_path: Path) -> Dict[str, Any]:
     chunk_re = re.compile(r"G2_PROBE_CHUNK:(\d+):(.*)")
     end_re = re.compile(r"G2_PROBE_END:(\d+)")
 
-    blocks: List[Tuple[int, Dict[int, str], int]] = []
+    blocks: List[Tuple[int, Dict[int, str], Optional[int]]] = []
     cur_expected: Optional[int] = None
     cur_chunks: Dict[int, str] = {}
 
     for line in text.splitlines():
         m_begin = begin_re.search(line)
         if m_begin:
+            if cur_expected is not None and cur_chunks:
+                blocks.append((cur_expected, cur_chunks, None))
             cur_expected = int(m_begin.group(1))
             cur_chunks = {}
             continue
@@ -256,6 +389,9 @@ def extract_probe_json_from_log(log_path: Path) -> Dict[str, Any]:
                 cur_expected = None
                 cur_chunks = {}
 
+    if cur_expected is not None and cur_chunks:
+        blocks.append((cur_expected, cur_chunks, None))
+
     if not blocks:
         raise ValueError(
             f"No G2_PROBE_BEGIN..G2_PROBE_END block found in {log_path}. "
@@ -263,17 +399,42 @@ def extract_probe_json_from_log(log_path: Path) -> Dict[str, Any]:
         )
 
     expected_chunks, chunks, expected_len = blocks[-1]
-    missing = [i for i in range(1, expected_chunks + 1) if i not in chunks]
-    if missing:
-        raise ValueError(f"Incomplete probe dump in {log_path}: missing chunks {missing[:10]}")
+    if expected_len is not None:
+        missing = [i for i in range(1, expected_chunks + 1) if i not in chunks]
+        if missing:
+            raise ValueError(f"Incomplete probe dump in {log_path}: missing chunks {missing[:10]}")
+        raw_json = "".join(chunks[i] for i in range(1, expected_chunks + 1))
+        if len(raw_json) != expected_len:
+            print(
+                f"[warn] Reassembled JSON length ({len(raw_json)}) != header length ({expected_len})",
+                file=sys.stderr,
+            )
+        return json.loads(raw_json)
 
-    raw_json = "".join(chunks[i] for i in range(1, expected_chunks + 1))
-    if len(raw_json) != expected_len:
-        print(
-            f"[warn] Reassembled JSON length ({len(raw_json)}) != header length ({expected_len})",
-            file=sys.stderr,
-        )
-    return json.loads(raw_json)
+    # Fallback: G2 hasn't flushed its final ~4 KB stdio buffer yet (still open).
+    # Recover all contiguous chunks up to the last complete sample object.
+    max_contig = 0
+    while (max_contig + 1) in chunks:
+        max_contig += 1
+    raw_partial = "".join(chunks[i] for i in range(1, max_contig + 1))
+    print(
+        f"[warn] G2 log still buffered ({max_contig}/{expected_chunks} chunks flushed; quit G2 for 100%). "
+        "Recovering complete samples...",
+        file=sys.stderr,
+    )
+    # Trim to the last complete sample entry ending with `"fleets":{}}` or `]}` inside `"samples":[...`.
+    for marker in ('"fleets":{}}', ']}'):
+        pos = raw_partial.rfind(marker)
+        if pos != -1:
+            candidate = raw_partial[: pos + len(marker)] + "]}]}"
+            try:
+                return json.loads(candidate)
+            except json.JSONDecodeError:
+                pass
+    raise ValueError(
+        f"Log file {log_path} is truncated at chunk {max_contig}/{expected_chunks} and could not be auto-closed. "
+        "Quit Galcon 2 to flush cuzcode.log and re-run."
+    )
 
 
 def _snapshot_sim(
@@ -363,21 +524,27 @@ def replay_scenario_in_sim(
         use_cpp=use_cpp,
     )
 
-    # Bucket orders onto the exact sample step at which G2 executed them.
+    # Match each executed order to the exact sample index where G2 executed it (by closest t_actual).
+    sample_times = [float(s["t"]) for s in g2_samples]
     orders_by_step: Dict[int, List[Dict[str, Any]]] = {}
     for ord_spec in scenario.get("orders", []):
         t_exec = float(ord_spec.get("t_actual", ord_spec.get("t_scheduled", ord_spec.get("t", 0.0))))
-        step_idx = int(round(t_exec / sample_dt))
-        orders_by_step.setdefault(step_idx, []).append(ord_spec)
+        best_idx = min(range(len(sample_times)), key=lambda i: abs(sample_times[i] - t_exec))
+        orders_by_step.setdefault(best_idx, []).append(ord_spec)
 
     fleet_tag_to_sim_id: Dict[str, int] = {}
     sim_samples: List[Dict[str, Any]] = []
 
     for step_idx in range(len(g2_samples)):
-        t_now = step_idx * sample_dt
+        t_now = sample_times[step_idx]
         sim_samples.append(_snapshot_sim(sim, tag_order, tag_to_pid, pid_to_tag, step_idx, t_now))
         if step_idx == len(g2_samples) - 1:
             break
+
+        # Advance by the exact elapsed delta between consecutive G2 samples so variable frame dt adds zero jitter.
+        dt_step = max(1e-6, sample_times[step_idx + 1] - t_now)
+        sim.tick_dt = dt_step
+        sim.physics_substeps = max(1, int(round(dt_step / 0.05)))
 
         due = orders_by_step.get(step_idx, [])
         orders_by_player: Dict[int, List[Any]] = {1: [], 2: []}
@@ -610,8 +777,10 @@ def compare_scenario(
                     )
 
         # Match fleets by (owner, target) using nearest-neighbor greedily when counts agree.
-        g_fleets = gs.get("fleets", [])
-        s_fleets = ss.get("fleets", [])
+        raw_g_fleets = gs.get("fleets", [])
+        g_fleets = raw_g_fleets if isinstance(raw_g_fleets, list) else []
+        raw_s_fleets = ss.get("fleets", [])
+        s_fleets = raw_s_fleets if isinstance(raw_s_fleets, list) else []
         used_s = set()
         for gf in g_fleets:
             best_j = None

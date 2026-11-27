@@ -173,6 +173,142 @@ local SCENARIOS = {
             { t = 0.50, kind = "send", from = "p2", to = "mid2", percent = 50 },
         },
     },
+    {
+        name = "unit_count_below_17",
+        description = "Verify 1:1 physical units for <=17 ships (5, 12, 16, 17) vs sqrt(17*n) above (18, 25)",
+        duration = 8.0,
+        planets = {
+            { tag = "s5",   owner = "P1", x = 80,  y = 40,  prod = 0,  ships = 5 },
+            { tag = "s12",  owner = "P1", x = 80,  y = 95,  prod = 0,  ships = 12 },
+            { tag = "s16",  owner = "P1", x = 80,  y = 150, prod = 0,  ships = 16 },
+            { tag = "s17",  owner = "P1", x = 80,  y = 205, prod = 0,  ships = 17 },
+            { tag = "s18",  owner = "P1", x = 80,  y = 260, prod = 0,  ships = 18 },
+            { tag = "s25",  owner = "P1", x = 150, y = 290, prod = 0,  ships = 25 },
+            { tag = "sink", owner = "N",  x = 340, y = 160, prod = 50, ships = 1000 },
+        },
+        orders = {
+            { t = 0.05, kind = "send", from = "s5",  to = "sink", percent = 100 },
+            { t = 0.60, kind = "send", from = "s12", to = "sink", percent = 100 },
+            { t = 1.20, kind = "send", from = "s16", to = "sink", percent = 100 },
+            { t = 1.80, kind = "send", from = "s17", to = "sink", percent = 100 },
+            { t = 2.40, kind = "send", from = "s18", to = "sink", percent = 100 },
+            { t = 3.00, kind = "send", from = "s25", to = "sink", percent = 100 },
+        },
+    },
+    {
+        name = "send_rounding_edges",
+        description = "Fractional ship send rounding edge cases (10.9@100%, 10.9@50%, 1.9@50%, 0.9@100%)",
+        duration = 2.5,
+        planets = {
+            { tag = "a",    owner = "P1", x = 80,  y = 70,  prod = 100, ships = 10 },
+            { tag = "b",    owner = "P1", x = 80,  y = 135, prod = 100, ships = 10 },
+            { tag = "c",    owner = "P1", x = 80,  y = 200, prod = 100, ships = 1 },
+            { tag = "d",    owner = "P1", x = 80,  y = 265, prod = 100, ships = 0 },
+            { tag = "sink", owner = "N",  x = 380, y = 160, prod = 50,  ships = 500 },
+        },
+        orders = {
+            -- At prod=100 (2 ships/sec), t=0.45s adds +0.90 ships -> 10.9, 10.9, 1.9, 0.9
+            { t = 0.45, kind = "send", from = "a", to = "sink", percent = 100 },
+            { t = 0.45, kind = "send", from = "b", to = "sink", percent = 50 },
+            { t = 0.45, kind = "send", from = "c", to = "sink", percent = 50 },
+            { t = 0.45, kind = "send", from = "d", to = "sink", percent = 100 },
+        },
+    },
+    {
+        name = "opposing_fleets_crossing",
+        description = "40 P1 ships and 40 P2 ships crossing head-on along the same corridor",
+        duration = 8.5,
+        planets = {
+            { tag = "p1", owner = "P1", x = 80,  y = 160, prod = 50, ships = 40 },
+            { tag = "p2", owner = "P2", x = 360, y = 160, prod = 50, ships = 40 },
+        },
+        orders = {
+            { t = 0.05, kind = "send", from = "p1", to = "p2", percent = 100 },
+            { t = 0.05, kind = "send", from = "p2", to = "p1", percent = 100 },
+        },
+    },
+    {
+        name = "friendly_diff_target_crossing",
+        description = "Two friendly 40-ship fleets crossing at 90 degrees toward different targets",
+        duration = 9.0,
+        planets = {
+            { tag = "s1", owner = "P1", x = 80,  y = 70,  prod = 50, ships = 40 },
+            { tag = "s2", owner = "P1", x = 80,  y = 250, prod = 50, ships = 40 },
+            { tag = "d1", owner = "N",  x = 360, y = 250, prod = 50, ships = 1000 },
+            { tag = "d2", owner = "N",  x = 360, y = 70,  prod = 50, ships = 1000 },
+        },
+        orders = {
+            { t = 0.05, kind = "send", from = "s1", to = "d1", percent = 100 },
+            { t = 0.05, kind = "send", from = "s2", to = "d2", percent = 100 },
+        },
+    },
+    {
+        name = "multi_redirect_chain",
+        description = "35-ship fleet chained through 3 mid-flight redirects + 8-ship redirect around obstacle",
+        duration = 11.0,
+        planets = {
+            { tag = "src",   owner = "P1", x = 80,  y = 160, prod = 50,  ships = 35 },
+            { tag = "wp1",   owner = "N",  x = 380, y = 160, prod = 50,  ships = 1000 },
+            { tag = "wp2",   owner = "N",  x = 320, y = 50,  prod = 50,  ships = 1000 },
+            { tag = "wp3",   owner = "N",  x = 160, y = 270, prod = 50,  ships = 1000 },
+            { tag = "small", owner = "P1", x = 80,  y = 270, prod = 30,  ships = 8 },
+            { tag = "obs",   owner = "N",  x = 220, y = 160, prod = 100, ships = 500 },
+        },
+        orders = {
+            { t = 0.05, kind = "send",  from = "src",   to = "wp1", percent = 100, fleet_tag = "chain" },
+            { t = 0.05, kind = "send",  from = "small", to = "wp1", percent = 100, fleet_tag = "sm" },
+            { t = 1.25, kind = "redir", fleet_tag = "chain", to = "wp2" },
+            { t = 2.75, kind = "redir", fleet_tag = "chain", to = "wp3" },
+            { t = 4.25, kind = "redir", fleet_tag = "chain", to = "wp1" },
+            { t = 2.00, kind = "redir", fleet_tag = "sm",    to = "wp2" },
+        },
+    },
+    {
+        name = "mini_skirmish_12pl",
+        description = "15-second 12-planet symmetric 1v1 scripted skirmish (expansions, tunnels, redirects, combat)",
+        duration = 15.0,
+        planets = {
+            { tag = "h1", owner = "P1", x = 70,  y = 160, prod = 100, ships = 100 },
+            { tag = "h2", owner = "P2", x = 410, y = 160, prod = 100, ships = 100 },
+            { tag = "a1", owner = "N",  x = 140, y = 80,  prod = 65,  ships = 18 },
+            { tag = "a2", owner = "N",  x = 340, y = 240, prod = 65,  ships = 18 },
+            { tag = "b1", owner = "N",  x = 140, y = 240, prod = 50,  ships = 12 },
+            { tag = "b2", owner = "N",  x = 340, y = 80,  prod = 50,  ships = 12 },
+            { tag = "c1", owner = "N",  x = 205, y = 115, prod = 80,  ships = 25 },
+            { tag = "c2", owner = "N",  x = 275, y = 205, prod = 80,  ships = 25 },
+            { tag = "d1", owner = "N",  x = 205, y = 220, prod = 40,  ships = 10 },
+            { tag = "d2", owner = "N",  x = 275, y = 100, prod = 40,  ships = 10 },
+            { tag = "m1", owner = "N",  x = 240, y = 55,  prod = 90,  ships = 30 },
+            { tag = "m2", owner = "N",  x = 240, y = 265, prod = 90,  ships = 30 },
+        },
+        orders = {
+            -- Opening expansions
+            { t = 0.25, kind = "send", from = "h1", to = "a1", percent = 25 },
+            { t = 0.25, kind = "send", from = "h2", to = "a2", percent = 25 },
+            { t = 0.50, kind = "send", from = "h1", to = "b1", percent = 25 },
+            { t = 0.50, kind = "send", from = "h2", to = "b2", percent = 25 },
+            { t = 0.75, kind = "send", from = "h1", to = "c1", percent = 60, fleet_tag = "p1_c1" },
+            { t = 0.75, kind = "send", from = "h2", to = "c2", percent = 60, fleet_tag = "p2_c2" },
+            -- Mid-opening expansion to d1/d2 and front feed
+            { t = 3.00, kind = "send", from = "b1", to = "d1", percent = 100 },
+            { t = 3.00, kind = "send", from = "b2", to = "d2", percent = 100 },
+            { t = 3.50, kind = "send", from = "h1", to = "c1", percent = 70 },
+            { t = 3.50, kind = "send", from = "h2", to = "c2", percent = 70 },
+            -- Contesting top/bottom high-prod mids with redirect fakeout
+            { t = 5.50, kind = "send",  from = "a1", to = "m1", percent = 80, fleet_tag = "p1_m1" },
+            { t = 5.50, kind = "send",  from = "a2", to = "m2", percent = 80 },
+            { t = 6.00, kind = "send",  from = "c1", to = "m1", percent = 50 },
+            { t = 6.00, kind = "send",  from = "c2", to = "d1", percent = 60, fleet_tag = "p2_raid" },
+            { t = 7.00, kind = "redir", fleet_tag = "p2_raid", to = "c1" },
+            -- Midgame push
+            { t = 8.50, kind = "send", from = "h1", to = "c1", percent = 80 },
+            { t = 8.50, kind = "send", from = "h2", to = "c2", percent = 80 },
+            { t = 9.50, kind = "send", from = "c1", to = "d2", percent = 60 },
+            { t = 9.50, kind = "send", from = "c2", to = "d1", percent = 60 },
+            { t = 11.00, kind = "send", from = "a1", to = "c1", percent = 75 },
+            { t = 11.00, kind = "send", from = "a2", to = "c2", percent = 75 },
+        },
+    },
 }
 
 --------------------------------------------------------------------------------
@@ -344,6 +480,11 @@ local function finishAllScenarios()
         print("G2_PROBE_CHUNK:" .. i .. ":" .. string.sub(encoded, s, e))
     end
     print("G2_PROBE_END:" .. #encoded)
+    -- Flush stdio buffer (>4 KB) so cuzcode.log has the full dump immediately without quitting G2.
+    local pad = string.rep(".", 250)
+    for i = 1, 20 do
+        print("G2_PROBE_FLUSH:" .. i .. ":" .. pad)
+    end
 
     g2.html = [[
         <table>

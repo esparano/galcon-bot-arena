@@ -12,7 +12,42 @@ from probes.verify_physics import (
     extract_probe_json_from_log,
     generate_sim_trace,
 )
-from sim import G2_CLASSIC, G3_STANDARD, HAS_FAST_SIM_CPP
+from sim import FastGalconCppSim, G2_CLASSIC, G3_STANDARD, GalconSim, HAS_FAST_SIM_CPP, Planet, SendOrder
+from sim.sim import physical_ship_count
+
+
+def test_physical_ship_count_is_one_to_one_up_to_17() -> None:
+    for n in range(1, 18):
+        assert physical_ship_count(float(n), 200.0, 20) == n
+    assert physical_ship_count(18.0, 200.0, 20) == 17  # int(sqrt(17*18)) = 17
+    assert physical_ship_count(20.0, 200.0, 20) == 18  # int(sqrt(17*20)) = 18
+    assert physical_ship_count(100.0, 200.0, 20) == 41  # int(sqrt(17*100)) = 41
+
+
+def test_fast_cpp_sim_apply_send_matches_python_bit_for_bit() -> None:
+    if not HAS_FAST_SIM_CPP:
+        return
+    planets = [
+        Planet(1, 1, 13.7, 80.0, 160.0, 50.0, 16.9412),
+        Planet(2, 2, 100.4, 360.0, 160.0, 100.0, 24.0),
+        Planet(3, 0, 500.0, 220.0, 160.0, 100.0, 24.0),
+    ]
+    sim_py = GalconSim(planets, tick_dt=0.25, physics_substeps=5, use_cpp=False)
+    sim_fast = FastGalconCppSim.from_sim(sim_py)
+    orders = {1: [SendOrder(1, 3, 25)], 2: [SendOrder(2, 3, 100)]}
+    for _ in range(12):
+        sim_py.step(orders)
+        sim_fast.step(orders)
+        orders = {1: [], 2: []}
+    snap = sim_fast.to_sim(use_cpp=False)
+    for pid in sim_py.planets:
+        assert abs(sim_py.planets[pid].ships - snap.planets[pid].ships) < 1e-9
+        assert sim_py.planets[pid].owner == snap.planets[pid].owner
+    assert len(sim_py.fleets) == len(snap.fleets)
+    for fid, fp in sim_py.fleets.items():
+        fc = snap.fleets[fid]
+        assert abs(fp.ships - fc.ships) < 1e-9
+        assert abs(fp.x - fc.x) < 1e-9 and abs(fp.y - fc.y) < 1e-9
 
 
 def test_cpp_simulator_available_on_linux() -> None:
