@@ -64,3 +64,32 @@ def test_mcts_search_python_fallback_matches_interface() -> None:
     assert len(stats) >= 2
     assert isinstance(best_act, SendOrder)
     assert best_act.dst_id == 2
+
+
+def test_future_ships_eval_cpp_python_parity_and_defaults() -> None:
+    from sim import FastGalconCppSim, HAS_FAST_SIM_CPP, evaluate_galcon_state
+
+    bot = GalconSimMCTSBot()
+    assert bot.search_engine.num_simulations == 16
+    assert bot.search_engine.rollout_ticks == 0
+
+    def _eval_after_send(neutral_ships: float) -> float:
+        planets = [
+            Planet(id=0, owner=1, ships=100.0, x=100.0, y=200.0, production=100.0, radius=24.0),
+            Planet(id=1, owner=2, ships=100.0, x=500.0, y=200.0, production=100.0, radius=24.0),
+            Planet(id=2, owner=0, ships=neutral_ships, x=170.0, y=200.0, production=20.0, radius=13.0),
+        ]
+        sim = GalconSim(planets, [], width=600.0, height=400.0)
+        sim.step({1: [SendOrder(0, 2, 50)]})
+        py_val = evaluate_galcon_state(sim, player=1, horizon=40)
+        if HAS_FAST_SIM_CPP:
+            cpp = FastGalconCppSim.from_sim(sim)
+            try:
+                cpp_val = cpp.evaluate_heuristic(1, horizon=40)
+            finally:
+                cpp.close()
+            assert abs(cpp_val - py_val) < 1e-5
+        return py_val
+
+    assert _eval_after_send(5.0) > _eval_after_send(49.0) + 0.05
+

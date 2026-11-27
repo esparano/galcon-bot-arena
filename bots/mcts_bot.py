@@ -178,12 +178,12 @@ class GalconMCTSSearch:
     def __init__(
         self,
         *,
-        num_simulations: int = 64,
+        num_simulations: int = 16,
         c_puct: float = 0.5,
         max_actions: int = 10,
         max_depth: int = 8,
         eval_horizon: int = 40,
-        rollout_ticks: int = 4,
+        rollout_ticks: int = 0,
         prior_temp: float = 1.5,
         send_percents: Sequence[int] = (50,),
         min_send_ships: float = 1.0,
@@ -330,7 +330,7 @@ class GalconMCTSSearch:
                             w = sim_copy.winner()
                             leaf_val = 1.0 if w == node.player else (0.0 if w == 0 else -1.0)
                         else:
-                            leaf_val = float(evaluate_galcon_state(sim_copy, node.player))
+                            leaf_val = float(evaluate_galcon_state(sim_copy, node.player, horizon=self.eval_horizon))
 
                 v = leaf_val
                 for n in reversed(path):
@@ -363,12 +363,12 @@ class GalconSimMCTSBot:
     def __init__(
         self,
         *,
-        num_simulations: int = 64,
+        num_simulations: int = 16,
         c_puct: float = 0.5,
         max_actions: int = 10,
         max_depth: int = 8,
         eval_horizon: int = 40,
-        rollout_ticks: Optional[int] = None,
+        rollout_ticks: int = 0,
         prior_temp: float = 1.5,
         send_percents: Sequence[int] = (50,),
         min_send_ships: float = 1.0,
@@ -376,14 +376,13 @@ class GalconSimMCTSBot:
         alternating_turns: bool = True,
     ) -> None:
         self._allow_redirect_override = allow_redirect
-        resolved_rollout = (8 if num_simulations <= 16 else 4) if rollout_ticks is None else int(rollout_ticks)
         self.search_engine = GalconMCTSSearch(
             num_simulations=num_simulations,
             c_puct=c_puct,
             max_actions=max_actions,
             max_depth=max_depth,
             eval_horizon=eval_horizon,
-            rollout_ticks=resolved_rollout,
+            rollout_ticks=int(rollout_ticks),
             prior_temp=prior_temp,
             send_percents=send_percents,
             min_send_ships=min_send_ships,

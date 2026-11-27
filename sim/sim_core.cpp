@@ -2373,6 +2373,7 @@ double sim_eval_heuristic(const SimState* st, int32_t player, int32_t horizon) {
     std::memset(s_my_arr, 0, (size_t)(np * H) * sizeof(float));
     std::memset(s_en_arr, 0, (size_t)(np * H) * sizeof(float));
 
+    double fut_my_ships = 0.0, fut_en_ships = 0.0;
     const int32_t nf = st->n_fleets;
     for (int32_t f = 0; f < nf; ++f) {
         const int32_t fo = st->fl_owner[f];
@@ -2380,7 +2381,11 @@ double sim_eval_heuristic(const SimState* st, int32_t player, int32_t horizon) {
         if (fo == player) my_ships += fs;
         else if (fo == opp) en_ships += fs;
         const int32_t idx_p = st->fl_target_idx[f];
-        if (idx_p < 0 || idx_p >= np) continue;
+        if (idx_p < 0 || idx_p >= np) {
+            if (fo == player) fut_my_ships += fs;
+            else if (fo == opp) fut_en_ships += fs;
+            continue;
+        }
         const double dx = st->p_x[idx_p] - st->fl_cx[f];
         const double dy = st->p_y[idx_p] - st->fl_cy[f];
         const double raw_d = std::sqrt(dx * dx + dy * dy) - st->p_radius[idx_p] - st->ship_radius;
@@ -2392,15 +2397,18 @@ double sim_eval_heuristic(const SimState* st, int32_t player, int32_t horizon) {
             has_inc[idx_p] = 1;
             if (fo == player) s_my_arr[idx_p * H + t_i] += static_cast<float>(fs);
             else s_en_arr[idx_p * H + t_i] += static_cast<float>(fs);
+        } else {
+            if (fo == player) fut_my_ships += fs;
+            else if (fo == opp) fut_en_ships += fs;
         }
     }
 
     double fut_my_prod = 0.0, fut_en_prod = 0.0;
     for (int32_t i = 0; i < np; ++i) {
         int32_t cur_owner = (st->p_owner[i] == player) ? 1 : ((st->p_owner[i] == 0) ? 0 : -1);
+        double cur_ships = st->p_ships[i];
+        const double g_i = (st->p_prod[i] / st->prod_divisor) * st->tick_dt;
         if (has_inc[i]) {
-            double cur_ships = st->p_ships[i];
-            const double g_i = (st->p_prod[i] / st->prod_divisor) * st->tick_dt;
             const int32_t base = i * H;
             for (int32_t t = 0; t < H; ++t) {
                 if (cur_owner != 0) cur_ships += g_i;
@@ -2430,18 +2438,27 @@ double sim_eval_heuristic(const SimState* st, int32_t player, int32_t horizon) {
                     }
                 }
             }
+        } else if (cur_owner != 0) {
+            cur_ships += g_i * static_cast<double>(H);
         }
-        if (cur_owner > 0) fut_my_prod += st->p_prod[i];
-        else if (cur_owner < 0) fut_en_prod += st->p_prod[i];
+        if (cur_owner > 0) {
+            fut_my_prod += st->p_prod[i];
+            fut_my_ships += cur_ships;
+        } else if (cur_owner < 0) {
+            fut_en_prod += st->p_prod[i];
+            fut_en_ships += cur_ships;
+        }
     }
 
     const double ship_denom = (my_ships + en_ships > 30.0) ? (my_ships + en_ships) : 30.0;
+    const double fut_ship_denom = (fut_my_ships + fut_en_ships > 30.0) ? (fut_my_ships + fut_en_ships) : 30.0;
     const double prod_denom = (my_prod + en_prod > 40.0) ? (my_prod + en_prod) : 40.0;
     const double fut_denom = (fut_my_prod + fut_en_prod > 40.0) ? (fut_my_prod + fut_en_prod) : 40.0;
     const double ship_adv = (my_ships - en_ships) / ship_denom;
+    const double fut_ship_adv = (fut_my_ships - fut_en_ships) / fut_ship_denom;
     const double prod_adv = (my_prod - en_prod) / prod_denom;
     const double fut_prod_adv = (fut_my_prod - fut_en_prod) / fut_denom;
-    const double raw = 1.15 * ship_adv + 0.70 * prod_adv + 1.10 * fut_prod_adv;
+    const double raw = 0.45 * ship_adv + 0.90 * fut_ship_adv + 0.50 * prod_adv + 1.10 * fut_prod_adv;
     return std::tanh(raw);
 }
 
