@@ -1437,9 +1437,9 @@ class GalconSim:
                     if src.ships < 1.0 - TIE_EPS:
                         continue
                     pct = max(1, min(100, int(order.percent)))
-                    # Galcon 2 integer send: round(floor(ships) * pct / 100), clamped to floor(ships)
-                    whole = int(math.floor(src.ships + TIE_EPS))
-                    send_ships = float(min(whole, int(math.floor(whole * (pct / 100.0) + 0.5))))
+                    # Exact Galcon 2 send formula (verified via send_rounding_edges + prod_and_rounding):
+                    # min(src.ships, floor(src.ships * pct / 100 + 0.5))
+                    send_ships = min(src.ships, float(int(math.floor(src.ships * (pct / 100.0) + 0.5))))
                     if send_ships < 1.0 - TIE_EPS:
                         continue
                     total_planet_ships = sum(max(0.0, p.ships) for p in self.planets.values())

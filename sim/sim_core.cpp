@@ -1428,10 +1428,10 @@ struct SimState {
         if (p_ships[si] < 1.0 - TIE_EPS) return -1;
 
         const int32_t pct = percent < 1 ? 1 : (percent > 100 ? 100 : percent);
-        // Galcon 2 integer send: round(floor(ships) * pct / 100), clamped to floor(ships)
-        const double whole = std::floor(p_ships[si] + TIE_EPS);
-        const double rounded = std::floor(whole * ((double)pct / 100.0) + 0.5);
-        const double send_ships = (rounded < whole) ? rounded : whole;
+        // Exact Galcon 2 send formula (verified via send_rounding_edges + prod_and_rounding):
+        // min(p_ships, floor(p_ships * pct / 100 + 0.5))
+        const double rounded = std::floor(p_ships[si] * ((double)pct / 100.0) + 0.5);
+        const double send_ships = (rounded < p_ships[si]) ? rounded : p_ships[si];
         if (send_ships < 1.0 - TIE_EPS) return -1;
 
         double total_planet_ships = 0.0;

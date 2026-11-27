@@ -50,6 +50,43 @@ def test_fast_cpp_sim_apply_send_matches_python_bit_for_bit() -> None:
         assert abs(fp.x - fc.x) < 1e-9 and abs(fp.y - fc.y) < 1e-9
 
 
+def test_g2_send_rounding_exact_edge_cases() -> None:
+    planets = [
+        Planet(1, 1, 10.924, 80.0, 70.0, 0.0, 24.0),
+        Planet(2, 1, 10.924, 80.0, 135.0, 0.0, 24.0),
+        Planet(3, 1, 1.924, 80.0, 200.0, 0.0, 24.0),
+        Planet(4, 1, 0.924, 80.0, 265.0, 0.0, 24.0),
+        Planet(5, 1, 100.112, 150.0, 265.0, 0.0, 24.0),
+        Planet(6, 0, 500.0, 380.0, 160.0, 0.0, 16.9412),
+    ]
+    orders = {
+        1: [
+            SendOrder(1, 6, 100),  # min(10.924, 11) -> 10.924
+            SendOrder(2, 6, 50),   # min(10.924, 5)  -> 5.0
+            SendOrder(3, 6, 50),   # min(1.924, 1)   -> 1.0
+            SendOrder(4, 6, 100),  # < 1.0           -> 0 (no send)
+            SendOrder(5, 6, 100),  # min(100.112,100)-> 100.0
+        ]
+    }
+    sim_py = GalconSim(planets, tick_dt=0.05, physics_substeps=1, use_cpp=False)
+    sim_py.step(orders)
+    by_src = {f.source: f.ships for f in sim_py.fleets.values()}
+    assert abs(by_src[1] - 10.924) < 1e-9
+    assert abs(by_src[2] - 5.0) < 1e-9
+    assert abs(by_src[3] - 1.0) < 1e-9
+    assert 4 not in by_src
+    assert abs(by_src[5] - 100.0) < 1e-9
+
+    if HAS_FAST_SIM_CPP:
+        sim_fast = FastGalconCppSim.from_sim(GalconSim(planets, tick_dt=0.05, physics_substeps=1, use_cpp=False))
+        sim_fast.step(orders)
+        snap = sim_fast.to_sim(use_cpp=False)
+        by_src_cpp = {f.source: f.ships for f in snap.fleets.values()}
+        assert set(by_src_cpp.keys()) == set(by_src.keys())
+        for k in by_src:
+            assert abs(by_src_cpp[k] - by_src[k]) < 1e-9
+
+
 def test_cpp_simulator_available_on_linux() -> None:
     import sys
 
