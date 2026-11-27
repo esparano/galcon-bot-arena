@@ -18,17 +18,19 @@ namespace {
 
 constexpr double PRODUCTION_DIVISOR = 50.0;
 constexpr double DEFAULT_SHIP_RADIUS = 6.0;
+constexpr double DEFAULT_SHIP_SEP_DIST = 13.5;
 constexpr double TIE_EPS = 1e-9;
 constexpr double ARRIVAL_EPS = 1e-9;
 constexpr double GOLDEN_ANGLE = 2.399963229728653; // pi * (3 - sqrt(5))
 constexpr double SPAWN_AREA_RADIUS = 12.0;
-constexpr int32_t SPAWN_SETTLE_ITERS = 16;
+constexpr double SPAWN_SURFACE_OFFSET = -3.0;
+constexpr int32_t SPAWN_SETTLE_ITERS = 4;
 constexpr double SPAWN_SETTLE_TOL = 0.05;
 constexpr double EPS_DIST2 = 1e-12;
 constexpr double ANTIPODE_DOT_THRESHOLD = -0.995;
 constexpr double PI = 3.14159265358979323846;
-constexpr double DEFAULT_SHIP_TURN_RATE = 4.0 * PI;
-constexpr double DEFAULT_SHIP_TURN_MIN_SPEED_FACTOR = 0.5;
+constexpr double DEFAULT_SHIP_TURN_RATE = 4.5;
+constexpr double DEFAULT_SHIP_TURN_MIN_SPEED_FACTOR = 1.0;
 
 constexpr int32_t ITEMS_MAX = 4096;
 constexpr int32_t ITEMS_RESERVED = 16;
@@ -549,7 +551,7 @@ static int32_t run_physics_substeps_core(
     }
 
     const double sub_step_dist = fleet_speed * sub_dt;
-    const double min_sep = 2.0 * ship_radius;
+    const double min_sep = DEFAULT_SHIP_SEP_DIST;
     const double min_sep2 = min_sep * min_sep;
     const double half_k = 0.5 * sep_stiffness;
     const double max_turn = turn_rate * sub_dt;
@@ -1426,8 +1428,10 @@ struct SimState {
         if (p_ships[si] < 1.0 - TIE_EPS) return -1;
 
         const int32_t pct = percent < 1 ? 1 : (percent > 100 ? 100 : percent);
-        const double frac_ships = p_ships[si] * ((double)pct / 100.0);
-        const double send_ships = (frac_ships < p_ships[si]) ? frac_ships : p_ships[si];
+        // Galcon 2 integer send: round(floor(ships) * pct / 100), clamped to floor(ships)
+        const double whole = std::floor(p_ships[si] + TIE_EPS);
+        const double rounded = std::floor(whole * ((double)pct / 100.0) + 0.5);
+        const double send_ships = (rounded < whole) ? rounded : whole;
         if (send_ships < 1.0 - TIE_EPS) return -1;
 
         double total_planet_ships = 0.0;
@@ -1449,7 +1453,7 @@ struct SimState {
         const double dy = p_y[di] - p_y[si];
         const double raw_d = dist2d(dx, dy);
         const double d = (raw_d > 1e-6) ? raw_d : 1e-6;
-        const double spawn_r = p_radius[si] + ship_radius;
+        const double spawn_r = (parts == 1) ? (p_radius[si] + ship_radius) : (p_radius[si] + SPAWN_SURFACE_OFFSET);
         const double sx = p_x[si] + (dx / d) * spawn_r;
         const double sy = p_y[si] + (dy / d) * spawn_r;
         const double hx0 = (raw_d > 1e-6) ? (dx / d) : 1.0;
@@ -1492,7 +1496,7 @@ struct SimState {
 
             const double tx = p_x[di];
             const double ty = p_y[di];
-            const double min_sep = 2.0 * ship_radius;
+            const double min_sep = DEFAULT_SHIP_SEP_DIST;
             const double min_sep2 = min_sep * min_sep;
             const double half_k = 0.5 * sep_stiffness;
             const double cap2 = max_sep_push * max_sep_push;

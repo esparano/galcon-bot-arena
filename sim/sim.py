@@ -39,15 +39,17 @@ ITEMS_MAX = 4096
 ITEMS_RESERVED = 16
 BASE_ITEM_USERS = 3  # neutral + P1 + P2
 DEFAULT_PHYSICS_SUBSTEPS = 5  # 20 Hz physics at tick_dt=0.25s (sub_dt=0.05s, sub_step_dist=2.0u)
+SHIP_SEP_DIST = 13.5  # ship-to-ship separation buffer (calibrated against real Galcon 2 congestion/landing spread)
 SHIP_SEP_STIFFNESS = 1.0
 SHIP_SEP_MAX_DISP = 6.0  # per-ship displacement cap (launch-tick settle + 20 Hz substep separation)
 SPAWN_AREA_RADIUS = 12.0  # random disc radius around (sx, sy) for multi-ship fleet spawns
-SPAWN_SETTLE_ITERS = 16  # rapid launch-tick separation + planet pushout iterations
+SPAWN_SURFACE_OFFSET = -3.0  # multi-unit spawn disc center offset from src.radius (lets large flocks wrap around planet)
+SPAWN_SETTLE_ITERS = 4  # launch-tick separation + planet pushout iterations (calibrated against G2 launch geometry)
 SPAWN_SETTLE_TOL = 0.05  # early-exit tolerance on max overlap & planet pushout during launch settle
 ANTIPODE_DOT_THRESHOLD = -0.995
 ANTIPODE_ESCAPE_TANGENT = 0.05
-SHIP_TURN_RATE = 4.0 * math.pi  # ~12.56637 rad/s (360 deg in 0.50s, 180 deg U-turn in 0.25s = 5 substeps at 20 Hz)
-SHIP_TURN_MIN_SPEED_FACTOR = 0.5  # 50% speed during sharp >=90 deg turns -> ~1.59u turning radius at 40 u/s
+SHIP_TURN_RATE = 4.5  # rad/s (calibrated against G2 90-deg & 180-deg redirects: ~0.40s 90-deg, ~9u U-turn overshoot)
+SHIP_TURN_MIN_SPEED_FACTOR = 1.0  # real G2 ships maintain full 40 u/s speed through turns
 _GOLDEN_ANGLE = 2.399963229728653  # pi * (3 - sqrt(5))
 _SPAWN_SPIRAL_STEP = 0.05
 _EPS_DIST2 = 1e-12
@@ -749,7 +751,7 @@ class GalconSim:
         sub_dt = self.tick_dt / float(substeps)
         sub_step_dist = self.fleet_speed * sub_dt
         ship_radius = SHIP_RADIUS
-        min_sep = 2.0 * ship_radius
+        min_sep = SHIP_SEP_DIST
         min_sep2 = min_sep * min_sep
         sep_k = SHIP_SEP_STIFFNESS
         half_k = 0.5 * sep_k
@@ -1292,7 +1294,7 @@ class GalconSim:
         tx = dst.x
         ty = dst.y
         ship_radius = SHIP_RADIUS
-        min_sep = 2.0 * ship_radius
+        min_sep = SHIP_SEP_DIST
         min_sep2 = min_sep * min_sep
         sep_k = SHIP_SEP_STIFFNESS
         half_k = 0.5 * sep_k
@@ -1435,7 +1437,9 @@ class GalconSim:
                     if src.ships < 1.0 - TIE_EPS:
                         continue
                     pct = max(1, min(100, int(order.percent)))
-                    send_ships = min(src.ships, src.ships * (pct / 100.0))
+                    # Galcon 2 integer send: round(floor(ships) * pct / 100), clamped to floor(ships)
+                    whole = int(math.floor(src.ships + TIE_EPS))
+                    send_ships = float(min(whole, int(math.floor(whole * (pct / 100.0) + 0.5))))
                     if send_ships < 1.0 - TIE_EPS:
                         continue
                     total_planet_ships = sum(max(0.0, p.ships) for p in self.planets.values())
@@ -1445,7 +1449,7 @@ class GalconSim:
                     dy = dst.y - src.y
                     raw_d = math.sqrt(dx * dx + dy * dy)
                     d = raw_d if raw_d > 1e-6 else 1e-6
-                    spawn_r = src.radius + SHIP_RADIUS
+                    spawn_r = src.radius + SHIP_RADIUS if parts == 1 else src.radius + SPAWN_SURFACE_OFFSET
                     sx = src.x + (dx / d) * spawn_r
                     sy = src.y + (dy / d) * spawn_r
                     hx0 = (dx / d) if raw_d > 1e-6 else 1.0
