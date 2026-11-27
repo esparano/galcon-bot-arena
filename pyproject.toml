@@ -1,0 +1,10 @@
+[project]
+name = "galcon-hivemind"
+version = "0.1.0"
+description = "Standalone Galcon C++/Python physics simulator, G2/G3 physics verification suite, and HiveMind bot"
+requires-python = ">=3.10"
+dependencies = ["numpy"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
