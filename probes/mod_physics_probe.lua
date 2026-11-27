@@ -526,7 +526,10 @@ function loop(t)
     if PROBE.t + 1e-6 >= target_t then
         PROBE.samples[#PROBE.samples + 1] = captureSnapshot(PROBE.t, PROBE.next_sample_idx)
         executeDueOrders(PROBE.t)
-        PROBE.next_sample_idx = PROBE.next_sample_idx + 1
+        -- Advance past any skipped boundaries if a frame hitched so future samples stay aligned.
+        while PROBE.next_sample_idx * SAMPLE_DT <= PROBE.t + 1e-6 do
+            PROBE.next_sample_idx = PROBE.next_sample_idx + 1
+        end
     end
 
     if PROBE.t >= PROBE.current_sc.duration then
