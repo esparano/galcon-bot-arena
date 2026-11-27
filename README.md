@@ -7,9 +7,10 @@ Standalone Python + C++17 Galcon physics simulator, Galcon 2/3 physics verificat
 ```text
 sim/        Auto-compiled C++17 Galcon physics engine (sim_core.cpp, fast_sim_cpp.py, sim.py)
             and versioned G2/G3 rules profiles (rules.py)
-probes/     Real Galcon 2 physics probe mod (mod_physics_probe.lua) + Python parity verifier
-            (verify_physics.py) and recorded traces (traces/)
-tests/      Pytest suite covering C++/Python simulator parity and probe replay verification
+bots/       Standalone pure-search / heuristic bots (mcts_bot.py: zero-NN C++ MCTS baseline)
+probes/     Real Galcon 2 physics probe mod (mod_physics_probe.lua, mod_spawn_probe.lua)
+            + Python parity verifier (verify_physics.py) and recorded traces (traces/)
+tests/      Pytest suite covering C++/Python simulator parity, probe verification, and bots
 ```
 
 ## Quick Start (WSL + Windows C: Drive)
