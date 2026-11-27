@@ -41,11 +41,10 @@ BASE_ITEM_USERS = 3  # neutral + P1 + P2
 DEFAULT_PHYSICS_SUBSTEPS = 5  # 20 Hz physics at tick_dt=0.25s (sub_dt=0.05s, sub_step_dist=2.0u)
 SHIP_SEP_DIST = 13.5  # ship-to-ship separation buffer (calibrated against real Galcon 2 congestion/landing spread)
 SHIP_SEP_STIFFNESS = 1.0
-SHIP_SEP_MAX_DISP = 6.0  # per-ship displacement cap (launch-tick settle + 20 Hz substep separation)
-SPAWN_AREA_RADIUS = 12.0  # random disc radius around (sx, sy) for multi-ship fleet spawns
-SPAWN_SURFACE_OFFSET = -3.0  # multi-unit spawn disc center offset from src.radius (lets large flocks wrap around planet)
-SPAWN_SETTLE_ITERS = 4  # launch-tick separation + planet pushout iterations (calibrated against G2 launch geometry)
-SPAWN_SETTLE_TOL = 0.05  # early-exit tolerance on max overlap & planet pushout during launch settle
+SHIP_SEP_MAX_DISP = 6.0  # per-ship displacement cap (20 Hz substep separation)
+SPAWN_AREA_RADIUS = 6.0  # base spawn disc radius; multi-unit fleets scale as SPAWN_AREA_RADIUS * sqrt(parts)
+SPAWN_SETTLE_ITERS = 0  # real G2 settles ship overlaps gradually across ticks (verified via 60 Hz spawn probe)
+SPAWN_SETTLE_TOL = 0.05  # early-exit tolerance if launch-tick settling is enabled
 ANTIPODE_DOT_THRESHOLD = -0.995
 ANTIPODE_ESCAPE_TANGENT = 0.05
 SHIP_TURN_RATE = 4.5  # rad/s (calibrated against G2 90-deg & 180-deg redirects: ~0.40s 90-deg, ~9u U-turn overshoot)
@@ -1283,10 +1282,11 @@ class GalconSim:
         seed_base = (fid * 1000003) & 0xFFFFFFFF
         ux = [0.0] * parts
         uy = [0.0] * parts
+        spawn_disc_r = SPAWN_AREA_RADIUS * _sqrt(float(parts))
         for j in range(parts):
             u1 = _spawn_hash_u01((seed_base + j * 2 + 1) & 0xFFFFFFFF)
             u2 = _spawn_hash_u01((seed_base + j * 2 + 2) & 0xFFFFFFFF)
-            r = SPAWN_AREA_RADIUS * _sqrt(u1)
+            r = spawn_disc_r * _sqrt(u1)
             ang = two_pi * u2
             ux[j] = sx + r * _cos(ang)
             uy[j] = sy + r * _sin(ang)
@@ -1449,7 +1449,7 @@ class GalconSim:
                     dy = dst.y - src.y
                     raw_d = math.sqrt(dx * dx + dy * dy)
                     d = raw_d if raw_d > 1e-6 else 1e-6
-                    spawn_r = src.radius + SHIP_RADIUS if parts == 1 else src.radius + SPAWN_SURFACE_OFFSET
+                    spawn_r = src.radius + SHIP_RADIUS
                     sx = src.x + (dx / d) * spawn_r
                     sy = src.y + (dy / d) * spawn_r
                     hx0 = (dx / d) if raw_d > 1e-6 else 1.0

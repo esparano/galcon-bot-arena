@@ -22,9 +22,8 @@ constexpr double DEFAULT_SHIP_SEP_DIST = 13.5;
 constexpr double TIE_EPS = 1e-9;
 constexpr double ARRIVAL_EPS = 1e-9;
 constexpr double GOLDEN_ANGLE = 2.399963229728653; // pi * (3 - sqrt(5))
-constexpr double SPAWN_AREA_RADIUS = 12.0;
-constexpr double SPAWN_SURFACE_OFFSET = -3.0;
-constexpr int32_t SPAWN_SETTLE_ITERS = 4;
+constexpr double SPAWN_AREA_RADIUS = 6.0;
+constexpr int32_t SPAWN_SETTLE_ITERS = 0;
 constexpr double SPAWN_SETTLE_TOL = 0.05;
 constexpr double EPS_DIST2 = 1e-12;
 constexpr double ANTIPODE_DOT_THRESHOLD = -0.995;
@@ -1453,7 +1452,7 @@ struct SimState {
         const double dy = p_y[di] - p_y[si];
         const double raw_d = dist2d(dx, dy);
         const double d = (raw_d > 1e-6) ? raw_d : 1e-6;
-        const double spawn_r = (parts == 1) ? (p_radius[si] + ship_radius) : (p_radius[si] + SPAWN_SURFACE_OFFSET);
+        const double spawn_r = p_radius[si] + ship_radius;
         const double sx = p_x[si] + (dx / d) * spawn_r;
         const double sy = p_y[si] + (dy / d) * spawn_r;
         const double hx0 = (raw_d > 1e-6) ? (dx / d) : 1.0;
@@ -1484,11 +1483,12 @@ struct SimState {
             double* const fuy = uy + u_start;
             const double two_pi = 2.0 * PI;
             const uint32_t seed_base = static_cast<uint32_t>(fid) * 1000003u;
+            const double spawn_disc_r = SPAWN_AREA_RADIUS * std::sqrt(static_cast<double>(parts));
             for (int32_t j = 0; j < parts; ++j) {
                 const uint32_t uj = static_cast<uint32_t>(j);
                 const double u1 = spawn_hash_u01(seed_base + uj * 2u + 1u);
                 const double u2 = spawn_hash_u01(seed_base + uj * 2u + 2u);
-                const double r = SPAWN_AREA_RADIUS * std::sqrt(u1);
+                const double r = spawn_disc_r * std::sqrt(u1);
                 const double ang = two_pi * u2;
                 fux[j] = sx + r * std::cos(ang);
                 fuy[j] = sy + r * std::sin(ang);
