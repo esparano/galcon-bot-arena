@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Galcon C++17 Replays — 20 Hz Instant Counts + G2 Ships &amp; Explosions</title>
+  <title>Galcon C++17 Replays — 20 Hz + Landing Sparks</title>
   <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
   <style>
     body {
@@ -15,11 +15,6 @@
     .tab-active {
       border-color: var(--primary, #3b82f6);
       background: color-mix(in srgb, var(--primary, #3b82f6) 14%, var(--card, #111827));
-    }
-    .seg-active {
-      background: var(--primary, #3b82f6);
-      color: var(--primary-foreground, #ffffff);
-      border-color: var(--primary, #3b82f6);
     }
     input[type="range"] {
       accent-color: var(--primary, #3b82f6);
@@ -40,20 +35,8 @@
           </span>
         </div>
         <p class="text-xs text-[var(--muted-foreground,#94a3b8)] mt-0.5">
-          Exact 20 Hz C++ substeps (0.05s) — immediate planet ship counts on every launch &amp; impact, smoothed velocity-based ship rotation, dotted send lines, and hostile-only G2 spark explosions
+          Exact 20 Hz C++ substeps (0.05s) — immediate planet ship counts on every launch &amp; impact, smoothed velocity-based ship rotation, optional send/redirect arcs, and hostile-only landing sparks
         </p>
-      </div>
-
-      <!-- Mode Switch -->
-      <div class="flex flex-wrap items-center gap-2 text-xs">
-        <div class="inline-flex rounded-lg border border-[var(--border,#334155)] bg-[var(--card,#111827)] p-0.5">
-          <button id="modeFull" class="px-2.5 py-1 rounded-md font-medium transition seg-active">
-            20 Hz Full View
-          </button>
-          <button id="modeCompare" class="px-2.5 py-1 rounded-md font-medium transition text-[var(--muted-foreground,#94a3b8)] hover:text-[var(--foreground,#e2e8f0)]">
-            Before (4 Hz) vs After (20 Hz)
-          </button>
-        </div>
       </div>
     </div>
 
@@ -84,28 +67,9 @@
 
       <!-- Canvas Area -->
       <div id="arenaGrid" class="grid grid-cols-1 bg-[#0b101d]">
-        <!-- BEFORE Pane (visible in Compare mode) -->
-        <div id="paneBefore" class="hidden flex-col">
-          <div class="px-3 py-1.5 bg-[var(--card,#111827)] border-b border-[var(--border,#1e293b)] flex items-center gap-2 text-xs">
-            <span class="px-1.5 py-0.5 rounded font-mono font-semibold text-[11px]" style="background:rgba(245,158,11,0.18);color:#f59e0b">BEFORE (4 Hz)</span>
-            <span class="text-[var(--muted-foreground,#94a3b8)]">Planet counts update every 0.25s tick • no landing explosions</span>
-          </div>
-          <div class="relative w-full aspect-square max-h-[540px] mx-auto flex items-center justify-center bg-[#0d1220]">
-            <canvas id="canvasBefore" class="w-full h-full"></canvas>
-            <div id="bannerBefore" class="hidden absolute top-3 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full text-xs font-semibold shadow-lg border backdrop-blur-sm"></div>
-          </div>
-        </div>
-
-        <!-- AFTER / Main 20 Hz Pane -->
-        <div id="paneAfter" class="flex flex-col">
-          <div id="afterHeader" class="hidden px-3 py-1.5 bg-[var(--card,#111827)] border-b border-[var(--border,#1e293b)] flex items-center gap-2 text-xs">
-            <span class="px-1.5 py-0.5 rounded font-mono font-semibold text-[11px]" style="background:rgba(34,197,94,0.18);color:#22c55e">AFTER (20 Hz)</span>
-            <span class="text-[var(--muted-foreground,#94a3b8)]">Instant ship-count updates per impact (0.05s) • real G2 sparks • dotted lines</span>
-          </div>
-          <div id="afterCanvasWrap" class="relative w-full aspect-square max-h-[580px] mx-auto flex items-center justify-center bg-[#0d1220]">
-            <canvas id="canvasAfter" class="w-full h-full"></canvas>
-            <div id="bannerAfter" class="hidden absolute top-3 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full text-xs font-semibold shadow-lg border backdrop-blur-sm"></div>
-          </div>
+        <div id="afterCanvasWrap" class="relative w-full aspect-square max-h-[580px] mx-auto flex items-center justify-center bg-[#0d1220]">
+          <canvas id="canvasAfter" class="w-full h-full"></canvas>
+          <div id="bannerAfter" class="hidden absolute top-3 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full text-xs font-semibold shadow-lg border backdrop-blur-sm"></div>
         </div>
       </div>
 
@@ -159,12 +123,16 @@
               Smooth 60fps ships
             </label>
             <label class="flex items-center gap-1.5 cursor-pointer select-none">
-              <input id="chkArcs" type="checkbox" checked class="accent-[var(--primary,#3b82f6)]" />
+              <input id="chkArcs" type="checkbox" class="accent-[var(--primary,#3b82f6)]" />
               Dotted send lines
             </label>
             <label class="flex items-center gap-1.5 cursor-pointer select-none">
+              <input id="chkRedirects" type="checkbox" class="accent-[var(--primary,#3b82f6)]" />
+              Redirect arcs
+            </label>
+            <label class="flex items-center gap-1.5 cursor-pointer select-none">
               <input id="chkExplosions" type="checkbox" checked class="accent-[var(--primary,#3b82f6)]" />
-              G2 spark explosions
+              Landing sparks
             </label>
             <label class="flex items-center gap-1.5 cursor-pointer select-none">
               <input id="chkCounts" type="checkbox" checked class="accent-[var(--primary,#3b82f6)]" />
@@ -190,38 +158,22 @@
       </div>
     </div>
 
-    <!-- Compact Telemetry Row -->
-    <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
-      <div class="bg-[var(--card,#111827)] border border-[var(--border,#1e293b)] rounded-xl p-3.5 space-y-2">
+    <!-- Compact Match Summary -->
+    <div class="bg-[var(--card,#111827)] border border-[var(--border,#1e293b)] rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3">
+      <div class="space-y-0.5 min-w-0">
         <div id="infoCategory" class="text-xs font-mono uppercase tracking-wider text-[var(--muted-foreground,#94a3b8)]"></div>
         <h2 id="infoTitle" class="text-sm font-semibold text-[var(--foreground,#e2e8f0)]"></h2>
         <p id="infoSubtitle" class="text-xs text-[var(--muted-foreground,#94a3b8)]"></p>
-        <div class="grid grid-cols-2 gap-2 text-xs pt-1">
-          <div class="p-2 rounded-lg bg-[var(--background,#0b0f19)] border border-[var(--border,#1e293b)]">
-            <div class="text-[var(--muted-foreground,#94a3b8)]">Seed / Peak Units</div>
-            <div id="infoSeedUnits" class="font-mono font-semibold text-[var(--foreground,#e2e8f0)] mt-0.5"></div>
-          </div>
-          <div class="p-2 rounded-lg bg-[var(--background,#0b0f19)] border border-[var(--border,#1e293b)]">
-            <div class="text-[var(--muted-foreground,#94a3b8)]">Outcome</div>
-            <div id="infoOutcome" class="font-semibold text-[var(--foreground,#e2e8f0)] mt-0.5"></div>
-          </div>
-        </div>
       </div>
-
-      <div class="bg-[var(--card,#111827)] border border-[var(--border,#1e293b)] rounded-xl p-3.5 space-y-2">
-        <div class="flex items-center justify-between">
-          <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground,#94a3b8)]">Planets (Live 20 Hz)</h3>
-          <span class="text-xs text-[var(--muted-foreground,#94a3b8)] font-mono">ships / prod</span>
+      <div class="flex flex-wrap items-center gap-2 text-xs">
+        <div class="px-3 py-2 rounded-lg bg-[var(--background,#0b0f19)] border border-[var(--border,#1e293b)]">
+          <div class="text-[var(--muted-foreground,#94a3b8)]">Seed / Peak Units</div>
+          <div id="infoSeedUnits" class="font-mono font-semibold text-[var(--foreground,#e2e8f0)] mt-0.5"></div>
         </div>
-        <div id="planetList" class="grid grid-cols-2 gap-1.5 text-xs"></div>
-      </div>
-
-      <div class="bg-[var(--card,#111827)] border border-[var(--border,#1e293b)] rounded-xl p-3.5 space-y-2">
-        <div class="flex items-center justify-between">
-          <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground,#94a3b8)]">Recent Send Orders</h3>
-          <span class="text-xs text-[var(--muted-foreground,#94a3b8)]">50% send</span>
+        <div class="px-3 py-2 rounded-lg bg-[var(--background,#0b0f19)] border border-[var(--border,#1e293b)]">
+          <div class="text-[var(--muted-foreground,#94a3b8)]">Outcome</div>
+          <div id="infoOutcome" class="font-semibold text-[var(--foreground,#e2e8f0)] mt-0.5"></div>
         </div>
-        <div id="orderFeed" class="space-y-1 text-xs font-mono max-h-36 overflow-y-auto pr-1"></div>
       </div>
     </div>
   </div>
@@ -234,6 +186,8 @@
     const COLOR_P1_GLOW = 'rgba(74, 158, 255, 0.32)';
     const COLOR_P2 = '#FF5C5C';
     const COLOR_P2_GLOW = 'rgba(255, 92, 92, 0.32)';
+    const COLOR_P1_REDIR = '#8CC4FF';
+    const COLOR_P2_REDIR = '#FF9999';
     const COLOR_NEUTRAL = '#7C8698';
 
     const SHIP_RADIUS = 6.0;
@@ -258,7 +212,6 @@
       loadedFx[key] = img;
     });
 
-    let viewMode = 'full'; // 'full' | 'compare'
     let currentIdx = 0;
     let playFrame = 0.0;
     let playing = true;
@@ -266,8 +219,6 @@
     let lastTs = null;
     let draggingSpark = false;
 
-    const canvasBefore = document.getElementById('canvasBefore');
-    const ctxBefore = canvasBefore.getContext('2d');
     const canvasAfter = document.getElementById('canvasAfter');
     const ctxAfter = canvasAfter.getContext('2d');
     const sparkCanvas = document.getElementById('sparkCanvas');
@@ -282,18 +233,12 @@
     const elSpeed = document.getElementById('speedSelect');
     const elChkSmooth = document.getElementById('chkSmooth');
     const elChkArcs = document.getElementById('chkArcs');
+    const elChkRedirects = document.getElementById('chkRedirects');
     const elChkExplosions = document.getElementById('chkExplosions');
     const elChkCounts = document.getElementById('chkCounts');
     const elChkProd = document.getElementById('chkProd');
     const elChkGrid = document.getElementById('chkGrid');
-    const elBannerBefore = document.getElementById('bannerBefore');
     const elBannerAfter = document.getElementById('bannerAfter');
-    const elModeFull = document.getElementById('modeFull');
-    const elModeCompare = document.getElementById('modeCompare');
-    const elArenaGrid = document.getElementById('arenaGrid');
-    const elPaneBefore = document.getElementById('paneBefore');
-    const elAfterHeader = document.getElementById('afterHeader');
-    const elAfterCanvasWrap = document.getElementById('afterCanvasWrap');
 
     function ownerColor(owner) {
       if (owner === 1) return COLOR_P1;
@@ -301,36 +246,22 @@
       return COLOR_NEUTRAL;
     }
 
+    function redirColor(owner) {
+      if (owner === 1) return COLOR_P1_REDIR;
+      if (owner === 2) return COLOR_P2_REDIR;
+      return COLOR_NEUTRAL;
+    }
+
+    function planetLabel(r, idx) {
+      const p = r.planets[idx];
+      return p ? `P${p[0]}` : `P${idx}`;
+    }
+
     function winnerLabel(r) {
       if (r.winner === 1) return 'P1 Win';
       if (r.winner === 2) return 'P2 Win';
       return 'Draw';
     }
-
-    function setViewMode(mode) {
-      viewMode = mode;
-      if (mode === 'compare') {
-        elModeCompare.className = 'px-2.5 py-1 rounded-md font-medium transition seg-active';
-        elModeFull.className = 'px-2.5 py-1 rounded-md font-medium transition text-[var(--muted-foreground,#94a3b8)] hover:text-[var(--foreground,#e2e8f0)]';
-        elPaneBefore.classList.remove('hidden');
-        elPaneBefore.classList.add('flex');
-        elAfterHeader.classList.remove('hidden');
-        elArenaGrid.className = 'grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-[var(--border,#1e293b)] bg-[#0b101d]';
-        elAfterCanvasWrap.className = 'relative w-full aspect-square max-h-[540px] mx-auto flex items-center justify-center bg-[#0d1220]';
-      } else {
-        elModeFull.className = 'px-2.5 py-1 rounded-md font-medium transition seg-active';
-        elModeCompare.className = 'px-2.5 py-1 rounded-md font-medium transition text-[var(--muted-foreground,#94a3b8)] hover:text-[var(--foreground,#e2e8f0)]';
-        elPaneBefore.classList.add('hidden');
-        elPaneBefore.classList.remove('flex');
-        elAfterHeader.classList.add('hidden');
-        elArenaGrid.className = 'grid grid-cols-1 bg-[#0b101d]';
-        elAfterCanvasWrap.className = 'relative w-full aspect-square max-h-[580px] mx-auto flex items-center justify-center bg-[#0d1220]';
-      }
-      renderAll();
-    }
-
-    elModeFull.onclick = () => setViewMode('full');
-    elModeCompare.onclick = () => setViewMode('compare');
 
     function buildTabs() {
       elTabs.innerHTML = '';
@@ -371,7 +302,10 @@
       document.getElementById('infoCategory').textContent = r.category;
       document.getElementById('infoTitle').textContent = r.title;
       document.getElementById('infoSubtitle').textContent = r.subtitle;
-      document.getElementById('infoSeedUnits').textContent = `${r.map_seed} / ${r.max_units} ships`;
+      const redirNote = r.redirects
+        ? ` • ${r.redirects[0]}/${r.redirects[1]} redirs`
+        : '';
+      document.getElementById('infoSeedUnits').textContent = `${r.map_seed} / ${r.max_units} ships${redirNote}`;
       document.getElementById('infoOutcome').textContent =
         r.winner === 1 ? `${r.p1_name} wins` :
         r.winner === 2 ? `${r.p2_name} wins` : 'Draw';
@@ -662,7 +596,7 @@
       ctx.restore();
     }
 
-    function drawArenaOn(canvas, ctx, bannerEl, opts) {
+    function drawArenaOn(canvas, ctx, bannerEl) {
       const r = REPLAYS[currentIdx];
       if (!r) return 0;
       const { w, h, dpr } = resizeCanvasToDisplaySize(canvas);
@@ -711,33 +645,34 @@
 
       const f0 = r.frames[f0Idx];
       const f1 = r.frames[f1Idx];
-
-      const planetFrame = opts.coarse4HzPlanets
-        ? r.frames[Math.floor(f0Idx / r.substeps) * r.substeps]
-        : f0;
+      const planetFrame = f0;
 
       // Dotted send-order lines (fade smoothly over 15 substeps = 0.75s)
       if (elChkArcs.checked) {
         const lookback = 15;
         for (let k = Math.max(1, f0Idx - lookback); k <= f0Idx; k++) {
-          const act = r.frames[k].a;
-          if (!act) continue;
+          const fr = r.frames[k];
+          const sends = fr.as || (fr.a ? [fr.a] : null);
+          if (!sends || sends.length === 0) continue;
           const age = playFrame - k;
           if (age < 0 || age > lookback) continue;
           const fade = Math.max(0, 1 - age / lookback) * 0.65;
-          const sp = r.planets[act[1]];
-          const tp = r.planets[act[2]];
-          if (!sp || !tp) continue;
-          ctx.save();
-          ctx.strokeStyle = ownerColor(act[0]);
-          ctx.globalAlpha = fade;
-          ctx.lineWidth = 1.9 * dpr;
-          ctx.setLineDash([5.5 * dpr, 5 * dpr]);
-          ctx.beginPath();
-          ctx.moveTo(wx(sp[1]), wy(sp[2]));
-          ctx.lineTo(wx(tp[1]), wy(tp[2]));
-          ctx.stroke();
-          ctx.restore();
+          for (let si = 0; si < sends.length; si++) {
+            const act = sends[si];
+            const sp = r.planets[act[1]];
+            const tp = r.planets[act[2]];
+            if (!sp || !tp) continue;
+            ctx.save();
+            ctx.strokeStyle = ownerColor(act[0]);
+            ctx.globalAlpha = fade;
+            ctx.lineWidth = 1.9 * dpr;
+            ctx.setLineDash([5.5 * dpr, 5 * dpr]);
+            ctx.beginPath();
+            ctx.moveTo(wx(sp[1]), wy(sp[2]));
+            ctx.lineTo(wx(tp[1]), wy(tp[2]));
+            ctx.stroke();
+            ctx.restore();
+          }
         }
       }
 
@@ -828,7 +763,7 @@
           drawG2SpriteShip(ctx, wx(unit[0]), wy(unit[1]), unit[2], g2SpriteSize, fl0[1], 0.96);
         }
 
-        if (elChkCounts.checked && drawUnits.length > 0) {
+        if (elChkCounts.checked && drawUnits.length > 1) {
           const cx = sx / drawUnits.length;
           const cy = sy / drawUnits.length;
           const ships = (fl0[2] * 0.1) * (drawUnits.length / Math.max(1, n0));
@@ -855,8 +790,93 @@
         }
       }
 
+      // Draw subtle mid-flight redirect arcs (player-tinted) with soft pivot rings & small arrowheads
+      if (elChkRedirects && elChkRedirects.checked) {
+        const redirLookback = 12; // ~0.6s at 20 Hz
+        for (let k = Math.max(1, f0Idx - redirLookback); k <= f0Idx; k++) {
+          const redirs = r.frames[k].r;
+          if (!redirs || redirs.length === 0) continue;
+          const age = playFrame - k;
+          if (age < 0 || age > redirLookback) continue;
+          const p = age / redirLookback;
+          const easeOut = 1 - (1 - p) * (1 - p);
+          const fade = Math.max(0, 1 - p);
+
+          for (let ri = 0; ri < redirs.length; ri++) {
+            const rd = redirs[ri];
+            const player = rd[0];
+            const sx = wx(rd[2] * 0.1);
+            const sy = wy(rd[3] * 0.1);
+            const oldP = r.planets[rd[4]];
+            const newP = r.planets[rd[5]];
+            if (!newP) continue;
+
+            const tx = wx(newP[1]);
+            const ty = wy(newP[2]);
+            const tr = newP[4] * scale;
+            const dx = tx - sx;
+            const dy = ty - sy;
+            const dist = Math.hypot(dx, dy);
+            if (dist < 1e-3) continue;
+
+            const stopDist = Math.max(0, dist - tr - 3 * dpr);
+            const ex = sx + (dx / dist) * stopDist;
+            const ey = sy + (dy / dist) * stopDist;
+            const col = redirColor(player);
+
+            // Gentle curve control point biased slightly along the previous trajectory
+            let cpx = (sx + ex) * 0.5;
+            let cpy = (sy + ey) * 0.5;
+            if (oldP) {
+              const oxp = wx(oldP[1]) - sx;
+              const oyp = wy(oldP[2]) - sy;
+              const od = Math.hypot(oxp, oyp);
+              if (od > 1e-3) {
+                const bow = Math.min(16 * dpr, dist * 0.14);
+                cpx += (oxp / od) * bow;
+                cpy += (oyp / od) * bow;
+              }
+            }
+
+            ctx.save();
+            // Subtle curved redirect arc
+            ctx.strokeStyle = col;
+            ctx.globalAlpha = fade * 0.36;
+            ctx.lineWidth = 1.2 * dpr;
+            ctx.setLineDash([4.5 * dpr, 4 * dpr]);
+            ctx.beginPath();
+            ctx.moveTo(sx, sy);
+            ctx.quadraticCurveTo(cpx, cpy, ex, ey);
+            ctx.stroke();
+            ctx.setLineDash([]);
+
+            // Small directional arrowhead at target edge
+            const tangAng = Math.atan2(ey - cpy, ex - cpx);
+            const headLen = 5.0 * dpr;
+            ctx.fillStyle = col;
+            ctx.globalAlpha = fade * 0.45;
+            ctx.beginPath();
+            ctx.moveTo(ex, ey);
+            ctx.lineTo(ex - headLen * Math.cos(tangAng - 0.42), ey - headLen * Math.sin(tangAng - 0.42));
+            ctx.lineTo(ex - headLen * Math.cos(tangAng + 0.42), ey - headLen * Math.sin(tangAng + 0.42));
+            ctx.closePath();
+            ctx.fill();
+
+            // Subtle pivot ring at turn point
+            const ringR = (2.5 + 4.0 * easeOut) * dpr;
+            ctx.strokeStyle = col;
+            ctx.globalAlpha = fade * 0.40;
+            ctx.lineWidth = 1.0 * dpr;
+            ctx.beginPath();
+            ctx.arc(sx, sy, ringR, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+      }
+
       // Draw real Galcon 2 ship landing explosion animations (spark.png + spark-1.png) on hostile impacts only
-      if (opts.showExplosions && elChkExplosions.checked) {
+      if (elChkExplosions.checked) {
         const fxDuration = 6.5; // ~0.325s at 20 Hz
         const sparkHostile = loadedFx.spark_hostile;
         const sparkGlow = loadedFx.spark_glow;
@@ -933,16 +953,7 @@
       const f0 = r.frames[f0Idx];
       const maxTick = r.frames[maxIdx].k;
 
-      if (viewMode === 'compare') {
-        drawArenaOn(canvasBefore, ctxBefore, elBannerBefore, {
-          coarse4HzPlanets: true,
-          showExplosions: false,
-        });
-      }
-      const liveUnits = drawArenaOn(canvasAfter, ctxAfter, elBannerAfter, {
-        coarse4HzPlanets: false,
-        showExplosions: true,
-      });
+      const liveUnits = drawArenaOn(canvasAfter, ctxAfter, elBannerAfter);
 
       const s0 = f0.s;
       document.getElementById('hudP1Stats').textContent = `${s0[0]} ships • +${s0[2]}`;
@@ -952,61 +963,24 @@
       document.getElementById('hudFlockUnits').textContent = `${liveUnits} physical ships in flight`;
 
       const tickStart = Math.max(1, Math.floor((f0Idx - 1) / r.substeps) * r.substeps + 1);
-      const act = f0Idx > 0 && r.frames[tickStart] ? r.frames[tickStart].a : null;
+      const tickFrame = f0Idx > 0 ? r.frames[tickStart] : null;
+      const act = tickFrame ? tickFrame.a : null;
+      const redirs = tickFrame ? tickFrame.r : null;
       const elAct = document.getElementById('hudLastAction');
-      if (act) {
-        elAct.textContent = `P${act[0]} sent P${act[1]} → P${act[2]}`;
+      if (act && redirs && redirs.length > 0) {
+        elAct.textContent = `P${act[0]} ${planetLabel(r, act[1])} → ${planetLabel(r, act[2])} • +${redirs.length} redir${redirs.length === 1 ? '' : 's'}`;
         elAct.style.color = ownerColor(act[0]);
+      } else if (act) {
+        elAct.textContent = `P${act[0]} sent ${planetLabel(r, act[1])} → ${planetLabel(r, act[2])}`;
+        elAct.style.color = ownerColor(act[0]);
+      } else if (redirs && redirs.length > 0) {
+        const rd = redirs[0];
+        const extra = redirs.length > 1 ? ` (+${redirs.length - 1})` : '';
+        elAct.textContent = `P${rd[0]} ↪ F${rd[1]} ${planetLabel(r, rd[4])} → ${planetLabel(r, rd[5])}${extra}`;
+        elAct.style.color = redirColor(rd[0]);
       } else {
         elAct.textContent = 'pass';
         elAct.style.color = 'var(--muted-foreground, #94a3b8)';
-      }
-
-      renderSidebar(f0, f0Idx, r);
-    }
-
-    let lastSidebarFrame = -1;
-    let lastSidebarIdx = -1;
-    function renderSidebar(frame, frameIdx, r) {
-      if (frameIdx === lastSidebarFrame && currentIdx === lastSidebarIdx) return;
-      lastSidebarFrame = frameIdx;
-      lastSidebarIdx = currentIdx;
-
-      const planetList = document.getElementById('planetList');
-      planetList.innerHTML = r.planets.map((pSt, i) => {
-        const pDyn = frame.p[i];
-        const dot = ownerColor(pDyn[0]);
-        const ownerName = pDyn[0] === 1 ? 'P1' : pDyn[0] === 2 ? 'P2' : 'Neu';
-        return `
-          <div class="flex items-center justify-between px-2 py-1 rounded-lg bg-[var(--background,#0b0f19)] border border-[var(--border,#1e293b)]">
-            <div class="flex items-center gap-1.5">
-              <span class="w-2 h-2 rounded-full" style="background:${dot}"></span>
-              <span class="font-mono font-semibold text-[var(--foreground,#e2e8f0)]">P${pSt[0]}</span>
-              <span class="text-[var(--muted-foreground,#94a3b8)]">${ownerName}</span>
-            </div>
-            <div class="font-mono tabular-nums text-[var(--foreground,#e2e8f0)]">
-              <span class="font-semibold">${Math.floor(pDyn[1] * 0.1)}</span><span class="text-[var(--muted-foreground,#94a3b8)]">/+${pSt[3]}</span>
-            </div>
-          </div>
-        `;
-      }).join('');
-
-      const orders = [];
-      for (let k = frameIdx; k >= 1 && orders.length < 10; k--) {
-        const a = r.frames[k].a;
-        if (a) orders.push({ t: r.frames[k].t * 0.01, player: a[0], src: a[1], dst: a[2] });
-      }
-      const orderFeed = document.getElementById('orderFeed');
-      if (orders.length === 0) {
-        orderFeed.innerHTML = `<div class="text-[var(--muted-foreground,#94a3b8)] italic">No send orders yet</div>`;
-      } else {
-        orderFeed.innerHTML = orders.map(o => `
-          <div class="flex items-center justify-between px-2 py-1 rounded bg-[var(--background,#0b0f19)] border border-[var(--border,#1e293b)]">
-            <span class="text-[var(--muted-foreground,#94a3b8)]">t=${o.t.toFixed(2)}s</span>
-            <span style="color:${ownerColor(o.player)}" class="font-semibold">P${o.player}</span>
-            <span class="text-[var(--foreground,#e2e8f0)]">P${o.src} → P${o.dst}</span>
-          </div>
-        `).join('');
       }
     }
 

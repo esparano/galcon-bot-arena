@@ -16,6 +16,9 @@ dependencies = [
 replay = ["Pillow>=9.0"]
 dev = ["pytest>=7.0", "Pillow>=9.0"]
 
+[project.scripts]
+galcon-arena = "galcon_bot_arena.cli:main"
+
 [tool.setuptools.packages.find]
 include = ["galcon_bot_arena*"]
 

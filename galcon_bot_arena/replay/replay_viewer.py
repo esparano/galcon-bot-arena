@@ -25,6 +25,7 @@ from galcon_bot_arena.sim import (
     GalconSim,
     HAS_FAST_SIM_CPP,
     Order,
+    RedirOrder,
     SendOrder,
     generate_galcon_map,
     step_physics_cpp,
@@ -259,6 +260,8 @@ def build_compact_snapshot(
     oy: float = 0.0,
     act_rec: Optional[List[int]] = None,
     hits: Optional[List[List[int]]] = None,
+    all_sends: Optional[List[List[int]]] = None,
+    redir_recs: Optional[List[List[int]]] = None,
 ) -> Dict[str, Any]:
     """Build one compact 20 Hz replay frame matching ``replay_viewer_template.html``."""
     p_dyn = [[int(p.owner), int(round(float(p.ships) * 10))] for p in planets]
@@ -298,6 +301,10 @@ def build_compact_snapshot(
     }
     if act_rec is not None:
         rec["a"] = act_rec
+    if all_sends:
+        rec["as"] = all_sends
+    if redir_recs:
+        rec["r"] = redir_recs
     if hits:
         rec["h"] = hits
     return rec
@@ -379,6 +386,8 @@ def _sim_compact_snapshot(
     t_sec: float,
     act_rec: Optional[List[int]],
     hits: Optional[List[List[int]]],
+    all_sends: Optional[List[List[int]]] = None,
+    redir_recs: Optional[List[List[int]]] = None,
 ) -> Dict[str, Any]:
     return build_compact_snapshot(
         [sim.planets[pid] for pid in planet_ids],
@@ -398,6 +407,8 @@ def _sim_compact_snapshot(
         oy=oy,
         act_rec=act_rec,
         hits=hits,
+        all_sends=all_sends,
+        redir_recs=redir_recs,
     )
 
 
@@ -459,23 +470,46 @@ def record_sim_match_20hz(
         )
     ]
     sends = {1: 0, 2: 0}
+    redirects = {1: 0, 2: 0}
     max_units = 0
 
     while not sim.done and sim.tick < sim.max_ticks:
         o1 = list(bot1_fn(sim, 1) or ())
         o2 = list(bot2_fn(sim, 2) or ())
-        sends[1] += sum(1 for o in o1 if isinstance(o, SendOrder))
-        sends[2] += sum(1 for o in o2 if isinstance(o, SendOrder))
 
         act_rec: Optional[List[int]] = None
+        all_sends: List[List[int]] = []
+        redir_recs: List[List[int]] = []
         for pid, ords in ((1, o1), (2, o2)):
             for o in ords:
-                if isinstance(o, SendOrder) and act_rec is None:
-                    act_rec = [
+                if isinstance(o, SendOrder):
+                    src_p = sim.planets.get(o.src_id)
+                    dst_p = sim.planets.get(o.dst_id)
+                    if src_p is None or dst_p is None or src_p.owner != pid or src_p.id == dst_p.id:
+                        continue
+                    sends[pid] += 1
+                    s_idx = int(pid_to_idx.get(o.src_id, o.src_id))
+                    d_idx = int(pid_to_idx.get(o.dst_id, o.dst_id))
+                    if act_rec is None:
+                        act_rec = [pid, s_idx, d_idx]
+                    all_sends.append([pid, s_idx, d_idx, int(o.percent)])
+                elif isinstance(o, RedirOrder) and sim.allow_redirect:
+                    fl = sim.fleets.get(o.fleet_id)
+                    dst_p = sim.planets.get(o.dst_id)
+                    if fl is None or dst_p is None or fl.owner != pid or fl.target == dst_p.id:
+                        continue
+                    redirects[pid] += 1
+                    old_idx = int(pid_to_idx.get(fl.target, fl.target))
+                    new_idx = int(pid_to_idx.get(dst_p.id, dst_p.id))
+                    redir_recs.append([
                         pid,
-                        int(pid_to_idx.get(o.src_id, o.src_id)),
-                        int(pid_to_idx.get(o.dst_id, o.dst_id)),
-                    ]
+                        int(fl.id),
+                        int(round(float(fl.x - ox) * 10)),
+                        int(round(float(fl.y - oy) * 10)),
+                        old_idx,
+                        new_idx,
+                        int(round(float(fl.ships) * 10)),
+                    ])
 
         # Apply orders without advancing physics, then step substeps one by one for 20 Hz recording
         sim.apply_orders({1: o1, 2: o2})
@@ -516,6 +550,8 @@ def record_sim_match_20hz(
                 t_sec=t_sec,
                 act_rec=act_rec if sb == 1 else None,
                 hits=hits if hits else None,
+                all_sends=all_sends if (sb == 1 and all_sends) else None,
+                redir_recs=redir_recs if (sb == 1 and redir_recs) else None,
             )
             max_units = max(max_units, snap["u"])
             frames.append(snap)
@@ -546,6 +582,7 @@ def record_sim_match_20hz(
         "sub_dt": float(sub_dt),
         "substeps": int(substeps),
         "sends": [sends[1], sends[2]],
+        "redirects": [redirects[1], redirects[2]],
         "max_units": int(max_units),
         "planets": planets_static,
         "frames": frames,

@@ -28,3 +28,20 @@ tests/      Full pytest suite covering sim, Elo, replay viewer, arena, probes, a
 cd /mnt/c/Users/Evan/Documents/GitHub/galcon-bot-arena
 /home/evan/miniconda3/envs/lightzero/bin/pytest -v
 ```
+
+## CLI Usage
+
+```bash
+# List all registered bots (C++17 & Python)
+python -m galcon_bot_arena bots
+
+# Run a parallel round-robin tournament + auto-record top 20 Hz replays
+python -m galcon_bot_arena tournament --bots all --seeds 100..109 --replays-out replays/round_robin.html
+
+# Record specific 20 Hz replays (with mid-flight redirect arcs) and serve locally
+python -m galcon_bot_arena replay \
+  --match waffleopt:sparkyn:100 \
+  --match waffleopt:waffle:102 \
+  --match "mcts:16 vs hivemind@108" \
+  --out replays/showcase.html --serve --port 8765
+```
