@@ -354,17 +354,60 @@ def test_cli_ladder_calibrate_eval_and_show(tmp_path, capsys) -> None:
     assert "bot:greedy" in out
     assert "Recent evaluations:" in out
 
-    # 7. Default path resolution switches between redirect and no-redirect ladders
+    # 7. Auto-derived ladder filenames encode full map/rules config (including sym vs asym, redir vs noredir)
     from galcon_bot_arena.cli import (
-        DEFAULT_LADDER_NO_REDIRECT_FILE,
-        DEFAULT_LADDER_REDIRECT_FILE,
         _resolve_ladder_path,
         build_parser,
     )
 
     p = build_parser()
-    assert str(_resolve_ladder_path(p.parse_args(["ladder", "show"]))).replace("\\", "/") == DEFAULT_LADDER_REDIRECT_FILE
-    assert str(_resolve_ladder_path(p.parse_args(["ladder", "show", "--no-redirect"]))).replace("\\", "/") == DEFAULT_LADDER_NO_REDIRECT_FILE
+    assert (
+        str(_resolve_ladder_path(p.parse_args(["ladder", "show"]))).replace("\\", "/")
+        == "ladders/g2_480x320_16p_sym_ns0-45_np15-100_t240_redir.json"
+    )
+    assert (
+        str(_resolve_ladder_path(p.parse_args(["ladder", "show", "--no-redirect"]))).replace("\\", "/")
+        == "ladders/g2_480x320_16p_sym_ns0-45_np15-100_t240_noredir.json"
+    )
+    assert (
+        str(
+            _resolve_ladder_path(
+                p.parse_args(
+                    [
+                        "ladder",
+                        "show",
+                        "--width",
+                        "600",
+                        "--height",
+                        "400",
+                        "--planets",
+                        "24",
+                        "--asymmetric",
+                        "--neutral-ships-min",
+                        "5",
+                        "--neutral-ships-max",
+                        "50",
+                        "--neutral-prod-min",
+                        "20",
+                        "--neutral-prod-max",
+                        "80",
+                        "--home-ships",
+                        "120",
+                        "--max-ticks",
+                        "300",
+                    ]
+                )
+            )
+        ).replace("\\", "/")
+        == "ladders/g2_600x400_24p_asym_ns5-50_np20-80_h120-100_t300_redir.json"
+    )
+
+    # 7b. ladder list displays saved ladders in a directory
+    capsys.readouterr()
+    assert cli_main(["ladder", "list", "--dir", str(tmp_path)]) == 0
+    list_out = capsys.readouterr().out
+    assert "elo_ladder.json" in list_out
+    assert "Saved ladders" in list_out
 
     # 8. Mismatched width or neutral cost range must also be rejected on existing ladder
     with pytest.raises(ValueError, match="sim_config"):

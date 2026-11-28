@@ -406,16 +406,44 @@ def _cmd_replay(args: argparse.Namespace) -> int:
     return 0
 
 
-DEFAULT_LADDER_REDIRECT_FILE = "ladders/elo_ladder_redirect.json"
-DEFAULT_LADDER_NO_REDIRECT_FILE = "ladders/elo_ladder_no_redirect.json"
+DEFAULT_LADDERS_DIR = "ladders"
+
+
+def ladder_filename_for_config(cfg: Dict[str, Any]) -> str:
+    """Build a canonical, self-describing ladder JSON filename from ``sim_config``."""
+    n = _normalize_sim_config(cfg)
+    prof_map = {"g2_classic": "g2", "g3_standard": "g3"}
+    prof = prof_map.get(n["rules_profile"], n["rules_profile"])
+    sym_tag = "sym" if n["symmetric"] else "asym"
+    redir_tag = "redir" if n["allow_redirect"] else "noredir"
+    parts = [
+        prof,
+        f"{n['width']:g}x{n['height']:g}",
+        f"{n['num_planets']}p",
+        sym_tag,
+        f"ns{n['neutral_ships_min']}-{n['neutral_ships_max']}",
+        f"np{n['neutral_prod_min']}-{n['neutral_prod_max']}",
+    ]
+    if n["home_ships"] != 100.0 or n["home_prod"] != 100.0:
+        parts.append(f"h{n['home_ships']:g}-{n['home_prod']:g}")
+    if n["fleet_speed"] != float(DEFAULT_FLEET_SPEED):
+        parts.append(f"v{n['fleet_speed']:g}")
+    if n["tick_dt"] != float(DEFAULT_TICK_DT):
+        parts.append(f"dt{n['tick_dt']:g}")
+    parts.append(f"t{n['max_ticks']}")
+    parts.append(redir_tag)
+    return "_".join(parts) + ".json"
+
+
+def ladder_path_for_config(cfg: Dict[str, Any], directory: str | Path = DEFAULT_LADDERS_DIR) -> Path:
+    return Path(directory) / ladder_filename_for_config(cfg)
 
 
 def _resolve_ladder_path(args: argparse.Namespace) -> Path:
     explicit = getattr(args, "file", "")
     if explicit:
         return Path(explicit)
-    no_redir = bool(getattr(args, "no_redirect", False))
-    return Path(DEFAULT_LADDER_NO_REDIRECT_FILE if no_redir else DEFAULT_LADDER_REDIRECT_FILE)
+    return ladder_path_for_config(_build_sim_config(args))
 
 
 def _load_ladder_file(path: Path) -> Tuple[EloLadder, Dict[str, Any]]:
@@ -711,6 +739,29 @@ def _cmd_ladder_show(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_ladder_list(args: argparse.Namespace) -> int:
+    ladders_dir = Path(args.dir)
+    if not ladders_dir.is_dir():
+        print(f"No ladders directory found at {ladders_dir}")
+        return 0
+    files = sorted(ladders_dir.glob("*.json"))
+    if not files:
+        print(f"No ladder JSON files found in {ladders_dir}")
+        return 0
+    print(f"Saved ladders in {ladders_dir} ({len(files)}):")
+    for fpath in files:
+        try:
+            ladder, sim_cfg = _load_ladder_file(fpath)
+            total_games = sum(m.total_games for m in ladder.matches)
+            rows = ladder.leaderboard(active_only=False)
+            top_str = f"#1 {rows[0].player_id} ({rows[0].elo:+.1f} +/- {rows[0].elo_std:.1f})" if rows else "empty"
+            print(f"  {fpath.name}")
+            print(f"    {_format_sim_config(sim_cfg)} | {len(ladder.players)} bots | {total_games} games | {top_str}")
+        except Exception as exc:
+            print(f"  {fpath.name} (unreadable: {exc})")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m galcon_bot_arena",
@@ -765,16 +816,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_cal.add_argument(
         "--file",
         default="",
-        help=(
-            f"Persistent ladder JSON file (default: {DEFAULT_LADDER_REDIRECT_FILE}, "
-            f"or {DEFAULT_LADDER_NO_REDIRECT_FILE} with --no-redirect)."
-        ),
+        help="Explicit ladder JSON path (default: auto-derived in ladders/ from map/rules flags).",
     )
     p_cal.add_argument("--bots", default="all", help="Comma-separated bot names or 'all' (default: all).")
     p_cal.add_argument("--seeds", default="1000..1049", help="Seed list/range (default: 1000..1049 = 100 games/pair).")
     p_cal.add_argument("--anchor", default="random", help="Anchor bot name pinned to --anchor-elo (default: random).")
     p_cal.add_argument("--anchor-elo", type=float, default=0.0, help="Anchor Elo value (default: 0.0).")
-    _add_map_args(p_cal, no_redirect_help="Use/calibrate the no-redirect ladder (allow_redirect=False).")
+    _add_map_args(p_cal, no_redirect_help="Calibrate a no-redirect ladder (allow_redirect=False).")
     p_cal.add_argument("--workers", type=int, default=None, help="Max parallel worker processes.")
     p_cal.add_argument("--reset", action="store_true", help="Overwrite existing ladder file instead of appending.")
     p_cal.set_defaults(func=_cmd_ladder_calibrate)
@@ -785,12 +833,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_eval.add_argument(
         "--file",
         default="",
-        help=(
-            f"Persistent ladder JSON file (default: {DEFAULT_LADDER_REDIRECT_FILE}, "
-            f"or {DEFAULT_LADDER_NO_REDIRECT_FILE} with --no-redirect)."
-        ),
+        help="Explicit ladder JSON path (default: auto-derived in ladders/ from map/rules flags).",
     )
-    p_eval.add_argument("--no-redirect", action="store_true", help="Select the default no-redirect ladder when --file is omitted.")
+    _add_map_args(p_eval, no_redirect_help="Select the no-redirect ladder when --file is omitted.")
     p_eval.add_argument("--opponents", default="auto", help="'auto', 'all', or comma-separated opponent names.")
     p_eval.add_argument("--num-opponents", type=int, default=5, help="Opponents to pick when --opponents auto (default: 5).")
     p_eval.add_argument("--estimate-elo", type=float, default=None, help="Optional Elo hint for targeted auto opponent selection.")
@@ -806,15 +851,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_show.add_argument(
         "--file",
         default="",
-        help=(
-            f"Persistent ladder JSON file (default: {DEFAULT_LADDER_REDIRECT_FILE}, "
-            f"or {DEFAULT_LADDER_NO_REDIRECT_FILE} with --no-redirect)."
-        ),
+        help="Explicit ladder JSON path (default: auto-derived in ladders/ from map/rules flags).",
     )
-    p_show.add_argument("--no-redirect", action="store_true", help="Show the default no-redirect ladder when --file is omitted.")
+    _add_map_args(p_show, no_redirect_help="Select the no-redirect ladder when --file is omitted.")
     p_show.add_argument("--active-only", action="store_true", help="Hide archived candidate snapshots.")
     p_show.add_argument("--no-history", action="store_true", help="Omit recent evaluation log.")
     p_show.set_defaults(func=_cmd_ladder_show)
+
+    p_list = lad_sub.add_parser("list", help="List all saved calibrated ladder files and their map/rules configs.")
+    p_list.add_argument("--dir", default=DEFAULT_LADDERS_DIR, help=f"Directory to scan (default: {DEFAULT_LADDERS_DIR}).")
+    p_list.set_defaults(func=_cmd_ladder_list)
 
     return parser
 

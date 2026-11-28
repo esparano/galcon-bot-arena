@@ -45,16 +45,16 @@ python -m galcon_bot_arena replay \
   --match "mcts:16 vs hivemind@108" \
   --out replays/showcase.html --serve --port 8765
 
-# Persistent calibrated Elo ladders (redirect ON and redirect OFF)
-python -m galcon_bot_arena ladder show                          # ladders/elo_ladder_redirect.json
-python -m galcon_bot_arena ladder show --no-redirect            # ladders/elo_ladder_no_redirect.json
+# Persistent calibrated Elo ladders (filenames auto-derived from map/rules config)
+python -m galcon_bot_arena ladder list                          # list all saved ladders in ladders/
+python -m galcon_bot_arena ladder show                          # g2_480x320_16p_sym_ns0-45_np15-100_t240_redir.json
+python -m galcon_bot_arena ladder show --no-redirect            # g2_480x320_16p_sym_ns0-45_np15-100_t240_noredir.json
 
 # Evaluate a candidate on either leaderboard (~5s)
 python -m galcon_bot_arena ladder eval hivemind --as hivemind_v1
 python -m galcon_bot_arena ladder eval hivemind --as hivemind_v1 --no-redirect
 python -m galcon_bot_arena ladder eval mcts:32 --dry-run
 
-# Add more calibration seeds to tighten baseline error bars
-python -m galcon_bot_arena ladder calibrate --seeds 1100..1149
-python -m galcon_bot_arena ladder calibrate --seeds 1100..1149 --no-redirect
+# Calibrate a custom map/rules distribution (auto-names file in ladders/)
+python -m galcon_bot_arena ladder calibrate --width 600 --height 400 --planets 24 --neutral-ships-max 50 --asymmetric
 ```
