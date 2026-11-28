@@ -136,6 +136,169 @@ def _materialize_unit_headings(
     return headings
 
 
+def spawn_fleet_units(
+    fid: int,
+    parts: int,
+    src_x: float,
+    src_y: float,
+    src_radius: float,
+    dst_x: float,
+    dst_y: float,
+    *,
+    non_target_planets: Optional[Sequence[Tuple[float, float, float, float]]] = None,
+) -> Tuple[List[List[float]], List[List[float]], float, float, float]:
+    """Spawn ``parts >= 1`` multi-unit fleet coordinates, headings, centroid, and spread radius.
+
+    Matches Galcon 2 launch geometry (``spawn_r = src_radius + SHIP_RADIUS``, deterministic
+    ``SPAWN_AREA_RADIUS * sqrt(parts)`` disc via ``_spawn_hash_u01``) and optionally runs
+    launch-tick settling when ``SPAWN_SETTLE_ITERS > 0``.
+    """
+    _sqrt = math.sqrt
+    _cos = math.cos
+    _sin = math.sin
+    dx = float(dst_x) - float(src_x)
+    dy = float(dst_y) - float(src_y)
+    raw_d = _sqrt(dx * dx + dy * dy)
+    hx0 = (dx / raw_d) if raw_d > 1e-6 else 1.0
+    hy0 = (dy / raw_d) if raw_d > 1e-6 else 0.0
+    spawn_r = float(src_radius) + SHIP_RADIUS
+    sx = float(src_x) + hx0 * spawn_r
+    sy = float(src_y) + hy0 * spawn_r
+
+    if parts <= 1:
+        return [[sx, sy]], [[hx0, hy0]], sx, sy, 0.0
+
+    two_pi = 2.0 * math.pi
+    seed_base = (int(fid) * 1000003) & 0xFFFFFFFF
+    ux = [0.0] * parts
+    uy = [0.0] * parts
+    spawn_disc_r = SPAWN_AREA_RADIUS * _sqrt(float(parts))
+    for j in range(parts):
+        u1 = _spawn_hash_u01((seed_base + j * 2 + 1) & 0xFFFFFFFF)
+        u2 = _spawn_hash_u01((seed_base + j * 2 + 2) & 0xFFFFFFFF)
+        r = spawn_disc_r * _sqrt(u1)
+        ang = two_pi * u2
+        ux[j] = sx + r * _cos(ang)
+        uy[j] = sy + r * _sin(ang)
+
+    tx = float(dst_x)
+    ty = float(dst_y)
+    eps_dist2 = _EPS_DIST2
+
+    if SPAWN_SETTLE_ITERS > 0:
+        min_sep = SHIP_SEP_DIST
+        min_sep2 = min_sep * min_sep
+        sep_k = SHIP_SEP_STIFFNESS
+        half_k = 0.5 * sep_k
+        max_sep_push = SHIP_SEP_MAX_DISP
+        cap2 = max_sep_push * max_sep_push
+        golden_angle = _GOLDEN_ANGLE
+        obstacles = non_target_planets or ()
+
+        for _it in range(SPAWN_SETTLE_ITERS):
+            max_ov = 0.0
+            if sep_k > 0.0:
+                if max_sep_push > 0.0:
+                    ox = ux[:]
+                    oy = uy[:]
+                for a in range(parts):
+                    ax = ux[a]
+                    ay = uy[a]
+                    for b in range(a + 1, parts):
+                        ddx = ux[b] - ax
+                        ddy = uy[b] - ay
+                        d2 = ddx * ddx + ddy * ddy
+                        if d2 < min_sep2:
+                            if d2 > eps_dist2:
+                                dist = _sqrt(d2)
+                                nx = ddx / dist
+                                ny = ddy / dist
+                            else:
+                                dist = 0.0
+                                ang = golden_angle * float(a * 31 + b + 1)
+                                nx = _cos(ang)
+                                ny = _sin(ang)
+                            ov = min_sep - dist
+                            if ov > max_ov:
+                                max_ov = ov
+                            push = half_k * ov
+                            px_d = nx * push
+                            py_d = ny * push
+                            ax -= px_d
+                            ay -= py_d
+                            ux[b] += px_d
+                            uy[b] += py_d
+                    ux[a] = ax
+                    uy[a] = ay
+                if max_sep_push > 0.0:
+                    for u in range(parts):
+                        ddx = ux[u] - ox[u]
+                        ddy = uy[u] - oy[u]
+                        d2 = ddx * ddx + ddy * ddy
+                        if d2 > cap2:
+                            sc = max_sep_push / _sqrt(d2)
+                            ux[u] = ox[u] + ddx * sc
+                            uy[u] = oy[u] + ddy * sc
+
+            max_pp = 0.0
+            for u in range(parts):
+                x = ux[u]
+                y = uy[u]
+                for px_i, py_i, mr, mr2 in obstacles:
+                    ddx = x - px_i
+                    ddy = y - py_i
+                    d2 = ddx * ddx + ddy * ddy
+                    if d2 < mr2:
+                        if d2 > eps_dist2:
+                            dist = _sqrt(d2)
+                            pp = mr - dist
+                            if pp > max_pp:
+                                max_pp = pp
+                            x = px_i + (ddx / dist) * mr
+                            y = py_i + (ddy / dist) * mr
+                        else:
+                            if mr > max_pp:
+                                max_pp = mr
+                            tdx = tx - px_i
+                            tdy = ty - py_i
+                            td2 = tdx * tdx + tdy * tdy
+                            if td2 > eps_dist2:
+                                td = _sqrt(td2)
+                                x = px_i + (tdx / td) * mr
+                                y = py_i + (tdy / td) * mr
+                            else:
+                                x = px_i + mr
+                                y = py_i
+                ux[u] = x
+                uy[u] = y
+
+            if max_ov <= SPAWN_SETTLE_TOL and max_pp <= SPAWN_SETTLE_TOL:
+                break
+
+    sum_x = 0.0
+    sum_y = 0.0
+    units: List[List[float]] = []
+    unit_headings: List[List[float]] = []
+    for j in range(parts):
+        xj = ux[j]
+        yj = uy[j]
+        units.append([xj, yj])
+        sum_x += xj
+        sum_y += yj
+        hdx = tx - xj
+        hdy = ty - yj
+        hd2 = hdx * hdx + hdy * hdy
+        if hd2 > eps_dist2:
+            hd = _sqrt(hd2)
+            unit_headings.append([hdx / hd, hdy / hd])
+        else:
+            unit_headings.append([hx0, hy0])
+    cx = sum_x / float(parts)
+    cy = sum_y / float(parts)
+    fl_radius = (((max(ux) - min(ux)) + (max(uy) - min(uy))) / 5.0) if parts > 1 else 0.0
+    return units, unit_headings, cx, cy, fl_radius
+
+
 def physical_ship_count(
     ships: float,
     total_planet_ships: float,
@@ -1372,159 +1535,15 @@ class GalconSim:
             fl.y = sum_y / float(kept)
             fl.radius = (((max_x - min_x) + (max_y - min_y)) / 5.0) if kept > 1 else 0.0
 
-    def _spawn_and_settle_flock(
-        self,
-        fid: int,
-        parts: int,
-        sx: float,
-        sy: float,
-        dst: Planet,
-        hx0: float,
-        hy0: float,
-    ) -> Tuple[List[List[float]], List[List[float]], float, float, float]:
-        """Spawn ``parts > 1`` units in a deterministic 12u disc and rapidly settle overlaps & planet clearance."""
-        _sqrt = math.sqrt
-        _cos = math.cos
-        _sin = math.sin
-        two_pi = 2.0 * math.pi
-        seed_base = (fid * 1000003) & 0xFFFFFFFF
-        ux = [0.0] * parts
-        uy = [0.0] * parts
-        spawn_disc_r = SPAWN_AREA_RADIUS * _sqrt(float(parts))
-        for j in range(parts):
-            u1 = _spawn_hash_u01((seed_base + j * 2 + 1) & 0xFFFFFFFF)
-            u2 = _spawn_hash_u01((seed_base + j * 2 + 2) & 0xFFFFFFFF)
-            r = spawn_disc_r * _sqrt(u1)
-            ang = two_pi * u2
-            ux[j] = sx + r * _cos(ang)
-            uy[j] = sy + r * _sin(ang)
-
-        tx = dst.x
-        ty = dst.y
-        ship_radius = SHIP_RADIUS
-        min_sep = SHIP_SEP_DIST
-        min_sep2 = min_sep * min_sep
-        sep_k = SHIP_SEP_STIFFNESS
-        half_k = 0.5 * sep_k
-        max_sep_push = SHIP_SEP_MAX_DISP
-        cap2 = max_sep_push * max_sep_push
-        eps_dist2 = _EPS_DIST2
-        golden_angle = _GOLDEN_ANGLE
-
-        non_target_planets: List[Tuple[float, float, float, float]] = []
+    def _non_target_planet_obstacles(self, dst_id: int) -> List[Tuple[float, float, float, float]]:
+        obstacles: List[Tuple[float, float, float, float]] = []
         for pid_p in sorted(self.planets.keys()):
-            if pid_p == dst.id:
+            if pid_p == dst_id:
                 continue
             pl = self.planets[pid_p]
-            mr = pl.radius + ship_radius
-            non_target_planets.append((pl.x, pl.y, mr, mr * mr))
-
-        for _it in range(SPAWN_SETTLE_ITERS):
-            max_ov = 0.0
-            if sep_k > 0.0:
-                if max_sep_push > 0.0:
-                    ox = ux[:]
-                    oy = uy[:]
-                for a in range(parts):
-                    ax = ux[a]
-                    ay = uy[a]
-                    for b in range(a + 1, parts):
-                        ddx = ux[b] - ax
-                        ddy = uy[b] - ay
-                        d2 = ddx * ddx + ddy * ddy
-                        if d2 < min_sep2:
-                            if d2 > eps_dist2:
-                                dist = _sqrt(d2)
-                                nx = ddx / dist
-                                ny = ddy / dist
-                            else:
-                                dist = 0.0
-                                ang = golden_angle * float(a * 31 + b + 1)
-                                nx = _cos(ang)
-                                ny = _sin(ang)
-                            ov = min_sep - dist
-                            if ov > max_ov:
-                                max_ov = ov
-                            push = half_k * ov
-                            px_d = nx * push
-                            py_d = ny * push
-                            ax -= px_d
-                            ay -= py_d
-                            ux[b] += px_d
-                            uy[b] += py_d
-                    ux[a] = ax
-                    uy[a] = ay
-                if max_sep_push > 0.0:
-                    for u in range(parts):
-                        ddx = ux[u] - ox[u]
-                        ddy = uy[u] - oy[u]
-                        d2 = ddx * ddx + ddy * ddy
-                        if d2 > cap2:
-                            sc = max_sep_push / _sqrt(d2)
-                            ux[u] = ox[u] + ddx * sc
-                            uy[u] = oy[u] + ddy * sc
-
-            max_pp = 0.0
-            for u in range(parts):
-                x = ux[u]
-                y = uy[u]
-                for px_i, py_i, mr, mr2 in non_target_planets:
-                    ddx = x - px_i
-                    ddy = y - py_i
-                    d2 = ddx * ddx + ddy * ddy
-                    if d2 < mr2:
-                        if d2 > eps_dist2:
-                            dist = _sqrt(d2)
-                            pp = mr - dist
-                            if pp > max_pp:
-                                max_pp = pp
-                            x = px_i + (ddx / dist) * mr
-                            y = py_i + (ddy / dist) * mr
-                        else:
-                            if mr > max_pp:
-                                max_pp = mr
-                            tdx = tx - px_i
-                            tdy = ty - py_i
-                            td2 = tdx * tdx + tdy * tdy
-                            if td2 > eps_dist2:
-                                td = _sqrt(td2)
-                                x = px_i + (tdx / td) * mr
-                                y = py_i + (tdy / td) * mr
-                            else:
-                                x = px_i + mr
-                                y = py_i
-                ux[u] = x
-                uy[u] = y
-
-            if max_ov <= SPAWN_SETTLE_TOL and max_pp <= SPAWN_SETTLE_TOL:
-                break
-
-        sum_x = 0.0
-        sum_y = 0.0
-        units: List[List[float]] = []
-        unit_headings: List[List[float]] = []
-        for j in range(parts):
-            xj = ux[j]
-            yj = uy[j]
-            units.append([xj, yj])
-            sum_x += xj
-            sum_y += yj
-            hdx = tx - xj
-            hdy = ty - yj
-            hd2 = hdx * hdx + hdy * hdy
-            if hd2 > eps_dist2:
-                hd = _sqrt(hd2)
-                unit_headings.append([hdx / hd, hdy / hd])
-            else:
-                unit_headings.append([hx0, hy0])
-        cx = sum_x / float(parts)
-        cy = sum_y / float(parts)
-        min_x = min(ux)
-        max_x = max(ux)
-        min_y = min(uy)
-        max_y = max(uy)
-        fl_radius = (((max_x - min_x) + (max_y - min_y)) / 5.0) if parts > 1 else 0.0
-        return units, unit_headings, cx, cy, fl_radius
+            mr = pl.radius + SHIP_RADIUS
+            obstacles.append((pl.x, pl.y, mr, mr * mr))
+        return obstacles
 
     def apply_orders(self, orders_by_player: Dict[int, Sequence[Order]]) -> None:
         """Execute player orders simultaneously (deterministic by player ID) without advancing physics."""
@@ -1546,25 +1565,19 @@ class GalconSim:
                     total_planet_ships = sum(max(0.0, p.ships) for p in self.planets.values())
                     parts = physical_ship_count(send_ships, total_planet_ships, self.item_count())
                     src.ships = max(0.0, src.ships - send_ships)
-                    dx = dst.x - src.x
-                    dy = dst.y - src.y
-                    raw_d = math.sqrt(dx * dx + dy * dy)
-                    d = raw_d if raw_d > 1e-6 else 1e-6
-                    spawn_r = src.radius + SHIP_RADIUS
-                    sx = src.x + (dx / d) * spawn_r
-                    sy = src.y + (dy / d) * spawn_r
-                    hx0 = (dx / d) if raw_d > 1e-6 else 1.0
-                    hy0 = (dy / d) if raw_d > 1e-6 else 0.0
                     fid = self.next_fleet_id
                     self.next_fleet_id += 1
-                    if parts == 1:
-                        units = [[sx, sy]]
-                        unit_headings = [[hx0, hy0]]
-                        cx, cy, fl_radius = sx, sy, 0.0
-                    else:
-                        units, unit_headings, cx, cy, fl_radius = self._spawn_and_settle_flock(
-                            fid, parts, sx, sy, dst, hx0, hy0
-                        )
+                    obstacles = self._non_target_planet_obstacles(dst.id) if SPAWN_SETTLE_ITERS > 0 else None
+                    units, unit_headings, cx, cy, fl_radius = spawn_fleet_units(
+                        fid,
+                        parts,
+                        src.x,
+                        src.y,
+                        src.radius,
+                        dst.x,
+                        dst.y,
+                        non_target_planets=obstacles,
+                    )
                     self.fleets[fid] = Fleet(
                         id=fid,
                         owner=pid,

@@ -153,3 +153,20 @@ def test_lua_probe_scenario_names_match_python() -> None:
     lua_names = re.findall(r'name\s*=\s*"([^"]+)"', lua_text)
     py_names = [sc["name"] for sc in DEFAULT_SCENARIOS]
     assert lua_names == py_names
+
+
+def test_spawn_fleet_units_single_and_multi_unit_deterministic() -> None:
+    from galcon_bot_arena.sim import SHIP_RADIUS, spawn_fleet_units
+
+    u1, h1, cx1, cy1, r1 = spawn_fleet_units(7, 1, 0.0, 0.0, 24.0, 100.0, 0.0)
+    assert len(u1) == 1 and len(h1) == 1
+    assert abs(cx1 - (24.0 + SHIP_RADIUS)) < 1e-9 and abs(cy1) < 1e-9
+    assert r1 == 0.0
+    assert abs(h1[0][0] - 1.0) < 1e-9 and abs(h1[0][1]) < 1e-9
+
+    u_a, h_a, cxa, cya, ra = spawn_fleet_units(7, 12, 0.0, 0.0, 24.0, 100.0, 0.0)
+    u_b, h_b, cxb, cyb, rb = spawn_fleet_units(7, 12, 0.0, 0.0, 24.0, 100.0, 0.0)
+    assert len(u_a) == 12 and len(h_a) == 12
+    assert u_a == u_b and h_a == h_b
+    assert (cxa, cya, ra) == (cxb, cyb, rb)
+    assert ra > 0.0

@@ -29,6 +29,7 @@ from .sim import (
     planet_radius_from_production,
     project_all_planet_futures,
     settle_planets,
+    spawn_fleet_units,
 )
 
 __all__ = [
@@ -64,5 +65,6 @@ __all__ = [
     "planet_radius_from_production",
     "project_all_planet_futures",
     "settle_planets",
+    "spawn_fleet_units",
     "step_physics_cpp",
 ]
