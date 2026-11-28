@@ -1,15 +1,11 @@
-"""Pure MCTS (zero neural network) bot powered by the calibrated C++17 Galcon simulator.
-
-Uses heuristic-guided PUCT search with FastGalconCppSim cloning/rollouts and native C++
-sim_eval_heuristic leaf evaluation (future-production & fleet-arrival projection).
-"""
+"""Pure MCTS (zero neural network) bot powered by ``galcon_tools.sim``."""
 
 from __future__ import annotations
 
 import math
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
-from sim import (
+from galcon_tools.sim import (
     FastGalconCppSim,
     GalconSim,
     HAS_FAST_SIM_CPP,
@@ -46,7 +42,7 @@ def _score_and_prune_actions(
     send_percents: Sequence[int] = (50,),
     min_send_ships: float = 1.0,
     allow_redirect: bool = False,
-    max_actions: int = 14,
+    max_actions: int = 10,
     prior_temp: float = 1.5,
 ) -> List[Tuple[SearchAction, float]]:
     """Generate top-K heuristic candidate actions and normalized softmax priors (no NN)."""
@@ -186,6 +182,7 @@ class GalconMCTSSearch:
         rollout_ticks: int = 0,
         prior_temp: float = 1.5,
         send_percents: Sequence[int] = (50,),
+        send_percent: Optional[int] = None,
         min_send_ships: float = 1.0,
         allow_redirect: bool = False,
         alternating_turns: bool = True,
@@ -197,10 +194,21 @@ class GalconMCTSSearch:
         self.eval_horizon = max(4, int(eval_horizon))
         self.rollout_ticks = max(0, int(rollout_ticks))
         self.prior_temp = float(prior_temp)
-        self.send_percents = tuple(max(1, min(100, int(p))) for p in send_percents) or (50,)
+        if send_percent is not None:
+            self.send_percents = (max(1, min(100, int(send_percent))),)
+        else:
+            self.send_percents = tuple(max(1, min(100, int(p))) for p in send_percents) or (50,)
         self.min_send_ships = float(min_send_ships)
         self.allow_redirect = bool(allow_redirect)
         self.alternating_turns = bool(alternating_turns)
+
+    @property
+    def send_percent(self) -> int:
+        return self.send_percents[0]
+
+    @send_percent.setter
+    def send_percent(self, value: int) -> None:
+        self.send_percents = (max(1, min(100, int(value))),)
 
     @staticmethod
     def _to_order_dict(player: int, action: SearchAction) -> Dict[int, List[Any]]:
@@ -389,6 +397,9 @@ class GalconSimMCTSBot:
             allow_redirect=bool(allow_redirect) if allow_redirect is not None else False,
             alternating_turns=alternating_turns,
         )
+
+    def reset(self) -> None:
+        pass
 
     def act_with_stats(
         self, sim: GalconSim, player: int

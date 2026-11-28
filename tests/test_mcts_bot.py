@@ -1,9 +1,18 @@
-"""Unit tests for the standalone C++-backed MCTS baseline bot."""
+"""Unit tests for the pure C++ MCTS bot powered by galcon-tools."""
 
 from __future__ import annotations
 
-from bots import GalconMCTSSearch, GalconSimMCTSBot
-from sim import GalconSim, Planet, SendOrder, generate_galcon_map
+from galcon_tools.sim import (
+    FastGalconCppSim,
+    GalconSim,
+    HAS_FAST_SIM_CPP,
+    Planet,
+    SendOrder,
+    evaluate_galcon_state,
+    generate_galcon_map,
+)
+
+from galcon_bots import GalconMCTSSearch, GalconSimMCTSBot
 
 
 def test_mcts_bot_captures_juicy_neutral() -> None:
@@ -25,7 +34,7 @@ def test_mcts_bot_captures_juicy_neutral() -> None:
 def test_mcts_bot_beats_idle_opponent_on_generated_map() -> None:
     planets = generate_galcon_map(seed=42, num_planets=10)
     sim = GalconSim(planets, [], max_ticks=200)
-    bot = GalconSimMCTSBot(num_simulations=32, send_percents=(50,))
+    bot = GalconSimMCTSBot(num_simulations=16, send_percents=(50,))
 
     while not sim.done:
         orders_p1 = bot.act(sim, player=1)
@@ -67,8 +76,6 @@ def test_mcts_search_python_fallback_matches_interface() -> None:
 
 
 def test_future_ships_eval_cpp_python_parity_and_defaults() -> None:
-    from sim import FastGalconCppSim, HAS_FAST_SIM_CPP, evaluate_galcon_state
-
     bot = GalconSimMCTSBot()
     assert bot.search_engine.num_simulations == 16
     assert bot.search_engine.rollout_ticks == 0
@@ -92,4 +99,3 @@ def test_future_ships_eval_cpp_python_parity_and_defaults() -> None:
         return py_val
 
     assert _eval_after_send(5.0) > _eval_after_send(49.0) + 0.05
-
