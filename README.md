@@ -57,6 +57,13 @@ python -m galcon_bot_arena ladder eval mcts:32 --dry-run
 
 # Calibrate a custom map/rules distribution (auto-names file in ladders/)
 python -m galcon_bot_arena ladder calibrate --width 600 --height 400 --planets 24 --neutral-ships-max 50 --asymmetric
+
+# Optional map density & auto-size presets (sqrt(N) constant-density scaling)
+#   --density:   dense (6000), tight (7000), standard (9800), open (12000), sparse (15000), or numeric u^2/planet
+#   --auto-size: g2_botwar (9800, 3:2), g2_1v1 (7000, 3:2), g2_classic (12000, 4:3), g2_wide_1v1 (6900, 2.09:1), g2_large (14500, 3:2)
+python -m galcon_bot_arena tournament --bots all --planets 24 --auto-size g2_1v1 --seeds 100..109
+python -m galcon_bot_arena replay --match waffleopt:sparkyn:100 --planets 48 --auto-size g2_botwar --out replays/large.html
+python -m galcon_bot_arena ladder calibrate --planets 24 --density tight --aspect-ratio 1.5 --seeds 1000..1049
 ```
 
 ## Notes / Known Gaps

@@ -22,7 +22,7 @@ import json
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 from galcon_bot_arena.arena import BotSpec, SimArena
 from galcon_bot_arena.bots import CPP_BOT_KINDS, HAS_CPP_BOTS, list_bots, make_bot, make_bot_spec
@@ -35,10 +35,13 @@ from galcon_bot_arena.sim import (
     DEFAULT_MAX_TICKS,
     DEFAULT_TICK_DT,
     HAS_FAST_SIM_CPP,
+    MAP_AUTO_SIZE_PRESETS,
+    MAP_DENSITY_PRESETS,
     NEUTRAL_PROD_MAX,
     NEUTRAL_PROD_MIN,
     NEUTRAL_SHIPS_MAX,
     NEUTRAL_SHIPS_MIN,
+    resolve_map_dimensions,
 )
 
 
@@ -142,13 +145,40 @@ def _serve_directory(directory: Path, port: int, filename: str) -> None:
         server.server_close()
 
 
+def _parse_density_arg(raw: Optional[str]) -> Optional[Union[str, float]]:
+    """Parse ``--density`` as either a named preset or a numeric area-per-planet (u^2/planet)."""
+    if raw is None:
+        return None
+    s = str(raw).strip()
+    if not s:
+        return None
+    if s.lower() in MAP_DENSITY_PRESETS:
+        return s.lower()
+    try:
+        return float(s)
+    except ValueError:
+        # Let resolve_map_dimensions raise a descriptive error listing valid presets.
+        return s
+
+
 def _build_sim_config(args: argparse.Namespace) -> Dict[str, Any]:
+    num_planets = int(args.planets)
+    symmetric = not bool(args.asymmetric)
+    width, height = resolve_map_dimensions(
+        num_planets=num_planets,
+        symmetric=symmetric,
+        width=args.width,
+        height=args.height,
+        density=_parse_density_arg(getattr(args, "density", None)),
+        auto_size=getattr(args, "auto_size", None),
+        aspect_ratio=getattr(args, "aspect_ratio", None),
+    )
     return {
         "rules_profile": "g2_classic",
-        "width": float(args.width),
-        "height": float(args.height),
-        "num_planets": int(args.planets),
-        "symmetric": not bool(args.asymmetric),
+        "width": float(width),
+        "height": float(height),
+        "num_planets": num_planets,
+        "symmetric": symmetric,
         "home_ships": float(args.home_ships),
         "home_prod": float(args.home_prod),
         "neutral_ships_min": int(args.neutral_ships_min),
@@ -216,15 +246,87 @@ def _format_sim_config(cfg: Dict[str, Any]) -> str:
 
 
 def _add_map_args(parser: argparse.ArgumentParser, *, no_redirect_help: str = "Disable mid-flight fleet redirects.") -> None:
-    parser.add_argument("--planets", type=int, default=16, help="Number of planets per map (default: 16).")
-    parser.add_argument("--width", type=float, default=DEFAULT_MAP_WIDTH, help=f"Map width (default: {DEFAULT_MAP_WIDTH:g}).")
-    parser.add_argument("--height", type=float, default=DEFAULT_MAP_HEIGHT, help=f"Map height (default: {DEFAULT_MAP_HEIGHT:g}).")
-    parser.add_argument("--neutral-ships-min", type=int, default=NEUTRAL_SHIPS_MIN, help=f"Min neutral ships (default: {NEUTRAL_SHIPS_MIN}).")
-    parser.add_argument("--neutral-ships-max", type=int, default=NEUTRAL_SHIPS_MAX, help=f"Max neutral ships (default: {NEUTRAL_SHIPS_MAX}).")
-    parser.add_argument("--neutral-prod-min", type=int, default=NEUTRAL_PROD_MIN, help=f"Min neutral production (default: {NEUTRAL_PROD_MIN}).")
-    parser.add_argument("--neutral-prod-max", type=int, default=NEUTRAL_PROD_MAX, help=f"Max neutral production (default: {NEUTRAL_PROD_MAX}).")
-    parser.add_argument("--home-ships", type=float, default=100.0, help="Starting ships on each home planet (default: 100).")
-    parser.add_argument("--home-prod", type=float, default=100.0, help="Production of each home planet (default: 100).")
+    density_choices = ", ".join(f"{k}={v:g}" for k, v in MAP_DENSITY_PRESETS.items())
+    auto_choices = ", ".join(MAP_AUTO_SIZE_PRESETS.keys())
+    parser.add_argument(
+        "--planets",
+        type=int,
+        default=16,
+        help="Number of planets per map (default: 16; reasonable range: 8..80, 1v1: 14..32).",
+    )
+    parser.add_argument(
+        "--width",
+        type=float,
+        default=None,
+        help=f"Explicit map width in units (default: {DEFAULT_MAP_WIDTH:g} unless --density/--auto-size is set; reasonable range: 300..1400).",
+    )
+    parser.add_argument(
+        "--height",
+        type=float,
+        default=None,
+        help=f"Explicit map height in units (default: {DEFAULT_MAP_HEIGHT:g} unless --density/--auto-size is set; reasonable range: 200..900).",
+    )
+    parser.add_argument(
+        "--density",
+        type=str,
+        default=None,
+        help=(
+            f"Auto-size map by target area per planet: preset ({density_choices}) or numeric u^2/planet "
+            f"(reasonable range: 6000..15000; hard floor: >= 4500)."
+        ),
+    )
+    parser.add_argument(
+        "--auto-size",
+        nargs="?",
+        const="g2_botwar",
+        default=None,
+        help=(
+            f"Auto-size map dimensions from --planets using sqrt(N) scaling. Pass bare --auto-size "
+            f"(defaults to g2_botwar) or a preset: {auto_choices}."
+        ),
+    )
+    parser.add_argument(
+        "--aspect-ratio",
+        type=float,
+        default=None,
+        help="Map width/height aspect ratio for auto-sizing (default: 1.5 [3:2]; reasonable range: 1.0..2.0).",
+    )
+    parser.add_argument(
+        "--neutral-ships-min",
+        type=int,
+        default=NEUTRAL_SHIPS_MIN,
+        help=f"Min neutral ships (default: {NEUTRAL_SHIPS_MIN}; reasonable range: 0..20).",
+    )
+    parser.add_argument(
+        "--neutral-ships-max",
+        type=int,
+        default=NEUTRAL_SHIPS_MAX,
+        help=f"Max neutral ships (default: {NEUTRAL_SHIPS_MAX}; reasonable range: 20..100).",
+    )
+    parser.add_argument(
+        "--neutral-prod-min",
+        type=int,
+        default=NEUTRAL_PROD_MIN,
+        help=f"Min neutral production (default: {NEUTRAL_PROD_MIN}; reasonable range: 5..50).",
+    )
+    parser.add_argument(
+        "--neutral-prod-max",
+        type=int,
+        default=NEUTRAL_PROD_MAX,
+        help=f"Max neutral production (default: {NEUTRAL_PROD_MAX}; reasonable range: 50..150).",
+    )
+    parser.add_argument(
+        "--home-ships",
+        type=float,
+        default=100.0,
+        help="Starting ships on each home planet (default: 100; reasonable range: 50..200).",
+    )
+    parser.add_argument(
+        "--home-prod",
+        type=float,
+        default=100.0,
+        help="Production of each home planet (default: 100; reasonable range: 50..150).",
+    )
     parser.add_argument("--asymmetric", action="store_true", help="Disable 180-degree rotational map symmetry.")
     parser.add_argument("--max-ticks", type=int, default=DEFAULT_MAX_TICKS, help=f"Max ticks per game (default: {DEFAULT_MAX_TICKS}).")
     parser.add_argument("--no-redirect", action="store_true", help=no_redirect_help)

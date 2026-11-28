@@ -479,3 +479,104 @@ def test_generate_galcon_map_custom_bounds_and_neutral_ranges() -> None:
         assert all(10.0 <= p.ships <= 20.0 for p in neutrals)
         assert all(30.0 <= p.production <= 60.0 for p in neutrals)
         assert all(0.0 <= p.x <= 640.0 and 0.0 <= p.y <= 400.0 for p in planets)
+
+
+def test_map_density_and_auto_size_presets() -> None:
+    import pytest
+    from galcon_bot_arena.sim import (
+        MAP_AUTO_SIZE_PRESETS,
+        MAP_DENSITY_PRESETS,
+        GalconSim,
+        generate_galcon_map,
+        resolve_map_dimensions,
+    )
+
+    # Legacy default stays 480x320.
+    assert resolve_map_dimensions(num_planets=16) == (480.0, 320.0)
+    assert resolve_map_dimensions(num_planets=24, width=600.0, height=400.0) == (600.0, 400.0)
+
+    # Exact official G2 mod_botwar standard/large dimensions from 9800 u^2/planet at 3:2.
+    assert resolve_map_dimensions(num_planets=48, auto_size="g2_botwar") == (840.0, 560.0)
+    assert resolve_map_dimensions(num_planets=65, symmetric=False, auto_size="g2_botwar") == (977.0, 652.0)
+    # Small-map floor prevents tiny N from collapsing.
+    assert resolve_map_dimensions(num_planets=4, auto_size="g2_botwar") == (300.0, 200.0)
+
+    # Tight 1v1 preset & numeric density with custom aspect ratio.
+    assert resolve_map_dimensions(num_planets=24, auto_size="g2_1v1") == (502.0, 335.0)
+    assert resolve_map_dimensions(num_planets=24, density="tight") == (502.0, 335.0)
+    assert resolve_map_dimensions(num_planets=24, auto_size=True, density=12000.0, aspect_ratio=4.0 / 3.0) == (
+        620.0,
+        465.0,
+    )
+
+    # Every named density preset & auto-size preset places all 24 planets cleanly.
+    for d_name in MAP_DENSITY_PRESETS:
+        w, h = resolve_map_dimensions(num_planets=24, density=d_name)
+        planets = generate_galcon_map(seed=17, num_planets=24, density=d_name)
+        assert len(planets) == 24
+        assert all(0.0 <= p.x <= w and 0.0 <= p.y <= h for p in planets)
+
+    for a_name in MAP_AUTO_SIZE_PRESETS:
+        w, h = resolve_map_dimensions(num_planets=24, auto_size=a_name)
+        sim = GalconSim.create(seed=17, num_planets=24, auto_size=a_name)
+        assert (sim.width, sim.height) == (w, h)
+        assert len(sim.planets) == 24
+
+    # SimArena & record_sim_match_20hz accept density/auto_size directly.
+    arena = SimArena(num_planets=24, auto_size="g2_1v1", max_ticks=20, max_workers=1)
+    assert (arena.sim_kwargs["width"], arena.sim_kwargs["height"]) == (502.0, 335.0)
+
+    rec = record_sim_match_20hz(
+        _PassBot().act,
+        _PassBot().act,
+        seed=5,
+        num_planets=24,
+        density="open",
+        max_ticks=5,
+    )
+    assert len(rec["planets"]) == 24
+
+    # Validation checks.
+    with pytest.raises(ValueError, match="Cannot specify explicit width/height"):
+        resolve_map_dimensions(num_planets=24, width=600.0, density="tight")
+    with pytest.raises(ValueError, match="Cannot specify explicit width/height"):
+        resolve_map_dimensions(num_planets=24, height=400.0, auto_size=True)
+    with pytest.raises(ValueError, match="Unknown density preset"):
+        resolve_map_dimensions(num_planets=24, density="nonexistent")
+    with pytest.raises(ValueError, match="Unknown auto_size preset"):
+        resolve_map_dimensions(num_planets=24, auto_size="nonexistent")
+    with pytest.raises(ValueError, match="Invalid density"):
+        resolve_map_dimensions(num_planets=24, density=0.5)
+    with pytest.raises(ValueError, match="Invalid aspect_ratio"):
+        resolve_map_dimensions(num_planets=24, auto_size=True, aspect_ratio=0.1)
+
+
+def test_cli_density_and_auto_size_args() -> None:
+    import pytest
+    from galcon_bot_arena.cli import _resolve_ladder_path, build_parser
+
+    p = build_parser()
+    assert (
+        str(_resolve_ladder_path(p.parse_args(["ladder", "show", "--planets", "48", "--auto-size"]))).replace("\\", "/")
+        == "ladders/g2_840x560_48p_sym_ns0-45_np15-100_t240_redir.json"
+    )
+    assert (
+        str(
+            _resolve_ladder_path(p.parse_args(["ladder", "show", "--planets", "24", "--auto-size", "g2_1v1"]))
+        ).replace("\\", "/")
+        == "ladders/g2_502x335_24p_sym_ns0-45_np15-100_t240_redir.json"
+    )
+    assert (
+        str(_resolve_ladder_path(p.parse_args(["ladder", "show", "--planets", "24", "--density", "tight"]))).replace(
+            "\\", "/"
+        )
+        == "ladders/g2_502x335_24p_sym_ns0-45_np15-100_t240_redir.json"
+    )
+    assert (
+        str(_resolve_ladder_path(p.parse_args(["ladder", "show", "--planets", "24", "--density", "12000"]))).replace(
+            "\\", "/"
+        )
+        == "ladders/g2_657x438_24p_sym_ns0-45_np15-100_t240_redir.json"
+    )
+    with pytest.raises(ValueError, match="Cannot specify explicit width/height"):
+        _resolve_ladder_path(p.parse_args(["ladder", "show", "--width", "600", "--density", "tight"]))

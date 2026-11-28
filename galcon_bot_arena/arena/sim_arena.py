@@ -13,7 +13,7 @@ import os
 import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
@@ -32,6 +32,7 @@ from galcon_bot_arena.sim import (
     GalconSim,
     Order,
     generate_galcon_map,
+    resolve_map_dimensions,
 )
 
 
@@ -99,15 +100,18 @@ def play_sim_match(
     spec_b: BotSpec,
     *,
     seeds: Sequence[int],
-    num_planets: int = 16,
-    width: float = DEFAULT_MAP_WIDTH,
-    height: float = DEFAULT_MAP_HEIGHT,
-    home_ships: float = 100.0,
-    home_prod: float = 100.0,
-    neutral_ships_min: int = NEUTRAL_SHIPS_MIN,
-    neutral_ships_max: int = NEUTRAL_SHIPS_MAX,
-    neutral_prod_min: int = NEUTRAL_PROD_MIN,
-    neutral_prod_max: int = NEUTRAL_PROD_MAX,
+    num_planets: int = 16,                       # Reasonable range: 8..80 (1v1: 14..32; FFA/large: 36..65)
+    width: Optional[float] = None,               # Reasonable range: 300..1400 u (default: 480 when not auto-sizing)
+    height: Optional[float] = None,              # Reasonable range: 200..900 u (default: 320 when not auto-sizing)
+    density: Optional[Union[str, float]] = None, # Preset ('dense','tight','standard','open','sparse') or u^2/planet (reasonable: 6,000..15,000)
+    auto_size: Optional[Union[bool, str]] = None,# None/False, True, or preset ('g2_botwar','g2_1v1','g2_classic','g2_wide_1v1','g2_large')
+    aspect_ratio: Optional[float] = None,        # Reasonable range: 1.0..2.0 (classic G2: 1.5 [3:2] or 4/3 [1.33])
+    home_ships: float = 100.0,                   # Reasonable range: 50..200 (standard: 100)
+    home_prod: float = 100.0,                    # Reasonable range: 50..150 (standard: 100)
+    neutral_ships_min: int = NEUTRAL_SHIPS_MIN,  # Reasonable range: 0..20 (standard: 0)
+    neutral_ships_max: int = NEUTRAL_SHIPS_MAX,  # Reasonable range: 20..100 (standard: 45..50)
+    neutral_prod_min: int = NEUTRAL_PROD_MIN,    # Reasonable range: 5..50 (standard: 15..20)
+    neutral_prod_max: int = NEUTRAL_PROD_MAX,    # Reasonable range: 50..150 (standard: 100)
     symmetric: bool = True,
     fleet_speed: float = DEFAULT_FLEET_SPEED,
     tick_dt: float = DEFAULT_TICK_DT,
@@ -116,6 +120,15 @@ def play_sim_match(
     physics_substeps: int = DEFAULT_PHYSICS_SUBSTEPS,
 ) -> MatchOutcome:
     """Play duplicate-bridge paired games (2 games per seed, swapping seats) between two bots."""
+    resolved_w, resolved_h = resolve_map_dimensions(
+        num_planets=num_planets,
+        symmetric=symmetric,
+        width=width,
+        height=height,
+        density=density,
+        auto_size=auto_size,
+        aspect_ratio=aspect_ratio,
+    )
     bot_a = spec_a.create()
     bot_b = spec_b.create()
     wins_a = draws = losses_a = 0
@@ -127,8 +140,8 @@ def play_sim_match(
         planets_base = generate_galcon_map(
             seed=int(seed),
             num_planets=num_planets,
-            width=width,
-            height=height,
+            width=resolved_w,
+            height=resolved_h,
             home_ships=home_ships,
             home_prod=home_prod,
             neutral_ships_min=neutral_ships_min,
@@ -143,8 +156,8 @@ def play_sim_match(
             sim = GalconSim(
                 [type(p)(p.id, p.owner, p.ships, p.x, p.y, p.production, p.radius) for p in planets_base],
                 [],
-                width=width,
-                height=height,
+                width=resolved_w,
+                height=resolved_h,
                 fleet_speed=fleet_speed,
                 tick_dt=tick_dt,
                 max_ticks=max_ticks,
@@ -202,15 +215,18 @@ class SimArena:
     def __init__(
         self,
         *,
-        num_planets: int = 16,
-        width: float = DEFAULT_MAP_WIDTH,
-        height: float = DEFAULT_MAP_HEIGHT,
-        home_ships: float = 100.0,
-        home_prod: float = 100.0,
-        neutral_ships_min: int = NEUTRAL_SHIPS_MIN,
-        neutral_ships_max: int = NEUTRAL_SHIPS_MAX,
-        neutral_prod_min: int = NEUTRAL_PROD_MIN,
-        neutral_prod_max: int = NEUTRAL_PROD_MAX,
+        num_planets: int = 16,                       # Reasonable range: 8..80 (1v1: 14..32; FFA/large: 36..65)
+        width: Optional[float] = None,               # Reasonable range: 300..1400 u (default: 480 when not auto-sizing)
+        height: Optional[float] = None,              # Reasonable range: 200..900 u (default: 320 when not auto-sizing)
+        density: Optional[Union[str, float]] = None, # Preset ('dense','tight','standard','open','sparse') or u^2/planet (reasonable: 6,000..15,000)
+        auto_size: Optional[Union[bool, str]] = None,# None/False, True, or preset ('g2_botwar','g2_1v1','g2_classic','g2_wide_1v1','g2_large')
+        aspect_ratio: Optional[float] = None,        # Reasonable range: 1.0..2.0 (classic G2: 1.5 [3:2] or 4/3 [1.33])
+        home_ships: float = 100.0,                   # Reasonable range: 50..200 (standard: 100)
+        home_prod: float = 100.0,                    # Reasonable range: 50..150 (standard: 100)
+        neutral_ships_min: int = NEUTRAL_SHIPS_MIN,  # Reasonable range: 0..20 (standard: 0)
+        neutral_ships_max: int = NEUTRAL_SHIPS_MAX,  # Reasonable range: 20..100 (standard: 45..50)
+        neutral_prod_min: int = NEUTRAL_PROD_MIN,    # Reasonable range: 5..50 (standard: 15..20)
+        neutral_prod_max: int = NEUTRAL_PROD_MAX,    # Reasonable range: 50..150 (standard: 100)
         symmetric: bool = True,
         fleet_speed: float = DEFAULT_FLEET_SPEED,
         tick_dt: float = DEFAULT_TICK_DT,
@@ -219,10 +235,19 @@ class SimArena:
         physics_substeps: int = DEFAULT_PHYSICS_SUBSTEPS,
         max_workers: Optional[int] = None,
     ) -> None:
-        self.sim_kwargs: Dict[str, Any] = dict(
+        resolved_w, resolved_h = resolve_map_dimensions(
             num_planets=num_planets,
+            symmetric=symmetric,
             width=width,
             height=height,
+            density=density,
+            auto_size=auto_size,
+            aspect_ratio=aspect_ratio,
+        )
+        self.sim_kwargs: Dict[str, Any] = dict(
+            num_planets=num_planets,
+            width=resolved_w,
+            height=resolved_h,
             home_ships=home_ships,
             home_prod=home_prod,
             neutral_ships_min=neutral_ships_min,

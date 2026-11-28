@@ -13,7 +13,7 @@ import json
 import math
 import os
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 from galcon_bot_arena.sim import (
     DEFAULT_FLEET_SPEED,
@@ -32,6 +32,7 @@ from galcon_bot_arena.sim import (
     RedirOrder,
     SendOrder,
     generate_galcon_map,
+    resolve_map_dimensions,
     step_physics_cpp,
 )
 
@@ -423,15 +424,18 @@ def record_sim_match_20hz(
     p1_name: str = "P1",
     p2_name: str = "P2",
     seed: int = 42,
-    num_planets: int = 16,
-    width: float = DEFAULT_MAP_WIDTH,
-    height: float = DEFAULT_MAP_HEIGHT,
-    home_ships: float = 100.0,
-    home_prod: float = 100.0,
-    neutral_ships_min: int = NEUTRAL_SHIPS_MIN,
-    neutral_ships_max: int = NEUTRAL_SHIPS_MAX,
-    neutral_prod_min: int = NEUTRAL_PROD_MIN,
-    neutral_prod_max: int = NEUTRAL_PROD_MAX,
+    num_planets: int = 16,                       # Reasonable range: 8..80 (1v1: 14..32; FFA/large: 36..65)
+    width: Optional[float] = None,               # Reasonable range: 300..1400 u (default: 480 when not auto-sizing)
+    height: Optional[float] = None,              # Reasonable range: 200..900 u (default: 320 when not auto-sizing)
+    density: Optional[Union[str, float]] = None, # Preset ('dense','tight','standard','open','sparse') or u^2/planet (reasonable: 6,000..15,000)
+    auto_size: Optional[Union[bool, str]] = None,# None/False, True, or preset ('g2_botwar','g2_1v1','g2_classic','g2_wide_1v1','g2_large')
+    aspect_ratio: Optional[float] = None,        # Reasonable range: 1.0..2.0 (classic G2: 1.5 [3:2] or 4/3 [1.33])
+    home_ships: float = 100.0,                   # Reasonable range: 50..200 (standard: 100)
+    home_prod: float = 100.0,                    # Reasonable range: 50..150 (standard: 100)
+    neutral_ships_min: int = NEUTRAL_SHIPS_MIN,  # Reasonable range: 0..20 (standard: 0)
+    neutral_ships_max: int = NEUTRAL_SHIPS_MAX,  # Reasonable range: 20..100 (standard: 45..50)
+    neutral_prod_min: int = NEUTRAL_PROD_MIN,    # Reasonable range: 5..50 (standard: 15..20)
+    neutral_prod_max: int = NEUTRAL_PROD_MAX,    # Reasonable range: 50..150 (standard: 100)
     symmetric: bool = True,
     fleet_speed: float = DEFAULT_FLEET_SPEED,
     tick_dt: float = DEFAULT_TICK_DT,
@@ -444,11 +448,20 @@ def record_sim_match_20hz(
     subtitle: str = "",
 ) -> Dict[str, Any]:
     """Record a simultaneous-tick ``GalconSim`` match at exact 20 Hz substep resolution."""
+    resolved_w, resolved_h = resolve_map_dimensions(
+        num_planets=num_planets,
+        symmetric=symmetric,
+        width=width,
+        height=height,
+        density=density,
+        auto_size=auto_size,
+        aspect_ratio=aspect_ratio,
+    )
     planets = generate_galcon_map(
         seed=seed,
         num_planets=num_planets,
-        width=width,
-        height=height,
+        width=resolved_w,
+        height=resolved_h,
         home_ships=home_ships,
         home_prod=home_prod,
         neutral_ships_min=neutral_ships_min,
@@ -460,8 +473,8 @@ def record_sim_match_20hz(
     sim = GalconSim(
         planets,
         [],
-        width=width,
-        height=height,
+        width=resolved_w,
+        height=resolved_h,
         fleet_speed=fleet_speed,
         tick_dt=tick_dt,
         max_ticks=max_ticks,
@@ -469,7 +482,7 @@ def record_sim_match_20hz(
         physics_substeps=physics_substeps,
         use_cpp=True,
     )
-    ox, oy = width * 0.5, height * 0.5
+    ox, oy = resolved_w * 0.5, resolved_h * 0.5
     planet_ids = sorted(sim.planets.keys())
     pid_to_idx = {pid: idx for idx, pid in enumerate(planet_ids)}
     planets_static = [

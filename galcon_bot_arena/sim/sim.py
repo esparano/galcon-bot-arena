@@ -26,14 +26,49 @@ SHIP_RADIUS = 6.0
 PLANET_SETTLE_PADDING = 8.0 + math.sqrt(0.5)  # Real G2 planets_settle per-planet padding (~8.707)
 PLANET_SETTLE_DELTA = 2.0 * PLANET_SETTLE_PADDING - 2.0 * SHIP_RADIUS  # 4 + sqrt(2) ~= 5.4142
 MIN_PLANET_GAP = 2.0 * SHIP_RADIUS + PLANET_SETTLE_DELTA  # 16 + sqrt(2) ~= 17.4142
-DEFAULT_MAP_WIDTH = 480.0
-DEFAULT_MAP_HEIGHT = 320.0
-DEFAULT_NUM_PLAYERS = 2
-DEFAULT_NUM_PLANETS = 22
-NEUTRAL_SHIPS_MIN = 0
-NEUTRAL_SHIPS_MAX = 45
-NEUTRAL_PROD_MIN = 15
-NEUTRAL_PROD_MAX = 100
+DEFAULT_MAP_WIDTH = 480.0   # Reasonable range: 300..1400 u (classic G2: 480, 600, 640, 840, 977, 1200)
+DEFAULT_MAP_HEIGHT = 320.0  # Reasonable range: 200..900 u (classic G2: 320, 400, 480, 560, 652, 800)
+DEFAULT_MAP_ASPECT_RATIO = 1.5  # Reasonable range: 1.0..2.0 (classic G2: 1.5 [3:2] or 4/3 [1.33]; wide 1v1: ~2.09)
+MIN_MAP_ASPECT_RATIO = 0.5      # Hard validation lower bound for aspect_ratio
+MAX_MAP_ASPECT_RATIO = 4.0      # Hard validation upper bound for aspect_ratio
+DEFAULT_MIN_AUTO_WIDTH = 300.0  # Small-map floor (matches esparano fair_4-20; prevents N <= 8 collapse)
+DEFAULT_MIN_AUTO_HEIGHT = 200.0
+# Area-per-planet density bounds (world u^2 per planet; settled disc radius ~= r + 8.71 u,
+# random-jammed packing cliff ~= 4,144 u^2/planet, fleet speed = 40 u/s):
+#   - Hard lower floor:      4,500 u^2/planet (below ~4,500 symmetric placement drops planets)
+#   - Tactical sweet spot:   6,000..15,000 u^2/planet (covers virtually all official & community G2 presets)
+#   - Reasonable upper end:  ~20,000 u^2/planet (beyond this, inter-planet travel exceeds ~3.5s/hop)
+MIN_AREA_PER_PLANET = 4500.0
+RECOMMENDED_AREA_PER_PLANET_MIN = 6000.0
+RECOMMENDED_AREA_PER_PLANET_MAX = 15000.0
+DEFAULT_AREA_PER_PLANET = 9800.0  # Official G2 mod_botwar standard/large constant density
+
+# Named planet-density presets -> target area per planet (u^2 / planet).
+# Lower area_per_planet = denser map; higher = more open/sparse.
+MAP_DENSITY_PRESETS: Dict[str, float] = {
+    "dense": 6000.0,     # Tight/crowded (~G2 mod_server 480x320 25p = 6,144; mod_practice inner = 6,000)
+    "tight": 7000.0,     # Competitive 1v1 (~G2 mod_botwar small = 6,678; waffle3z 1v1 = 6,900; sim.py 22p = 6,982)
+    "standard": 9800.0,  # Official G2 standard/large (mod_botwar 840x560 48p & 977x652 65p = 9,800; SimArena 16p = 9,600)
+    "open": 12000.0,     # Open tactical (~G2 mod_classic outer = 12,288; esparano fair_4-20 outer = 12,000)
+    "sparse": 15000.0,   # Spacious/large FFA (~waffleServer /large = 14,545; server++ huge = 14,629)
+}
+
+# Named auto-size presets -> (area_per_planet, aspect_ratio, min_width, min_height).
+# Automatically computes W = max(min_w, round(sqrt(A * N * ar))), H = max(min_h, round(sqrt(A * N / ar))).
+MAP_AUTO_SIZE_PRESETS: Dict[str, Tuple[float, float, float, float]] = {
+    "g2_botwar": (9800.0, 1.5, 300.0, 200.0),              # Official G2 mod_botwar: 48p -> 840x560, 65p -> 977x652
+    "g2_1v1": (7000.0, 1.5, 300.0, 200.0),                 # Tight competitive 1v1 (3:2): 22p -> 481x320, 24p -> 502x335
+    "g2_classic": (12000.0, 4.0 / 3.0, 320.0, 240.0),      # Classic G2 4:3 open layout: 25p -> 632x474
+    "g2_wide_1v1": (6900.0, 480.0 / 230.0, 320.0, 160.0),  # Waffle3z wide 1v1 (~2.09:1): 26p -> 612x293
+    "g2_large": (14500.0, 1.5, 360.0, 240.0),              # Spacious large/FFA layout (3:2): 66p -> 1198x799
+}
+
+DEFAULT_NUM_PLAYERS = 2     # Reasonable range: 2..12 (arena currently runs 2-player 1v1 matches)
+DEFAULT_NUM_PLANETS = 22    # Reasonable range: 8..80 (1v1 competitive: 14..32; standard/large FFA: 36..65)
+NEUTRAL_SHIPS_MIN = 0       # Reasonable range: 0..20 (standard G2/G3: 0)
+NEUTRAL_SHIPS_MAX = 45      # Reasonable range: 20..100 (standard G2: 45..50; G3: 50)
+NEUTRAL_PROD_MIN = 15       # Reasonable range: 5..50 (standard G2/G3: 15; fair 1v1: 20)
+NEUTRAL_PROD_MAX = 100      # Reasonable range: 50..150 (standard G2/G3: 100)
 TIE_EPS = 1e-9
 ARRIVAL_EPS = 1e-9
 ITEMS_MAX = 4096
@@ -573,26 +608,153 @@ def symmetric_planet_count(num_planets: int, num_players: int = DEFAULT_NUM_PLAY
     return max(n_players, req - (req % n_players))
 
 
+def resolve_map_dimensions(
+    *,
+    num_planets: int = DEFAULT_NUM_PLANETS,      # Reasonable range: 8..80 (1v1: 14..32; FFA/large: 36..65)
+    num_players: int = DEFAULT_NUM_PLAYERS,      # Reasonable range: 2..12 (default: 2)
+    symmetric: bool = True,                      # True for 180-deg fair 1v1, False for asymmetric maps
+    width: Optional[float] = None,               # Reasonable range: 300..1400 u (default: 480 when not auto-sizing)
+    height: Optional[float] = None,              # Reasonable range: 200..900 u (default: 320 when not auto-sizing)
+    density: Optional[Union[str, float]] = None, # Preset ('dense','tight','standard','open','sparse') or u^2/planet (reasonable: 6,000..15,000; hard floor: >= 4,500)
+    auto_size: Optional[Union[bool, str]] = None,# None/False (fixed WxH), True (default 9800 u^2/p, 3:2), or preset ('g2_botwar','g2_1v1','g2_classic','g2_wide_1v1','g2_large')
+    aspect_ratio: Optional[float] = None,        # Reasonable range: 1.0..2.0 (classic G2: 1.5 [3:2] or 4/3 [1.33]; hard bounds: 0.5..4.0)
+) -> Tuple[float, float]:
+    """Resolve concrete ``(width, height)`` from explicit dimensions, ``density``, and/or ``auto_size`` presets.
+
+    Auto-sizing scales map dimensions with ``sqrt(N)`` to hold area-per-planet constant::
+
+        width  = max(min_width,  round(sqrt(area_per_planet * N * aspect_ratio)))
+        height = max(min_height, round(sqrt(area_per_planet * N / aspect_ratio)))
+
+    When neither ``density`` nor ``auto_size`` is set, missing ``width``/``height`` fall back to
+    ``DEFAULT_MAP_WIDTH`` (480) and ``DEFAULT_MAP_HEIGHT`` (320) for full backwards compatibility.
+    """
+    use_auto = bool(auto_size) or (density is not None)
+    if use_auto and (width is not None or height is not None):
+        raise ValueError(
+            "Cannot specify explicit width/height together with density or auto_size; "
+            "omit width and height to let density/auto_size compute map dimensions."
+        )
+
+    if aspect_ratio is not None:
+        ar_val = float(aspect_ratio)
+        if not math.isfinite(ar_val) or ar_val < MIN_MAP_ASPECT_RATIO or ar_val > MAX_MAP_ASPECT_RATIO:
+            raise ValueError(
+                f"Invalid aspect_ratio={aspect_ratio!r} "
+                f"(must be in [{MIN_MAP_ASPECT_RATIO:g}, {MAX_MAP_ASPECT_RATIO:g}]; "
+                f"reasonable range: 1.0..2.0, classic G2: 1.5)."
+            )
+    else:
+        ar_val = None
+
+    if not use_auto:
+        if width is not None:
+            w = float(width)
+            if not math.isfinite(w) or w <= 0.0:
+                raise ValueError(f"Invalid map width={width!r} (must be positive; reasonable range: 300..1400).")
+        else:
+            w = None
+        if height is not None:
+            h = float(height)
+            if not math.isfinite(h) or h <= 0.0:
+                raise ValueError(f"Invalid map height={height!r} (must be positive; reasonable range: 200..900).")
+        else:
+            h = None
+
+        if w is not None and h is not None:
+            return w, h
+        if w is not None:
+            return w, float(round(w / ar_val)) if ar_val is not None else float(DEFAULT_MAP_HEIGHT)
+        if h is not None:
+            return float(round(h * ar_val)) if ar_val is not None else float(DEFAULT_MAP_WIDTH), h
+        if ar_val is not None:
+            base_area = float(DEFAULT_MAP_WIDTH) * float(DEFAULT_MAP_HEIGHT)
+            return float(round(math.sqrt(base_area * ar_val))), float(round(math.sqrt(base_area / ar_val)))
+        return float(DEFAULT_MAP_WIDTH), float(DEFAULT_MAP_HEIGHT)
+
+    # Start from auto_size preset (if named) or standard defaults.
+    area_per_planet = float(DEFAULT_AREA_PER_PLANET)
+    resolved_ar = float(DEFAULT_MAP_ASPECT_RATIO)
+    min_w = float(DEFAULT_MIN_AUTO_WIDTH)
+    min_h = float(DEFAULT_MIN_AUTO_HEIGHT)
+
+    if isinstance(auto_size, str):
+        preset_key = auto_size.strip().lower()
+        if preset_key not in MAP_AUTO_SIZE_PRESETS:
+            valid = ", ".join(MAP_AUTO_SIZE_PRESETS.keys())
+            raise ValueError(f"Unknown auto_size preset {auto_size!r} (valid presets: {valid}).")
+        area_per_planet, resolved_ar, min_w, min_h = MAP_AUTO_SIZE_PRESETS[preset_key]
+    elif auto_size is not None and not isinstance(auto_size, bool):
+        raise ValueError(
+            f"Invalid auto_size={auto_size!r} "
+            f"(expected bool or preset name: {', '.join(MAP_AUTO_SIZE_PRESETS.keys())})."
+        )
+
+    # Explicit density overrides auto_size's default density.
+    if density is not None:
+        if isinstance(density, str):
+            dens_key = density.strip().lower()
+            if dens_key not in MAP_DENSITY_PRESETS:
+                valid = ", ".join(MAP_DENSITY_PRESETS.keys())
+                raise ValueError(
+                    f"Unknown density preset {density!r} "
+                    f"(valid presets: {valid}, or pass area-per-planet in u^2/planet, e.g. 7000 or 9800)."
+                )
+            area_per_planet = float(MAP_DENSITY_PRESETS[dens_key])
+        else:
+            area_per_planet = float(density)
+            if not math.isfinite(area_per_planet) or area_per_planet < MIN_AREA_PER_PLANET:
+                valid = ", ".join(MAP_DENSITY_PRESETS.keys())
+                raise ValueError(
+                    f"Invalid density={density!r} u^2/planet "
+                    f"(must be >= {MIN_AREA_PER_PLANET:g}; reasonable tactical range: "
+                    f"{RECOMMENDED_AREA_PER_PLANET_MIN:g}..{RECOMMENDED_AREA_PER_PLANET_MAX:g}, "
+                    f"or use a preset: {valid})."
+                )
+
+    if ar_val is not None:
+        resolved_ar = ar_val
+
+    n_players = max(1, int(num_players))
+    if symmetric:
+        eff_n = symmetric_planet_count(num_planets, n_players)
+        if eff_n % 2 == 1 and eff_n - n_players >= 2:
+            eff_n -= n_players
+    else:
+        eff_n = max(n_players, int(num_planets))
+
+    total_area = area_per_planet * float(eff_n)
+    w = max(min_w, float(round(math.sqrt(total_area * resolved_ar))))
+    h = max(min_h, float(round(math.sqrt(total_area / resolved_ar))))
+    return w, h
+
+
 def generate_galcon_map(
     *,
     seed: int = 42,
-    num_planets: int = DEFAULT_NUM_PLANETS,
-    num_players: int = DEFAULT_NUM_PLAYERS,
-    width: float = DEFAULT_MAP_WIDTH,
-    height: float = DEFAULT_MAP_HEIGHT,
-    home_ships: float = 100.0,
-    home_prod: float = 100.0,
-    neutral_ships_min: int = NEUTRAL_SHIPS_MIN,
-    neutral_ships_max: int = NEUTRAL_SHIPS_MAX,
-    neutral_prod_min: int = NEUTRAL_PROD_MIN,
-    neutral_prod_max: int = NEUTRAL_PROD_MAX,
-    symmetric: bool = True,
+    num_planets: int = DEFAULT_NUM_PLANETS,      # Reasonable range: 8..80 (1v1 competitive: 14..32; FFA/large: 36..65)
+    num_players: int = DEFAULT_NUM_PLAYERS,      # Reasonable range: 2..12 (currently 2P default)
+    width: Optional[float] = None,               # Reasonable range: 300..1400 u (default: 480 when not auto-sizing)
+    height: Optional[float] = None,              # Reasonable range: 200..900 u (default: 320 when not auto-sizing)
+    density: Optional[Union[str, float]] = None, # Preset ('dense','tight','standard','open','sparse') or u^2/planet (reasonable: 6,000..15,000; floor >= 4,500)
+    auto_size: Optional[Union[bool, str]] = None,# None/False, True, or preset ('g2_botwar','g2_1v1','g2_classic','g2_wide_1v1','g2_large')
+    aspect_ratio: Optional[float] = None,        # Reasonable range: 1.0..2.0 (classic G2: 1.5 [3:2] or 4/3 [1.33])
+    home_ships: float = 100.0,                   # Reasonable range: 50..200 (standard G2/G3: 100)
+    home_prod: float = 100.0,                    # Reasonable range: 50..150 (standard G2/G3: 100; mod_botwar large: 125)
+    neutral_ships_min: int = NEUTRAL_SHIPS_MIN,  # Reasonable range: 0..20 (standard G2/G3: 0)
+    neutral_ships_max: int = NEUTRAL_SHIPS_MAX,  # Reasonable range: 20..100 (standard G2: 45..50; G3: 50)
+    neutral_prod_min: int = NEUTRAL_PROD_MIN,    # Reasonable range: 5..50 (standard G2/G3: 15; fair 1v1: 20)
+    neutral_prod_max: int = NEUTRAL_PROD_MAX,    # Reasonable range: 50..150 (standard G2/G3: 100)
+    symmetric: bool = True,                      # True for 180-deg rotational symmetry (fair 1v1), False for asymmetric
 ) -> List[Planet]:
     """Generate a balanced 2P Galcon map (180-degree rotationally symmetric by default).
 
     When ``symmetric=True``, extra remainder planets modulo ``num_players`` are dropped so
     symmetric 1v1 maps always have strictly even planet counts with no central odd planet at
     ``(width / 2, height / 2)``.
+
+    Pass ``density`` (preset name or u^2/planet) and/or ``auto_size`` (``True`` or preset name)
+    instead of explicit ``width``/``height`` to derive dimensions automatically from ``num_planets``.
     """
     n_ships_lo = int(neutral_ships_min)
     n_ships_hi = int(neutral_ships_max)
@@ -603,9 +765,18 @@ def generate_galcon_map(
     if n_prod_lo < 0 or n_prod_hi < n_prod_lo:
         raise ValueError(f"Invalid neutral production range: [{n_prod_lo}, {n_prod_hi}]")
 
+    width, height = resolve_map_dimensions(
+        num_planets=num_planets,
+        num_players=num_players,
+        symmetric=symmetric,
+        width=width,
+        height=height,
+        density=density,
+        auto_size=auto_size,
+        aspect_ratio=aspect_ratio,
+    )
+
     rng = random.Random(seed)
-    width = float(width)
-    height = float(height)
     cx, cy = width * 0.5, height * 0.5
     min_gap = MIN_PLANET_GAP
     home_r = planet_radius_from_production(home_prod)
@@ -842,10 +1013,13 @@ class GalconSim:
         cls,
         *,
         seed: int = 42,
-        num_planets: int = DEFAULT_NUM_PLANETS,
-        num_players: int = DEFAULT_NUM_PLAYERS,
-        width: float = DEFAULT_MAP_WIDTH,
-        height: float = DEFAULT_MAP_HEIGHT,
+        num_planets: int = DEFAULT_NUM_PLANETS,      # Reasonable range: 8..80 (1v1: 14..32; FFA/large: 36..65)
+        num_players: int = DEFAULT_NUM_PLAYERS,      # Reasonable range: 2..12 (default: 2)
+        width: Optional[float] = None,               # Reasonable range: 300..1400 u (default: 480 when not auto-sizing)
+        height: Optional[float] = None,              # Reasonable range: 200..900 u (default: 320 when not auto-sizing)
+        density: Optional[Union[str, float]] = None, # Preset ('dense','tight','standard','open','sparse') or u^2/planet (reasonable: 6,000..15,000)
+        auto_size: Optional[Union[bool, str]] = None,# None/False, True, or preset ('g2_botwar','g2_1v1','g2_classic','g2_wide_1v1','g2_large')
+        aspect_ratio: Optional[float] = None,        # Reasonable range: 1.0..2.0 (classic G2: 1.5 [3:2] or 4/3 [1.33])
         fleet_speed: float = DEFAULT_FLEET_SPEED,
         tick_dt: float = DEFAULT_TICK_DT,
         max_ticks: int = DEFAULT_MAX_TICKS,
@@ -854,18 +1028,28 @@ class GalconSim:
         physics_substeps: int = DEFAULT_PHYSICS_SUBSTEPS,
         use_cpp: Optional[bool] = None,
     ) -> "GalconSim":
+        resolved_w, resolved_h = resolve_map_dimensions(
+            num_planets=num_planets,
+            num_players=num_players,
+            symmetric=symmetric,
+            width=width,
+            height=height,
+            density=density,
+            auto_size=auto_size,
+            aspect_ratio=aspect_ratio,
+        )
         planets = generate_galcon_map(
             seed=seed,
             num_planets=num_planets,
             num_players=num_players,
-            width=width,
-            height=height,
+            width=resolved_w,
+            height=resolved_h,
             symmetric=symmetric,
         )
         return cls(
             planets,
-            width=width,
-            height=height,
+            width=resolved_w,
+            height=resolved_h,
             fleet_speed=fleet_speed,
             tick_dt=tick_dt,
             max_ticks=max_ticks,
