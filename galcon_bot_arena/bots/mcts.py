@@ -1,11 +1,11 @@
-"""Pure MCTS (zero neural network) bot powered by ``galcon_tools.sim``."""
+"""Pure MCTS (zero neural network) bot powered by ``galcon_bot_arena.sim``."""
 
 from __future__ import annotations
 
 import math
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
-from galcon_tools.sim import (
+from galcon_bot_arena.sim import (
     FastGalconCppSim,
     GalconSim,
     HAS_FAST_SIM_CPP,

@@ -1,0 +1,253 @@
+"""Multiprocessing simultaneous-tick GalconSim tournament arena with Bradley-Terry Elo.
+
+Runs duplicate-bridge paired matches (identical mirrored maps played from both Player 1 and
+Player 2 seats) across parallel CPU workers, computes Bradley-Terry MLE Elo ratings + standard
+errors via ``galcon_bot_arena.elo``, tracks per-bot move latency (mean / P95 ms), and can optionally
+record sample 20 Hz HTML5 replays via ``galcon_bot_arena.replay``.
+"""
+
+from __future__ import annotations
+
+import itertools
+import os
+import time
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+
+from galcon_bot_arena.elo import EloEstimate, MatchRecord, fit_bradley_terry_elo
+from galcon_bot_arena.sim import (
+    DEFAULT_FLEET_SPEED,
+    DEFAULT_MAP_HEIGHT,
+    DEFAULT_MAP_WIDTH,
+    DEFAULT_MAX_TICKS,
+    DEFAULT_PHYSICS_SUBSTEPS,
+    DEFAULT_TICK_DT,
+    GalconSim,
+    Order,
+    generate_galcon_map,
+)
+
+
+@dataclass
+class BotSpec:
+    """Picklable specification for constructing a bot inside worker processes."""
+
+    name: str
+    factory: Callable[..., Any]
+    kwargs: Dict[str, Any] = field(default_factory=dict)
+
+    def create(self) -> Any:
+        return self.factory(**self.kwargs)
+
+
+@dataclass
+class MatchOutcome:
+    player_a: str
+    player_b: str
+    wins_a: int
+    draws: int
+    losses_a: int
+    avg_ticks: float
+    times_a_ms: List[float] = field(default_factory=list)
+    times_b_ms: List[float] = field(default_factory=list)
+
+
+@dataclass
+class ArenaResult:
+    estimates: Dict[str, EloEstimate]
+    outcomes: List[MatchOutcome]
+    latency_ms: Dict[str, Tuple[float, float]]  # player -> (mean_ms, p95_ms)
+    elapsed_sec: float
+
+    def format_leaderboard(self) -> str:
+        rows = sorted(self.estimates.values(), key=lambda e: e.elo, reverse=True)
+        lines = [
+            f"{'Bot':18s} | {'BT Elo':14s} | {'W-D-L':13s} | {'Win %':6s} | {'Mean / P95 ms'}",
+            "-" * 74,
+        ]
+        for e in rows:
+            tot = max(1, e.games)
+            wr = (e.wins + 0.5 * e.draws) / tot * 100.0
+            mean_ms, p95_ms = self.latency_ms.get(e.player_id, (0.0, 0.0))
+            lines.append(
+                f"{e.player_id:18s} | {e.elo:+6.1f} +/- {e.elo_std:4.1f} "
+                f"| {e.wins:3d}-{e.draws:2d}-{e.losses:3d}   | {wr:5.1f}% | {mean_ms:5.2f} / {p95_ms:5.2f} ms"
+            )
+        return "\n".join(lines)
+
+
+def _invoke_bot(bot: Any, sim: GalconSim, player: int) -> Sequence[Order]:
+    if hasattr(bot, "act"):
+        return bot.act(sim, player) or ()
+    return bot(sim, player) or ()
+
+
+def _reset_bot(bot: Any) -> None:
+    if hasattr(bot, "reset"):
+        bot.reset()
+
+
+def play_sim_match(
+    spec_a: BotSpec,
+    spec_b: BotSpec,
+    *,
+    seeds: Sequence[int],
+    num_planets: int = 16,
+    width: float = DEFAULT_MAP_WIDTH,
+    height: float = DEFAULT_MAP_HEIGHT,
+    fleet_speed: float = DEFAULT_FLEET_SPEED,
+    tick_dt: float = DEFAULT_TICK_DT,
+    max_ticks: int = DEFAULT_MAX_TICKS,
+    allow_redirect: bool = False,
+    physics_substeps: int = DEFAULT_PHYSICS_SUBSTEPS,
+) -> MatchOutcome:
+    """Play duplicate-bridge paired games (2 games per seed, swapping seats) between two bots."""
+    bot_a = spec_a.create()
+    bot_b = spec_b.create()
+    wins_a = draws = losses_a = 0
+    times_a: List[float] = []
+    times_b: List[float] = []
+    ticks_list: List[int] = []
+
+    for seed in seeds:
+        planets_base = generate_galcon_map(seed=int(seed), num_planets=num_planets, width=width, height=height)
+        for swap in (False, True):
+            _reset_bot(bot_a)
+            _reset_bot(bot_b)
+            sim = GalconSim(
+                [type(p)(p.id, p.owner, p.ships, p.x, p.y, p.production, p.radius) for p in planets_base],
+                [],
+                width=width,
+                height=height,
+                fleet_speed=fleet_speed,
+                tick_dt=tick_dt,
+                max_ticks=max_ticks,
+                allow_redirect=allow_redirect,
+                physics_substeps=physics_substeps,
+                use_cpp=True,
+            )
+            p1_bot, p2_bot = (bot_b, bot_a) if swap else (bot_a, bot_b)
+            while not sim.done and sim.tick < sim.max_ticks:
+                t0 = time.perf_counter()
+                o1 = list(_invoke_bot(p1_bot, sim, 1))
+                dt1 = (time.perf_counter() - t0) * 1000.0
+                t1 = time.perf_counter()
+                o2 = list(_invoke_bot(p2_bot, sim, 2))
+                dt2 = (time.perf_counter() - t1) * 1000.0
+                if swap:
+                    times_b.append(dt1)
+                    times_a.append(dt2)
+                else:
+                    times_a.append(dt1)
+                    times_b.append(dt2)
+                sim.step({1: o1, 2: o2})
+
+            w = sim.winner()
+            a_seat = 2 if swap else 1
+            b_seat = 1 if swap else 2
+            if w == a_seat:
+                wins_a += 1
+            elif w == b_seat:
+                losses_a += 1
+            else:
+                draws += 1
+            ticks_list.append(sim.tick)
+
+    return MatchOutcome(
+        player_a=spec_a.name,
+        player_b=spec_b.name,
+        wins_a=wins_a,
+        draws=draws,
+        losses_a=losses_a,
+        avg_ticks=float(np.mean(ticks_list)) if ticks_list else 0.0,
+        times_a_ms=times_a,
+        times_b_ms=times_b,
+    )
+
+
+def _worker_play(args: Tuple[BotSpec, BotSpec, Dict[str, Any]]) -> MatchOutcome:
+    spec_a, spec_b, kw = args
+    return play_sim_match(spec_a, spec_b, **kw)
+
+
+class SimArena:
+    """Runs parallel round-robin tournaments over ``GalconSim`` bots with Bradley-Terry Elo."""
+
+    def __init__(
+        self,
+        *,
+        num_planets: int = 16,
+        width: float = DEFAULT_MAP_WIDTH,
+        height: float = DEFAULT_MAP_HEIGHT,
+        fleet_speed: float = DEFAULT_FLEET_SPEED,
+        tick_dt: float = DEFAULT_TICK_DT,
+        max_ticks: int = DEFAULT_MAX_TICKS,
+        allow_redirect: bool = False,
+        physics_substeps: int = DEFAULT_PHYSICS_SUBSTEPS,
+        max_workers: Optional[int] = None,
+    ) -> None:
+        self.sim_kwargs: Dict[str, Any] = dict(
+            num_planets=num_planets,
+            width=width,
+            height=height,
+            fleet_speed=fleet_speed,
+            tick_dt=tick_dt,
+            max_ticks=max_ticks,
+            allow_redirect=allow_redirect,
+            physics_substeps=physics_substeps,
+        )
+        self.max_workers = max_workers
+
+    def run_round_robin(
+        self,
+        bots: Sequence[BotSpec],
+        *,
+        seeds: Sequence[int],
+        anchor_name: Optional[str] = None,
+        anchor_elo: float = 0.0,
+        prior_draws: float = 0.1,
+    ) -> ArenaResult:
+        if len(bots) < 2:
+            raise ValueError("SimArena requires at least 2 bots.")
+        t0 = time.perf_counter()
+        pair_kwargs = dict(self.sim_kwargs, seeds=list(seeds))
+        jobs = [(a, b, pair_kwargs) for a, b in itertools.combinations(bots, 2)]
+
+        workers = self.max_workers if self.max_workers is not None else min(len(jobs), os.cpu_count() or 1)
+        outcomes: List[MatchOutcome] = []
+        if workers <= 1 or len(jobs) == 1:
+            for j in jobs:
+                outcomes.append(_worker_play(j))
+        else:
+            with ProcessPoolExecutor(max_workers=workers) as pool:
+                futs = [pool.submit(_worker_play, j) for j in jobs]
+                for fut in as_completed(futs):
+                    outcomes.append(fut.result())
+
+        names = [b.name for b in bots]
+        anchor = anchor_name if anchor_name in names else names[0]
+        records = [
+            MatchRecord(player_a=o.player_a, player_b=o.player_b, wins_a=o.wins_a, draws=o.draws, losses_a=o.losses_a)
+            for o in outcomes
+        ]
+        estimates = fit_bradley_terry_elo(
+            names, records, anchor_id=anchor, anchor_elo=anchor_elo, prior_draws=prior_draws
+        )
+
+        lats: Dict[str, List[float]] = {n: [] for n in names}
+        for o in outcomes:
+            lats[o.player_a].extend(o.times_a_ms)
+            lats[o.player_b].extend(o.times_b_ms)
+        latency_ms = {
+            n: (round(float(np.mean(v)), 2), round(float(np.percentile(v, 95)), 2)) if v else (0.0, 0.0)
+            for n, v in lats.items()
+        }
+        return ArenaResult(
+            estimates=estimates,
+            outcomes=outcomes,
+            latency_ms=latency_ms,
+            elapsed_sec=round(time.perf_counter() - t0, 2),
+        )

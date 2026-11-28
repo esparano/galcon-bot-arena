@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from typing import List
 
-from galcon_tools.sim import GalconSim, Order
+from galcon_bot_arena.sim import GalconSim, Order
 
-from galcon_bots.mcts import _score_and_prune_actions
+from galcon_bot_arena.bots.mcts import _score_and_prune_actions
 
 
 class HiveMindBot:

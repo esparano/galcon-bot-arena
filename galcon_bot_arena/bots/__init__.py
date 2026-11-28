@@ -1,16 +1,16 @@
 """Collection of Galcon bots (HiveMind, pure C++ MCTS, and native C++ benchmark bots)."""
 
-from galcon_bots.base import GalconBot, PassBot, RandomSimBot
-from galcon_bots.cpp import (
+from galcon_bot_arena.bots.base import GalconBot, PassBot, RandomSimBot
+from galcon_bot_arena.bots.cpp import (
     CPP_BOT_KINDS,
     CPP_BOT_TYPES,
     GalconCppBot,
     GalconSimCppBot,
     HAS_CPP_BOTS,
 )
-from galcon_bots.hivemind import HiveMindBot
-from galcon_bots.mcts import GalconMCTSSearch, GalconSimMCTSBot
-from galcon_bots.registry import list_bots, make_bot, make_bot_spec
+from galcon_bot_arena.bots.hivemind import HiveMindBot
+from galcon_bot_arena.bots.mcts import GalconMCTSSearch, GalconSimMCTSBot
+from galcon_bot_arena.bots.registry import list_bots, make_bot, make_bot_spec
 
 __all__ = [
     "CPP_BOT_KINDS",

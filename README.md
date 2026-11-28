@@ -1,24 +1,30 @@
-# galcon-bots
+# galcon-bot-arena
 
-Collection of Galcon bots built on [`galcon-tools`](https://github.com/esparano/galcon-tools) (calibrated C++17 Galcon 2/3 physics simulator, Bradley-Terry Elo arena, and 20 Hz HTML5 replay viewer).
+Unified Galcon physics simulator, tournament arena, 20 Hz HTML5 replay viewer, and bot suite (used both standalone and as the shared physics/Elo/bot backend for `LightZero`).
 
 ## Repo Structure
 
 ```text
-galcon_bots/
-  base.py       Common GalconBot protocol + PassBot / RandomSimBot baselines
-  mcts.py       Pure C++ PUCT MCTS search engine & GalconSimMCTSBot (zero-NN)
-  cpp/          Auto-compiled C++17 benchmark bots (Waffle, WaffleOpt, Sparky,
-                SparkyN, Greedy, Expand, Pressure, Arcade, Counter) with both
-                native GalconSim and LightZero GalconEnv adapters
-  hivemind/     HiveMind bot (Python port & evolution targeting Galcon 3 / Vex)
-  registry.py   Unified bot factory & SimArena BotSpec builder
-tests/          Pytest suite covering MCTS, all 9 C++ bots, registry, and SimArena
+galcon_bot_arena/
+  sim/      Calibrated C++17 multi-ship Galcon 2/3 physics engine (sim_core.cpp,
+            fast_sim_cpp.py, sim.py, rules.py) with Waffle G2 physics fixes
+  elo/      Pure-NumPy Bradley-Terry MLE Elo solver, Swiss/ladder scheduler, EloLadder
+  replay/   Interactive 20 Hz HTML5 replay recorder & viewer + procedural ship/spark sprites
+  arena/    Multiprocessing simultaneous-tick GalconSim tournament arena (SimArena)
+  probes/   Real Galcon 2 Lua physics & spawn probe mods, verifier, and recorded G2 traces
+  bots/
+    base.py       Common GalconBot protocol + PassBot / RandomSimBot baselines
+    mcts.py       Pure C++ PUCT MCTS search engine & GalconSimMCTSBot (zero-NN)
+    cpp/          Auto-compiled C++17 benchmark bots (Waffle, WaffleOpt, Sparky,
+                  SparkyN, Greedy, Expand, Pressure, Arcade, Counter)
+    hivemind/     HiveMind bot (Python port & evolution targeting Galcon 3 / Vex)
+    registry.py   Unified make_bot() & SimArena make_bot_spec() factory
+tests/      Full pytest suite covering sim, Elo, replay viewer, arena, probes, and all bots
 ```
 
 ## Quick Start (WSL + Windows C: Drive)
 
 ```bash
-cd /mnt/c/Users/Evan/Documents/GitHub/galcon-bots
+cd /mnt/c/Users/Evan/Documents/GitHub/galcon-bot-arena
 /home/evan/miniconda3/envs/lightzero/bin/pytest -v
 ```

@@ -1,11 +1,11 @@
-"""Common bot protocol and simple baseline bots for ``galcon_tools.sim.GalconSim``."""
+"""Common bot protocol and simple baseline bots for ``galcon_bot_arena.sim.GalconSim``."""
 
 from __future__ import annotations
 
 import random
 from typing import List, Protocol, Sequence
 
-from galcon_tools.sim import GalconSim, Order, SendOrder
+from galcon_bot_arena.sim import GalconSim, Order, SendOrder
 
 
 class GalconBot(Protocol):

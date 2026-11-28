@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import pytest
-from galcon_tools.arena import SimArena
-from galcon_tools.replay import record_sim_match_20hz, render_replay_html
-from galcon_tools.sim import GalconSim, generate_galcon_map
+from galcon_bot_arena.arena import SimArena
+from galcon_bot_arena.replay import record_sim_match_20hz, render_replay_html
+from galcon_bot_arena.sim import GalconSim, generate_galcon_map
 
-from galcon_bots import CPP_BOT_TYPES, HAS_CPP_BOTS, HiveMindBot, make_bot, make_bot_spec
+from galcon_bot_arena.bots import CPP_BOT_TYPES, HAS_CPP_BOTS, HiveMindBot, make_bot, make_bot_spec
 
 
 @pytest.mark.parametrize("bot_type", CPP_BOT_TYPES)

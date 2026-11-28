@@ -3,25 +3,29 @@ requires = ["setuptools>=61.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "galcon-bots"
+name = "galcon-bot-arena"
 version = "0.1.0"
-description = "Collection of Galcon bots (HiveMind, pure C++ MCTS, Waffle, Sparky, Greedy, Expand, etc.) powered by galcon-tools"
+description = "Calibrated C++17 Galcon 2/3 physics simulator, Bradley-Terry Elo arena, 20 Hz HTML5 replay viewer, G2 physics probes, and Galcon bots (HiveMind, MCTS, Waffle, Sparky, etc.)"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
-    "galcon-tools>=0.1.0",
     "numpy>=1.24",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=7.0"]
+replay = ["Pillow>=9.0"]
+dev = ["pytest>=7.0", "Pillow>=9.0"]
 
 [tool.setuptools.packages.find]
-include = ["galcon_bots*"]
+include = ["galcon_bot_arena*"]
 
 [tool.setuptools.package-data]
-"galcon_bots.cpp" = ["*.cpp", "*.hpp"]
+"galcon_bot_arena.sim" = ["*.cpp"]
+"galcon_bot_arena.bots.cpp" = ["*.cpp", "*.hpp"]
+"galcon_bot_arena.replay" = ["*.html", "assets/*.png"]
+"galcon_bot_arena.probes" = ["*.lua", "traces/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+markers = ["unittest: unit tests"]

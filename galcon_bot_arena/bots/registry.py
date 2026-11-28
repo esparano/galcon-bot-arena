@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from typing import Any, List
 
-from galcon_tools.arena import BotSpec
+from galcon_bot_arena.arena import BotSpec
 
-from galcon_bots.base import PassBot, RandomSimBot
-from galcon_bots.cpp import CPP_BOT_KINDS, CPP_BOT_TYPES, GalconSimCppBot
-from galcon_bots.hivemind import HiveMindBot
-from galcon_bots.mcts import GalconSimMCTSBot
+from galcon_bot_arena.bots.base import PassBot, RandomSimBot
+from galcon_bot_arena.bots.cpp import CPP_BOT_KINDS, CPP_BOT_TYPES, GalconSimCppBot
+from galcon_bot_arena.bots.hivemind import HiveMindBot
+from galcon_bot_arena.bots.mcts import GalconSimMCTSBot
 
 
 def list_bots() -> List[str]:
@@ -39,5 +39,5 @@ def make_bot(name: str, **kwargs: Any) -> Any:
 
 
 def make_bot_spec(name: str, **kwargs: Any) -> BotSpec:
-    """Build a picklable ``galcon_tools.arena.BotSpec`` for multiprocessing tournaments."""
+    """Build a picklable ``galcon_bot_arena.arena.BotSpec`` for multiprocessing tournaments."""
     return BotSpec(name=name, factory=make_bot, kwargs={"name": name, **kwargs})

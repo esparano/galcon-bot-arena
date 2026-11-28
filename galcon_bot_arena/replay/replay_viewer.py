@@ -1,0 +1,471 @@
+"""Shared 20 Hz HTML5 replay recorder & generator for Galcon (C++17 multi-ship simulator).
+
+Provides the shared HTML template, bundled ship/spark sprites, optional local Galcon 2 sprite
+loader, order-preserving landing matcher, ``render_replay_html``, and ``record_sim_match_20hz``
+for recording simultaneous-tick ``GalconSim`` bot matches.
+"""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+import math
+import os
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+
+from galcon_bot_arena.sim import (
+    DEFAULT_FLEET_SPEED,
+    DEFAULT_MAP_HEIGHT,
+    DEFAULT_MAP_WIDTH,
+    DEFAULT_MAX_TICKS,
+    DEFAULT_PHYSICS_SUBSTEPS,
+    DEFAULT_TICK_DT,
+    GalconSim,
+    HAS_FAST_SIM_CPP,
+    Order,
+    SendOrder,
+    generate_galcon_map,
+    step_physics_cpp,
+)
+
+TEMPLATE_PATH = Path(__file__).with_name("replay_viewer_template.html")
+BUNDLED_ASSETS_DIR = Path(__file__).with_name("assets")
+
+BUNDLED_SHIP_SKINS: Tuple[Tuple[str, str, str], ...] = (
+    ("classic", "Classic Hollow", "ship-classic.png"),
+)
+
+G2_SHIP_SKINS: Tuple[Tuple[str, str, str], ...] = (
+    ("classic", "G2 Classic (ship-0)", "ship-0.png"),
+)
+
+DEFAULT_G2_DATA_DIRS: Tuple[Path, ...] = (
+    Path("/mnt/c/Program Files (x86)/Steam/steamapps/common/Galcon 2/data"),
+    Path("/mnt/c/Program Files/Steam/steamapps/common/Galcon 2/data"),
+    Path(r"C:\Program Files (x86)\Steam\steamapps\common\Galcon 2\data"),
+    Path(r"C:\Program Files\Steam\steamapps\common\Galcon 2\data"),
+)
+
+
+def find_g2_data_dir(explicit_dir: Optional[str | os.PathLike] = None) -> Optional[Path]:
+    """Return the first existing Galcon 2 ``data/`` directory containing ``ship-0.png``."""
+    candidates: List[Path] = []
+    if explicit_dir is not None:
+        candidates.append(Path(explicit_dir))
+    env_dir = os.environ.get("GALCON2_DATA_DIR")
+    if env_dir:
+        candidates.append(Path(env_dir))
+    if explicit_dir is None and not env_dir:
+        candidates.extend(DEFAULT_G2_DATA_DIRS)
+    for path in candidates:
+        try:
+            if (path / "ship-0.png").is_file():
+                return path
+        except OSError:
+            continue
+    return None
+
+
+def _tint_g2_sprite(png_path: Path, rgb: Tuple[int, int, int]) -> str:
+    """Alpha-key a black-background grayscale G2 glow sprite into a neon-tinted PNG data URI."""
+    from PIL import Image
+
+    im = Image.open(png_path).convert("L")
+    w, h = im.size
+    out = Image.new("RGBA", (w, h))
+    src = im.load()
+    dst = out.load()
+    r0, g0, b0 = rgb
+    for y in range(h):
+        for x in range(w):
+            v = src[x, y] / 255.0
+            if v <= 0.004:
+                dst[x, y] = (0, 0, 0, 0)
+            else:
+                core = (v ** 3) * 0.42
+                r = int(min(255, round(r0 + (255 - r0) * core)))
+                g = int(min(255, round(g0 + (255 - g0) * core)))
+                b = int(min(255, round(b0 + (255 - b0) * core)))
+                a = int(min(255, round(v * 255)))
+                dst[x, y] = (r, g, b, a)
+    buf = io.BytesIO()
+    out.save(buf, format="PNG", optimize=True)
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def _alpha_key_g2_color_fx(png_path: Path) -> str:
+    """Convert a black-background RGB G2 effect sprite into an RGBA data URI."""
+    from PIL import Image
+
+    im = Image.open(png_path).convert("RGB")
+    w, h = im.size
+    out = Image.new("RGBA", (w, h))
+    src = im.load()
+    dst = out.load()
+    for y in range(h):
+        for x in range(w):
+            r, g, b = src[x, y]
+            m = max(r, g, b)
+            if m <= 3:
+                dst[x, y] = (0, 0, 0, 0)
+            else:
+                scale = 255.0 / m
+                dst[x, y] = (
+                    min(255, int(round(r * scale))),
+                    min(255, int(round(g * scale))),
+                    min(255, int(round(b * scale))),
+                    m,
+                )
+    buf = io.BytesIO()
+    out.save(buf, format="PNG", optimize=True)
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def load_g2_sprites(
+    g2_data_dir: Optional[str | os.PathLike] = None,
+    use_bundled: bool = True,
+) -> Dict[str, Dict[str, Any]]:
+    """Load ship and spark sprites for the HTML replay viewer."""
+    try:
+        import PIL  # noqa: F401
+    except ImportError:
+        return {"ships": {}, "fx": {}}
+
+    explicit_g2 = g2_data_dir is not None or bool(os.environ.get("GALCON2_DATA_DIR"))
+    if explicit_g2:
+        g2_root = find_g2_data_dir(g2_data_dir)
+        if g2_root is not None:
+            assets: Dict[str, Dict[str, Any]] = {"ships": {}, "fx": {}}
+            for key, label, fname in G2_SHIP_SKINS:
+                fpath = g2_root / fname
+                if fpath.is_file():
+                    assets["ships"][key] = {
+                        "label": label,
+                        "file": fname,
+                        "p1": _tint_g2_sprite(fpath, (74, 158, 255)),
+                        "p2": _tint_g2_sprite(fpath, (255, 92, 92)),
+                    }
+            spark_path = g2_root / "spark.png"
+            spark_glow_path = g2_root / "spark-1.png"
+            if spark_path.is_file():
+                assets["fx"]["spark_hostile"] = _alpha_key_g2_color_fx(spark_path)
+            if spark_glow_path.is_file():
+                assets["fx"]["spark_glow"] = _alpha_key_g2_color_fx(spark_glow_path)
+            return assets
+
+    if use_bundled and (BUNDLED_ASSETS_DIR / "ship-classic.png").is_file():
+        assets = {"ships": {}, "fx": {}}
+        for key, label, fname in BUNDLED_SHIP_SKINS:
+            fpath = BUNDLED_ASSETS_DIR / fname
+            if fpath.is_file():
+                assets["ships"][key] = {
+                    "label": label,
+                    "file": fname,
+                    "p1": _tint_g2_sprite(fpath, (74, 158, 255)),
+                    "p2": _tint_g2_sprite(fpath, (255, 92, 92)),
+                }
+        spark_path = BUNDLED_ASSETS_DIR / "spark.png"
+        spark_glow_path = BUNDLED_ASSETS_DIR / "spark-glow.png"
+        if spark_path.is_file():
+            assets["fx"]["spark_hostile"] = _alpha_key_g2_color_fx(spark_path)
+        if spark_glow_path.is_file():
+            assets["fx"]["spark_glow"] = _alpha_key_g2_color_fx(spark_glow_path)
+        return assets
+
+    return {"ships": {}, "fx": {}}
+
+
+def _find_landed_units(
+    before_units: Sequence[Sequence[float]],
+    before_headings: Sequence[Sequence[float]],
+    after_units: Sequence[Sequence[float]],
+    step_dist: float,
+) -> List[Tuple[float, float]]:
+    """Order-preserving DP match over a single substep to identify landed unit coordinates."""
+    n = len(before_units)
+    m = len(after_units)
+    if m >= n:
+        return []
+    if m == 0:
+        return [(float(u[0]), float(u[1])) for u in before_units]
+
+    inf = 1e18
+    dp = [[inf] * (m + 1) for _ in range(n + 1)]
+    take = [[False] * (m + 1) for _ in range(n + 1)]
+    for i in range(n + 1):
+        dp[i][0] = 0.0
+    for i in range(1, n + 1):
+        u = before_units[i - 1]
+        h = before_headings[i - 1]
+        px = float(u[0]) + step_dist * float(h[0])
+        py = float(u[1]) + step_dist * float(h[1])
+        for j in range(1, min(i, m) + 1):
+            best = dp[i - 1][j]
+            chose = False
+            b = after_units[j - 1]
+            dx = px - float(b[0])
+            dy = py - float(b[1])
+            c = dp[i - 1][j - 1] + dx * dx + dy * dy
+            if c < best:
+                best = c
+                chose = True
+            dp[i][j] = best
+            take[i][j] = chose
+
+    matched = set()
+    i, j = n, m
+    while j > 0 and i > 0:
+        if take[i][j]:
+            matched.add(i - 1)
+            i -= 1
+            j -= 1
+        else:
+            i -= 1
+    return [(float(before_units[k][0]), float(before_units[k][1])) for k in range(n) if k not in matched]
+
+
+def render_replay_html(
+    replays: Sequence[Dict[str, Any]],
+    g2_data_dir: Optional[str | os.PathLike] = None,
+    template_path: Path = TEMPLATE_PATH,
+) -> str:
+    """Embed recorded 20 Hz replays and bundled/G2 sprites into a self-contained HTML string."""
+    html = Path(template_path).read_text(encoding="utf-8")
+    replays_json = json.dumps(list(replays), separators=(",", ":"))
+    sprites_json = json.dumps(load_g2_sprites(g2_data_dir), separators=(",", ":"))
+    if "/*__REPLAY_DATA__*/[]" not in html:
+        raise ValueError(f"Missing replay placeholder in {template_path}")
+    if "/*__G2_SPRITES__*/{ ships: {}, fx: {} }" not in html:
+        raise ValueError(f"Missing sprites placeholder in {template_path}")
+    return (
+        html.replace("/*__REPLAY_DATA__*/[]", replays_json, 1)
+        .replace("/*__G2_SPRITES__*/{ ships: {}, fx: {} }", sprites_json, 1)
+    )
+
+
+def _sim_compact_snapshot(
+    sim: GalconSim,
+    planet_ids: Sequence[int],
+    ox: float,
+    oy: float,
+    step_idx: int,
+    sub_idx: int,
+    t_sec: float,
+    act_rec: Optional[List[int]],
+    hits: Optional[List[List[int]]],
+) -> Dict[str, Any]:
+    p_dyn = [[int(sim.planets[pid].owner), int(round(float(sim.planets[pid].ships) * 10))] for pid in planet_ids]
+    fleets: List[List[Any]] = []
+    total_units = 0
+    for f in sim.fleets.values():
+        flat: List[int] = []
+        units = f.units or [[f.x, f.y]]
+        headings = f.unit_headings if (f.unit_headings and len(f.unit_headings) == len(units)) else None
+        tp = sim.planets.get(f.target)
+        for idx, (ux, uy) in enumerate(units):
+            if headings is not None:
+                ang = math.atan2(headings[idx][1], headings[idx][0])
+            elif tp is not None:
+                ang = math.atan2(tp.y - uy, tp.x - ux)
+            else:
+                ang = 0.0
+            flat.append(int(round(float(ux - ox) * 10)))
+            flat.append(int(round(float(uy - oy) * 10)))
+            flat.append(int(round(ang * 100)))
+        total_units += len(units)
+        fleets.append([
+            int(f.id),
+            int(f.owner),
+            int(round(float(f.ships) * 10)),
+            int(f.target),
+            flat,
+        ])
+    rec: Dict[str, Any] = {
+        "k": int(step_idx),
+        "sb": int(sub_idx),
+        "t": int(round(t_sec * 100)),
+        "p": p_dyn,
+        "f": fleets,
+        "s": [
+            int(round(float(sim.total_ships(1)))),
+            int(round(float(sim.total_ships(2)))),
+            int(round(float(sim.total_production(1)))),
+            int(round(float(sim.total_production(2)))),
+        ],
+        "u": total_units,
+    }
+    if act_rec is not None:
+        rec["a"] = act_rec
+    if hits:
+        rec["h"] = hits
+    return rec
+
+
+def record_sim_match_20hz(
+    bot1_fn: Callable[[GalconSim, int], Sequence[Order]],
+    bot2_fn: Callable[[GalconSim, int], Sequence[Order]],
+    *,
+    p1_name: str = "P1",
+    p2_name: str = "P2",
+    seed: int = 42,
+    num_planets: int = 16,
+    width: float = DEFAULT_MAP_WIDTH,
+    height: float = DEFAULT_MAP_HEIGHT,
+    fleet_speed: float = DEFAULT_FLEET_SPEED,
+    tick_dt: float = DEFAULT_TICK_DT,
+    max_ticks: int = DEFAULT_MAX_TICKS,
+    allow_redirect: bool = False,
+    physics_substeps: int = DEFAULT_PHYSICS_SUBSTEPS,
+    title: str = "",
+    subtitle: str = "",
+) -> Dict[str, Any]:
+    """Record a simultaneous-tick ``GalconSim`` match at exact 20 Hz substep resolution."""
+    planets = generate_galcon_map(seed=seed, num_planets=num_planets, width=width, height=height)
+    sim = GalconSim(
+        planets,
+        [],
+        width=width,
+        height=height,
+        fleet_speed=fleet_speed,
+        tick_dt=tick_dt,
+        max_ticks=max_ticks,
+        allow_redirect=allow_redirect,
+        physics_substeps=physics_substeps,
+        use_cpp=True,
+    )
+    ox, oy = width * 0.5, height * 0.5
+    planet_ids = sorted(sim.planets.keys())
+    planets_static = [
+        [
+            round(float(sim.planets[pid].x - ox), 2),
+            round(float(sim.planets[pid].y - oy), 2),
+            round(float(sim.planets[pid].radius), 2),
+            int(round(float(sim.planets[pid].production))),
+        ]
+        for pid in planet_ids
+    ]
+
+    substeps = max(1, int(physics_substeps))
+    sub_dt = float(tick_dt) / float(substeps)
+    sub_step_dist = float(fleet_speed) * sub_dt
+
+    frames: List[Dict[str, Any]] = [
+        _sim_compact_snapshot(sim, planet_ids, ox, oy, step_idx=0, sub_idx=0, t_sec=0.0, act_rec=None, hits=None)
+    ]
+    sends = {1: 0, 2: 0}
+    max_units = 0
+
+    while not sim.done and sim.tick < sim.max_ticks:
+        o1 = list(bot1_fn(sim, 1) or ())
+        o2 = list(bot2_fn(sim, 2) or ())
+        sends[1] += sum(1 for o in o1 if isinstance(o, SendOrder))
+        sends[2] += sum(1 for o in o2 if isinstance(o, SendOrder))
+
+        act_rec: Optional[List[int]] = None
+        for pid, ords in ((1, o1), (2, o2)):
+            for o in ords:
+                if isinstance(o, SendOrder) and act_rec is None:
+                    act_rec = [pid, int(o.src_id), int(o.dst_id)]
+
+        # Apply orders without advancing physics, then step substeps one by one for 20 Hz recording
+        sim.apply_orders({1: o1, 2: o2})
+        step_idx = sim.tick + 1
+        saved_dt = sim.tick_dt
+        saved_sub = sim.physics_substeps
+
+        for sb in range(1, substeps + 1):
+            before_owners = {pid: int(sim.planets[pid].owner) for pid in planet_ids}
+            before_fleets: Dict[int, Tuple[int, int, List[List[float]], List[List[float]]]] = {}
+            for fid, f in sim.fleets.items():
+                us = [list(u) for u in (f.units or [[f.x, f.y]])]
+                if f.unit_headings and len(f.unit_headings) == len(us):
+                    hs = [list(h) for h in f.unit_headings]
+                else:
+                    tp = sim.planets.get(f.target)
+                    hs = []
+                    for ux, uy in us:
+                        if tp is not None:
+                            dx, dy = tp.x - ux, tp.y - uy
+                            d = math.hypot(dx, dy)
+                            hs.append([dx / d, dy / d] if d > 1e-6 else [1.0, 0.0])
+                        else:
+                            hs.append([1.0, 0.0])
+                before_fleets[fid] = (int(f.owner), int(f.target), us, hs)
+
+            sim.tick_dt = sub_dt
+            sim.physics_substeps = 1
+            if sim.use_cpp and HAS_FAST_SIM_CPP:
+                step_physics_cpp(sim)
+            else:
+                sim._step_physics_python()
+
+            hits: List[List[int]] = []
+            for fid, (owner, tgt, b_units, b_headings) in before_fleets.items():
+                after_f = sim.fleets.get(fid)
+                a_units = (after_f.units or [[after_f.x, after_f.y]]) if after_f is not None else []
+                landed = _find_landed_units(b_units, b_headings, a_units, sub_step_dist)
+                if not landed:
+                    continue
+                tp = sim.planets.get(tgt)
+                if tp is None:
+                    continue
+                hostile = 1 if before_owners.get(tgt, 0) != owner else 0
+                for lx, ly in landed:
+                    dx = lx - tp.x
+                    dy = ly - tp.y
+                    d = math.hypot(dx, dy)
+                    if d > 1e-6:
+                        hx = tp.x + (dx / d) * tp.radius - ox
+                        hy = tp.y + (dy / d) * tp.radius - oy
+                    else:
+                        hx = tp.x - ox
+                        hy = tp.y - oy
+                    hits.append([
+                        int(round(hx * 10)),
+                        int(round(hy * 10)),
+                        int(owner),
+                        int(hostile),
+                    ])
+
+            t_sec = (step_idx - 1) * float(saved_dt) + sb * sub_dt
+            snap = _sim_compact_snapshot(
+                sim,
+                planet_ids,
+                ox,
+                oy,
+                step_idx=step_idx,
+                sub_idx=sb,
+                t_sec=t_sec,
+                act_rec=act_rec if sb == 1 else None,
+                hits=hits if hits else None,
+            )
+            max_units = max(max_units, snap["u"])
+            frames.append(snap)
+
+        sim.tick_dt = saved_dt
+        sim.physics_substeps = saved_sub
+        sim.tick += 1
+        sim._check_terminal()
+
+    w = sim.winner()
+    winner_norm = int(w) if w in (1, 2) else -1
+    return {
+        "title": title or f"{p1_name} vs {p2_name} (seed {seed})",
+        "subtitle": subtitle,
+        "p1": p1_name,
+        "p2": p2_name,
+        "seed": int(seed),
+        "winner": winner_norm,
+        "steps": int(sim.tick),
+        "grid_max_x": float(ox),
+        "grid_max_y": float(oy),
+        "tick_seconds": float(tick_dt),
+        "sub_dt": float(sub_dt),
+        "substeps": int(substeps),
+        "sends": [sends[1], sends[2]],
+        "max_units": int(max_units),
+        "planets": planets_static,
+        "frames": frames,
+    }

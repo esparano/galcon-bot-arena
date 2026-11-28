@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from galcon_tools.sim import (
+from galcon_bot_arena.sim import (
     FastGalconCppSim,
     GalconSim,
     HAS_FAST_SIM_CPP,
@@ -12,7 +12,7 @@ from galcon_tools.sim import (
     generate_galcon_map,
 )
 
-from galcon_bots import GalconMCTSSearch, GalconSimMCTSBot
+from galcon_bot_arena.bots import GalconMCTSSearch, GalconSimMCTSBot
 
 
 def test_mcts_bot_captures_juicy_neutral() -> None:

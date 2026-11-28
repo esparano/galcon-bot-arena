@@ -432,7 +432,7 @@ class GalconCppBot:
 
 
 class GalconSimCppBot:
-    """Direct ``galcon_tools.sim.GalconSim`` adapter for native C++ Galcon bots.
+    """Direct ``galcon_bot_arena.sim.GalconSim`` adapter for native C++ Galcon bots.
 
     Returns the full list of simultaneous ``SendOrder`` / ``RedirOrder`` commands emitted
     by the C++ bot on each tick (preserving exact send percentages and multi-planet launches).
@@ -497,7 +497,7 @@ class GalconSimCppBot:
             pass
 
     def act(self, sim, player: int):
-        from galcon_tools.sim import RedirOrder, SendOrder
+        from galcon_bot_arena.sim import RedirOrder, SendOrder
 
         planets = sorted(sim.planets.values(), key=lambda p: p.id)
         n_planets = len(planets)
