@@ -38,6 +38,10 @@ class StaticMapGeometry:
         "direct_dist",
         "avg_congestion_ratio",
         "sorted_neighbors",
+        "centrality",
+        "cluster_prod",
+        "map_center",
+        "map_radius",
     )
 
     def __init__(self, planets: Sequence[Planet]) -> None:
@@ -85,6 +89,39 @@ class StaticMapGeometry:
             nbrs.sort(key=lambda j: raw_dist[i][j])
             sorted_neighbors.append(tuple(nbrs))
         self.sorted_neighbors = sorted_neighbors
+
+        # Precompute spatial centrality (0 = corner/edge, 1 = map center of mass)
+        # and local production cluster density for CenterControlMind & ClusterControlMind.
+        if n > 0:
+            total_w = sum(max(10.0, float(p.production)) for p in ordered)
+            cx = sum(p.x * max(10.0, float(p.production)) for p in ordered) / total_w
+            cy = sum(p.y * max(10.0, float(p.production)) for p in ordered) / total_w
+            self.map_center: Tuple[float, float] = (cx, cy)
+            dists_from_center = [math.hypot(p.x - cx, p.y - cy) for p in ordered]
+            max_r = max(1.0, max(dists_from_center))
+            self.map_radius: float = max_r
+            self.centrality: Dict[int, float] = {
+                ordered[i].id: max(0.0, 1.0 - dists_from_center[i] / max_r) for i in range(n)
+            }
+
+            raw_cluster: List[float] = []
+            for i in range(n):
+                c_val = 0.0
+                for j in range(n):
+                    if i == j:
+                        continue
+                    d_ij = raw_dist[i][j]
+                    c_val += float(ordered[j].production) / ((1.0 + d_ij / 75.0) ** 1.5)
+                raw_cluster.append(c_val)
+            max_c = max(1.0, max(raw_cluster))
+            self.cluster_prod: Dict[int, float] = {
+                ordered[i].id: raw_cluster[i] / max_c for i in range(n)
+            }
+        else:
+            self.map_center = (0.0, 0.0)
+            self.map_radius = 1.0
+            self.centrality = {}
+            self.cluster_prod = {}
 
 
 class MapTunnels:

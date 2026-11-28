@@ -208,6 +208,8 @@ def simulate_full_attack(
     reservations: Optional[ShipReservations] = None,
     planned_captures: Optional[Dict[int, float]] = None,
     allow_enemy_redirect: bool = True,
+    planet_ships_override: Optional[Dict[int, float]] = None,
+    pending_sends: Optional[Sequence[Tuple[int, int, float]]] = None,
 ) -> FullAttackResult:
     """Port of ``FullAttackSimulation``: sweep all friendly & enemy forces into ``target_id``."""
     target = sim.planets[target_id]
@@ -223,7 +225,28 @@ def simulate_full_attack(
         if p.owner == 0:
             continue
         d = tunnels.dist(p.id, target_id)
-        sources.append((d, True, False, p.owner, p.id, float(p.ships), float(p.production)))
+        p_ships = (
+            float(planet_ships_override[p.id])
+            if (planet_ships_override is not None and p.id in planet_ships_override)
+            else float(p.ships)
+        )
+        sources.append((d, True, False, p.owner, p.id, p_ships, float(p.production)))
+
+    # Conserve already-queued same-tick sends to non-neutral planets (neutral sends pay neutral capture cost).
+    if pending_sends:
+        for idx, (src_id, dst_id, sent_ships) in enumerate(pending_sends):
+            if sent_ships <= 0.0:
+                continue
+            dst_p = sim.planets.get(dst_id)
+            if dst_p is None:
+                continue
+            if dst_p.owner == 0 and dst_id != target_id:
+                continue
+            if sim.allow_redirect:
+                d = tunnels.dist(src_id, target_id)
+            else:
+                d = tunnels.dist(src_id, dst_id) + tunnels.dist(dst_id, target_id)
+            sources.append((d, False, False, player, -1000 - idx, float(sent_ships), 0.0))
 
     for fl in sim.fleets.values():
         if fl.ships <= 0.0:

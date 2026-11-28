@@ -1,9 +1,20 @@
-"""Unit tests for HiveMind v1 modules (tunnels, future timelines, FullAttackSimulation, Minds, bot)."""
+"""Unit tests for HiveMind v2 modules (tunnels, timelines, FullAttack, Propose+Grade Minds, bot)."""
 
 from __future__ import annotations
 
 from galcon_bot_arena.bots import make_bot
-from galcon_bot_arena.bots.hivemind import HiveMindBot
+from galcon_bot_arena.bots.hivemind import (
+    Action,
+    CenterControlMind,
+    ClusterControlMind,
+    DefendRushMind,
+    HiveMindBot,
+    Mind,
+    Opinion,
+    OvercaptureMind,
+    PressureMind,
+    SendLeg,
+)
 from galcon_bot_arena.bots.hivemind.future import (
     ShipReservations,
     build_planet_timelines,
@@ -148,3 +159,167 @@ def test_hivemind_redirects_away_from_doomed_contested_neutral() -> None:
     bot = HiveMindBot()
     orders = bot.act(sim, player=1)
     assert any(isinstance(o, RedirOrder) and o.fleet_id == 101 and o.dst_id == 3 for o in orders)
+
+
+def test_propose_and_grade_architecture_and_grader_only_minds() -> None:
+    # Two equidistant, identical neutrals: P2 is near map center/cluster; P3 is on the top edge.
+    planets = [
+        Planet(1, 1, 100.0, 100.0, 160.0, 100.0, 24.0),  # My home
+        Planet(2, 0, 3.0, 210.0, 160.0, 80.0, 18.0),     # Central neutral (dist ~110)
+        Planet(3, 0, 3.0, 100.0, 50.0, 80.0, 18.0),      # Edge neutral (dist ~110)
+        Planet(4, 2, 100.0, 440.0, 160.0, 100.0, 24.0),  # Enemy home
+        Planet(5, 0, 40.0, 250.0, 220.0, 80.0, 20.0),    # High-prod central cluster neighbor
+        Planet(6, 0, 40.0, 240.0, 100.0, 80.0, 20.0),    # High-prod central cluster neighbor
+    ]
+    sim = GalconSim(planets, [], allow_redirect=True, use_cpp=True)
+    bot = HiveMindBot(record_trace=True)
+    orders = bot.act(sim, player=1)
+    trace = bot.last_decision_trace
+    assert trace is not None
+    assert len(trace.candidates) > 0
+
+    # Verify grader-only minds never propose actions, only attach Opinions!
+    grader_only_names = {"CenterControl", "ClusterControl", "Overcapture", "DefendRush", "Pressure"}
+    for cand in trace.candidates:
+        assert cand.mind_name not in grader_only_names
+
+    # Find candidate expand actions for P2 (center) vs P3 (edge)
+    cand_p2 = next((a for a in trace.candidates if a.has_tag("expand") and a.target_id == 2), None)
+    cand_p3 = next((a for a in trace.candidates if a.has_tag("expand") and a.target_id == 3), None)
+    assert cand_p2 is not None and cand_p3 is not None
+
+    cc_p2 = sum(o.delta for o in cand_p2.opinions if o.mind == "CenterControl")
+    cc_p3 = sum(o.delta for o in cand_p3.opinions if o.mind == "CenterControl")
+    cl_p2 = sum(o.delta for o in cand_p2.opinions if o.mind == "ClusterControl")
+    cl_p3 = sum(o.delta for o in cand_p3.opinions if o.mind == "ClusterControl")
+    assert cc_p2 > cc_p3
+    assert cl_p2 > cl_p3
+    assert cand_p2.overall_priority() > cand_p3.overall_priority()
+
+    # Home must NEVER be dumped 100% into an uncaptured neutral on tick 0!
+    assert all(not (isinstance(o, SendOrder) and o.src_id == 1 and o.percent == 100) for o in orders)
+
+
+def test_custom_grader_mind_can_veto_action() -> None:
+    class VetoAllExpands(Mind):
+        name = "TestVeto"
+
+        def grade_action(self, action: Action, ctx) -> Opinion | None:
+            if action.has_tag("expand"):
+                return Opinion(delta=-1000.0, mind=self.name, reason="vetoed by test")
+            return None
+
+    planets = [
+        Planet(1, 1, 100.0, 80.0, 160.0, 100.0, 24.0),
+        Planet(2, 0, 5.0, 150.0, 160.0, 80.0, 20.0),
+        Planet(3, 2, 100.0, 420.0, 160.0, 100.0, 24.0),
+    ]
+    sim = GalconSim(planets, [], allow_redirect=True, use_cpp=True)
+    bot = HiveMindBot(record_trace=True)
+    bot.minds.append(VetoAllExpands())
+    orders = bot.act(sim, player=1)
+    assert not any(isinstance(o, SendOrder) and o.dst_id == 2 for o in orders)
+    assert bot.last_decision_trace is not None
+    expand_cands = [a for a in bot.last_decision_trace.candidates if a.has_tag("expand")]
+    assert expand_cands and all(a.overall_priority() < 0.0 for a in expand_cands)
+
+
+def test_defend_rush_grader_penalizes_expensive_expand_against_deathball() -> None:
+    planets = [
+        Planet(1, 1, 100.0, 80.0, 160.0, 100.0, 24.0),
+        Planet(2, 0, 30.0, 170.0, 160.0, 70.0, 18.0),
+        Planet(3, 2, 15.0, 400.0, 160.0, 100.0, 24.0),
+    ]
+    # Enemy floating an 85-ship redirectable deathball!
+    deathball = Fleet(
+        id=501,
+        owner=2,
+        ships=85.0,
+        x=320.0,
+        y=160.0,
+        source=3,
+        target=2,
+        radius=6.0,
+        num_units=1,
+        units=[[320.0, 160.0]],
+        unit_headings=[[-1.0, 0.0]],
+    )
+    sim = GalconSim(planets, [deathball], allow_redirect=True, use_cpp=True)
+    bot = HiveMindBot(record_trace=True)
+    bot.act(sim, player=1)
+    assert bot.last_decision_trace is not None
+
+    # Directly verify DefendRushMind detects high rush_threat_level and penalizes expensive expand actions.
+    dr = DefendRushMind()
+    # Reconstruct via a synthetic expand action graded under the same context
+    geom = StaticMapGeometry(planets)
+    from galcon_bot_arena.bots.hivemind.core import HiveContext
+
+    ctx = HiveContext(
+        sim=sim,
+        player=1,
+        opp=2,
+        tunnels=MapTunnels(geom, [1, 3]),
+        timelines=build_planet_timelines(sim, 1),
+        live_ships={1: 100.0},
+        my_total_ships=100.0,
+        en_total_ships=100.0,
+        my_total_prod=100.0,
+        en_total_prod=100.0,
+    )
+    dr.prepare(ctx)
+    assert ctx.rush_threat_level > 0.5
+    exp_action = Action.make_send(
+        priority=15.0,
+        mind="Expand",
+        description="expensive expand",
+        target_id=2,
+        legs=[SendLeg(src_id=1, desired_ships=31.0)],
+        tags=("expand",),
+        meta={"neutral_cost": 31.0},
+    )
+    op = dr.grade_action(exp_action, ctx)
+    assert op is not None and op.delta < -10.0
+
+
+def test_exploit_empty_strikes_emptied_enemy_home() -> None:
+    planets = [
+        Planet(1, 1, 80.0, 120.0, 160.0, 100.0, 24.0),
+        Planet(2, 2, 2.0, 300.0, 160.0, 100.0, 24.0),  # Enemy emptied its home!
+    ]
+    sim = GalconSim(planets, [], allow_redirect=True, use_cpp=True)
+    bot = HiveMindBot(record_trace=True)
+    orders = bot.act(sim, player=1)
+    assert any(isinstance(o, SendOrder) and o.src_id == 1 and o.dst_id == 2 for o in orders)
+    assert bot.last_decision_trace is not None
+    assert any(a.mind_name == "ExploitEmpty" for a in bot.last_decision_trace.candidates)
+
+
+def test_float_mind_survival_and_redirect_cooldown() -> None:
+    # Player 1 has 0 planets left, 1 fleet of 25 ships heading toward fortified P2 (40 ships),
+    # while weak neutral P3 (5 ships) is nearby -> FloatMind redirects to capture P3!
+    planets = [
+        Planet(2, 2, 40.0, 380.0, 160.0, 100.0, 24.0),
+        Planet(3, 0, 5.0, 220.0, 160.0, 70.0, 18.0),
+    ]
+    fl = Fleet(
+        id=701,
+        owner=1,
+        ships=25.0,
+        x=150.0,
+        y=160.0,
+        source=3,
+        target=2,
+        radius=5.0,
+        num_units=1,
+        units=[[150.0, 160.0]],
+        unit_headings=[[1.0, 0.0]],
+    )
+    sim = GalconSim(planets, [fl], allow_redirect=True, use_cpp=True)
+    bot = HiveMindBot(record_trace=True)
+    orders = bot.act(sim, player=1)
+    assert any(isinstance(o, RedirOrder) and o.fleet_id == 701 and o.dst_id == 3 for o in orders)
+    assert 701 in bot._fleet_redir_history
+    assert bot._fleet_redir_history[701] == (sim.tick, 2)
+
+
