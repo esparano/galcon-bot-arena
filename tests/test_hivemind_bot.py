@@ -535,4 +535,175 @@ def test_redirect_stability_soft_penalty_allows_urgent_counter_redirect() -> Non
     assert urgent_def_act.overall_priority() > 50.0
 
 
+def test_calibrated_obstruction_detour_in_static_geometry() -> None:
+    # Clear path vs. planet directly on the corridor vs. planet off to the side
+    p_src = Planet(1, 1, 40.0, 60.0, 160.0, 100.0, 22.0)
+    p_dst = Planet(2, 0, 5.0, 300.0, 160.0, 80.0, 22.0)
+    p_far = Planet(4, 2, 40.0, 180.0, 290.0, 100.0, 22.0)
+
+    geom_clear = StaticMapGeometry([p_src, p_dst, p_far])
+    i_s, i_d = geom_clear.id_to_idx[1], geom_clear.id_to_idx[2]
+    assert geom_clear.direct_dist[i_s][i_s] == 0.0
+    assert geom_clear.direct_dist[i_s][i_d] == geom_clear.direct_dist[i_d][i_s]
+    assert geom_clear.avg_congestion_ratio == 0.0
+    clear_detour = geom_clear.direct_dist[i_s][i_d] - geom_clear.raw_dist[i_s][i_d]
+
+    p_block_center = Planet(3, 0, 20.0, 180.0, 160.0, 80.0, 24.0)
+    p_block_edge = Planet(3, 0, 20.0, 180.0, 178.0, 80.0, 24.0)
+
+    geom_center = StaticMapGeometry([p_src, p_dst, p_block_center, p_far])
+    geom_edge = StaticMapGeometry([p_src, p_dst, p_block_edge, p_far])
+
+    d_center = geom_center.direct_dist[geom_center.id_to_idx[1]][geom_center.id_to_idx[2]]
+    d_edge = geom_edge.direct_dist[geom_edge.id_to_idx[1]][geom_edge.id_to_idx[2]]
+    d_clear = geom_clear.direct_dist[i_s][i_d]
+    assert d_center > d_edge > d_clear
+    assert (d_center - geom_center.raw_dist[geom_center.id_to_idx[1]][geom_center.id_to_idx[2]]) > clear_detour + 25.0
+    assert geom_center.avg_congestion_ratio > 0.0
+
+    # End-to-end physics check: simulate an actual 20-ship fleet flying past p_block_center in GalconSim
+    # (10-ship neutral flips right at the 50% median ship arrival of the 20-ship cloud)
+    sim = GalconSim(
+        [
+            Planet(1, 1, 40.0, 60.0, 160.0, 100.0, 22.0),
+            Planet(2, 0, 10.0, 300.0, 160.0, 80.0, 22.0),
+            Planet(3, 0, 20.0, 180.0, 160.0, 80.0, 24.0),
+            Planet(4, 2, 40.0, 180.0, 290.0, 100.0, 22.0),
+        ],
+        [],
+        allow_redirect=True,
+        use_cpp=True,
+    )
+    sim.step({1: [SendOrder(src_id=1, dst_id=2, percent=50)], 2: []})
+    for _ in range(100):
+        if sim.planets[2].owner == 1:
+            break
+        sim.step({1: [], 2: []})
+    assert sim.planets[2].owner == 1
+    actual_dist = float(sim.tick) * float(sim.tick_dt) * float(sim.fleet_speed)
+    assert abs(d_center - actual_dist) < 15.0
+
+
+def test_dual_centrality_outlier_resistance_and_inplay_shift() -> None:
+    from galcon_bot_arena.bots.hivemind.core import HiveContext
+
+    base_planets = [
+        Planet(1, 1, 50.0, 200.0, 160.0, 100.0, 22.0),  # True center
+        Planet(2, 0, 10.0, 100.0, 160.0, 80.0, 18.0),
+        Planet(3, 0, 10.0, 300.0, 160.0, 80.0, 18.0),
+        Planet(4, 0, 10.0, 200.0, 60.0, 80.0, 18.0),
+        Planet(5, 2, 50.0, 200.0, 260.0, 100.0, 22.0),
+    ]
+    geom_base = StaticMapGeometry(base_planets)
+    adv_base = geom_base.static_closeness_adv[1]
+    assert adv_base > 0.5
+
+    # Adding an extreme far-away low-prod outlier must NOT collapse P1's median-centered closeness advantage
+    with_outlier = base_planets + [Planet(6, 0, 45.0, 1400.0, 1200.0, 15.0, 14.0)]
+    geom_out = StaticMapGeometry(with_outlier)
+    adv_out = geom_out.static_closeness_adv[1]
+    assert adv_out > 0.5
+    assert abs(adv_out - adv_base) < 0.6
+
+    # Dynamic in-play centrality: symmetric map where West cluster is active/cheap and East cluster is
+    # expensive low-prod neutrals (not in play over 22s horizon) -> P_west beats P_east dynamically!
+    planets = [
+        Planet(1, 1, 80.0, 120.0, 160.0, 100.0, 22.0),   # My home (West, owned)
+        Planet(2, 0, 3.0, 180.0, 160.0, 70.0, 18.0),     # Candidate P_west (near active cluster)
+        Planet(3, 0, 3.0, 300.0, 160.0, 70.0, 18.0),     # Candidate P_east (near dead expensive cluster)
+        Planet(4, 2, 80.0, 120.0, 230.0, 100.0, 22.0),   # Enemy planet (West, owned/active)
+        Planet(5, 0, 45.0, 360.0, 160.0, 15.0, 14.0),    # Expensive low-prod neutral (East, dead)
+        Planet(6, 0, 45.0, 360.0, 230.0, 15.0, 14.0),    # Expensive low-prod neutral (East, dead)
+    ]
+    sim = GalconSim(planets, [], allow_redirect=True, use_cpp=True)
+    geom = StaticMapGeometry(planets)
+    par = HiveMindParams(center_static_scale=0.0, center_dynamic_scale=1.5, center_inplay_horizon_sec=22.0)
+    ctx = HiveContext(
+        sim=sim,
+        player=1,
+        opp=2,
+        tunnels=MapTunnels(geom, [1, 4]),
+        timelines=build_planet_timelines(sim, 1),
+        params=par,
+    )
+    cc = CenterControlMind()
+    cc.prepare(ctx)
+    assert ctx.dynamic_closeness_adv[2] > ctx.dynamic_closeness_adv[3]
+
+    act_w = Action.make_send(priority=10.0, mind="Expand", description="w", target_id=2, legs=[SendLeg(1, 4.0)], tags=("expand",))
+    act_e = Action.make_send(priority=10.0, mind="Expand", description="e", target_id=3, legs=[SendLeg(1, 4.0)], tags=("expand",))
+    op_w = cc.grade_action(act_w, ctx)
+    op_e = cc.grade_action(act_e, ctx)
+    dw = op_w.delta if op_w is not None else 0.0
+    de = op_e.delta if op_e is not None else 0.0
+    assert dw > de
+
+
+def test_horizon_cluster_control_and_smooth_synergy() -> None:
+    from galcon_bot_arena.bots.hivemind.core import HiveContext
+
+    # Three neutral candidates:
+    # - P2 sits next to cheap high-prod neutrals (P5, P6: 2 ships, 80 prod) -> strong at BOTH T_short and T_long
+    # - P3 sits next to expensive high-prod neutrals (P7, P8: 42 ships, 100 prod) -> ~0 at T_short=12s, strong at T_long=45s
+    # - P4 is isolated far from everyone -> negative relative to median
+    planets = [
+        Planet(1, 1, 100.0, 240.0, 310.0, 100.0, 22.0),  # My home (equidistant south)
+        Planet(9, 2, 100.0, 240.0, 10.0, 100.0, 22.0),   # Enemy home (equidistant north)
+        Planet(2, 0, 5.0, 80.0, 160.0, 60.0, 16.0),      # Candidate: cheap cluster
+        Planet(5, 0, 2.0, 60.0, 110.0, 80.0, 18.0),
+        Planet(6, 0, 2.0, 60.0, 210.0, 80.0, 18.0),
+        Planet(3, 0, 5.0, 400.0, 160.0, 60.0, 16.0),     # Candidate: expensive cluster
+        Planet(7, 0, 42.0, 420.0, 110.0, 100.0, 22.0),
+        Planet(8, 0, 42.0, 420.0, 210.0, 100.0, 22.0),
+        Planet(4, 0, 5.0, 240.0, 160.0, 60.0, 16.0),     # Candidate: isolated middle
+    ]
+    sim = GalconSim(planets, [], allow_redirect=True, use_cpp=True)
+    geom = StaticMapGeometry(planets)
+    par = HiveMindParams(cluster_horizon_short_sec=12.0, cluster_horizon_long_sec=45.0)
+    ctx = HiveContext(
+        sim=sim,
+        player=1,
+        opp=2,
+        tunnels=MapTunnels(geom, [1, 9]),
+        timelines=build_planet_timelines(sim, 1),
+        params=par,
+    )
+    cl = ClusterControlMind()
+    cl.prepare(ctx)
+
+    s_cheap, l_cheap, _ = ctx.cluster_metrics[2]
+    s_exp, l_exp, _ = ctx.cluster_metrics[3]
+    s_iso, l_iso, _ = ctx.cluster_metrics[4]
+
+    # At short horizon T=12s, cheap cluster decisively beats expensive cluster (which can't pay back yet)
+    assert s_cheap > s_exp
+    # At long horizon T=45s, the expensive 100-prod cluster turns strongly positive vs. isolated P4
+    assert l_exp > l_iso + 10.0
+
+    # Friendly synergy falls off smoothly across the old 120u boundary with no cliff discontinuity
+    syns: list[float] = []
+    for dist_x in (80.0, 115.0, 125.0, 170.0):
+        ps = [
+            Planet(1, 1, 50.0, 50.0, 160.0, 100.0, 20.0),
+            Planet(2, 0, 5.0, 50.0 + dist_x + 40.0, 160.0, 60.0, 16.0),
+            Planet(3, 2, 50.0, 450.0, 160.0, 100.0, 20.0),
+        ]
+        s2 = GalconSim(ps, [], allow_redirect=True, use_cpp=True)
+        g2 = StaticMapGeometry(ps)
+        c2 = HiveContext(
+            sim=s2,
+            player=1,
+            opp=2,
+            tunnels=MapTunnels(g2, [1, 3]),
+            timelines=build_planet_timelines(s2, 1),
+            params=par,
+        )
+        cl.prepare(c2)
+        syns.append(c2.cluster_metrics[2][2])
+    assert syns[0] > syns[1] > syns[2] > syns[3] > 0.0
+    # Change across 115->125 (10u) must be small and smooth, not a sharp cliff!
+    assert (syns[1] - syns[2]) < 0.25 * syns[1]
+
+
+
 

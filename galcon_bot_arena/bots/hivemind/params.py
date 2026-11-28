@@ -323,11 +323,25 @@ class HiveMindParams:
     # ------------------------------------------------------------------
     # 9. Spatial & Risk Grader Parameters
     # ------------------------------------------------------------------
-    center_neutral_offset: float = _p(0.15, 0.0, 0.70, "graders", "Centrality baseline offset")
-    center_scale: float = _p(5.2, 0.0, 20.0, "graders", "Centrality opinion scale")
-    cluster_neutral_offset: float = _p(0.18, 0.0, 0.70, "graders", "Cluster density baseline offset")
-    cluster_scale: float = _p(4.8, 0.0, 20.0, "graders", "Cluster density opinion scale")
-    cluster_synergy_max: float = _p(2.5, 0.0, 10.0, "graders", "Max nearby friendly cluster synergy bonus")
+    # CenterControlMind: dual static + dynamic in-play median-centered closeness (ships per sec advantage)
+    center_static_scale: float = _p(1.6, 0.0, 12.0, "graders", "Static all-planet closeness scale (ships/sec)")
+    center_dynamic_scale: float = _p(1.6, 0.0, 12.0, "graders", "Dynamic in-play closeness scale (ships/sec)")
+    center_inplay_horizon_sec: float = _p(22.0, 5.0, 60.0, "graders", "Neutral payback horizon for dynamic in-play center")
+    center_bias: float = _p(0.6, -5.0, 5.0, "graders", "Baseline centrality offset")
+    center_feed_shift_scale: float = _p(0.40, 0.0, 2.0, "graders", "Scale for centrality shift on feed moves")
+
+    # ClusterControlMind: horizon-T payback + smooth congestion-corrected distance falloff
+    cluster_falloff_scale: float = _p(65.0, 20.0, 180.0, "graders", "Cluster distance falloff scale (physical units)")
+    cluster_falloff_exp: float = _p(2.0, 0.5, 4.0, "graders", "Cluster distance falloff exponent")
+    cluster_horizon_short_sec: float = _p(14.0, 4.0, 35.0, "graders", "Short tactical cluster payback horizon T1 (s)")
+    cluster_horizon_long_sec: float = _p(32.0, 15.0, 80.0, "graders", "Long strategic cluster payback horizon T2 (s)")
+    cluster_short_weight: float = _p(0.08, 0.0, 0.60, "graders", "Ship-priority per short-horizon cluster ship")
+    cluster_long_weight: float = _p(0.03, 0.0, 0.30, "graders", "Ship-priority per long-horizon cluster ship")
+    cluster_synergy_scale: float = _p(70.0, 20.0, 200.0, "graders", "Friendly cluster synergy falloff scale (units)")
+    cluster_synergy_exp: float = _p(2.0, 0.5, 4.0, "graders", "Friendly cluster synergy falloff exponent")
+    cluster_synergy_weight: float = _p(1.1, 0.0, 6.0, "graders", "Ship-priority per friendly cluster ships/sec")
+    cluster_bias: float = _p(0.5, -5.0, 5.0, "graders", "Baseline cluster offset")
+
     overcapture_excess_threshold: float = _p(4.0, 1.0, 15.0, "graders", "Neutral excess ship threshold")
     overcapture_excess_penalty: float = _p(0.70, 0.1, 2.5, "graders", "Penalty per excess neutral ship")
     defend_rush_min_threat: float = _p(0.25, 0.05, 0.80, "graders", "Min rush threat to curb expansion")

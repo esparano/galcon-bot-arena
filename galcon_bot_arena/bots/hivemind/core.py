@@ -241,6 +241,10 @@ class HiveContext:
     redir_def_deficit: Dict[int, float] = field(default_factory=dict)
     # Symmetric PressureMind enemy tie-down accounting (friendly fleet_id -> enemy ships tied down)
     fleet_enemy_tiedown: Dict[int, float] = field(default_factory=dict)
+    # CenterControlMind dynamic in-play closeness advantage (planet_id -> seconds faster than median)
+    dynamic_closeness_adv: Dict[int, float] = field(default_factory=dict)
+    # ClusterControlMind horizon-T cluster metrics (planet_id -> (short_adv, long_adv, friendly_syn))
+    cluster_metrics: Dict[int, Tuple[float, float, float]] = field(default_factory=dict)
     forward_targets: Dict[int, int] = field(default_factory=dict)
     front_weights: Dict[int, float] = field(default_factory=dict)
     rush_threat_level: float = 0.0  # 0..1 enemy rush / floating deathball danger

@@ -1,4 +1,4 @@
-"""HiveMind v1.1.0 Minds: Parameterized Proposers, Hybrid Minds, and Grader-Only Minds.
+"""HiveMind v1.2.0 Minds: Parameterized Proposers, Hybrid Minds, and Grader-Only Minds.
 
 Priority calibration framework:
 - ``1.0`` priority unit corresponds approximately to ``1.0`` expected ship value
@@ -36,9 +36,10 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from statistics import median
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from galcon_bot_arena.sim import Fleet, GalconSim, PRODUCTION_DIVISOR, Planet
+from galcon_bot_arena.sim import DEFAULT_FLEET_SPEED, Fleet, GalconSim, PRODUCTION_DIVISOR, Planet
 
 from .core import Action, HiveContext, Mind, Opinion, Plan, SendLeg, exact_send_percent
 from .future import simulate_full_attack
@@ -1616,9 +1617,79 @@ class RedirectStabilityMind(Mind):
 
 
 class CenterControlMind(Mind):
-    """Grader-only Mind: rewards actions that strengthen control of the center of the map."""
+    """Grader-only Mind: dual static + dynamic in-play median-centered closeness centrality.
+
+    Combines two outlier-resistant congestion-corrected centrality measures (both expressed
+    in flight-time seconds faster than the median planet on the map):
+    1. **Static all-planet closeness** (using calibrated ``direct_dist`` weighted by prod).
+    2. **Dynamic in-play closeness** (using live ``tunnel_dist`` weighted by owned planets
+       plus neutrals smoothly weighted by their payback over ``center_inplay_horizon_sec``).
+    Both weights are independently tunable in ``HiveMindParams`` so the optimizer can favor
+    static, dynamic, or any blend.
+    """
 
     name = "CenterControl"
+
+    def prepare(self, ctx: HiveContext) -> None:
+        ctx.dynamic_closeness_adv.clear()
+        sim = ctx.sim
+        par = ctx.params
+        planets = list(sim.planets.values())
+        n = len(planets)
+        if n <= 1:
+            if n == 1:
+                ctx.dynamic_closeness_adv[planets[0].id] = 0.0
+            return
+
+        speed = max(1e-6, float(sim.fleet_speed))
+        prod_rate = 1.0 / float(PRODUCTION_DIVISOR)
+        horizon = max(1.0, float(par.center_inplay_horizon_sec))
+
+        # Weight owned planets by production; weight neutrals smoothly by how cleanly they pay back by `horizon`.
+        weights: Dict[int, float] = {}
+        for p in planets:
+            if p.owner != 0:
+                weights[p.id] = max(10.0, float(p.production))
+            else:
+                gross = float(p.production) * prod_rate * horizon
+                if gross > 1e-6:
+                    payback_frac = max(0.0, 1.0 - float(p.ships) / gross)
+                    weights[p.id] = float(p.production) * payback_frac
+                else:
+                    weights[p.id] = 0.0
+
+        total_w = sum(weights.values())
+        if total_w <= 1e-6:
+            for p in planets:
+                ctx.dynamic_closeness_adv[p.id] = 0.0
+            return
+
+        mean_dists: Dict[int, float] = {}
+        for pi in planets:
+            w_other = total_w - weights[pi.id]
+            if w_other > 1e-6:
+                acc = 0.0
+                for pj in planets:
+                    if pj.id == pi.id:
+                        continue
+                    wj = weights[pj.id]
+                    if wj > 0.0:
+                        acc += wj * ctx.tunnels.dist(pi.id, pj.id)
+                mean_dists[pi.id] = acc / w_other
+            else:
+                mean_dists[pi.id] = 0.0
+
+        med_d = float(median(mean_dists.values()))
+        inv_speed = 1.0 / speed
+        for pid, md in mean_dists.items():
+            ctx.dynamic_closeness_adv[pid] = (med_d - md) * inv_speed
+
+    def _planet_centrality_score(self, pid: int, ctx: HiveContext) -> float:
+        par = ctx.params
+        speed_scale = float(DEFAULT_FLEET_SPEED) / max(1e-6, float(ctx.sim.fleet_speed))
+        s_adv = ctx.tunnels.geom.static_closeness_adv.get(pid, 0.0) * speed_scale
+        d_adv = ctx.dynamic_closeness_adv.get(pid, 0.0)
+        return par.center_static_scale * s_adv + par.center_dynamic_scale * d_adv
 
     def grade_action(self, action: Action, ctx: HiveContext) -> Optional[Opinion]:
         if action.action_type == "pass" or action.target_id is None:
@@ -1627,25 +1698,106 @@ class CenterControlMind(Mind):
             return None
 
         par = ctx.params
-        geom = ctx.tunnels.geom
-        t_cent = geom.centrality.get(action.target_id, 0.5)
+        t_score = self._planet_centrality_score(action.target_id, ctx)
 
         if action.has_tag("expand") or action.has_tag("attack") or action.has_tag("redirect_attack"):
-            delta = (t_cent - par.center_neutral_offset) * par.center_scale
+            delta = max(-3.5, min(6.5, t_score + par.center_bias))
             if abs(delta) > 0.25:
-                return Opinion(delta=delta, mind=self.name, reason=f"centrality={t_cent:.2f}")
+                s_adv = ctx.tunnels.geom.static_closeness_adv.get(action.target_id, 0.0)
+                d_adv = ctx.dynamic_closeness_adv.get(action.target_id, 0.0)
+                return Opinion(
+                    delta=delta,
+                    mind=self.name,
+                    reason=f"cent(s={s_adv:+.2f}s,d={d_adv:+.2f}s)",
+                )
         elif action.has_tag("feed") and action.send_legs:
-            src_cent = geom.centrality.get(action.send_legs[0].src_id, 0.5)
-            delta = (t_cent - src_cent) * (par.center_scale * 0.35)
+            src_score = self._planet_centrality_score(action.send_legs[0].src_id, ctx)
+            delta = (t_score - src_score) * par.center_feed_shift_scale
             if abs(delta) > 0.25:
-                return Opinion(delta=delta, mind=self.name, reason=f"cent-shift={t_cent - src_cent:+.2f}")
+                return Opinion(delta=delta, mind=self.name, reason=f"cent-shift={delta:+.1f}")
         return None
 
 
 class ClusterControlMind(Mind):
-    """Grader-only Mind: rewards capturing/attacking planets in high-production clusters."""
+    """Grader-only Mind: horizon-T payback cluster control with smooth congestion-corrected falloff.
+
+    Evaluates each planet's local production cluster as a function of two tunable time
+    horizons (``T_short``, ``T_long``):
+    - Neutrals contribute ``max(0, (prod_j / 50) * max(0, T - d_ij / speed) - ships_j)``
+      in exact ship units (expensive neutrals that can't pay back by ``T`` contribute 0
+      early and smoothly enter cluster value at longer ``T``).
+    - Owned planets contribute ``(prod_j / 50) * T``.
+    - Both neighbor cluster value and friendly cluster synergy use smooth physical-distance
+      falloff ``(1 + d_direct / scale)^(-exp)`` — no arbitrary hard distance cutoff and no
+      outlier-sensitive ``max`` normalization.
+    """
 
     name = "ClusterControl"
+
+    def prepare(self, ctx: HiveContext) -> None:
+        ctx.cluster_metrics.clear()
+        sim = ctx.sim
+        par = ctx.params
+        planets = list(sim.planets.values())
+        n = len(planets)
+        if n <= 1:
+            if n == 1:
+                ctx.cluster_metrics[planets[0].id] = (0.0, 0.0, 0.0)
+            return
+
+        speed = max(1e-6, float(sim.fleet_speed))
+        prod_rate = 1.0 / float(PRODUCTION_DIVISOR)
+        c_scale = max(1.0, float(par.cluster_falloff_scale))
+        c_exp = max(0.1, float(par.cluster_falloff_exp))
+        s_scale = max(1.0, float(par.cluster_synergy_scale))
+        s_exp = max(0.1, float(par.cluster_synergy_exp))
+        t_short = max(1.0, float(par.cluster_horizon_short_sec))
+        t_long = max(t_short, float(par.cluster_horizon_long_sec))
+
+        short_raw: Dict[int, float] = {}
+        long_raw: Dict[int, float] = {}
+        syn_raw: Dict[int, float] = {}
+
+        for pi in planets:
+            sh = 0.0
+            lg = 0.0
+            sy = 0.0
+            for pj in planets:
+                if pj.id == pi.id:
+                    continue
+                d_ij = ctx.tunnels.direct_dist(pi.id, pj.id)
+                w = (1.0 + d_ij / c_scale) ** (-c_exp)
+                rate_j = float(pj.production) * prod_rate
+
+                if pj.owner == 0:
+                    eta = d_ij / speed
+                    v_short = max(0.0, rate_j * max(0.0, t_short - eta) - float(pj.ships))
+                    v_long = max(0.0, rate_j * max(0.0, t_long - eta) - float(pj.ships))
+                else:
+                    v_short = rate_j * t_short
+                    v_long = rate_j * t_long
+
+                sh += w * v_short
+                lg += w * v_long
+
+                if pj.owner == ctx.player:
+                    w_syn = (1.0 + d_ij / s_scale) ** (-s_exp)
+                    sy += w_syn * rate_j
+
+            short_raw[pi.id] = sh
+            long_raw[pi.id] = lg
+            syn_raw[pi.id] = sy
+
+        med_short = float(median(short_raw.values()))
+        med_long = float(median(long_raw.values()))
+
+        for p in planets:
+            pid = p.id
+            ctx.cluster_metrics[pid] = (
+                short_raw[pid] - med_short,
+                long_raw[pid] - med_long,
+                syn_raw[pid],
+            )
 
     def grade_action(self, action: Action, ctx: HiveContext) -> Optional[Opinion]:
         if action.action_type == "pass" or action.target_id is None:
@@ -1654,22 +1806,25 @@ class ClusterControlMind(Mind):
             return None
 
         par = ctx.params
-        geom = ctx.tunnels.geom
-        c_dens = geom.cluster_prod.get(action.target_id, 0.5)
+        short_adv, long_adv, friendly_syn = ctx.cluster_metrics.get(action.target_id, (0.0, 0.0, 0.0))
 
-        friendly_near = 0.0
-        for p in ctx.sim.planets.values():
-            if p.owner == ctx.player and p.id != action.target_id:
-                d = ctx.tunnels.raw_dist(p.id, action.target_id)
-                if d < 120.0:
-                    friendly_near += p.production * (1.0 - d / 120.0)
-        synergy = min(par.cluster_synergy_max, friendly_near / 80.0)
+        syn_bonus = par.cluster_synergy_weight * friendly_syn
+        if not action.has_tag("expand"):
+            syn_bonus *= 0.5
 
-        delta = (c_dens - par.cluster_neutral_offset) * par.cluster_scale + (
-            synergy if action.has_tag("expand") else 0.5 * synergy
+        raw_delta = (
+            par.cluster_short_weight * short_adv
+            + par.cluster_long_weight * long_adv
+            + syn_bonus
+            + par.cluster_bias
         )
+        delta = max(-3.5, min(7.5, raw_delta))
         if abs(delta) > 0.3:
-            return Opinion(delta=delta, mind=self.name, reason=f"cluster={c_dens:.2f},syn={synergy:.1f}")
+            return Opinion(
+                delta=delta,
+                mind=self.name,
+                reason=f"cluster(T1={short_adv:+.1f}sh,T2={long_adv:+.1f}sh,syn={friendly_syn:.2f}/s)",
+            )
         return None
 
 

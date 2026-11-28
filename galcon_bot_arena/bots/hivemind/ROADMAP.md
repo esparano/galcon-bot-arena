@@ -4,7 +4,8 @@
 - **`v0.1.0`**: Initial scaffold (`hivemind_v0_scaffold` — baseline before real HiveMind logic).
 - **`v0.2.0`**: First sequential Python port (tunnels, timelines, `FullAttackSimulation`, 5 sequential minds).
 - **`v1.0.0`**: True **Propose + Grade** (`Action` / `Opinion` / `Mind`) multi-mind engine with grader-only and hybrid minds, ship-conserving `FullAttackSimulation`, and Joint Planet + Fleet defense (`#1` No-Redirect `+1250.0`, `#4` Redirects-ON `+1052.3`).
-- **`v1.1.0`** *(current)*: Centralized `HiveMindParams` (`params.py`, modeled after optimized WaffleBot), position-conditioned `MindWeightPolicy` (`GameFeatures` + `LinearWeightPolicy`, NN drop-in ready), standalone `RedirectDefenseMind` (cluster-falloff reservations + grading), symmetric enemy tie-down in `PressureMind`, and soft decaying `RedirectStabilityMind` replacing hard redirect lockouts.
+- **`v1.1.0`**: Centralized `HiveMindParams` (`params.py`, modeled after optimized WaffleBot), position-conditioned `MindWeightPolicy` (`GameFeatures` + `LinearWeightPolicy`, NN drop-in ready), standalone `RedirectDefenseMind` (cluster-falloff reservations + grading), symmetric enemy tie-down in `PressureMind`, and soft decaying `RedirectStabilityMind` replacing hard redirect lockouts.
+- **`v1.2.0`** *(current)*: Simulator-calibrated analytic obstruction flight-distance model in `StaticMapGeometry` (unseen Val RMSE `5.88u / 0.15s` vs. legacy `17.03u / 0.43s`, 2.3x faster), outlier-proof median-centered dual centrality (static all-planet + dynamic in-play) in `CenterControlMind`, and dual horizon-$T$ payback + smooth congestion-corrected falloff in `ClusterControlMind`.
 
 ---
 
@@ -17,25 +18,34 @@
 
 ## Idea Log (Experiments & Future Minds)
 1. **PASS Action Modeling:**
-   - Experiment comparing explicit `PassMind` (a candidate action at `0.0` + tunable bias that other minds could also grade) vs. implicit default `PASS` whenever all proposed moves have negative expected ship gain (`overall_priority <= 0`).
-2. **Splitting `ExpandMind` into Specialized Minds:**
+   - Keep `Pass` as an explicit action, with a tunable `w_pass_grade` scale controlling how strongly opinions affect `Pass` (so if global `Pass` grading hurts local far-side opportunities, the optimizer can dial it cleanly to `0.0`).
+2. **Action Deduplication Before Grading:**
+   - Deduplicate identical/near-identical proposals across overlapping minds (keyed by `(action_type, target_id, source_ids, quantized_ships)` for sends, `(action_type, target_id, fleet_ids)` for redirects).
+   - Merge by taking **max** (or tunable max/avg blend) priority — never raw sum — unioning tags/plans and recording `proposer_minds` so merged proposers don't re-grade their own move.
+   - Cache expensive grader evaluations (e.g. `ExpansionLookaheadMind`) per tick by `(target_id, ships)`.
+3. **Splitting `ExpandMind` into Specialized Minds:**
    - **`EarlyExpandMind`:** Focused on early-game expansion up to the optimal production lead while still surviving a full all-out rush.
    - **`FreePickupMind` / `ObviousCaptureMind`:** Immediately captures no-brainer pickups (e.g., giant 0-cost planet in the center or right next to our home cluster) with minimal computation.
    - **`MidRushMind`:** Detects strong twin/cluster neutral planets in the center of the map and makes it extremely high priority to commit everything to the middle as fast as possible (tunneling if helpful).
-3. **Enemy Tie-Down & Harass-vs-Land Trade-off (`PressureMind` / `HarassMind`):**
+4. **Enemy Tie-Down & Harass-vs-Land Trade-off (`PressureMind` / `HarassMind`):**
    - Mirror `RedirectDefenseMind`'s spatial cluster-falloff algorithm from the **enemy's** perspective to quantify how many enemy ships a floating friendly fleet ties down.
    - Model the inherent positional value of a harassing fleet near enemy planets: keep redirecting/threatening unless landing yields net captured + denied production greater than the harassing fleet's positional value.
    - *(Initial symmetric tie-down & harass-vs-land grading wired in `v1.1.0`; expand with active harass-steering proposals in future versions.)*
-4. **Shallow Minimax / 2-to-4-Ply MCTS Expansion Lookahead Mind:**
-   - Evaluate capture ordering and opponent counter-expansions: e.g., *"if we spend 25 ships to take one big neutral, does that open up the enemy to take two cheaper neutrals with higher combined production?"*
-   - Could live either inside an expansion proposer or as a dedicated **Expansion Minimax Grader Mind** that penalizes captures opening superior opponent counter-expansions.
-5. **Parameter Optimization (after design review):**
+5. **Shallow Minimax / 2-to-4-Ply Expansion Lookahead Grader (`ExpansionLookaheadMind`):**
+   - Select rush-safe capturable neutrals for the side to move, rank by heuristic, keep top-$N$ (plus `Pass`).
+   - Simulate capture (updating ships/prod/ownership, which shifts the 100% rush viability for the opponent's response), recurse 2–4 plies with alpha-beta, and grade **any** expansion mind's proposal in ship units.
+6. **Exact / Simulator-Calibrated Obstruction Flight Distances (`StaticMapGeometry`):** *(Implemented in `v1.2.0`)*
+   - Benchmarked against 20 Hz `GalconSim` (40 train + 20 unseen validation maps, 10-ship & 25-ship fleets): fitted analytic corridor detour (`CORRIDOR_SPREAD_PAD = 12.0`, `OBSTACLE_DETOUR_COEF = 1.194`, `LAUNCH_SPREAD_LAG = 3.8`) cut unseen RMSE from `17.03u` (legacy `diff^2/120`) down to **`5.88u (0.15s)`** at **`0.415 ms/map`**.
+7. **Upgraded Map Centrality & Horizon-$T$ Cluster Control (`tunnels.py` / `minds.py`):** *(Implemented in `v1.2.0`)*
+   - **Dual Centrality (optimizable blend):** Both static all-planet and dynamic in-play closeness centrality using congestion-corrected/tunnel distances, centered around the **median** (in flight-time seconds) rather than dividing by outlier-sensitive `max_r`.
+   - **Horizon-$T$ Cluster Control:** Replaced fixed `120u` friendly synergy with smooth congestion-corrected distance falloff $(1 + d / \text{scale})^{-\text{exp}}$ (tunable scale & exponent in physical units) and weighted neighbor neutrals by net ship payback over tunable horizons $T_{\text{short}}$ & $T_{\text{long}}$: $\max(0,\; (\text{prod}_j / 50)\cdot\max(0, T - d/\text{speed}) - \text{ships}_j)$.
+8. **Parameter Optimization (after design review):**
    - Multi-core evolutionary search (CMA-ES / NES / Tournament GA + self-play) over `HiveMindParams`, with train/validation seed splits and separate vs. unified Redirects-ON / Redirects-OFF profiles.
    - Later: train a neural `MindWeightPolicy` (PyTorch / LightZero) predicting per-tick Mind weights directly from board features.
 
 ---
 
 ## Discussion Queue (Before Running Optimizer)
+- [x] Walk through **`StaticMapGeometry`** (`tunnels.py`): congestion distances, map centrality, and production cluster density (upgrade plan agreed above!).
 - [ ] Walk through **each individual Mind** in `minds.py`: code structure, proposal priority formulas (in ship units), decision logic, and grading opinions.
-- [ ] Walk through **`StaticMapGeometry`** (`tunnels.py`): congestion-corrected distances, **map centrality**, and **production cluster density** algorithms in detail.
 - [ ] Review **`HiveMindParams`**, **`GameFeatures`**, and **`LinearWeightPolicy`** bounds & parameter groups before running the first evolutionary optimizer pass.
