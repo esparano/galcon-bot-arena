@@ -1,4 +1,4 @@
-"""HiveMind Galcon bot package (Propose + Grade multi-mind architecture)."""
+"""HiveMind Galcon bot package (parameterized Propose + Grade multi-mind architecture)."""
 
 from .bot import HiveMindBot, default_minds
 from .core import Action, DecisionTrace, HiveContext, Mind, Opinion, Plan, SendLeg
@@ -6,6 +6,7 @@ from .minds import (
     AttackMind,
     CenterControlMind,
     ClusterControlMind,
+    ClusterCoverResult,
     DefendMind,
     DefendRushMind,
     ExpandMind,
@@ -15,7 +16,19 @@ from .minds import (
     OvercaptureMind,
     PassMind,
     PressureMind,
+    RedirectDefenseMind,
     RedirectMind,
+    RedirectStabilityMind,
+    compute_cluster_tie_down,
+)
+from .params import (
+    GameFeatures,
+    HiveMindParams,
+    LinearWeightPolicy,
+    MindWeightPolicy,
+    MindWeights,
+    ParamSpec,
+    extract_game_features,
 )
 
 __all__ = [
@@ -28,7 +41,17 @@ __all__ = [
     "Opinion",
     "Plan",
     "SendLeg",
+    "HiveMindParams",
+    "ParamSpec",
+    "GameFeatures",
+    "MindWeights",
+    "MindWeightPolicy",
+    "LinearWeightPolicy",
+    "extract_game_features",
+    "ClusterCoverResult",
+    "compute_cluster_tie_down",
     "DefendMind",
+    "RedirectDefenseMind",
     "DefendRushMind",
     "FeedFrontMind",
     "ExpandMind",
@@ -37,6 +60,7 @@ __all__ = [
     "FloatMind",
     "RedirectMind",
     "PassMind",
+    "RedirectStabilityMind",
     "CenterControlMind",
     "ClusterControlMind",
     "OvercaptureMind",

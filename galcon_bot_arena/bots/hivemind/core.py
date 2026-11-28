@@ -22,6 +22,7 @@ from typing import Any, Dict, List, Literal, Optional, Sequence, Set, Tuple
 from galcon_bot_arena.sim import Fleet, GalconSim, Order, RedirOrder, SendOrder
 
 from .future import FullAttackResult, PlanetTimeline, ShipReservations, simulate_full_attack
+from .params import GameFeatures, HiveMindParams, MindWeights
 from .tunnels import MapTunnels
 
 ActionType = Literal["send", "redirect", "pass"]
@@ -210,6 +211,8 @@ class DecisionTrace:
     candidates: List[Action]
     chosen: List[Action]
     orders: List[Order]
+    features: Optional[GameFeatures] = None
+    mind_weights: Dict[str, MindWeights] = field(default_factory=dict)
 
 
 @dataclass
@@ -221,6 +224,7 @@ class HiveContext:
     opp: int
     tunnels: MapTunnels
     timelines: Dict[int, PlanetTimeline]
+    params: HiveMindParams = field(default_factory=HiveMindParams)
     reservations: ShipReservations = field(default_factory=ShipReservations)
     live_ships: Dict[int, float] = field(default_factory=dict)
     extra_inc_my: Dict[int, float] = field(default_factory=dict)
@@ -232,6 +236,11 @@ class HiveContext:
     enemy_front_ids: Set[int] = field(default_factory=set)
     defended_need_remaining: Dict[int, float] = field(default_factory=dict)
     threatened_ids: Set[int] = field(default_factory=set)
+    # RedirectDefenseMind cluster-cover accounting (planet_id -> reserved / uncovered deficit)
+    redir_def_reserved: Dict[int, float] = field(default_factory=dict)
+    redir_def_deficit: Dict[int, float] = field(default_factory=dict)
+    # Symmetric PressureMind enemy tie-down accounting (friendly fleet_id -> enemy ships tied down)
+    fleet_enemy_tiedown: Dict[int, float] = field(default_factory=dict)
     forward_targets: Dict[int, int] = field(default_factory=dict)
     front_weights: Dict[int, float] = field(default_factory=dict)
     rush_threat_level: float = 0.0  # 0..1 enemy rush / floating deathball danger
@@ -243,6 +252,8 @@ class HiveContext:
     en_total_prod: float = 0.0
     # Persistent per-fleet redirect history: fleet_id -> (last_redir_tick, prev_target_id)
     fleet_redir_history: Dict[int, Tuple[int, int]] = field(default_factory=dict)
+    features: Optional[GameFeatures] = None
+    mind_weights: Dict[str, MindWeights] = field(default_factory=dict)
     full_attack_cache: Dict[int, FullAttackResult] = field(default_factory=dict)
 
     def available_ships(self, planet_id: int) -> float:
@@ -295,19 +306,6 @@ class HiveContext:
         self.extra_inc_my[fleet.target] = self.extra_inc_my.get(fleet.target, 0.0) - fleet.ships
         self.extra_inc_my[new_dst_id] = self.extra_inc_my.get(new_dst_id, 0.0) + fleet.ships
         self.full_attack_cache.clear()
-        return True
-
-    def can_soft_redirect(self, fleet_id: int, new_dst_id: int, *, min_cooldown: int = 3, no_backtrack_ticks: int = 7) -> bool:
-        """Anti-oscillation guard for non-emergency offensive/forward redirects."""
-        hist = self.fleet_redir_history.get(fleet_id)
-        if hist is None:
-            return True
-        last_tick, prev_target = hist
-        dt = self.sim.tick - last_tick
-        if dt < min_cooldown:
-            return False
-        if new_dst_id == prev_target and dt < no_backtrack_ticks:
-            return False
         return True
 
     def get_full_attack(self, target_id: int) -> FullAttackResult:

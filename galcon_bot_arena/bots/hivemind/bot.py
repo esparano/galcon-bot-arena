@@ -1,17 +1,22 @@
-"""HiveMind v2: Iterative Propose + Grade multi-mind Galcon bot.
+"""HiveMind v1.1.0: Parameterized, Position-Conditioned Propose + Grade Galcon bot.
 
 Architecture:
 - Every ``Mind`` participates in a unified per-tick deliberation loop:
-  1. ``prepare(ctx)`` computes shared tactical state & reservations once per tick.
-  2. In each deliberation round (up to ``max_rounds`` per tick):
-     - Proposer & hybrid minds call ``suggest_actions(ctx)`` on the exact live state.
-     - Grader-only & hybrid minds call ``grade_action(action, ctx)`` to attach
-       ``Opinion(delta, mind, reason)`` adjustments to other minds' proposals.
-     - Candidates are ranked by ``overall_priority()`` and the highest-scoring
-       positive-priority feasible action is executed immediately, updating
-       ``live_ships``, ``extra_inc_my``, ``planned_captures``, and ``redirected_fleets``.
-     - Loop terminates cleanly as soon as ``Pass`` (priority 0.0) wins or no
-       positive-priority feasible action remains.
+  1. ``extract_game_features(ctx)`` & ``MindWeightPolicy.compute_weights(...)`` compute
+     position-conditioned proposal/grading weights for every Mind on the current tick
+     (``LinearWeightPolicy`` driven by ``HiveMindParams`` by default, or any drop-in NN).
+  2. ``prepare(ctx)`` computes shared tactical state, explicit & spatial redirect-defense
+     reservations, front weights, and symmetric enemy tie-down metrics.
+  3. In each deliberation round (up to ``max_rounds`` per tick):
+     - Proposer & hybrid minds call ``suggest_actions(ctx)`` on the exact live state;
+       each proposal's ``initial_priority`` is scaled by its Mind's ``propose_weight``
+       and shifted by ``propose_bias``.
+     - Grader-only & hybrid minds call ``grade_action(action, ctx)``; each returned
+       ``Opinion`` is scaled by that grader Mind's ``grade_weight`` + ``grade_bias``.
+     - Candidates are ranked by ``overall_priority()`` (calibrated in ~1 ship units)
+       and the highest-scoring feasible action above ``Pass`` is executed immediately,
+       updating ``live_ships``, ``extra_inc_my``, ``planned_captures``, and
+       ``redirected_fleets`` before the next round.
 """
 
 from __future__ import annotations
@@ -20,7 +25,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from galcon_bot_arena.sim import GalconSim, Order
 
-from .core import Action, DecisionTrace, HiveContext, Mind
+from .core import Action, DecisionTrace, HiveContext, Mind, Opinion
 from .future import ShipReservations, build_planet_timelines
 from .minds import (
     AttackMind,
@@ -35,17 +40,28 @@ from .minds import (
     OvercaptureMind,
     PassMind,
     PressureMind,
+    RedirectDefenseMind,
     RedirectMind,
+    RedirectStabilityMind,
     _effective_target_state,
+)
+from .params import (
+    HiveMindParams,
+    LinearWeightPolicy,
+    MindWeightPolicy,
+    MindWeights,
+    extract_game_features,
 )
 from .tunnels import MapTunnels, StaticMapGeometry
 
 
 def default_minds() -> List[Mind]:
-    """Return the default ordered HiveMind v2 roster (hybrids, proposers, and graders)."""
+    """Return the default ordered HiveMind v1.1.0 roster (hybrids, proposers, and graders)."""
     return [
         # Preparation & core hybrid minds
+        # (Defend prepares explicit threats first; RedirectDefense adds cluster-falloff cover next)
         DefendMind(),
+        RedirectDefenseMind(),
         DefendRushMind(),
         FeedFrontMind(),
         ExpandMind(),
@@ -56,6 +72,7 @@ def default_minds() -> List[Mind]:
         RedirectMind(),
         PassMind(),
         # Grader-only minds
+        RedirectStabilityMind(),
         CenterControlMind(),
         ClusterControlMind(),
         OvercaptureMind(),
@@ -64,18 +81,24 @@ def default_minds() -> List[Mind]:
 
 
 class HiveMindBot:
-    """Modular Propose + Grade Python HiveMind bot implementing the ``GalconBot`` protocol."""
+    """Modular, parameterizable Propose + Grade HiveMind bot (``GalconBot`` protocol)."""
 
     def __init__(
         self,
         *,
         minds: Optional[Sequence[Mind]] = None,
+        params: Optional[HiveMindParams] = None,
+        weight_policy: Optional[MindWeightPolicy] = None,
         record_trace: bool = False,
         max_rounds: int = 16,
     ) -> None:
         self._geom: Optional[StaticMapGeometry] = None
         self._geom_sig: Optional[Tuple[Tuple[int, int, int, int], ...]] = None
         self._fleet_redir_history: Dict[int, Tuple[int, int]] = {}
+        self.params: HiveMindParams = params if params is not None else HiveMindParams()
+        self.weight_policy: MindWeightPolicy = (
+            weight_policy if weight_policy is not None else LinearWeightPolicy(self.params)
+        )
         self.minds: List[Mind] = list(minds) if minds is not None else default_minds()
         self.record_trace: bool = bool(record_trace)
         self.max_rounds: int = max(1, int(max_rounds))
@@ -118,7 +141,7 @@ class HiveMindBot:
         fronts = tunnels.front_planets(sim, player)
         enemy_fronts = tunnels.front_planets(sim, opp)
 
-        # Prune vanished fleets from persistent redirect cooldown history.
+        # Prune vanished fleets from persistent redirect history (used by RedirectStabilityMind).
         if self._fleet_redir_history:
             alive_fids = set(sim.fleets.keys())
             for fid in list(self._fleet_redir_history.keys()):
@@ -131,6 +154,7 @@ class HiveMindBot:
             opp=opp,
             tunnels=tunnels,
             timelines=timelines,
+            params=self.params,
             reservations=ShipReservations(),
             live_ships=live_ships,
             front_ids={p.id for p in fronts if p.owner == player},
@@ -142,22 +166,33 @@ class HiveMindBot:
             fleet_redir_history=self._fleet_redir_history,
         )
 
+        # Phase 0: Compute position-conditioned Mind weights for this tick.
+        features = extract_game_features(ctx)
+        mind_weights = self.weight_policy.compute_weights(features, [m.name for m in self.minds])
+        ctx.features = features
+        ctx.mind_weights = mind_weights
+        default_mw = MindWeights()
+
         # Phase 1: Prepare shared tactical state & reservations once per tick.
         for mind in self.minds:
             mind.prepare(ctx)
 
-        # Phase 2: Iterative Propose -> Grade -> Execute loop on live state!
-        # Each round picks the single highest-scoring positive-priority action, applies it
-        # immediately (updating live_ships / extra_inc_my / planned_captures / redirected_fleets),
-        # and re-deliberates so subsequent orders see the exact updated state without conflicts.
+        # Phase 2: Iterative Propose -> Grade -> Execute loop on live state.
         first_round_candidates: List[Action] = []
         chosen: List[Action] = []
+        pass_floor = mind_weights.get("Pass", default_mw).propose_bias
 
         for round_idx in range(self.max_rounds):
             candidates: List[Action] = []
             for mind in self.minds:
+                mw = mind_weights.get(mind.name, default_mw)
+                if mind.name != "Pass" and mw.propose_weight <= 1e-9 and abs(mw.propose_bias) <= 1e-9:
+                    continue
                 proposed = mind.suggest_actions(ctx)
                 if proposed:
+                    for action in proposed:
+                        if mw.propose_weight != 1.0 or mw.propose_bias != 0.0:
+                            action.initial_priority = mw.propose_weight * action.initial_priority + mw.propose_bias
                     candidates.extend(proposed)
 
             if not candidates:
@@ -167,9 +202,16 @@ class HiveMindBot:
                 for mind in self.minds:
                     if mind.name == action.mind_name:
                         continue
+                    mw = mind_weights.get(mind.name, default_mw)
+                    if mw.grade_weight <= 1e-9 and abs(mw.grade_bias) <= 1e-9:
+                        continue
                     opinion = mind.grade_action(action, ctx)
                     if opinion is not None:
-                        action.add_opinion(opinion)
+                        scaled_delta = mw.grade_weight * opinion.delta + mw.grade_bias
+                        if abs(scaled_delta) > 1e-6:
+                            action.add_opinion(
+                                Opinion(delta=scaled_delta, mind=opinion.mind, reason=opinion.reason)
+                            )
 
             candidates.sort(key=lambda a: a.overall_priority(), reverse=True)
             if round_idx == 0:
@@ -177,7 +219,7 @@ class HiveMindBot:
 
             executed = False
             for action in candidates:
-                if action.action_type == "pass" or action.overall_priority() <= 0.0:
+                if action.action_type == "pass" or action.overall_priority() <= pass_floor:
                     break
                 if self._try_execute_action(action, ctx):
                     chosen.append(action)
@@ -194,6 +236,8 @@ class HiveMindBot:
                 candidates=first_round_candidates,
                 chosen=chosen,
                 orders=list(ctx.orders),
+                features=features,
+                mind_weights=dict(mind_weights),
             )
 
         return ctx.orders
@@ -222,7 +266,6 @@ class HiveMindBot:
         if tp is None:
             return False
 
-        # Guard against sending to an already-captured/overkilled target
         if action.has_tag("expand") and not action.has_tag("expand_stalemate"):
             if target_id in ctx.planned_captures:
                 return False
@@ -255,8 +298,6 @@ class HiveMindBot:
             if plan.kind == "expand_capture":
                 ctx.planned_captures[plan.target_id] = float(plan.data.get("cap_dist", 0.0))
                 ctx.full_attack_cache.clear()
-                # Refresh front-planet classification so FeedFrontMind & AttackMind immediately
-                # see our newly-planned front expansion on the very next round!
                 for mind in self.minds:
                     if isinstance(mind, FeedFrontMind):
                         mind.refresh_fronts(ctx)

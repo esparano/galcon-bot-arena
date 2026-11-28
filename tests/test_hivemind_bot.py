@@ -9,11 +9,18 @@ from galcon_bot_arena.bots.hivemind import (
     ClusterControlMind,
     DefendRushMind,
     HiveMindBot,
+    HiveMindParams,
+    LinearWeightPolicy,
     Mind,
+    MindWeights,
     Opinion,
     OvercaptureMind,
     PressureMind,
+    RedirectDefenseMind,
+    RedirectStabilityMind,
     SendLeg,
+    compute_cluster_tie_down,
+    extract_game_features,
 )
 from galcon_bot_arena.bots.hivemind.future import (
     ShipReservations,
@@ -179,7 +186,15 @@ def test_propose_and_grade_architecture_and_grader_only_minds() -> None:
     assert len(trace.candidates) > 0
 
     # Verify grader-only minds never propose actions, only attach Opinions!
-    grader_only_names = {"CenterControl", "ClusterControl", "Overcapture", "DefendRush", "Pressure"}
+    grader_only_names = {
+        "CenterControl",
+        "ClusterControl",
+        "Overcapture",
+        "DefendRush",
+        "Pressure",
+        "RedirectDefense",
+        "RedirectStability",
+    }
     for cand in trace.candidates:
         assert cand.mind_name not in grader_only_names
 
@@ -321,5 +336,203 @@ def test_float_mind_survival_and_redirect_cooldown() -> None:
     assert any(isinstance(o, RedirOrder) and o.fleet_id == 701 and o.dst_id == 3 for o in orders)
     assert 701 in bot._fleet_redir_history
     assert bot._fleet_redir_history[701] == (sim.tick, 2)
+
+
+def test_hivemind_params_vector_json_and_linear_weight_policy(tmp_path) -> None:
+    params = HiveMindParams()
+    specs = HiveMindParams.param_specs()
+    assert len(specs) > 50
+
+    vec = params.to_vector()
+    assert len(vec) == len(specs)
+
+    # Filtered group roundtrip + bounds clamping
+    rd_specs = HiveMindParams.param_specs(groups=["redirect_defense"])
+    rd_vec = [9999.0] * len(rd_specs)
+    clamped = params.with_vector(rd_vec, groups=["redirect_defense"], clamp=True)
+    for sp in rd_specs:
+        assert abs(getattr(clamped, sp.name) - sp.high) < 1e-9
+
+    # JSON save/load roundtrip
+    json_path = tmp_path / "hm_params.json"
+    clamped.save_json(json_path)
+    reloaded = HiveMindParams.load_json(json_path, strict=True)
+    assert reloaded.to_dict() == clamped.to_dict()
+
+    # Position-conditioned LinearWeightPolicy responds to GameFeatures
+    mod_params = HiveMindParams(ctx_expand_early=1.2, ctx_defend_prod_adv=1.5)
+    policy = LinearWeightPolicy(mod_params)
+    planets = [
+        Planet(1, 1, 100.0, 80.0, 160.0, 100.0, 24.0),
+        Planet(2, 0, 10.0, 200.0, 160.0, 100.0, 24.0),
+        Planet(3, 0, 10.0, 280.0, 160.0, 100.0, 24.0),
+        Planet(4, 2, 100.0, 400.0, 160.0, 50.0, 18.0),
+    ]
+    sim = GalconSim(planets, [], allow_redirect=True, use_cpp=True)
+    geom = StaticMapGeometry(planets)
+    from galcon_bot_arena.bots.hivemind.core import HiveContext
+
+    ctx = HiveContext(
+        sim=sim,
+        player=1,
+        opp=2,
+        tunnels=MapTunnels(geom, [1, 4]),
+        timelines=build_planet_timelines(sim, 1),
+        params=mod_params,
+        live_ships={1: 100.0},
+        my_total_ships=100.0,
+        en_total_ships=100.0,
+        my_total_prod=100.0,
+        en_total_prod=50.0,
+    )
+    feats = extract_game_features(ctx)
+    assert feats.early_game > 0.5
+    assert feats.prod_advantage > 0.25
+    weights = policy.compute_weights(feats, ["Expand", "Defend"])
+    assert weights["Expand"].propose_weight > 1.5
+    assert weights["Defend"].propose_weight > 1.3
+
+
+def test_redirect_defense_cluster_falloff_and_symmetric_enemy_tiedown() -> None:
+    # Friendly cluster P1 (nearest, d~30), P2 (mid, d~70), P3 (far, d~110) near an enemy 50-ship fleet
+    planets = [
+        Planet(1, 1, 50.0, 160.0, 160.0, 50.0, 18.0),
+        Planet(2, 1, 50.0, 120.0, 160.0, 50.0, 18.0),
+        Planet(3, 1, 50.0, 80.0, 160.0, 50.0, 18.0),
+        Planet(4, 2, 50.0, 420.0, 160.0, 100.0, 24.0),
+    ]
+    en_fl = Fleet(
+        id=801,
+        owner=2,
+        ships=50.0,
+        x=210.0,
+        y=160.0,
+        source=4,
+        target=4,  # Not explicitly aimed at P1..P3 -> RedirectDefenseMind handles cluster cover!
+        radius=5.0,
+        num_units=1,
+        units=[[210.0, 160.0]],
+        unit_headings=[[-1.0, 0.0]],
+    )
+    sim = GalconSim(planets, [en_fl], allow_redirect=True, use_cpp=True)
+    par = HiveMindParams(
+        redir_def_range=160.0,
+        redir_def_falloff_scale=50.0,
+        redir_def_falloff_exp=1.8,
+        redir_def_coverage=0.80,
+        redir_def_prod_credit=0.0,
+        redir_def_max_reserve_frac=0.80,
+    )
+    cover = compute_cluster_tie_down(
+        sim,
+        defender_owner=1,
+        attacker_fleets=[en_fl],
+        attack_range=par.redir_def_range,
+        falloff_scale=par.redir_def_falloff_scale,
+        falloff_exp=par.redir_def_falloff_exp,
+        coverage_ratio=par.redir_def_coverage,
+        prod_credit=par.redir_def_prod_credit,
+        max_reserve_frac=par.redir_def_max_reserve_frac,
+        min_fleet_ships=par.redir_def_min_fleet_ships,
+    )
+    # Nearest planet reserves strictly more than next-nearest, which reserves more than farthest,
+    # and total reserved stops cleanly at coverage * fleet_ships (40.0).
+    r1 = cover.reserved_by_planet[1]
+    r2 = cover.reserved_by_planet[2]
+    r3 = cover.reserved_by_planet[3]
+    assert r1 > r2 > r3 > 0.0
+    assert abs((r1 + r2 + r3) - 40.0) < 0.5
+
+    # Verify RedirectDefenseMind applies reservations and penalizes draining the covered cluster
+    geom = StaticMapGeometry(planets)
+    from galcon_bot_arena.bots.hivemind.core import HiveContext
+
+    ctx = HiveContext(
+        sim=sim,
+        player=1,
+        opp=2,
+        tunnels=MapTunnels(geom, [1, 2, 3, 4]),
+        timelines=build_planet_timelines(sim, 1),
+        params=par,
+        live_ships={1: 50.0, 2: 50.0, 3: 50.0},
+    )
+    rd_mind = RedirectDefenseMind()
+    rd_mind.prepare(ctx)
+    assert ctx.reservations.get(1) > ctx.reservations.get(2) > 0.0
+    drain_action = Action.make_send(
+        priority=10.0,
+        mind="Attack",
+        description="drain P1",
+        target_id=4,
+        legs=[SendLeg(src_id=1, desired_ships=20.0)],
+        tags=("attack",),
+    )
+    op = rd_mind.grade_action(drain_action, ctx)
+    assert op is not None and op.delta < 0.0
+
+
+def test_redirect_stability_soft_penalty_allows_urgent_counter_redirect() -> None:
+    planets = [
+        Planet(1, 1, 20.0, 80.0, 160.0, 100.0, 24.0),
+        Planet(2, 2, 20.0, 360.0, 160.0, 100.0, 24.0),
+        Planet(3, 2, 20.0, 360.0, 80.0, 60.0, 18.0),
+    ]
+    fl = Fleet(
+        id=901,
+        owner=1,
+        ships=20.0,
+        x=220.0,
+        y=160.0,
+        source=1,
+        target=2,
+        radius=5.0,
+        num_units=1,
+        units=[[220.0, 160.0]],
+        unit_headings=[[1.0, 0.0]],
+    )
+    sim = GalconSim(planets, [fl], allow_redirect=True, use_cpp=True)
+    sim.tick = 10
+    geom = StaticMapGeometry(planets)
+    from galcon_bot_arena.bots.hivemind.core import HiveContext
+
+    # Fleet 901 was redirected 1 tick ago away from P3!
+    ctx = HiveContext(
+        sim=sim,
+        player=1,
+        opp=2,
+        tunnels=MapTunnels(geom, [1, 2, 3]),
+        timelines=build_planet_timelines(sim, 1),
+        fleet_redir_history={901: (9, 3)},
+    )
+    stab = RedirectStabilityMind()
+
+    # Backtracking to P3 immediately gets a stronger penalty than redirecting to a new target P1
+    backtrack_act = Action.make_redirect(
+        priority=15.0,
+        mind="Redirect",
+        description="marginal backtrack",
+        target_id=3,
+        fleet_ids=[901],
+        tags=("redirect_attack",),
+    )
+    urgent_def_act = Action.make_redirect(
+        priority=85.0,
+        mind="Defend",
+        description="urgent home defense",
+        target_id=1,
+        fleet_ids=[901],
+        tags=("defend", "redirect_defend"),
+    )
+    op_bt = stab.grade_action(backtrack_act, ctx)
+    op_def = stab.grade_action(urgent_def_act, ctx)
+    assert op_bt is not None and op_def is not None
+    assert op_bt.delta < op_def.delta < 0.0
+
+    # Marginal backtrack is filtered below 0.0, while urgent defense easily breaks through!
+    backtrack_act.add_opinion(op_bt)
+    urgent_def_act.add_opinion(op_def)
+    assert backtrack_act.overall_priority() < 0.0
+    assert urgent_def_act.overall_priority() > 50.0
+
 
 

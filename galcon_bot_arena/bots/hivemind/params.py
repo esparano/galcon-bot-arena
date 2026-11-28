@@ -1,0 +1,504 @@
+"""Central parameter registry and position-conditioned mind weighting for HiveMind.
+
+Structured similarly to optimized WaffleBot (``namespace wopt`` in ``bots.hpp``):
+- All tunable weights, biases, context modulations, and per-mind tactical knobs live
+  in a single dataclass (``HiveMindParams``) with explicit ``ParamSpec`` bounds and
+  group labels so any optimizer (GA, CMA-ES, NES, Bayesian opt, RL) can read/write
+  flat float vectors or JSON profiles cleanly.
+- ``GameFeatures`` extracts a compact normalized macro-state vector each tick.
+- ``MindWeightPolicy`` maps ``GameFeatures -> Dict[mind_name, MindWeights]``:
+  - ``LinearWeightPolicy`` (default) computes position-conditioned weights directly
+    from ``HiveMindParams``.
+  - Future neural networks (PyTorch / LightZero) can drop into the exact same
+    ``MindWeightPolicy`` interface without modifying any Mind.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field, fields
+from pathlib import Path
+from typing import Dict, Iterable, List, Optional, Protocol, Sequence, Tuple, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .core import HiveContext
+
+
+# Canonical list of built-in HiveMind Mind names (proposers, hybrids, graders).
+MIND_NAMES: Tuple[str, ...] = (
+    "Defend",
+    "RedirectDefense",
+    "DefendRush",
+    "FeedFront",
+    "Expand",
+    "ExploitEmpty",
+    "Attack",
+    "Float",
+    "Redirect",
+    "Pass",
+    "CenterControl",
+    "ClusterControl",
+    "Overcapture",
+    "Pressure",
+    "RedirectStability",
+)
+
+# Subset of minds exposed to position-conditioned linear context modulation by default.
+CONTEXT_MODULATED_MINDS: Tuple[str, ...] = (
+    "Defend",
+    "RedirectDefense",
+    "Expand",
+    "Attack",
+    "ExploitEmpty",
+    "FeedFront",
+    "Redirect",
+    "CenterControl",
+    "ClusterControl",
+    "Pressure",
+    "DefendRush",
+    "RedirectStability",
+)
+
+
+@dataclass(frozen=True)
+class ParamSpec:
+    """Metadata and optimizer bounds for one scalar parameter in ``HiveMindParams``."""
+
+    name: str
+    default: float
+    low: float
+    high: float
+    group: str
+    description: str = ""
+
+
+@dataclass(frozen=True)
+class MindWeights:
+    """Per-tick effective scaling/bias applied to one Mind's proposals and opinions.
+
+    Priority framework: 1.0 priority unit ~ 1.0 expected ship value (analogous to
+    pawns in chess). Scaling a Mind's weight changes its influence relative to all
+    other Minds in that position.
+    """
+
+    propose_weight: float = 1.0
+    propose_bias: float = 0.0
+    grade_weight: float = 1.0
+    grade_bias: float = 0.0
+
+
+@dataclass(frozen=True)
+class GameFeatures:
+    """Normalized macro game-state features for position-conditioned mind weighting."""
+
+    early_game: float         # 0..1: fraction of total map production still neutral
+    time_progress: float      # 0..1: sim.tick / max_ticks
+    ship_advantage: float     # -1..+1: (my_ships - en_ships) / (my_ships + en_ships)
+    prod_advantage: float     # -1..+1: (my_prod - en_prod) / (my_prod + en_prod)
+    enemy_float_ratio: float  # 0..1: enemy ships in flight / enemy total ships
+    my_float_ratio: float     # 0..1: friendly ships in flight / friendly total ships
+    threat_ratio: float       # 0..1: enemy ships inbound on my planets / my total ships
+    allow_redirect: float     # 0.0 or 1.0
+
+    def as_tuple(self) -> Tuple[float, ...]:
+        return (
+            self.early_game,
+            self.time_progress,
+            self.ship_advantage,
+            self.prod_advantage,
+            self.enemy_float_ratio,
+            self.my_float_ratio,
+            self.threat_ratio,
+            self.allow_redirect,
+        )
+
+
+def extract_game_features(ctx: "HiveContext") -> GameFeatures:
+    """Extract normalized macro features from the current ``HiveContext``."""
+    sim = ctx.sim
+    total_map_prod = sum(float(p.production) for p in sim.planets.values())
+    neutral_prod = sum(float(p.production) for p in sim.planets.values() if p.owner == 0)
+    early_game = (neutral_prod / total_map_prod) if total_map_prod > 1e-6 else 0.0
+
+    max_ticks = max(1, int(getattr(sim, "max_ticks", 240)))
+    time_progress = min(1.0, float(sim.tick) / float(max_ticks))
+
+    tot_ships = max(1.0, ctx.my_total_ships + ctx.en_total_ships)
+    ship_adv = (ctx.my_total_ships - ctx.en_total_ships) / tot_ships
+
+    tot_prod = max(1.0, ctx.my_total_prod + ctx.en_total_prod)
+    prod_adv = (ctx.my_total_prod - ctx.en_total_prod) / tot_prod
+
+    en_float = sum(fl.ships for fl in sim.fleets.values() if fl.owner == ctx.opp and fl.ships > 0.0)
+    my_float = sum(fl.ships for fl in sim.fleets.values() if fl.owner == ctx.player and fl.ships > 0.0)
+    en_float_ratio = min(1.0, en_float / max(1.0, ctx.en_total_ships))
+    my_float_ratio = min(1.0, my_float / max(1.0, ctx.my_total_ships))
+
+    inc_on_me = sum(
+        ctx.timelines[p.id].inc_enemy for p in sim.planets.values() if p.owner == ctx.player
+    )
+    threat_ratio = min(1.0, inc_on_me / max(10.0, ctx.my_total_ships))
+
+    return GameFeatures(
+        early_game=early_game,
+        time_progress=time_progress,
+        ship_advantage=ship_adv,
+        prod_advantage=prod_adv,
+        enemy_float_ratio=en_float_ratio,
+        my_float_ratio=my_float_ratio,
+        threat_ratio=threat_ratio,
+        allow_redirect=1.0 if sim.allow_redirect else 0.0,
+    )
+
+
+class MindWeightPolicy(Protocol):
+    """Interface for static, linear, or neural-network per-tick mind weighting."""
+
+    def compute_weights(
+        self,
+        features: GameFeatures,
+        mind_names: Sequence[str],
+    ) -> Dict[str, MindWeights]:
+        """Return effective ``MindWeights`` for every mind on the current tick."""
+
+
+def _p(default: float, low: float, high: float, group: str, desc: str = ""):
+    """Helper to attach ``ParamSpec`` metadata cleanly to a ``HiveMindParams`` field."""
+    return field(
+        default=float(default),
+        metadata={"low": float(low), "high": float(high), "group": group, "desc": desc},
+    )
+
+
+@dataclass
+class HiveMindParams:
+    """Centralized, optimizer-ready parameter table for all HiveMind Minds.
+
+    All default values are calibrated in approximate ship-value units (1 priority ~ 1 ship)
+    and can be exported to / loaded from flat vectors or JSON parameter profiles.
+    """
+
+    # ------------------------------------------------------------------
+    # 1. Per-Mind Base Proposal & Grading Weights / Biases
+    # ------------------------------------------------------------------
+    w_defend_propose: float = _p(1.0, 0.0, 3.0, "mind_weights", "DefendMind proposal multiplier")
+    b_defend_propose: float = _p(0.0, -25.0, 25.0, "mind_weights", "DefendMind proposal bias")
+    w_defend_grade: float = _p(1.0, 0.0, 3.0, "mind_weights", "DefendMind opinion multiplier")
+
+    w_redir_def_grade: float = _p(1.0, 0.0, 3.0, "mind_weights", "RedirectDefenseMind opinion multiplier")
+
+    w_expand_propose: float = _p(1.0, 0.0, 3.0, "mind_weights", "ExpandMind proposal multiplier")
+    b_expand_propose: float = _p(0.0, -20.0, 20.0, "mind_weights", "ExpandMind proposal bias")
+    w_expand_grade: float = _p(1.0, 0.0, 3.0, "mind_weights", "ExpandMind opinion multiplier")
+
+    w_attack_propose: float = _p(1.0, 0.0, 3.0, "mind_weights", "AttackMind proposal multiplier")
+    b_attack_propose: float = _p(0.0, -20.0, 20.0, "mind_weights", "AttackMind proposal bias")
+    w_attack_grade: float = _p(1.0, 0.0, 3.0, "mind_weights", "AttackMind opinion multiplier")
+
+    w_exploit_propose: float = _p(1.0, 0.0, 3.0, "mind_weights", "ExploitEmptyMind proposal multiplier")
+    b_exploit_propose: float = _p(0.0, -15.0, 15.0, "mind_weights", "ExploitEmptyMind proposal bias")
+    w_exploit_grade: float = _p(1.0, 0.0, 3.0, "mind_weights", "ExploitEmptyMind opinion multiplier")
+
+    w_feed_propose: float = _p(1.0, 0.0, 3.0, "mind_weights", "FeedFrontMind proposal multiplier")
+    b_feed_propose: float = _p(0.0, -10.0, 10.0, "mind_weights", "FeedFrontMind proposal bias")
+    w_feed_grade: float = _p(1.0, 0.0, 3.0, "mind_weights", "FeedFrontMind opinion multiplier")
+
+    w_float_propose: float = _p(1.0, 0.0, 3.0, "mind_weights", "FloatMind proposal multiplier")
+    w_redirect_propose: float = _p(1.0, 0.0, 3.0, "mind_weights", "RedirectMind proposal multiplier")
+    b_redirect_propose: float = _p(0.0, -15.0, 15.0, "mind_weights", "RedirectMind proposal bias")
+
+    w_pass_bias: float = _p(0.0, -10.0, 15.0, "mind_weights", "PassMind threshold (0.0 = break-even ships)")
+
+    w_center_grade: float = _p(1.0, 0.0, 3.0, "mind_weights", "CenterControlMind opinion multiplier")
+    w_cluster_grade: float = _p(1.0, 0.0, 3.0, "mind_weights", "ClusterControlMind opinion multiplier")
+    w_overcapture_grade: float = _p(1.0, 0.0, 3.0, "mind_weights", "OvercaptureMind opinion multiplier")
+    w_defend_rush_grade: float = _p(1.0, 0.0, 3.0, "mind_weights", "DefendRushMind opinion multiplier")
+    w_pressure_grade: float = _p(1.0, 0.0, 3.0, "mind_weights", "PressureMind opinion multiplier")
+    w_redir_stab_grade: float = _p(1.0, 0.0, 3.0, "mind_weights", "RedirectStabilityMind opinion multiplier")
+
+    # ------------------------------------------------------------------
+    # 2. Position-Conditioned Weight Modulation Slopes (LinearWeightPolicy)
+    #    w_eff(mind) = max(0, w_base + c_early*early + c_ship*ship_adv + c_prod*prod_adv + c_threat*threat)
+    #    Defaults = 0.0 (neutral baseline ready for GA/CMA-ES or NN replacement).
+    # ------------------------------------------------------------------
+    ctx_expand_early: float = _p(0.0, -1.5, 2.0, "context_weights", "Boost Expand weight early game")
+    ctx_expand_ship_adv: float = _p(0.0, -2.0, 2.0, "context_weights", "Modulate Expand by ship advantage")
+    ctx_expand_prod_adv: float = _p(0.0, -2.0, 2.0, "context_weights", "Modulate Expand by prod advantage")
+    ctx_expand_threat: float = _p(0.0, -2.0, 1.0, "context_weights", "Suppress Expand under heavy threat")
+
+    ctx_attack_early: float = _p(0.0, -1.5, 1.5, "context_weights", "Modulate Attack early game")
+    ctx_attack_ship_adv: float = _p(0.0, -2.0, 2.5, "context_weights", "Boost Attack when ahead on ships")
+    ctx_attack_prod_adv: float = _p(0.0, -2.0, 2.0, "context_weights", "Modulate Attack by prod advantage")
+    ctx_attack_threat: float = _p(0.0, -2.0, 1.5, "context_weights", "Modulate Attack under threat")
+
+    ctx_defend_ship_adv: float = _p(0.0, -2.0, 2.0, "context_weights", "Modulate Defend by ship advantage")
+    ctx_defend_prod_adv: float = _p(0.0, -1.5, 2.5, "context_weights", "Boost Defend when ahead on prod")
+    ctx_defend_threat: float = _p(0.0, -1.0, 2.5, "context_weights", "Boost Defend under heavy threat")
+
+    ctx_redir_def_float: float = _p(0.0, -1.0, 2.5, "context_weights", "Boost RedirectDefense vs floating army")
+    ctx_redir_def_prod_adv: float = _p(0.0, -1.5, 2.0, "context_weights", "Boost RedirectDefense when ahead on prod")
+
+    ctx_pressure_ship_adv: float = _p(0.0, -1.5, 2.0, "context_weights", "Modulate Pressure by ship advantage")
+    ctx_pressure_early: float = _p(0.0, -1.5, 1.5, "context_weights", "Modulate Pressure early game")
+
+    ctx_center_early: float = _p(0.0, -1.0, 2.0, "context_weights", "Modulate CenterControl early game")
+    ctx_cluster_early: float = _p(0.0, -1.0, 2.0, "context_weights", "Modulate ClusterControl early game")
+
+    # ------------------------------------------------------------------
+    # 3. RedirectDefenseMind (Cluster-Falloff Fleet Reservations & Grading)
+    # ------------------------------------------------------------------
+    redir_def_range: float = _p(130.0, 40.0, 260.0, "redirect_defense", "Cluster alert radius around enemy fleet")
+    redir_def_falloff_scale: float = _p(55.0, 15.0, 160.0, "redirect_defense", "Distance scale in falloff kernel")
+    redir_def_falloff_exp: float = _p(1.6, 0.3, 4.0, "redirect_defense", "Falloff steepness exponent")
+    redir_def_coverage: float = _p(0.55, 0.0, 1.5, "redirect_defense", "Target fraction of enemy fleet to cover")
+    redir_def_prod_credit: float = _p(0.85, 0.0, 1.5, "redirect_defense", "Credit for planet prod over fleet ETA")
+    redir_def_max_reserve_frac: float = _p(0.45, 0.0, 1.0, "redirect_defense", "Max fraction of one planet reserved")
+    redir_def_min_fleet_ships: float = _p(14.0, 3.0, 40.0, "redirect_defense", "Ignore enemy fleets smaller than this")
+    redir_def_grade_drain_scale: float = _p(0.30, 0.0, 2.0, "redirect_defense", "Ship-value penalty per cover ship drained")
+    redir_def_grade_reinforce_scale: float = _p(0.25, 0.0, 2.0, "redirect_defense", "Ship-value bonus per cover ship added")
+
+    # ------------------------------------------------------------------
+    # 4. RedirectStabilityMind (Soft Decaying Anti-Oscillation Grader)
+    # ------------------------------------------------------------------
+    redir_stab_recent_penalty: float = _p(8.0, 0.0, 40.0, "redirect_stability", "Base penalty for immediate re-redirect")
+    redir_stab_recent_decay: float = _p(2.0, 0.4, 12.0, "redirect_stability", "Decay tau (ticks) for recent redirect")
+    redir_stab_backtrack_penalty: float = _p(14.0, 0.0, 60.0, "redirect_stability", "Extra penalty for bouncing to prev target")
+    redir_stab_backtrack_decay: float = _p(4.0, 0.5, 16.0, "redirect_stability", "Decay tau (ticks) for backtrack")
+    redir_stab_ship_scale: float = _p(0.04, 0.0, 0.35, "redirect_stability", "Additional stability scale per fleet ship")
+
+    # ------------------------------------------------------------------
+    # 5. PressureMind & Symmetric Enemy Tie-Down / Harass Value
+    # ------------------------------------------------------------------
+    pressure_enemy_front_bonus: float = _p(2.0, 0.0, 10.0, "pressure", "Bonus for pressuring enemy front planet")
+    pressure_multi_front_bonus: float = _p(2.0, 0.0, 10.0, "pressure", "Bonus when >=2 friendly fronts are nearby")
+    pressure_tiedown_range: float = _p(130.0, 40.0, 260.0, "pressure", "Enemy cluster tie-down radius")
+    pressure_tiedown_falloff_scale: float = _p(55.0, 15.0, 160.0, "pressure", "Enemy tie-down falloff scale")
+    pressure_tiedown_falloff_exp: float = _p(1.6, 0.3, 4.0, "pressure", "Enemy tie-down falloff exponent")
+    pressure_tiedown_coverage: float = _p(0.80, 0.0, 1.5, "pressure", "Estimated enemy cover ratio")
+    pressure_tiedown_prod_credit: float = _p(0.75, 0.0, 1.5, "pressure", "Estimated enemy prod credit over ETA")
+    pressure_tiedown_value_per_ship: float = _p(0.12, 0.0, 0.80, "pressure", "Positional value per enemy ship tied down")
+    pressure_harass_hold_horizon_sec: float = _p(4.0, 1.0, 12.0, "pressure", "Payback horizon when landing vs harassing")
+
+    # ------------------------------------------------------------------
+    # 6. DefendMind Tactical Parameters
+    # ------------------------------------------------------------------
+    defend_jit_window_sec: float = _p(0.65, 0.10, 2.50, "defend", "JIT launch lead-time window (redirects ON)")
+    defend_feint_taper_eta_sec: float = _p(1.80, 0.80, 4.00, "defend", "ETA above which non-deficit reserves taper")
+    defend_feint_taper_min: float = _p(0.30, 0.05, 1.00, "defend", "Minimum reserve fraction on far-away feints")
+    defend_fleet_lead_front_sec: float = _p(1.65, 0.30, 3.50, "defend", "Max lead time to pull fleets to front")
+    defend_fleet_lead_rear_sec: float = _p(1.25, 0.30, 3.00, "defend", "Max lead time to pull fleets to rear")
+    defend_safety_margin_ships: float = _p(1.50, 0.50, 6.00, "defend", "Extra ship margin when defending")
+
+    # ------------------------------------------------------------------
+    # 7. ExpandMind Tactical Parameters
+    # ------------------------------------------------------------------
+    expand_prod_weight: float = _p(0.28, 0.05, 1.00, "expand", "Priority per neutral production point")
+    expand_cost_weight: float = _p(0.45, 0.05, 1.50, "expand", "Priority penalty per neutral ship cost")
+    expand_fa_net_weight: float = _p(0.22, 0.0, 1.00, "expand", "Weight on FullAttack net-ship safety margin")
+    expand_closer_bonus: float = _p(4.5, -2.0, 15.0, "expand", "Bonus for neutrals closer to us than enemy")
+    expand_roi_weight: float = _p(2.5, 0.0, 10.0, "expand", "Weight on fast production/cost ROI")
+
+    # ------------------------------------------------------------------
+    # 8. AttackMind, ExploitEmptyMind, FeedFrontMind, RedirectMind Params
+    # ------------------------------------------------------------------
+    attack_wave_margin: float = _p(1.15, 1.00, 1.60, "attack", "Over-send multiplier for coordinated captures")
+    attack_surplus_threshold: float = _p(10.0, 3.0, 30.0, "attack", "Min FullAttack front surplus for pressure")
+    attack_surplus_send_frac: float = _p(0.65, 0.20, 1.00, "attack", "Fraction of front surplus sent in pressure")
+    attack_ahead_ship_ratio: float = _p(1.06, 0.95, 1.35, "attack", "Ship ratio considered 'ahead'")
+    attack_prod_weight: float = _p(0.30, 0.05, 1.00, "attack", "Priority per enemy production point")
+
+    exploit_max_enemy_ships: float = _p(9.0, 2.0, 25.0, "exploit", "Max ships for enemy planet to count as empty")
+    exploit_min_enemy_prod: float = _p(40.0, 15.0, 90.0, "exploit", "Min prod for enemy planet to exploit")
+
+    feed_neutral_home_keep_frac: float = _p(0.10, 0.0, 0.45, "feed", "Home fraction kept while staging to neutral (redir ON)")
+    feed_neutral_home_keep_min: float = _p(8.0, 0.0, 30.0, "feed", "Min home ships kept while staging to neutral (redir ON)")
+    feed_forward_redir_savings: float = _p(0.92, 0.70, 0.99, "feed", "Distance ratio needed for forward-tunnel redirect")
+    feed_anti_feint_guard_dist: float = _p(160.0, 50.0, 280.0, "feed", "Hold rear-bound fleet if enemy fleet within dist")
+
+    redirect_overkill_threshold: float = _p(7.0, 2.0, 25.0, "redirect", "Surplus above which excess fleet redirects")
+    redirect_hopeless_margin: float = _p(10.0, 2.0, 30.0, "redirect", "Score gain needed to retarget hopeless fleet")
+    redirect_pivot_margin: float = _p(12.0, 2.0, 35.0, "redirect", "Score gain needed to pivot losing fleet")
+    redirect_finish_max_dist: float = _p(155.0, 60.0, 260.0, "redirect", "Max distance for focus-fire finisher redirect")
+
+    # ------------------------------------------------------------------
+    # 9. Spatial & Risk Grader Parameters
+    # ------------------------------------------------------------------
+    center_neutral_offset: float = _p(0.15, 0.0, 0.70, "graders", "Centrality baseline offset")
+    center_scale: float = _p(5.2, 0.0, 20.0, "graders", "Centrality opinion scale")
+    cluster_neutral_offset: float = _p(0.18, 0.0, 0.70, "graders", "Cluster density baseline offset")
+    cluster_scale: float = _p(4.8, 0.0, 20.0, "graders", "Cluster density opinion scale")
+    cluster_synergy_max: float = _p(2.5, 0.0, 10.0, "graders", "Max nearby friendly cluster synergy bonus")
+    overcapture_excess_threshold: float = _p(4.0, 1.0, 15.0, "graders", "Neutral excess ship threshold")
+    overcapture_excess_penalty: float = _p(0.70, 0.1, 2.5, "graders", "Penalty per excess neutral ship")
+    defend_rush_min_threat: float = _p(0.25, 0.05, 0.80, "graders", "Min rush threat to curb expansion")
+    defend_rush_cost_penalty: float = _p(0.95, 0.0, 3.0, "graders", "Penalty slope on expensive neutral under rush")
+
+    # ------------------------------------------------------------------
+    # Serialization & Optimizer Vector Interface
+    # ------------------------------------------------------------------
+    @classmethod
+    def param_specs(cls, groups: Optional[Iterable[str]] = None) -> List[ParamSpec]:
+        """Return ordered ``ParamSpec`` descriptors (optionally filtered by parameter group)."""
+        group_set = set(groups) if groups is not None else None
+        specs: List[ParamSpec] = []
+        for f in fields(cls):
+            meta = f.metadata
+            grp = str(meta.get("group", "misc"))
+            if group_set is not None and grp not in group_set:
+                continue
+            specs.append(
+                ParamSpec(
+                    name=f.name,
+                    default=float(f.default),
+                    low=float(meta.get("low", -1e6)),
+                    high=float(meta.get("high", 1e6)),
+                    group=grp,
+                    description=str(meta.get("desc", "")),
+                )
+            )
+        return specs
+
+    def to_dict(self) -> Dict[str, float]:
+        return {f.name: float(getattr(self, f.name)) for f in fields(self)}
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, float], *, strict: bool = False) -> "HiveMindParams":
+        valid = {f.name for f in fields(cls)}
+        kwargs: Dict[str, float] = {}
+        for k, v in data.items():
+            if k in valid:
+                kwargs[k] = float(v)
+            elif strict:
+                raise KeyError(f"Unknown HiveMindParams key: {k!r}")
+        return cls(**kwargs)
+
+    def to_vector(self, groups: Optional[Iterable[str]] = None) -> List[float]:
+        return [float(getattr(self, sp.name)) for sp in self.param_specs(groups)]
+
+    def with_vector(
+        self,
+        vector: Sequence[float],
+        *,
+        groups: Optional[Iterable[str]] = None,
+        clamp: bool = True,
+    ) -> "HiveMindParams":
+        """Return a new ``HiveMindParams`` with selected specs updated from ``vector``."""
+        specs = self.param_specs(groups)
+        if len(vector) != len(specs):
+            raise ValueError(f"Expected vector of length {len(specs)}, got {len(vector)}")
+        data = self.to_dict()
+        for sp, val in zip(specs, vector):
+            fv = float(val)
+            if clamp:
+                fv = max(sp.low, min(sp.high, fv))
+            data[sp.name] = fv
+        return HiveMindParams.from_dict(data)
+
+    def save_json(self, path: str | Path) -> Path:
+        out = Path(path)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(self.to_dict(), indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        return out
+
+    @classmethod
+    def load_json(cls, path: str | Path, *, strict: bool = False) -> "HiveMindParams":
+        raw = json.loads(Path(path).read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raise ValueError(f"Expected JSON object in {path}")
+        return cls.from_dict(raw, strict=strict)
+
+
+class LinearWeightPolicy:
+    """Default ``MindWeightPolicy`` computing per-tick mind weights from ``HiveMindParams``."""
+
+    def __init__(self, params: HiveMindParams) -> None:
+        self.params = params
+
+    def compute_weights(
+        self,
+        features: GameFeatures,
+        mind_names: Sequence[str],
+    ) -> Dict[str, MindWeights]:
+        p = self.params
+        e = features.early_game
+        sa = features.ship_advantage
+        pa = features.prod_advantage
+        th = features.threat_ratio
+        ef = features.enemy_float_ratio
+
+        def _pos(val: float) -> float:
+            return max(0.0, val)
+
+        table: Dict[str, MindWeights] = {
+            "Defend": MindWeights(
+                propose_weight=_pos(
+                    p.w_defend_propose + p.ctx_defend_ship_adv * sa + p.ctx_defend_prod_adv * pa + p.ctx_defend_threat * th
+                ),
+                propose_bias=p.b_defend_propose,
+                grade_weight=_pos(
+                    p.w_defend_grade + 0.5 * (p.ctx_defend_prod_adv * pa + p.ctx_defend_threat * th)
+                ),
+            ),
+            "RedirectDefense": MindWeights(
+                grade_weight=_pos(
+                    p.w_redir_def_grade + p.ctx_redir_def_float * ef + p.ctx_redir_def_prod_adv * pa
+                ),
+            ),
+            "Expand": MindWeights(
+                propose_weight=_pos(
+                    p.w_expand_propose
+                    + p.ctx_expand_early * e
+                    + p.ctx_expand_ship_adv * sa
+                    + p.ctx_expand_prod_adv * pa
+                    + p.ctx_expand_threat * th
+                ),
+                propose_bias=p.b_expand_propose,
+                grade_weight=_pos(p.w_expand_grade),
+            ),
+            "Attack": MindWeights(
+                propose_weight=_pos(
+                    p.w_attack_propose
+                    + p.ctx_attack_early * e
+                    + p.ctx_attack_ship_adv * sa
+                    + p.ctx_attack_prod_adv * pa
+                    + p.ctx_attack_threat * th
+                ),
+                propose_bias=p.b_attack_propose,
+                grade_weight=_pos(p.w_attack_grade),
+            ),
+            "ExploitEmpty": MindWeights(
+                propose_weight=_pos(p.w_exploit_propose + 0.5 * p.ctx_attack_ship_adv * sa),
+                propose_bias=p.b_exploit_propose,
+                grade_weight=_pos(p.w_exploit_grade),
+            ),
+            "FeedFront": MindWeights(
+                propose_weight=_pos(p.w_feed_propose),
+                propose_bias=p.b_feed_propose,
+                grade_weight=_pos(p.w_feed_grade),
+            ),
+            "Float": MindWeights(propose_weight=_pos(p.w_float_propose)),
+            "Redirect": MindWeights(
+                propose_weight=_pos(p.w_redirect_propose),
+                propose_bias=p.b_redirect_propose,
+            ),
+            "Pass": MindWeights(propose_weight=1.0, propose_bias=p.w_pass_bias),
+            "CenterControl": MindWeights(
+                grade_weight=_pos(p.w_center_grade + p.ctx_center_early * e),
+            ),
+            "ClusterControl": MindWeights(
+                grade_weight=_pos(p.w_cluster_grade + p.ctx_cluster_early * e),
+            ),
+            "Overcapture": MindWeights(grade_weight=_pos(p.w_overcapture_grade)),
+            "DefendRush": MindWeights(grade_weight=_pos(p.w_defend_rush_grade)),
+            "Pressure": MindWeights(
+                grade_weight=_pos(
+                    p.w_pressure_grade + p.ctx_pressure_ship_adv * sa + p.ctx_pressure_early * e
+                ),
+            ),
+            "RedirectStability": MindWeights(grade_weight=_pos(p.w_redir_stab_grade)),
+        }
+
+        out: Dict[str, MindWeights] = {}
+        for name in mind_names:
+            out[name] = table.get(name, MindWeights())
+        return out
