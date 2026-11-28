@@ -58,3 +58,6 @@ python -m galcon_bot_arena ladder eval mcts:32 --dry-run
 # Calibrate a custom map/rules distribution (auto-names file in ladders/)
 python -m galcon_bot_arena ladder calibrate --width 600 --height 400 --planets 24 --neutral-ships-max 50 --asymmetric
 ```
+
+## Notes / Known Gaps
+- **Galcon 3 (`G3_STANDARD`) physics parity:** Currently only the G3 planet radius formula (`8 + 0.16 * prod`), `physical_ship_count` (`galcon/fleet.go`), and `0–50` neutral ship range are reflected; turn rate, ship separation, opposing-owner separation, stuck-unit jitter, spawn settle gap, send rounding edge cases, and G3 map generation still need to be verified against the real Galcon 3 executable / probes.

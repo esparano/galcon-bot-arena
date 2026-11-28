@@ -51,6 +51,11 @@ G2_CLASSIC = RulesProfile(
     neutral_prod_max=100,
 )
 
+# TODO(galcon3): Verify full Galcon 3 engine parity against the real Galcon 3 executable /
+# Playtest mod source & physics probes. Currently only `g3_planet_radius` (`ProductionToRadius`),
+# `physical_ship_count` (`galcon/fleet.go`), and neutral ship range (0..50) are reflected here;
+# turn rate, ship-to-ship separation forces/distances, opposing-owner separation, stuck-unit
+# jitter, spawn settle gap, send rounding edges, and G3 map generation still assume G2 physics.
 G3_STANDARD = RulesProfile(
     name="g3_standard",
     production_divisor=50.0,
