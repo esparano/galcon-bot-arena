@@ -41,7 +41,7 @@
     "periodic_promote_every": 0,
     "prior_draws": 0.1,
     "l2_reg": 0.0001,
-    "last_candidate_elo": 663.3503845043074,
+    "last_candidate_elo": 1009.4471836389888,
     "best_elo": null,
     "best_player_id": null,
     "evals_since_promotion": 0,
@@ -201,6 +201,18 @@
         "is_anchor": false,
         "active": false,
         "created_at": 1795889523.8530617
+      },
+      "hivemind_v1": {
+        "player_id": "hivemind_v1",
+        "kind": "checkpoint",
+        "ckpt_path": null,
+        "config_path": null,
+        "bot_type": "hivemind",
+        "train_iter": null,
+        "envstep": null,
+        "is_anchor": false,
+        "active": false,
+        "created_at": 1795895635.984113
       }
     },
     "matches": [
@@ -1355,6 +1367,210 @@
           "kind": "eval",
           "bot_spec": "hivemind"
         }
+      },
+      {
+        "player_a": "hivemind_v1",
+        "player_b": "bot:random",
+        "wins_a": 40,
+        "draws": 0,
+        "losses_a": 0,
+        "timestamp": 1795895647.0300677,
+        "metadata": {
+          "seeds": [
+            2000,
+            2019
+          ],
+          "n_seeds": 20,
+          "kind": "eval",
+          "bot_spec": "hivemind"
+        }
+      },
+      {
+        "player_a": "hivemind_v1",
+        "player_b": "bot:pass",
+        "wins_a": 38,
+        "draws": 2,
+        "losses_a": 0,
+        "timestamp": 1795895647.0300717,
+        "metadata": {
+          "seeds": [
+            2000,
+            2019
+          ],
+          "n_seeds": 20,
+          "kind": "eval",
+          "bot_spec": "hivemind"
+        }
+      },
+      {
+        "player_a": "hivemind_v1",
+        "player_b": "bot:greedy",
+        "wins_a": 40,
+        "draws": 0,
+        "losses_a": 0,
+        "timestamp": 1795895647.0300732,
+        "metadata": {
+          "seeds": [
+            2000,
+            2019
+          ],
+          "n_seeds": 20,
+          "kind": "eval",
+          "bot_spec": "hivemind"
+        }
+      },
+      {
+        "player_a": "hivemind_v1",
+        "player_b": "bot:arcade",
+        "wins_a": 40,
+        "draws": 0,
+        "losses_a": 0,
+        "timestamp": 1795895647.0300744,
+        "metadata": {
+          "seeds": [
+            2000,
+            2019
+          ],
+          "n_seeds": 20,
+          "kind": "eval",
+          "bot_spec": "hivemind"
+        }
+      },
+      {
+        "player_a": "hivemind_v1",
+        "player_b": "bot:expand",
+        "wins_a": 39,
+        "draws": 0,
+        "losses_a": 1,
+        "timestamp": 1795895647.0300756,
+        "metadata": {
+          "seeds": [
+            2000,
+            2019
+          ],
+          "n_seeds": 20,
+          "kind": "eval",
+          "bot_spec": "hivemind"
+        }
+      },
+      {
+        "player_a": "hivemind_v1",
+        "player_b": "bot:pressure",
+        "wins_a": 40,
+        "draws": 0,
+        "losses_a": 0,
+        "timestamp": 1795895647.0300765,
+        "metadata": {
+          "seeds": [
+            2000,
+            2019
+          ],
+          "n_seeds": 20,
+          "kind": "eval",
+          "bot_spec": "hivemind"
+        }
+      },
+      {
+        "player_a": "hivemind_v1",
+        "player_b": "bot:mcts",
+        "wins_a": 26,
+        "draws": 0,
+        "losses_a": 14,
+        "timestamp": 1795895647.0300786,
+        "metadata": {
+          "seeds": [
+            2000,
+            2019
+          ],
+          "n_seeds": 20,
+          "kind": "eval",
+          "bot_spec": "hivemind"
+        }
+      },
+      {
+        "player_a": "hivemind_v1",
+        "player_b": "bot:counter",
+        "wins_a": 7,
+        "draws": 4,
+        "losses_a": 29,
+        "timestamp": 1795895647.03008,
+        "metadata": {
+          "seeds": [
+            2000,
+            2019
+          ],
+          "n_seeds": 20,
+          "kind": "eval",
+          "bot_spec": "hivemind"
+        }
+      },
+      {
+        "player_a": "hivemind_v1",
+        "player_b": "bot:sparky",
+        "wins_a": 21,
+        "draws": 8,
+        "losses_a": 11,
+        "timestamp": 1795895647.030081,
+        "metadata": {
+          "seeds": [
+            2000,
+            2019
+          ],
+          "n_seeds": 20,
+          "kind": "eval",
+          "bot_spec": "hivemind"
+        }
+      },
+      {
+        "player_a": "hivemind_v1",
+        "player_b": "bot:sparkyn",
+        "wins_a": 17,
+        "draws": 8,
+        "losses_a": 15,
+        "timestamp": 1795895647.030082,
+        "metadata": {
+          "seeds": [
+            2000,
+            2019
+          ],
+          "n_seeds": 20,
+          "kind": "eval",
+          "bot_spec": "hivemind"
+        }
+      },
+      {
+        "player_a": "hivemind_v1",
+        "player_b": "bot:waffle",
+        "wins_a": 7,
+        "draws": 4,
+        "losses_a": 29,
+        "timestamp": 1795895647.030084,
+        "metadata": {
+          "seeds": [
+            2000,
+            2019
+          ],
+          "n_seeds": 20,
+          "kind": "eval",
+          "bot_spec": "hivemind"
+        }
+      },
+      {
+        "player_a": "hivemind_v1",
+        "player_b": "bot:waffleopt",
+        "wins_a": 9,
+        "draws": 4,
+        "losses_a": 27,
+        "timestamp": 1795895647.0300848,
+        "metadata": {
+          "seeds": [
+            2000,
+            2019
+          ],
+          "n_seeds": 20,
+          "kind": "eval",
+          "bot_spec": "hivemind"
+        }
       }
     ],
     "estimates": {
@@ -1362,118 +1578,127 @@
         "player_id": "bot:random",
         "elo": 0.0,
         "elo_std": 0.0,
-        "games": 2110,
+        "games": 2150,
         "wins": 139,
         "draws": 0,
-        "losses": 1971
+        "losses": 2011
       },
       "bot:pass": {
         "player_id": "bot:pass",
-        "elo": 54.676576721485446,
-        "elo_std": 19.791599322415024,
-        "games": 2060,
+        "elo": 55.6157235118323,
+        "elo_std": 19.770300178017532,
+        "games": 2100,
         "wins": 72,
-        "draws": 230,
-        "losses": 1758
+        "draws": 232,
+        "losses": 1796
       },
       "bot:greedy": {
         "player_id": "bot:greedy",
-        "elo": 353.50677085602103,
-        "elo_std": 21.381117781063892,
-        "games": 2060,
+        "elo": 352.5620527775445,
+        "elo_std": 21.334957646327858,
+        "games": 2100,
         "wins": 520,
         "draws": 0,
-        "losses": 1540
+        "losses": 1580
       },
       "bot:arcade": {
         "player_id": "bot:arcade",
-        "elo": 403.4944613954997,
-        "elo_std": 21.691410695287754,
-        "games": 2110,
+        "elo": 402.54193567803884,
+        "elo_std": 21.64412617545265,
+        "games": 2150,
         "wins": 594,
         "draws": 0,
-        "losses": 1516
+        "losses": 1556
       },
       "bot:expand": {
         "player_id": "bot:expand",
-        "elo": 610.6378045645322,
-        "elo_std": 23.111177566170998,
-        "games": 2060,
-        "wins": 874,
+        "elo": 609.3462197586122,
+        "elo_std": 23.048355747562805,
+        "games": 2100,
+        "wins": 875,
         "draws": 0,
-        "losses": 1186
+        "losses": 1225
       },
       "bot:pressure": {
         "player_id": "bot:pressure",
-        "elo": 655.6388374462639,
-        "elo_std": 23.379964030710774,
-        "games": 2060,
+        "elo": 653.3432887677254,
+        "elo_std": 23.3066518665721,
+        "games": 2100,
         "wins": 940,
         "draws": 0,
-        "losses": 1120
+        "losses": 1160
       },
       "bot:counter": {
         "player_id": "bot:counter",
-        "elo": 952.0764592666602,
-        "elo_std": 24.974368676900013,
-        "games": 2060,
-        "wins": 1387,
-        "draws": 26,
-        "losses": 647
+        "elo": 962.9509159044936,
+        "elo_std": 24.882478720456202,
+        "games": 2100,
+        "wins": 1416,
+        "draws": 30,
+        "losses": 654
       },
       "bot:sparky": {
         "player_id": "bot:sparky",
-        "elo": 994.8100671326324,
-        "elo_std": 25.085019717784803,
-        "games": 2110,
-        "wins": 1462,
-        "draws": 102,
-        "losses": 546
+        "elo": 994.8097710767231,
+        "elo_std": 24.933623447854284,
+        "games": 2150,
+        "wins": 1473,
+        "draws": 110,
+        "losses": 567
       },
       "bot:sparkyn": {
         "player_id": "bot:sparkyn",
-        "elo": 1101.094778676192,
-        "elo_std": 25.741156855550155,
-        "games": 2060,
-        "wins": 1588,
-        "draws": 102,
-        "losses": 370
+        "elo": 1099.594835063748,
+        "elo_std": 25.534522560692597,
+        "games": 2100,
+        "wins": 1603,
+        "draws": 110,
+        "losses": 387
       },
       "bot:waffle": {
         "player_id": "bot:waffle",
-        "elo": 1140.7057431724413,
-        "elo_std": 25.9928126492095,
-        "games": 2060,
-        "wins": 1677,
-        "draws": 44,
-        "losses": 339
+        "elo": 1145.4585841011876,
+        "elo_std": 25.810350455874637,
+        "games": 2100,
+        "wins": 1706,
+        "draws": 48,
+        "losses": 346
       },
       "bot:waffleopt": {
         "player_id": "bot:waffleopt",
-        "elo": 1240.4337585467358,
-        "elo_std": 26.783011847904532,
-        "games": 2110,
-        "wins": 1862,
-        "draws": 44,
-        "losses": 204
+        "elo": 1240.5306119394584,
+        "elo_std": 26.53455518826054,
+        "games": 2150,
+        "wins": 1889,
+        "draws": 48,
+        "losses": 213
       },
       "bot:mcts": {
         "player_id": "bot:mcts",
-        "elo": 809.7335996769366,
-        "elo_std": 28.477937555283543,
-        "games": 710,
-        "wins": 408,
+        "elo": 819.4037921881817,
+        "elo_std": 28.093972017469778,
+        "games": 750,
+        "wins": 422,
         "draws": 0,
-        "losses": 302
+        "losses": 328
       },
       "hivemind_v0_scaffold": {
         "player_id": "hivemind_v0_scaffold",
-        "elo": 663.3503845043074,
-        "elo_std": 40.076733701627546,
+        "elo": 666.9332329058356,
+        "elo_std": 40.120541827987,
         "games": 250,
         "wins": 113,
         "draws": 0,
         "losses": 137
+      },
+      "hivemind_v1": {
+        "player_id": "hivemind_v1",
+        "elo": 1009.4471836389888,
+        "elo_std": 31.557906474123975,
+        "games": 480,
+        "wins": 324,
+        "draws": 30,
+        "losses": 126
       }
     },
     "eval_history": [
@@ -1512,6 +1737,28 @@
         ],
         "games_added": 250,
         "timestamp": 1795889529.1585078
+      },
+      {
+        "player_id": "hivemind_v1",
+        "bot_spec": "hivemind",
+        "elo": 1009.45,
+        "elo_std": 31.56,
+        "opponents": [
+          "bot:random",
+          "bot:pass",
+          "bot:greedy",
+          "bot:arcade",
+          "bot:expand",
+          "bot:pressure",
+          "bot:mcts",
+          "bot:counter",
+          "bot:sparky",
+          "bot:sparkyn",
+          "bot:waffle",
+          "bot:waffleopt"
+        ],
+        "games_added": 480,
+        "timestamp": 1795895647.0314744
       }
     ]
   }
