@@ -192,3 +192,176 @@ def test_cli_parsers_and_subcommands(tmp_path, capsys) -> None:
     )
     assert rr_json.is_file()
     assert rr_html.is_file()
+
+
+def test_sim_arena_run_pairs_sharded_matches_serial() -> None:
+    from galcon_bot_arena.bots import make_bot_spec
+
+    pairs = [(make_bot_spec("greedy"), make_bot_spec("random"))]
+    seeds = [10, 11, 12, 13]
+    serial = SimArena(num_planets=8, max_ticks=60, max_workers=1).run_pairs(pairs, seeds=seeds)
+    sharded = SimArena(num_planets=8, max_ticks=60, max_workers=4).run_pairs(pairs, seeds=seeds)
+    assert len(serial) == len(sharded) == 1
+    assert (serial[0].wins_a, serial[0].draws, serial[0].losses_a) == (
+        sharded[0].wins_a,
+        sharded[0].draws,
+        sharded[0].losses_a,
+    )
+
+
+def test_cli_ladder_calibrate_eval_and_show(tmp_path, capsys) -> None:
+    import json
+    import pytest
+
+    ladder_file = tmp_path / "elo_ladder.json"
+    # 1. Initial calibration
+    assert (
+        cli_main(
+            [
+                "ladder",
+                "calibrate",
+                "--file",
+                str(ladder_file),
+                "--bots",
+                "random,pass,greedy",
+                "--seeds",
+                "10..11",
+                "--planets",
+                "8",
+                "--max-ticks",
+                "40",
+                "--workers",
+                "1",
+            ]
+        )
+        == 0
+    )
+    assert ladder_file.is_file()
+    d1 = json.loads(ladder_file.read_text(encoding="utf-8"))
+    n_matches_1 = len(d1["ladder"]["matches"])
+    assert n_matches_1 == 3  # C(3, 2)
+
+    # 2. Incompatible sim_config without --reset should raise ValueError
+    with pytest.raises(ValueError, match="sim_config"):
+        cli_main(
+            [
+                "ladder",
+                "calibrate",
+                "--file",
+                str(ladder_file),
+                "--bots",
+                "random,greedy",
+                "--seeds",
+                "12",
+                "--planets",
+                "12",
+                "--max-ticks",
+                "40",
+                "--workers",
+                "1",
+            ]
+        )
+
+    # 3. Incremental calibration appends matches
+    assert (
+        cli_main(
+            [
+                "ladder",
+                "calibrate",
+                "--file",
+                str(ladder_file),
+                "--bots",
+                "random,pass,greedy",
+                "--seeds",
+                "12",
+                "--planets",
+                "8",
+                "--max-ticks",
+                "40",
+                "--workers",
+                "1",
+            ]
+        )
+        == 0
+    )
+    d2 = json.loads(ladder_file.read_text(encoding="utf-8"))
+    assert len(d2["ladder"]["matches"]) == 6
+
+    # 4. Dry-run eval does not mutate saved ladder file
+    assert (
+        cli_main(
+            [
+                "ladder",
+                "eval",
+                "arcade",
+                "--as",
+                "arcade_dry",
+                "--file",
+                str(ladder_file),
+                "--opponents",
+                "auto",
+                "--num-opponents",
+                "2",
+                "--seeds",
+                "20",
+                "--workers",
+                "1",
+                "--dry-run",
+            ]
+        )
+        == 0
+    )
+    d_dry = json.loads(ladder_file.read_text(encoding="utf-8"))
+    assert "arcade_dry" not in d_dry["ladder"]["players"]
+    assert len(d_dry["ladder"]["matches"]) == 6
+
+    # 5. Persisted eval records candidate + optional eval replay HTML
+    eval_html = tmp_path / "eval_replays.html"
+    assert (
+        cli_main(
+            [
+                "ladder",
+                "eval",
+                "arcade",
+                "--as",
+                "arcade_v1",
+                "--file",
+                str(ladder_file),
+                "--opponents",
+                "greedy,random",
+                "--seeds",
+                "21",
+                "--workers",
+                "1",
+                "--replays-out",
+                str(eval_html),
+                "--num-replays",
+                "1",
+            ]
+        )
+        == 0
+    )
+    d3 = json.loads(ladder_file.read_text(encoding="utf-8"))
+    assert "arcade_v1" in d3["ladder"]["players"]
+    assert len(d3["ladder"]["matches"]) == 8
+    assert eval_html.is_file()
+
+    # 6. Show command renders leaderboard & eval history
+    capsys.readouterr()
+    assert cli_main(["ladder", "show", "--file", str(ladder_file)]) == 0
+    out = capsys.readouterr().out
+    assert "arcade_v1" in out
+    assert "bot:greedy" in out
+    assert "Recent evaluations:" in out
+
+    # 7. Default path resolution switches between redirect and no-redirect ladders
+    from galcon_bot_arena.cli import (
+        DEFAULT_LADDER_NO_REDIRECT_FILE,
+        DEFAULT_LADDER_REDIRECT_FILE,
+        _resolve_ladder_path,
+        build_parser,
+    )
+
+    p = build_parser()
+    assert str(_resolve_ladder_path(p.parse_args(["ladder", "show"]))).replace("\\", "/") == DEFAULT_LADDER_REDIRECT_FILE
+    assert str(_resolve_ladder_path(p.parse_args(["ladder", "show", "--no-redirect"]))).replace("\\", "/") == DEFAULT_LADDER_NO_REDIRECT_FILE

@@ -17,13 +17,16 @@ from __future__ import annotations
 import argparse
 import functools
 import http.server
+import itertools
 import json
 import sys
+import time
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from galcon_bot_arena.arena import SimArena
+from galcon_bot_arena.arena import BotSpec, SimArena
 from galcon_bot_arena.bots import CPP_BOT_KINDS, HAS_CPP_BOTS, list_bots, make_bot, make_bot_spec
+from galcon_bot_arena.elo import EloLadder, PlayerEntry
 from galcon_bot_arena.replay import record_sim_match_20hz, render_replay_html
 from galcon_bot_arena.sim import DEFAULT_MAX_TICKS, HAS_FAST_SIM_CPP
 
@@ -316,6 +319,324 @@ def _cmd_replay(args: argparse.Namespace) -> int:
     return 0
 
 
+DEFAULT_LADDER_REDIRECT_FILE = "ladders/elo_ladder_redirect.json"
+DEFAULT_LADDER_NO_REDIRECT_FILE = "ladders/elo_ladder_no_redirect.json"
+
+
+def _resolve_ladder_path(args: argparse.Namespace) -> Path:
+    explicit = getattr(args, "file", "")
+    if explicit:
+        return Path(explicit)
+    no_redir = bool(getattr(args, "no_redirect", False))
+    return Path(DEFAULT_LADDER_NO_REDIRECT_FILE if no_redir else DEFAULT_LADDER_REDIRECT_FILE)
+
+
+def _load_ladder_file(path: Path) -> Tuple[EloLadder, Dict[str, Any]]:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if "ladder" in data and isinstance(data["ladder"], dict):
+        ladder = EloLadder.from_dict(data["ladder"])
+        sim_cfg = dict(data.get("sim_config", {}))
+    else:
+        ladder = EloLadder.from_dict(data)
+        sim_cfg = {}
+    return ladder, sim_cfg
+
+
+def _save_ladder_file(path: Path, ladder: EloLadder, sim_config: Dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "schema": "galcon_bot_arena_ladder_v1",
+        "sim_config": dict(sim_config),
+        "ladder": ladder.to_dict(),
+    }
+    path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+
+def _make_named_spec(player_id: str, bot_type: str) -> BotSpec:
+    spec = make_bot_spec(bot_type)
+    return BotSpec(name=player_id, factory=spec.factory, kwargs=spec.kwargs)
+
+
+def _select_spaced_opponents(ladder: EloLadder, candidate_id: str, k: int) -> List[PlayerEntry]:
+    """Select ``k`` evenly spaced active playable rungs spanning the ladder (for brand-new candidates)."""
+    pool = [p for p in ladder.active_rungs() if p.player_id != candidate_id and p.bot_type]
+    if len(pool) <= k:
+        return pool
+    if k == 1:
+        return [pool[-1]]
+    indices = sorted({int(round(i * (len(pool) - 1) / (k - 1))) for i in range(k)})
+    chosen = [pool[i] for i in indices]
+    # Ensure the top rung is always included.
+    if pool[-1] not in chosen:
+        chosen[-1] = pool[-1]
+    return chosen
+
+
+def _resolve_opponent_entries(ladder: EloLadder, opp_arg: str, candidate_id: str, k: int, estimate_elo: Optional[float]) -> List[PlayerEntry]:
+    raw = str(opp_arg).strip()
+    if raw.lower() == "all":
+        return [p for p in ladder.active_rungs() if p.player_id != candidate_id and p.bot_type]
+    if raw.lower() != "auto":
+        entries: List[PlayerEntry] = []
+        for tok in raw.split(","):
+            t = tok.strip()
+            if not t:
+                continue
+            entry = ladder.players.get(t) or ladder.players.get(f"bot:{t}")
+            if entry is None:
+                # Allow evaluating against an unregistered built-in bot by registering it on the fly.
+                pid = t if t.startswith("bot:") else f"bot:{t}"
+                entry = ladder.register_player(PlayerEntry(player_id=pid, kind="bot", bot_type=t, active=True))
+            if entry.player_id == candidate_id:
+                continue
+            if not entry.bot_type:
+                raise ValueError(f"Opponent {entry.player_id!r} has no instantiable bot_type.")
+            entries.append(entry)
+        return entries
+
+    # Auto selection: use Elo-targeted neighbors if we have a rating estimate or existing games;
+    # otherwise span the ladder evenly so brand-new candidates avoid 0% / 100% sweeps.
+    existing_est = ladder.estimates.get(candidate_id)
+    has_games = existing_est is not None and existing_est.games > 0
+    if estimate_elo is not None:
+        saved_last = ladder.last_candidate_elo
+        ladder.last_candidate_elo = float(estimate_elo)
+        try:
+            chosen = ladder.select_opponents(candidate_id=candidate_id, max_opponents=k)
+        finally:
+            ladder.last_candidate_elo = saved_last
+        return [p for p in chosen if p.bot_type]
+    if has_games:
+        saved_last = ladder.last_candidate_elo
+        ladder.last_candidate_elo = float(existing_est.elo)
+        try:
+            chosen = ladder.select_opponents(candidate_id=candidate_id, max_opponents=k)
+        finally:
+            ladder.last_candidate_elo = saved_last
+        return [p for p in chosen if p.bot_type]
+    return _select_spaced_opponents(ladder, candidate_id, k)
+
+
+def _cmd_ladder_calibrate(args: argparse.Namespace) -> int:
+    ladder_path = _resolve_ladder_path(args)
+    if args.bots.strip().lower() == "all":
+        bot_names = list_bots()
+    else:
+        bot_names = [b.strip() for b in args.bots.split(",") if b.strip()]
+    if len(bot_names) < 2:
+        raise ValueError("Calibration requires at least 2 bots.")
+
+    seeds = parse_seeds(args.seeds)
+    allow_redirect = not bool(args.no_redirect)
+    anchor_bot = args.anchor.strip() if args.anchor else ("random" if "random" in bot_names else bot_names[0])
+    if anchor_bot not in bot_names:
+        bot_names = [anchor_bot, *bot_names]
+    else:
+        bot_names = [anchor_bot, *[b for b in bot_names if b != anchor_bot]]
+
+    sim_config = {
+        "num_planets": int(args.planets),
+        "max_ticks": int(args.max_ticks),
+        "allow_redirect": allow_redirect,
+    }
+
+    if ladder_path.is_file() and not args.reset:
+        ladder, existing_cfg = _load_ladder_file(ladder_path)
+        if existing_cfg and existing_cfg != sim_config:
+            raise ValueError(
+                f"Existing ladder {ladder_path} uses sim_config={existing_cfg}, "
+                f"which differs from requested {sim_config}. Pass --reset to start a new ladder."
+            )
+        for b in bot_names:
+            pid = f"bot:{b}"
+            if pid not in ladder.players:
+                ladder.register_player(PlayerEntry(player_id=pid, kind="bot", bot_type=b, active=True))
+    else:
+        ladder = EloLadder(
+            anchor_bots=bot_names,
+            anchor_elo=float(args.anchor_elo),
+            opponents_per_eval=5,
+        )
+
+    specs = [_make_named_spec(f"bot:{b}", b) for b in bot_names]
+    pairs = list(itertools.combinations(specs, 2))
+    total_games = len(pairs) * len(seeds) * 2
+    print(
+        f"Calibrating ladder ({ladder_path}): {len(specs)} bots, {len(seeds)} seeds "
+        f"({len(seeds) * 2} games/pair, {total_games} total games, "
+        f"planets={sim_config['num_planets']}, allow_redirect={allow_redirect})..."
+    )
+
+    t0 = time.perf_counter()
+    arena = SimArena(
+        num_planets=sim_config["num_planets"],
+        max_ticks=sim_config["max_ticks"],
+        allow_redirect=allow_redirect,
+        max_workers=args.workers,
+    )
+    outcomes = arena.run_pairs(pairs, seeds=seeds)
+    elapsed = time.perf_counter() - t0
+
+    meta = {"seeds": [seeds[0], seeds[-1]], "n_seeds": len(seeds), "kind": "calibrate"}
+    for o in outcomes:
+        ladder.record_match(o.player_a, o.player_b, o.wins_a, o.draws, o.losses_a, metadata=meta)
+    ladder.fit_ratings()
+    _save_ladder_file(ladder_path, ladder, sim_config)
+
+    print(f"\nCalibration finished in {elapsed:.2f}s (saved to {ladder_path})\n")
+    print(ladder.format_leaderboard(active_only=False))
+    return 0
+
+
+def _cmd_ladder_eval(args: argparse.Namespace) -> int:
+    ladder_path = _resolve_ladder_path(args)
+    if not ladder_path.is_file():
+        flag = " --no-redirect" if getattr(args, "no_redirect", False) else ""
+        raise FileNotFoundError(
+            f"Ladder file not found: {ladder_path}. Run `python -m galcon_bot_arena ladder calibrate{flag}` first."
+        )
+
+    ladder, sim_cfg = _load_ladder_file(ladder_path)
+    num_planets = int(sim_cfg.get("num_planets", 16))
+    max_ticks = int(sim_cfg.get("max_ticks", DEFAULT_MAX_TICKS))
+    allow_redirect = bool(sim_cfg.get("allow_redirect", True))
+
+    bot_spec_name = str(args.bot).strip()
+    candidate_id = str(args.label).strip() if args.label else bot_spec_name
+    seeds = parse_seeds(args.seeds)
+
+    if candidate_id not in ladder.players:
+        ladder.register_player(
+            PlayerEntry(
+                player_id=candidate_id,
+                kind="checkpoint",
+                bot_type=bot_spec_name,
+                active=bool(args.activate),
+            )
+        )
+    elif args.activate:
+        ladder.players[candidate_id].active = True
+
+    opp_entries = _resolve_opponent_entries(
+        ladder,
+        args.opponents,
+        candidate_id=candidate_id,
+        k=max(1, int(args.num_opponents)),
+        estimate_elo=args.estimate_elo,
+    )
+    if not opp_entries:
+        raise ValueError("No playable opponents found on the ladder.")
+
+    cand_spec = _make_named_spec(candidate_id, bot_spec_name)
+    pairs = [(cand_spec, _make_named_spec(op.player_id, str(op.bot_type))) for op in opp_entries]
+    total_games = len(pairs) * len(seeds) * 2
+    opp_names = ", ".join(op.player_id for op in opp_entries)
+    print(
+        f"Evaluating {candidate_id} ({bot_spec_name}) against {len(pairs)} opponents [{opp_names}], "
+        f"{len(seeds)} seeds ({len(seeds) * 2} games/opp, {total_games} games total)..."
+    )
+
+    t0 = time.perf_counter()
+    arena = SimArena(
+        num_planets=num_planets,
+        max_ticks=max_ticks,
+        allow_redirect=allow_redirect,
+        max_workers=args.workers,
+    )
+    outcomes = arena.run_pairs(pairs, seeds=seeds)
+    elapsed = time.perf_counter() - t0
+
+    meta = {"seeds": [seeds[0], seeds[-1]], "n_seeds": len(seeds), "kind": "eval", "bot_spec": bot_spec_name}
+    for o in outcomes:
+        ladder.record_match(o.player_a, o.player_b, o.wins_a, o.draws, o.losses_a, metadata=meta)
+    ladder.fit_ratings()
+
+    cand_est = ladder.estimates[candidate_id]
+    ladder.last_candidate_elo = float(cand_est.elo)
+    ladder.eval_history.append(
+        {
+            "player_id": candidate_id,
+            "bot_spec": bot_spec_name,
+            "elo": round(cand_est.elo, 2),
+            "elo_std": round(cand_est.elo_std, 2),
+            "opponents": [op.player_id for op in opp_entries],
+            "games_added": total_games,
+            "timestamp": time.time(),
+        }
+    )
+
+    print(f"\nEvaluation finished in {elapsed:.2f}s:")
+    print(f"  {candidate_id}: {cand_est.elo:+.1f} +/- {cand_est.elo_std:.1f} Elo ({cand_est.wins}-{cand_est.draws}-{cand_est.losses})\n")
+    print(f"  {'Opponent':22s} | {'Opp Elo':>8s} | {'W-D-L':11s} | {'Score %':>7s}")
+    print("  " + "-" * 58)
+    for o in sorted(outcomes, key=lambda x: ladder.get_elo(x.player_b), reverse=True):
+        opp_elo = ladder.get_elo(o.player_b)
+        tot = max(1, o.wins_a + o.draws + o.losses_a)
+        sc = (o.wins_a + 0.5 * o.draws) / tot * 100.0
+        print(f"  {o.player_b:22s} | {opp_elo:+8.1f} | {o.wins_a:3d}-{o.draws:2d}-{o.losses_a:3d} | {sc:6.1f}%")
+
+    if not args.dry_run:
+        _save_ladder_file(ladder_path, ladder, sim_cfg)
+        print(f"\nUpdated ladder saved to {ladder_path}")
+    else:
+        print("\nDry run (--dry-run): ladder file was NOT modified.")
+
+    print("\n" + ladder.format_leaderboard(active_only=False))
+
+    if args.replays_out:
+        replays = []
+        for idx, o in enumerate(outcomes[: max(1, int(args.num_replays))]):
+            opp_entry = ladder.players[o.player_b]
+            b1 = make_bot(bot_spec_name)
+            b2 = make_bot(str(opp_entry.bot_type))
+            if hasattr(b1, "reset"):
+                b1.reset()
+            if hasattr(b2, "reset"):
+                b2.reset()
+            seed = seeds[idx % len(seeds)]
+            rec = record_sim_match_20hz(
+                b1.act,
+                b2.act,
+                p1_name=candidate_id,
+                p2_name=o.player_b,
+                seed=seed,
+                num_planets=num_planets,
+                max_ticks=max_ticks,
+                allow_redirect=allow_redirect,
+                category="Ladder Eval",
+                title=f"{candidate_id} vs {o.player_b} (seed {seed})",
+                subtitle=f"Elo {cand_est.elo:+.0f} vs {ladder.get_elo(o.player_b):+.0f} | Eval {o.wins_a}-{o.draws}-{o.losses_a}",
+            )
+            replays.append(rec)
+        out_html = Path(args.replays_out)
+        out_html.parent.mkdir(parents=True, exist_ok=True)
+        out_html.write_text(render_replay_html(replays), encoding="utf-8")
+        print(f"\nWrote {len(replays)} eval replays to {out_html}")
+
+    return 0
+
+
+def _cmd_ladder_show(args: argparse.Namespace) -> int:
+    ladder_path = _resolve_ladder_path(args)
+    if not ladder_path.is_file():
+        raise FileNotFoundError(f"Ladder file not found: {ladder_path}")
+    ladder, sim_cfg = _load_ladder_file(ladder_path)
+    total_games = sum(m.total_games for m in ladder.matches)
+    print(
+        f"Ladder: {ladder_path} | players={len(ladder.players)} | "
+        f"match_records={len(ladder.matches)} | total_games={total_games} | sim_config={sim_cfg}\n"
+    )
+    print(ladder.format_leaderboard(active_only=bool(args.active_only)))
+    if ladder.eval_history and not args.no_history:
+        print("\nRecent evaluations:")
+        for item in ladder.eval_history[-10:]:
+            print(
+                f"  {item['player_id']:20s} ({item['bot_spec']}) -> "
+                f"{item['elo']:+7.1f} +/- {item['elo_std']:4.1f} Elo (+{item['games_added']} games)"
+            )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m galcon_bot_arena",
@@ -363,6 +684,69 @@ def build_parser() -> argparse.ArgumentParser:
     p_rep.add_argument("--serve", action="store_true", help="Serve the generated replay file over HTTP.")
     p_rep.add_argument("--port", type=int, default=8765, help="HTTP server port when --serve is set.")
     p_rep.set_defaults(func=_cmd_replay)
+
+    p_lad = sub.add_parser(
+        "ladder",
+        help="Persistent Bradley-Terry Elo ladder: calibrate built-ins once and evaluate candidates cleanly.",
+    )
+    lad_sub = p_lad.add_subparsers(dest="ladder_cmd", required=True)
+
+    p_cal = lad_sub.add_parser("calibrate", help="Run/append a round-robin calibration on benchmark bots.")
+    p_cal.add_argument(
+        "--file",
+        default="",
+        help=(
+            f"Persistent ladder JSON file (default: {DEFAULT_LADDER_REDIRECT_FILE}, "
+            f"or {DEFAULT_LADDER_NO_REDIRECT_FILE} with --no-redirect)."
+        ),
+    )
+    p_cal.add_argument("--bots", default="all", help="Comma-separated bot names or 'all' (default: all).")
+    p_cal.add_argument("--seeds", default="1000..1049", help="Seed list/range (default: 1000..1049 = 100 games/pair).")
+    p_cal.add_argument("--anchor", default="random", help="Anchor bot name pinned to --anchor-elo (default: random).")
+    p_cal.add_argument("--anchor-elo", type=float, default=0.0, help="Anchor Elo value (default: 0.0).")
+    p_cal.add_argument("--planets", type=int, default=16, help="Number of planets per map (default: 16).")
+    p_cal.add_argument("--max-ticks", type=int, default=DEFAULT_MAX_TICKS, help="Max ticks per game.")
+    p_cal.add_argument("--no-redirect", action="store_true", help="Use/calibrate the no-redirect ladder (allow_redirect=False).")
+    p_cal.add_argument("--workers", type=int, default=None, help="Max parallel worker processes.")
+    p_cal.add_argument("--reset", action="store_true", help="Overwrite existing ladder file instead of appending.")
+    p_cal.set_defaults(func=_cmd_ladder_calibrate)
+
+    p_eval = lad_sub.add_parser("eval", help="Evaluate a candidate bot against the calibrated ladder.")
+    p_eval.add_argument("bot", help="Bot spec to instantiate (e.g. 'hivemind', 'mcts:32').")
+    p_eval.add_argument("--as", dest="label", default="", help="Versioned player ID on ladder (e.g. 'hivemind_v1').")
+    p_eval.add_argument(
+        "--file",
+        default="",
+        help=(
+            f"Persistent ladder JSON file (default: {DEFAULT_LADDER_REDIRECT_FILE}, "
+            f"or {DEFAULT_LADDER_NO_REDIRECT_FILE} with --no-redirect)."
+        ),
+    )
+    p_eval.add_argument("--no-redirect", action="store_true", help="Select the default no-redirect ladder when --file is omitted.")
+    p_eval.add_argument("--opponents", default="auto", help="'auto', 'all', or comma-separated opponent names.")
+    p_eval.add_argument("--num-opponents", type=int, default=5, help="Opponents to pick when --opponents auto (default: 5).")
+    p_eval.add_argument("--estimate-elo", type=float, default=None, help="Optional Elo hint for targeted auto opponent selection.")
+    p_eval.add_argument("--seeds", default="2000..2024", help="Seed list/range (default: 2000..2024 = 50 games/opp).")
+    p_eval.add_argument("--workers", type=int, default=None, help="Max parallel worker processes.")
+    p_eval.add_argument("--dry-run", action="store_true", help="Score candidate in memory without modifying the ladder JSON.")
+    p_eval.add_argument("--activate", action="store_true", help="Mark candidate as an active playable rung on the ladder.")
+    p_eval.add_argument("--replays-out", default="", help="Optional HTML file to record sample 20 Hz eval replays.")
+    p_eval.add_argument("--num-replays", type=int, default=4, help="Max eval replays to record with --replays-out.")
+    p_eval.set_defaults(func=_cmd_ladder_eval)
+
+    p_show = lad_sub.add_parser("show", help="Display the saved Elo ladder leaderboard and history.")
+    p_show.add_argument(
+        "--file",
+        default="",
+        help=(
+            f"Persistent ladder JSON file (default: {DEFAULT_LADDER_REDIRECT_FILE}, "
+            f"or {DEFAULT_LADDER_NO_REDIRECT_FILE} with --no-redirect)."
+        ),
+    )
+    p_show.add_argument("--no-redirect", action="store_true", help="Show the default no-redirect ladder when --file is omitted.")
+    p_show.add_argument("--active-only", action="store_true", help="Hide archived candidate snapshots.")
+    p_show.add_argument("--no-history", action="store_true", help="Omit recent evaluation log.")
+    p_show.set_defaults(func=_cmd_ladder_show)
 
     return parser
 

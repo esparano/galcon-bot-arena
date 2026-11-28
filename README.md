@@ -44,4 +44,17 @@ python -m galcon_bot_arena replay \
   --match waffleopt:waffle:102 \
   --match "mcts:16 vs hivemind@108" \
   --out replays/showcase.html --serve --port 8765
+
+# Persistent calibrated Elo ladders (redirect ON and redirect OFF)
+python -m galcon_bot_arena ladder show                          # ladders/elo_ladder_redirect.json
+python -m galcon_bot_arena ladder show --no-redirect            # ladders/elo_ladder_no_redirect.json
+
+# Evaluate a candidate on either leaderboard (~5s)
+python -m galcon_bot_arena ladder eval hivemind --as hivemind_v1
+python -m galcon_bot_arena ladder eval hivemind --as hivemind_v1 --no-redirect
+python -m galcon_bot_arena ladder eval mcts:32 --dry-run
+
+# Add more calibration seeds to tighten baseline error bars
+python -m galcon_bot_arena ladder calibrate --seeds 1100..1149
+python -m galcon_bot_arena ladder calibrate --seeds 1100..1149 --no-redirect
 ```

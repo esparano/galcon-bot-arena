@@ -201,6 +201,86 @@ class SimArena:
         )
         self.max_workers = max_workers
 
+    def run_pairs(
+        self,
+        pairs: Sequence[Tuple[BotSpec, BotSpec]],
+        *,
+        seeds: Sequence[int],
+    ) -> List[MatchOutcome]:
+        """Play duplicate-bridge paired matches for an arbitrary list of ``(spec_a, spec_b)`` pairs."""
+        if not pairs:
+            return []
+        seed_list = [int(s) for s in seeds]
+        if not seed_list:
+            return []
+
+        max_avail = self.max_workers if self.max_workers is not None else (os.cpu_count() or 1)
+        max_avail = max(1, int(max_avail))
+
+        # Shard seeds across workers when there are fewer pairs than CPU cores so all cores stay busy.
+        if max_avail > 1 and len(pairs) < max_avail and len(seed_list) > 1:
+            chunks_per_pair = min(len(seed_list), max(1, max_avail // len(pairs)))
+        else:
+            chunks_per_pair = 1
+
+        jobs: List[Tuple[int, BotSpec, BotSpec, Dict[str, Any]]] = []
+        for pair_idx, (a, b) in enumerate(pairs):
+            if chunks_per_pair <= 1:
+                jobs.append((pair_idx, a, b, dict(self.sim_kwargs, seeds=seed_list)))
+            else:
+                step = (len(seed_list) + chunks_per_pair - 1) // chunks_per_pair
+                for start in range(0, len(seed_list), step):
+                    sub_seeds = seed_list[start : start + step]
+                    if sub_seeds:
+                        jobs.append((pair_idx, a, b, dict(self.sim_kwargs, seeds=sub_seeds)))
+
+        workers = min(len(jobs), max_avail)
+        raw_results: List[Tuple[int, MatchOutcome]] = []
+        if workers <= 1 or len(jobs) == 1:
+            for pair_idx, a, b, kw in jobs:
+                raw_results.append((pair_idx, _worker_play((a, b, kw))))
+        else:
+            with ProcessPoolExecutor(max_workers=workers) as pool:
+                fut_to_idx = {pool.submit(_worker_play, (a, b, kw)): pair_idx for pair_idx, a, b, kw in jobs}
+                for fut in as_completed(fut_to_idx):
+                    raw_results.append((fut_to_idx[fut], fut.result()))
+
+        if chunks_per_pair <= 1:
+            raw_results.sort(key=lambda kv: kv[0])
+            return [o for _, o in raw_results]
+
+        # Aggregate sharded chunks back into one MatchOutcome per pair in original pair order.
+        grouped: Dict[int, List[MatchOutcome]] = {i: [] for i in range(len(pairs))}
+        for pair_idx, out in raw_results:
+            grouped[pair_idx].append(out)
+
+        merged: List[MatchOutcome] = []
+        for i in range(len(pairs)):
+            parts = grouped[i]
+            wa = sum(p.wins_a for p in parts)
+            dr = sum(p.draws for p in parts)
+            la = sum(p.losses_a for p in parts)
+            tot_games = max(1, wa + dr + la)
+            avg_ticks = sum(p.avg_ticks * (p.wins_a + p.draws + p.losses_a) for p in parts) / tot_games
+            ta: List[float] = []
+            tb: List[float] = []
+            for p in parts:
+                ta.extend(p.times_a_ms)
+                tb.extend(p.times_b_ms)
+            merged.append(
+                MatchOutcome(
+                    player_a=pairs[i][0].name,
+                    player_b=pairs[i][1].name,
+                    wins_a=wa,
+                    draws=dr,
+                    losses_a=la,
+                    avg_ticks=float(avg_ticks),
+                    times_a_ms=ta,
+                    times_b_ms=tb,
+                )
+            )
+        return merged
+
     def run_round_robin(
         self,
         bots: Sequence[BotSpec],
@@ -213,19 +293,8 @@ class SimArena:
         if len(bots) < 2:
             raise ValueError("SimArena requires at least 2 bots.")
         t0 = time.perf_counter()
-        pair_kwargs = dict(self.sim_kwargs, seeds=list(seeds))
-        jobs = [(a, b, pair_kwargs) for a, b in itertools.combinations(bots, 2)]
-
-        workers = self.max_workers if self.max_workers is not None else min(len(jobs), os.cpu_count() or 1)
-        outcomes: List[MatchOutcome] = []
-        if workers <= 1 or len(jobs) == 1:
-            for j in jobs:
-                outcomes.append(_worker_play(j))
-        else:
-            with ProcessPoolExecutor(max_workers=workers) as pool:
-                futs = [pool.submit(_worker_play, j) for j in jobs]
-                for fut in as_completed(futs):
-                    outcomes.append(fut.result())
+        pairs = list(itertools.combinations(bots, 2))
+        outcomes = self.run_pairs(pairs, seeds=seeds)
 
         names = [b.name for b in bots]
         anchor = anchor_name if anchor_name in names else names[0]
