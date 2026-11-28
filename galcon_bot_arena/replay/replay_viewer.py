@@ -245,6 +245,129 @@ def render_replay_html(
     )
 
 
+def build_compact_snapshot(
+    planets: Sequence[Any],
+    fleets: Sequence[Any],
+    *,
+    planet_by_id: Dict[int, Any],
+    pid_to_idx: Dict[int, int],
+    step_idx: int,
+    sub_idx: int,
+    t_sec: float,
+    totals: Sequence[float],
+    ox: float = 0.0,
+    oy: float = 0.0,
+    act_rec: Optional[List[int]] = None,
+    hits: Optional[List[List[int]]] = None,
+) -> Dict[str, Any]:
+    """Build one compact 20 Hz replay frame matching ``replay_viewer_template.html``."""
+    p_dyn = [[int(p.owner), int(round(float(p.ships) * 10))] for p in planets]
+    fleets_out: List[List[Any]] = []
+    total_units = 0
+    for f in fleets:
+        flat: List[int] = []
+        units = f.units or [[f.x, f.y]]
+        headings = f.unit_headings if (f.unit_headings and len(f.unit_headings) == len(units)) else None
+        tp = planet_by_id.get(f.target)
+        for idx, (ux, uy) in enumerate(units):
+            if headings is not None:
+                ang = math.atan2(headings[idx][1], headings[idx][0])
+            elif tp is not None:
+                ang = math.atan2(tp.y - uy, tp.x - ux)
+            else:
+                ang = 0.0
+            flat.append(int(round(float(ux - ox) * 10)))
+            flat.append(int(round(float(uy - oy) * 10)))
+            flat.append(int(round(ang * 100)))
+        total_units += len(units)
+        fleets_out.append([
+            int(f.id),
+            int(f.owner),
+            int(round(float(f.ships) * 10)),
+            int(pid_to_idx.get(f.target, f.target)),
+            flat,
+        ])
+    rec: Dict[str, Any] = {
+        "k": int(step_idx),
+        "sb": int(sub_idx),
+        "t": int(round(t_sec * 100)),
+        "p": p_dyn,
+        "f": fleets_out,
+        "s": [int(round(float(v))) for v in totals],
+        "u": total_units,
+    }
+    if act_rec is not None:
+        rec["a"] = act_rec
+    if hits:
+        rec["h"] = hits
+    return rec
+
+
+def snapshot_pre_substep_fleets(
+    fleets: Sequence[Any],
+    planet_by_id: Dict[int, Any],
+) -> Dict[int, Tuple[int, int, List[List[float]], List[List[float]]]]:
+    """Capture per-fleet unit positions and headings immediately before a single physics substep."""
+    before: Dict[int, Tuple[int, int, List[List[float]], List[List[float]]]] = {}
+    for f in fleets:
+        us = [list(u) for u in (f.units or [[f.x, f.y]])]
+        if f.unit_headings and len(f.unit_headings) == len(us):
+            hs = [list(h) for h in f.unit_headings]
+        else:
+            tp = planet_by_id.get(f.target)
+            hs = []
+            for ux, uy in us:
+                if tp is not None:
+                    dx, dy = tp.x - ux, tp.y - uy
+                    d = math.hypot(dx, dy)
+                    hs.append([dx / d, dy / d] if d > 1e-6 else [1.0, 0.0])
+                else:
+                    hs.append([1.0, 0.0])
+        before[int(f.id)] = (int(f.owner), int(f.target), us, hs)
+    return before
+
+
+def collect_substep_hits(
+    before_owners: Dict[int, int],
+    before_fleets: Dict[int, Tuple[int, int, List[List[float]], List[List[float]]]],
+    post_fleets: Dict[int, Any],
+    planet_by_id: Dict[int, Any],
+    sub_step_dist: float,
+    *,
+    ox: float = 0.0,
+    oy: float = 0.0,
+) -> List[List[int]]:
+    """Detect units that landed during one physics substep and project impacts onto planet rims."""
+    hits: List[List[int]] = []
+    for fid, (owner, tgt, b_units, b_headings) in before_fleets.items():
+        after_f = post_fleets.get(fid)
+        a_units = (after_f.units or [[after_f.x, after_f.y]]) if after_f is not None else []
+        landed = _find_landed_units(b_units, b_headings, a_units, sub_step_dist)
+        if not landed:
+            continue
+        tp = planet_by_id.get(tgt)
+        if tp is None:
+            continue
+        hostile = 1 if before_owners.get(tgt, 0) != owner else 0
+        for lx, ly in landed:
+            dx = lx - tp.x
+            dy = ly - tp.y
+            d = math.hypot(dx, dy)
+            if d > 1e-6:
+                hx = tp.x + (dx / d) * tp.radius - ox
+                hy = tp.y + (dy / d) * tp.radius - oy
+            else:
+                hx = tp.x - ox
+                hy = tp.y - oy
+            hits.append([
+                int(round(hx * 10)),
+                int(round(hy * 10)),
+                int(owner),
+                int(hostile),
+            ])
+    return hits
+
+
 def _sim_compact_snapshot(
     sim: GalconSim,
     planet_ids: Sequence[int],
@@ -257,51 +380,25 @@ def _sim_compact_snapshot(
     act_rec: Optional[List[int]],
     hits: Optional[List[List[int]]],
 ) -> Dict[str, Any]:
-    p_dyn = [[int(sim.planets[pid].owner), int(round(float(sim.planets[pid].ships) * 10))] for pid in planet_ids]
-    fleets: List[List[Any]] = []
-    total_units = 0
-    for f in sim.fleets.values():
-        flat: List[int] = []
-        units = f.units or [[f.x, f.y]]
-        headings = f.unit_headings if (f.unit_headings and len(f.unit_headings) == len(units)) else None
-        tp = sim.planets.get(f.target)
-        for idx, (ux, uy) in enumerate(units):
-            if headings is not None:
-                ang = math.atan2(headings[idx][1], headings[idx][0])
-            elif tp is not None:
-                ang = math.atan2(tp.y - uy, tp.x - ux)
-            else:
-                ang = 0.0
-            flat.append(int(round(float(ux - ox) * 10)))
-            flat.append(int(round(float(uy - oy) * 10)))
-            flat.append(int(round(ang * 100)))
-        total_units += len(units)
-        fleets.append([
-            int(f.id),
-            int(f.owner),
-            int(round(float(f.ships) * 10)),
-            int(pid_to_idx.get(f.target, f.target)),
-            flat,
-        ])
-    rec: Dict[str, Any] = {
-        "k": int(step_idx),
-        "sb": int(sub_idx),
-        "t": int(round(t_sec * 100)),
-        "p": p_dyn,
-        "f": fleets,
-        "s": [
-            int(round(float(sim.total_ships(1)))),
-            int(round(float(sim.total_ships(2)))),
-            int(round(float(sim.total_production(1)))),
-            int(round(float(sim.total_production(2)))),
-        ],
-        "u": total_units,
-    }
-    if act_rec is not None:
-        rec["a"] = act_rec
-    if hits:
-        rec["h"] = hits
-    return rec
+    return build_compact_snapshot(
+        [sim.planets[pid] for pid in planet_ids],
+        list(sim.fleets.values()),
+        planet_by_id=sim.planets,
+        pid_to_idx=pid_to_idx,
+        step_idx=step_idx,
+        sub_idx=sub_idx,
+        t_sec=t_sec,
+        totals=(
+            sim.total_ships(1),
+            sim.total_ships(2),
+            sim.total_production(1),
+            sim.total_production(2),
+        ),
+        ox=ox,
+        oy=oy,
+        act_rec=act_rec,
+        hits=hits,
+    )
 
 
 def record_sim_match_20hz(
@@ -388,22 +485,7 @@ def record_sim_match_20hz(
 
         for sb in range(1, substeps + 1):
             before_owners = {pid: int(sim.planets[pid].owner) for pid in planet_ids}
-            before_fleets: Dict[int, Tuple[int, int, List[List[float]], List[List[float]]]] = {}
-            for fid, f in sim.fleets.items():
-                us = [list(u) for u in (f.units or [[f.x, f.y]])]
-                if f.unit_headings and len(f.unit_headings) == len(us):
-                    hs = [list(h) for h in f.unit_headings]
-                else:
-                    tp = sim.planets.get(f.target)
-                    hs = []
-                    for ux, uy in us:
-                        if tp is not None:
-                            dx, dy = tp.x - ux, tp.y - uy
-                            d = math.hypot(dx, dy)
-                            hs.append([dx / d, dy / d] if d > 1e-6 else [1.0, 0.0])
-                        else:
-                            hs.append([1.0, 0.0])
-                before_fleets[fid] = (int(f.owner), int(f.target), us, hs)
+            before_fleets = snapshot_pre_substep_fleets(list(sim.fleets.values()), sim.planets)
 
             sim.tick_dt = sub_dt
             sim.physics_substeps = 1
@@ -412,33 +494,15 @@ def record_sim_match_20hz(
             else:
                 sim._step_physics_python()
 
-            hits: List[List[int]] = []
-            for fid, (owner, tgt, b_units, b_headings) in before_fleets.items():
-                after_f = sim.fleets.get(fid)
-                a_units = (after_f.units or [[after_f.x, after_f.y]]) if after_f is not None else []
-                landed = _find_landed_units(b_units, b_headings, a_units, sub_step_dist)
-                if not landed:
-                    continue
-                tp = sim.planets.get(tgt)
-                if tp is None:
-                    continue
-                hostile = 1 if before_owners.get(tgt, 0) != owner else 0
-                for lx, ly in landed:
-                    dx = lx - tp.x
-                    dy = ly - tp.y
-                    d = math.hypot(dx, dy)
-                    if d > 1e-6:
-                        hx = tp.x + (dx / d) * tp.radius - ox
-                        hy = tp.y + (dy / d) * tp.radius - oy
-                    else:
-                        hx = tp.x - ox
-                        hy = tp.y - oy
-                    hits.append([
-                        int(round(hx * 10)),
-                        int(round(hy * 10)),
-                        int(owner),
-                        int(hostile),
-                    ])
+            hits = collect_substep_hits(
+                before_owners,
+                before_fleets,
+                sim.fleets,
+                sim.planets,
+                sub_step_dist,
+                ox=ox,
+                oy=oy,
+            )
 
             t_sec = (step_idx - 1) * float(saved_dt) + sb * sub_dt
             snap = _sim_compact_snapshot(

@@ -9,10 +9,13 @@ from .replay_viewer import (
     _alpha_key_g2_color_fx,
     _find_landed_units,
     _tint_g2_sprite,
+    build_compact_snapshot,
+    collect_substep_hits,
     find_g2_data_dir,
     load_g2_sprites,
     record_sim_match_20hz,
     render_replay_html,
+    snapshot_pre_substep_fleets,
 )
 
 __all__ = [
@@ -24,8 +27,11 @@ __all__ = [
     "_alpha_key_g2_color_fx",
     "_find_landed_units",
     "_tint_g2_sprite",
+    "build_compact_snapshot",
+    "collect_substep_hits",
     "find_g2_data_dir",
     "load_g2_sprites",
     "record_sim_match_20hz",
     "render_replay_html",
+    "snapshot_pre_substep_fleets",
 ]
