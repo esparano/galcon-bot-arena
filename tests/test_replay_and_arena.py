@@ -56,6 +56,16 @@ def test_bundled_sprites_and_sim_replay_html_render(tmp_path) -> None:
     assert rec["substeps"] == 5
     assert len(rec["frames"]) == 1 + rec["steps"] * 5
     assert rec["sends"][0] > 0
+    # Verify exact schema expected by replay_viewer_template.html
+    assert rec["p1_name"] == "greedy"
+    assert rec["p2_name"] == "pass"
+    assert rec["map_seed"] == 42
+    assert rec["category"] == "Sim Match"
+    assert rec["grid_square_size"] > 0
+    assert len(rec["planets"]) == 8
+    for p in rec["planets"]:
+        assert len(p) == 5  # [id, x, y, production, radius]
+        assert p[4] > 0  # finite positive radius
 
     html = render_replay_html([rec], g2_data_dir=tmp_path / "missing_g2")
     assert "/*__REPLAY_DATA__*/[]" not in html
@@ -65,6 +75,7 @@ def test_bundled_sprites_and_sim_replay_html_render(tmp_path) -> None:
 
 def test_sim_arena_round_robin_elo() -> None:
     arena = SimArena(num_planets=8, max_ticks=120, max_workers=1)
+    assert arena.sim_kwargs["allow_redirect"] is True
     bots = [
         BotSpec("pass", _PassBot),
         BotSpec("greedy", _GreedyExpandBot),

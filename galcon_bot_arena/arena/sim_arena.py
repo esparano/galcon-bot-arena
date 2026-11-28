@@ -101,7 +101,7 @@ def play_sim_match(
     fleet_speed: float = DEFAULT_FLEET_SPEED,
     tick_dt: float = DEFAULT_TICK_DT,
     max_ticks: int = DEFAULT_MAX_TICKS,
-    allow_redirect: bool = False,
+    allow_redirect: bool = True,
     physics_substeps: int = DEFAULT_PHYSICS_SUBSTEPS,
 ) -> MatchOutcome:
     """Play duplicate-bridge paired games (2 games per seed, swapping seats) between two bots."""
@@ -185,7 +185,7 @@ class SimArena:
         fleet_speed: float = DEFAULT_FLEET_SPEED,
         tick_dt: float = DEFAULT_TICK_DT,
         max_ticks: int = DEFAULT_MAX_TICKS,
-        allow_redirect: bool = False,
+        allow_redirect: bool = True,
         physics_substeps: int = DEFAULT_PHYSICS_SUBSTEPS,
         max_workers: Optional[int] = None,
     ) -> None:

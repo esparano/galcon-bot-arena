@@ -248,6 +248,7 @@ def render_replay_html(
 def _sim_compact_snapshot(
     sim: GalconSim,
     planet_ids: Sequence[int],
+    pid_to_idx: Dict[int, int],
     ox: float,
     oy: float,
     step_idx: int,
@@ -279,7 +280,7 @@ def _sim_compact_snapshot(
             int(f.id),
             int(f.owner),
             int(round(float(f.ships) * 10)),
-            int(f.target),
+            int(pid_to_idx.get(f.target, f.target)),
             flat,
         ])
     rec: Dict[str, Any] = {
@@ -316,8 +317,10 @@ def record_sim_match_20hz(
     fleet_speed: float = DEFAULT_FLEET_SPEED,
     tick_dt: float = DEFAULT_TICK_DT,
     max_ticks: int = DEFAULT_MAX_TICKS,
-    allow_redirect: bool = False,
+    allow_redirect: bool = True,
     physics_substeps: int = DEFAULT_PHYSICS_SUBSTEPS,
+    grid_square_size: float = 50.0,
+    category: str = "Sim Match",
     title: str = "",
     subtitle: str = "",
 ) -> Dict[str, Any]:
@@ -337,12 +340,14 @@ def record_sim_match_20hz(
     )
     ox, oy = width * 0.5, height * 0.5
     planet_ids = sorted(sim.planets.keys())
+    pid_to_idx = {pid: idx for idx, pid in enumerate(planet_ids)}
     planets_static = [
         [
+            int(pid),
             round(float(sim.planets[pid].x - ox), 2),
             round(float(sim.planets[pid].y - oy), 2),
-            round(float(sim.planets[pid].radius), 2),
             int(round(float(sim.planets[pid].production))),
+            round(float(sim.planets[pid].radius), 2),
         ]
         for pid in planet_ids
     ]
@@ -352,7 +357,9 @@ def record_sim_match_20hz(
     sub_step_dist = float(fleet_speed) * sub_dt
 
     frames: List[Dict[str, Any]] = [
-        _sim_compact_snapshot(sim, planet_ids, ox, oy, step_idx=0, sub_idx=0, t_sec=0.0, act_rec=None, hits=None)
+        _sim_compact_snapshot(
+            sim, planet_ids, pid_to_idx, ox, oy, step_idx=0, sub_idx=0, t_sec=0.0, act_rec=None, hits=None
+        )
     ]
     sends = {1: 0, 2: 0}
     max_units = 0
@@ -367,7 +374,11 @@ def record_sim_match_20hz(
         for pid, ords in ((1, o1), (2, o2)):
             for o in ords:
                 if isinstance(o, SendOrder) and act_rec is None:
-                    act_rec = [pid, int(o.src_id), int(o.dst_id)]
+                    act_rec = [
+                        pid,
+                        int(pid_to_idx.get(o.src_id, o.src_id)),
+                        int(pid_to_idx.get(o.dst_id, o.dst_id)),
+                    ]
 
         # Apply orders without advancing physics, then step substeps one by one for 20 Hz recording
         sim.apply_orders({1: o1, 2: o2})
@@ -433,6 +444,7 @@ def record_sim_match_20hz(
             snap = _sim_compact_snapshot(
                 sim,
                 planet_ids,
+                pid_to_idx,
                 ox,
                 oy,
                 step_idx=step_idx,
@@ -454,13 +466,18 @@ def record_sim_match_20hz(
     return {
         "title": title or f"{p1_name} vs {p2_name} (seed {seed})",
         "subtitle": subtitle,
-        "p1": p1_name,
-        "p2": p2_name,
+        "category": category,
+        "map_seed": int(seed),
+        "p1_name": str(p1_name),
+        "p2_name": str(p2_name),
+        "p1": str(p1_name),
+        "p2": str(p2_name),
         "seed": int(seed),
         "winner": winner_norm,
         "steps": int(sim.tick),
         "grid_max_x": float(ox),
         "grid_max_y": float(oy),
+        "grid_square_size": float(grid_square_size),
         "tick_seconds": float(tick_dt),
         "sub_dt": float(sub_dt),
         "substeps": int(substeps),
