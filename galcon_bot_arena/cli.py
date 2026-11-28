@@ -28,7 +28,18 @@ from galcon_bot_arena.arena import BotSpec, SimArena
 from galcon_bot_arena.bots import CPP_BOT_KINDS, HAS_CPP_BOTS, list_bots, make_bot, make_bot_spec
 from galcon_bot_arena.elo import EloLadder, PlayerEntry
 from galcon_bot_arena.replay import record_sim_match_20hz, render_replay_html
-from galcon_bot_arena.sim import DEFAULT_MAX_TICKS, HAS_FAST_SIM_CPP
+from galcon_bot_arena.sim import (
+    DEFAULT_FLEET_SPEED,
+    DEFAULT_MAP_HEIGHT,
+    DEFAULT_MAP_WIDTH,
+    DEFAULT_MAX_TICKS,
+    DEFAULT_TICK_DT,
+    HAS_FAST_SIM_CPP,
+    NEUTRAL_PROD_MAX,
+    NEUTRAL_PROD_MIN,
+    NEUTRAL_SHIPS_MAX,
+    NEUTRAL_SHIPS_MIN,
+)
 
 
 def parse_seeds(spec: str) -> List[int]:
@@ -131,6 +142,94 @@ def _serve_directory(directory: Path, port: int, filename: str) -> None:
         server.server_close()
 
 
+def _build_sim_config(args: argparse.Namespace) -> Dict[str, Any]:
+    return {
+        "rules_profile": "g2_classic",
+        "width": float(args.width),
+        "height": float(args.height),
+        "num_planets": int(args.planets),
+        "symmetric": not bool(args.asymmetric),
+        "home_ships": float(args.home_ships),
+        "home_prod": float(args.home_prod),
+        "neutral_ships_min": int(args.neutral_ships_min),
+        "neutral_ships_max": int(args.neutral_ships_max),
+        "neutral_prod_min": int(args.neutral_prod_min),
+        "neutral_prod_max": int(args.neutral_prod_max),
+        "fleet_speed": float(DEFAULT_FLEET_SPEED),
+        "tick_dt": float(DEFAULT_TICK_DT),
+        "max_ticks": int(args.max_ticks),
+        "allow_redirect": not bool(args.no_redirect),
+    }
+
+
+def _normalize_sim_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """Fill default map/rules keys so legacy partial ``sim_config`` dicts compare cleanly."""
+    return {
+        "rules_profile": str(cfg.get("rules_profile", "g2_classic")),
+        "width": float(cfg.get("width", DEFAULT_MAP_WIDTH)),
+        "height": float(cfg.get("height", DEFAULT_MAP_HEIGHT)),
+        "num_planets": int(cfg.get("num_planets", 16)),
+        "symmetric": bool(cfg.get("symmetric", True)),
+        "home_ships": float(cfg.get("home_ships", 100.0)),
+        "home_prod": float(cfg.get("home_prod", 100.0)),
+        "neutral_ships_min": int(cfg.get("neutral_ships_min", NEUTRAL_SHIPS_MIN)),
+        "neutral_ships_max": int(cfg.get("neutral_ships_max", NEUTRAL_SHIPS_MAX)),
+        "neutral_prod_min": int(cfg.get("neutral_prod_min", NEUTRAL_PROD_MIN)),
+        "neutral_prod_max": int(cfg.get("neutral_prod_max", NEUTRAL_PROD_MAX)),
+        "fleet_speed": float(cfg.get("fleet_speed", DEFAULT_FLEET_SPEED)),
+        "tick_dt": float(cfg.get("tick_dt", DEFAULT_TICK_DT)),
+        "max_ticks": int(cfg.get("max_ticks", DEFAULT_MAX_TICKS)),
+        "allow_redirect": bool(cfg.get("allow_redirect", True)),
+    }
+
+
+def _sim_config_to_arena_kwargs(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    norm = _normalize_sim_config(cfg)
+    return {
+        "num_planets": norm["num_planets"],
+        "width": norm["width"],
+        "height": norm["height"],
+        "home_ships": norm["home_ships"],
+        "home_prod": norm["home_prod"],
+        "neutral_ships_min": norm["neutral_ships_min"],
+        "neutral_ships_max": norm["neutral_ships_max"],
+        "neutral_prod_min": norm["neutral_prod_min"],
+        "neutral_prod_max": norm["neutral_prod_max"],
+        "symmetric": norm["symmetric"],
+        "fleet_speed": norm["fleet_speed"],
+        "tick_dt": norm["tick_dt"],
+        "max_ticks": norm["max_ticks"],
+        "allow_redirect": norm["allow_redirect"],
+    }
+
+
+def _format_sim_config(cfg: Dict[str, Any]) -> str:
+    n = _normalize_sim_config(cfg)
+    sym_str = "sym" if n["symmetric"] else "asym"
+    redir_str = "ON" if n["allow_redirect"] else "OFF"
+    return (
+        f"{n['rules_profile']} | {n['width']:g}x{n['height']:g} | {n['num_planets']}p ({sym_str}) | "
+        f"neutrals {n['neutral_ships_min']}-{n['neutral_ships_max']} ships, "
+        f"{n['neutral_prod_min']}-{n['neutral_prod_max']} prod | "
+        f"redirect={redir_str} | max_ticks={n['max_ticks']}"
+    )
+
+
+def _add_map_args(parser: argparse.ArgumentParser, *, no_redirect_help: str = "Disable mid-flight fleet redirects.") -> None:
+    parser.add_argument("--planets", type=int, default=16, help="Number of planets per map (default: 16).")
+    parser.add_argument("--width", type=float, default=DEFAULT_MAP_WIDTH, help=f"Map width (default: {DEFAULT_MAP_WIDTH:g}).")
+    parser.add_argument("--height", type=float, default=DEFAULT_MAP_HEIGHT, help=f"Map height (default: {DEFAULT_MAP_HEIGHT:g}).")
+    parser.add_argument("--neutral-ships-min", type=int, default=NEUTRAL_SHIPS_MIN, help=f"Min neutral ships (default: {NEUTRAL_SHIPS_MIN}).")
+    parser.add_argument("--neutral-ships-max", type=int, default=NEUTRAL_SHIPS_MAX, help=f"Max neutral ships (default: {NEUTRAL_SHIPS_MAX}).")
+    parser.add_argument("--neutral-prod-min", type=int, default=NEUTRAL_PROD_MIN, help=f"Min neutral production (default: {NEUTRAL_PROD_MIN}).")
+    parser.add_argument("--neutral-prod-max", type=int, default=NEUTRAL_PROD_MAX, help=f"Max neutral production (default: {NEUTRAL_PROD_MAX}).")
+    parser.add_argument("--home-ships", type=float, default=100.0, help="Starting ships on each home planet (default: 100).")
+    parser.add_argument("--home-prod", type=float, default=100.0, help="Production of each home planet (default: 100).")
+    parser.add_argument("--asymmetric", action="store_true", help="Disable 180-degree rotational map symmetry.")
+    parser.add_argument("--max-ticks", type=int, default=DEFAULT_MAX_TICKS, help=f"Max ticks per game (default: {DEFAULT_MAX_TICKS}).")
+    parser.add_argument("--no-redirect", action="store_true", help=no_redirect_help)
+
+
 def _cmd_tournament(args: argparse.Namespace) -> int:
     if args.bots.strip().lower() == "all":
         bot_names = list_bots()
@@ -140,7 +239,9 @@ def _cmd_tournament(args: argparse.Namespace) -> int:
         raise ValueError("Tournament requires at least 2 bots.")
 
     seeds = parse_seeds(args.seeds)
-    allow_redirect = not bool(args.no_redirect)
+    sim_cfg = _build_sim_config(args)
+    sim_kw = _sim_config_to_arena_kwargs(sim_cfg)
+    allow_redirect = sim_cfg["allow_redirect"]
     anchor_name = args.anchor if args.anchor else ("random" if "random" in bot_names else bot_names[0])
 
     specs = [make_bot_spec(name) for name in bot_names]
@@ -148,16 +249,10 @@ def _cmd_tournament(args: argparse.Namespace) -> int:
     total_games = n_pairs * len(seeds) * 2
     print(
         f"Running round-robin: {len(specs)} bots, {len(seeds)} seeds "
-        f"({len(seeds) * 2} games/pair, {total_games} total games, "
-        f"planets={args.planets}, allow_redirect={allow_redirect})..."
+        f"({len(seeds) * 2} games/pair, {total_games} total games) [{_format_sim_config(sim_cfg)}]..."
     )
 
-    arena = SimArena(
-        num_planets=int(args.planets),
-        max_ticks=int(args.max_ticks),
-        allow_redirect=allow_redirect,
-        max_workers=args.workers,
-    )
+    arena = SimArena(**sim_kw, max_workers=args.workers)
     res = arena.run_round_robin(
         specs,
         seeds=seeds,
@@ -183,9 +278,7 @@ def _cmd_tournament(args: argparse.Namespace) -> int:
         payload = {
             "elapsed_sec": res.elapsed_sec,
             "seeds": seeds,
-            "num_planets": int(args.planets),
-            "max_ticks": int(args.max_ticks),
-            "allow_redirect": allow_redirect,
+            "sim_config": sim_cfg,
             "leaderboard": [
                 {
                     "bot": e.player_id,
@@ -251,9 +344,7 @@ def _cmd_tournament(args: argparse.Namespace) -> int:
                 p1_name=p1_name,
                 p2_name=p2_name,
                 seed=seed,
-                num_planets=int(args.planets),
-                max_ticks=int(args.max_ticks),
-                allow_redirect=allow_redirect,
+                **sim_kw,
                 category=cat,
                 title=f"{p1_name} vs {p2_name} (seed {seed})",
                 subtitle=f"{note} | Elo {e1.elo:+.0f} vs {e2.elo:+.0f} | H2H {w}-{d}-{l}",
@@ -278,7 +369,8 @@ def _cmd_replay(args: argparse.Namespace) -> int:
     if not args.match:
         raise ValueError("Provide at least one --match P1:P2[:SEED] (e.g. --match waffleopt:sparkyn:100).")
 
-    allow_redirect = not bool(args.no_redirect)
+    sim_cfg = _build_sim_config(args)
+    sim_kw = _sim_config_to_arena_kwargs(sim_cfg)
     replays = []
     for idx, m_spec in enumerate(args.match):
         p1_name, p2_name, seed = parse_match_spec(m_spec, default_seed=int(args.seed) + idx)
@@ -293,15 +385,10 @@ def _cmd_replay(args: argparse.Namespace) -> int:
             p1_name=p1_name,
             p2_name=p2_name,
             seed=seed,
-            num_planets=int(args.planets),
-            max_ticks=int(args.max_ticks),
-            allow_redirect=allow_redirect,
+            **sim_kw,
             category=args.category,
             title=f"{p1_name} vs {p2_name} (seed {seed})",
-            subtitle=(
-                f"{'Redirects ON' if allow_redirect else 'Redirects OFF'} | "
-                f"{args.planets} planets"
-            ),
+            subtitle=_format_sim_config(sim_cfg),
         )
         replays.append(rec)
         w_label = p1_name if rec["winner"] == 1 else (p2_name if rec["winner"] == 2 else "Draw")
@@ -427,25 +514,27 @@ def _cmd_ladder_calibrate(args: argparse.Namespace) -> int:
         raise ValueError("Calibration requires at least 2 bots.")
 
     seeds = parse_seeds(args.seeds)
-    allow_redirect = not bool(args.no_redirect)
     anchor_bot = args.anchor.strip() if args.anchor else ("random" if "random" in bot_names else bot_names[0])
     if anchor_bot not in bot_names:
         bot_names = [anchor_bot, *bot_names]
     else:
         bot_names = [anchor_bot, *[b for b in bot_names if b != anchor_bot]]
 
-    sim_config = {
-        "num_planets": int(args.planets),
-        "max_ticks": int(args.max_ticks),
-        "allow_redirect": allow_redirect,
-    }
+    sim_config = _build_sim_config(args)
+    sim_kw = _sim_config_to_arena_kwargs(sim_config)
 
     if ladder_path.is_file() and not args.reset:
         ladder, existing_cfg = _load_ladder_file(ladder_path)
-        if existing_cfg and existing_cfg != sim_config:
+        existing_norm = _normalize_sim_config(existing_cfg)
+        if existing_cfg and existing_norm != sim_config:
+            diffs = {
+                k: (existing_norm[k], sim_config[k])
+                for k in sim_config
+                if existing_norm.get(k) != sim_config[k]
+            }
             raise ValueError(
-                f"Existing ladder {ladder_path} uses sim_config={existing_cfg}, "
-                f"which differs from requested {sim_config}. Pass --reset to start a new ladder."
+                f"Existing ladder {ladder_path} has incompatible sim_config diffs (existing -> requested): {diffs}. "
+                f"Use a separate --file for a different map/rules distribution, or pass --reset to overwrite."
             )
         for b in bot_names:
             pid = f"bot:{b}"
@@ -463,17 +552,11 @@ def _cmd_ladder_calibrate(args: argparse.Namespace) -> int:
     total_games = len(pairs) * len(seeds) * 2
     print(
         f"Calibrating ladder ({ladder_path}): {len(specs)} bots, {len(seeds)} seeds "
-        f"({len(seeds) * 2} games/pair, {total_games} total games, "
-        f"planets={sim_config['num_planets']}, allow_redirect={allow_redirect})..."
+        f"({len(seeds) * 2} games/pair, {total_games} total games) [{_format_sim_config(sim_config)}]..."
     )
 
     t0 = time.perf_counter()
-    arena = SimArena(
-        num_planets=sim_config["num_planets"],
-        max_ticks=sim_config["max_ticks"],
-        allow_redirect=allow_redirect,
-        max_workers=args.workers,
-    )
+    arena = SimArena(**sim_kw, max_workers=args.workers)
     outcomes = arena.run_pairs(pairs, seeds=seeds)
     elapsed = time.perf_counter() - t0
 
@@ -496,10 +579,9 @@ def _cmd_ladder_eval(args: argparse.Namespace) -> int:
             f"Ladder file not found: {ladder_path}. Run `python -m galcon_bot_arena ladder calibrate{flag}` first."
         )
 
-    ladder, sim_cfg = _load_ladder_file(ladder_path)
-    num_planets = int(sim_cfg.get("num_planets", 16))
-    max_ticks = int(sim_cfg.get("max_ticks", DEFAULT_MAX_TICKS))
-    allow_redirect = bool(sim_cfg.get("allow_redirect", True))
+    ladder, raw_sim_cfg = _load_ladder_file(ladder_path)
+    sim_cfg = _normalize_sim_config(raw_sim_cfg)
+    sim_kw = _sim_config_to_arena_kwargs(sim_cfg)
 
     bot_spec_name = str(args.bot).strip()
     candidate_id = str(args.label).strip() if args.label else bot_spec_name
@@ -533,16 +615,12 @@ def _cmd_ladder_eval(args: argparse.Namespace) -> int:
     opp_names = ", ".join(op.player_id for op in opp_entries)
     print(
         f"Evaluating {candidate_id} ({bot_spec_name}) against {len(pairs)} opponents [{opp_names}], "
-        f"{len(seeds)} seeds ({len(seeds) * 2} games/opp, {total_games} games total)..."
+        f"{len(seeds)} seeds ({len(seeds) * 2} games/opp, {total_games} games total) "
+        f"[{_format_sim_config(sim_cfg)}]..."
     )
 
     t0 = time.perf_counter()
-    arena = SimArena(
-        num_planets=num_planets,
-        max_ticks=max_ticks,
-        allow_redirect=allow_redirect,
-        max_workers=args.workers,
-    )
+    arena = SimArena(**sim_kw, max_workers=args.workers)
     outcomes = arena.run_pairs(pairs, seeds=seeds)
     elapsed = time.perf_counter() - t0
 
@@ -600,9 +678,7 @@ def _cmd_ladder_eval(args: argparse.Namespace) -> int:
                 p1_name=candidate_id,
                 p2_name=o.player_b,
                 seed=seed,
-                num_planets=num_planets,
-                max_ticks=max_ticks,
-                allow_redirect=allow_redirect,
+                **sim_kw,
                 category="Ladder Eval",
                 title=f"{candidate_id} vs {o.player_b} (seed {seed})",
                 subtitle=f"Elo {cand_est.elo:+.0f} vs {ladder.get_elo(o.player_b):+.0f} | Eval {o.wins_a}-{o.draws}-{o.losses_a}",
@@ -622,10 +698,8 @@ def _cmd_ladder_show(args: argparse.Namespace) -> int:
         raise FileNotFoundError(f"Ladder file not found: {ladder_path}")
     ladder, sim_cfg = _load_ladder_file(ladder_path)
     total_games = sum(m.total_games for m in ladder.matches)
-    print(
-        f"Ladder: {ladder_path} | players={len(ladder.players)} | "
-        f"match_records={len(ladder.matches)} | total_games={total_games} | sim_config={sim_cfg}\n"
-    )
+    print(f"Ladder: {ladder_path} | players={len(ladder.players)} | match_records={len(ladder.matches)} | total_games={total_games}")
+    print(f"Map/Rules: {_format_sim_config(sim_cfg)}\n")
     print(ladder.format_leaderboard(active_only=bool(args.active_only)))
     if ladder.eval_history and not args.no_history:
         print("\nRecent evaluations:")
@@ -654,9 +728,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_rr.add_argument("--bots", default="all", help="Comma-separated bot names or 'all' (default: all).")
     p_rr.add_argument("--seeds", default="100..109", help="Seed list/range, e.g. '100..109' or '1,2,3'.")
-    p_rr.add_argument("--planets", type=int, default=16, help="Number of planets per map (default: 16).")
-    p_rr.add_argument("--max-ticks", type=int, default=DEFAULT_MAX_TICKS, help="Max ticks per game.")
-    p_rr.add_argument("--no-redirect", action="store_true", help="Disable mid-flight fleet redirects.")
+    _add_map_args(p_rr)
     p_rr.add_argument("--anchor", default="", help="Elo anchor bot name (default: 'random' if present).")
     p_rr.add_argument("--anchor-elo", type=float, default=0.0, help="Anchor Elo value (default: 0.0).")
     p_rr.add_argument("--workers", type=int, default=None, help="Max parallel worker processes.")
@@ -676,9 +748,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Match spec 'p1:p2[:seed]', 'p1/p2[/seed]', or 'p1 vs p2[@seed]' (repeatable).",
     )
     p_rep.add_argument("--seed", type=int, default=100, help="Default base seed when omitted in --match.")
-    p_rep.add_argument("--planets", type=int, default=16, help="Number of planets per map (default: 16).")
-    p_rep.add_argument("--max-ticks", type=int, default=DEFAULT_MAX_TICKS, help="Max ticks per game.")
-    p_rep.add_argument("--no-redirect", action="store_true", help="Disable mid-flight fleet redirects.")
+    _add_map_args(p_rep)
     p_rep.add_argument("--category", default="Sim Match", help="Replay category label in viewer.")
     p_rep.add_argument("--out", default="replays/replays.html", help="Output HTML path.")
     p_rep.add_argument("--serve", action="store_true", help="Serve the generated replay file over HTTP.")
@@ -704,9 +774,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_cal.add_argument("--seeds", default="1000..1049", help="Seed list/range (default: 1000..1049 = 100 games/pair).")
     p_cal.add_argument("--anchor", default="random", help="Anchor bot name pinned to --anchor-elo (default: random).")
     p_cal.add_argument("--anchor-elo", type=float, default=0.0, help="Anchor Elo value (default: 0.0).")
-    p_cal.add_argument("--planets", type=int, default=16, help="Number of planets per map (default: 16).")
-    p_cal.add_argument("--max-ticks", type=int, default=DEFAULT_MAX_TICKS, help="Max ticks per game.")
-    p_cal.add_argument("--no-redirect", action="store_true", help="Use/calibrate the no-redirect ladder (allow_redirect=False).")
+    _add_map_args(p_cal, no_redirect_help="Use/calibrate the no-redirect ladder (allow_redirect=False).")
     p_cal.add_argument("--workers", type=int, default=None, help="Max parallel worker processes.")
     p_cal.add_argument("--reset", action="store_true", help="Overwrite existing ladder file instead of appending.")
     p_cal.set_defaults(func=_cmd_ladder_calibrate)

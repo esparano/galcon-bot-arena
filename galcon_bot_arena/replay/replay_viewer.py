@@ -22,6 +22,10 @@ from galcon_bot_arena.sim import (
     DEFAULT_MAX_TICKS,
     DEFAULT_PHYSICS_SUBSTEPS,
     DEFAULT_TICK_DT,
+    NEUTRAL_PROD_MAX,
+    NEUTRAL_PROD_MIN,
+    NEUTRAL_SHIPS_MAX,
+    NEUTRAL_SHIPS_MIN,
     GalconSim,
     HAS_FAST_SIM_CPP,
     Order,
@@ -422,6 +426,13 @@ def record_sim_match_20hz(
     num_planets: int = 16,
     width: float = DEFAULT_MAP_WIDTH,
     height: float = DEFAULT_MAP_HEIGHT,
+    home_ships: float = 100.0,
+    home_prod: float = 100.0,
+    neutral_ships_min: int = NEUTRAL_SHIPS_MIN,
+    neutral_ships_max: int = NEUTRAL_SHIPS_MAX,
+    neutral_prod_min: int = NEUTRAL_PROD_MIN,
+    neutral_prod_max: int = NEUTRAL_PROD_MAX,
+    symmetric: bool = True,
     fleet_speed: float = DEFAULT_FLEET_SPEED,
     tick_dt: float = DEFAULT_TICK_DT,
     max_ticks: int = DEFAULT_MAX_TICKS,
@@ -433,7 +444,19 @@ def record_sim_match_20hz(
     subtitle: str = "",
 ) -> Dict[str, Any]:
     """Record a simultaneous-tick ``GalconSim`` match at exact 20 Hz substep resolution."""
-    planets = generate_galcon_map(seed=seed, num_planets=num_planets, width=width, height=height)
+    planets = generate_galcon_map(
+        seed=seed,
+        num_planets=num_planets,
+        width=width,
+        height=height,
+        home_ships=home_ships,
+        home_prod=home_prod,
+        neutral_ships_min=neutral_ships_min,
+        neutral_ships_max=neutral_ships_max,
+        neutral_prod_min=neutral_prod_min,
+        neutral_prod_max=neutral_prod_max,
+        symmetric=symmetric,
+    )
     sim = GalconSim(
         planets,
         [],

@@ -365,3 +365,74 @@ def test_cli_ladder_calibrate_eval_and_show(tmp_path, capsys) -> None:
     p = build_parser()
     assert str(_resolve_ladder_path(p.parse_args(["ladder", "show"]))).replace("\\", "/") == DEFAULT_LADDER_REDIRECT_FILE
     assert str(_resolve_ladder_path(p.parse_args(["ladder", "show", "--no-redirect"]))).replace("\\", "/") == DEFAULT_LADDER_NO_REDIRECT_FILE
+
+    # 8. Mismatched width or neutral cost range must also be rejected on existing ladder
+    with pytest.raises(ValueError, match="sim_config"):
+        cli_main(
+            [
+                "ladder",
+                "calibrate",
+                "--file",
+                str(ladder_file),
+                "--bots",
+                "random,greedy",
+                "--seeds",
+                "13",
+                "--planets",
+                "8",
+                "--width",
+                "600",
+                "--max-ticks",
+                "40",
+                "--workers",
+                "1",
+            ]
+        )
+    with pytest.raises(ValueError, match="sim_config"):
+        cli_main(
+            [
+                "ladder",
+                "calibrate",
+                "--file",
+                str(ladder_file),
+                "--bots",
+                "random,greedy",
+                "--seeds",
+                "13",
+                "--planets",
+                "8",
+                "--neutral-ships-max",
+                "60",
+                "--max-ticks",
+                "40",
+                "--workers",
+                "1",
+            ]
+        )
+
+
+def test_generate_galcon_map_custom_bounds_and_neutral_ranges() -> None:
+    from galcon_bot_arena.sim import generate_galcon_map
+
+    for sym in (True, False):
+        planets = generate_galcon_map(
+            seed=99,
+            num_planets=12,
+            width=640.0,
+            height=400.0,
+            home_ships=120.0,
+            home_prod=90.0,
+            neutral_ships_min=10,
+            neutral_ships_max=20,
+            neutral_prod_min=30,
+            neutral_prod_max=60,
+            symmetric=sym,
+        )
+        assert len(planets) == 12
+        homes = [p for p in planets if p.owner != 0]
+        neutrals = [p for p in planets if p.owner == 0]
+        assert len(homes) == 2
+        assert all(p.ships == 120.0 and p.production == 90.0 for p in homes)
+        assert all(10.0 <= p.ships <= 20.0 for p in neutrals)
+        assert all(30.0 <= p.production <= 60.0 for p in neutrals)
+        assert all(0.0 <= p.x <= 640.0 and 0.0 <= p.y <= 400.0 for p in planets)

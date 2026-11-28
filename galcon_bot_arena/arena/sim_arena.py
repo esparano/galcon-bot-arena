@@ -25,6 +25,10 @@ from galcon_bot_arena.sim import (
     DEFAULT_MAX_TICKS,
     DEFAULT_PHYSICS_SUBSTEPS,
     DEFAULT_TICK_DT,
+    NEUTRAL_PROD_MAX,
+    NEUTRAL_PROD_MIN,
+    NEUTRAL_SHIPS_MAX,
+    NEUTRAL_SHIPS_MIN,
     GalconSim,
     Order,
     generate_galcon_map,
@@ -98,6 +102,13 @@ def play_sim_match(
     num_planets: int = 16,
     width: float = DEFAULT_MAP_WIDTH,
     height: float = DEFAULT_MAP_HEIGHT,
+    home_ships: float = 100.0,
+    home_prod: float = 100.0,
+    neutral_ships_min: int = NEUTRAL_SHIPS_MIN,
+    neutral_ships_max: int = NEUTRAL_SHIPS_MAX,
+    neutral_prod_min: int = NEUTRAL_PROD_MIN,
+    neutral_prod_max: int = NEUTRAL_PROD_MAX,
+    symmetric: bool = True,
     fleet_speed: float = DEFAULT_FLEET_SPEED,
     tick_dt: float = DEFAULT_TICK_DT,
     max_ticks: int = DEFAULT_MAX_TICKS,
@@ -113,7 +124,19 @@ def play_sim_match(
     ticks_list: List[int] = []
 
     for seed in seeds:
-        planets_base = generate_galcon_map(seed=int(seed), num_planets=num_planets, width=width, height=height)
+        planets_base = generate_galcon_map(
+            seed=int(seed),
+            num_planets=num_planets,
+            width=width,
+            height=height,
+            home_ships=home_ships,
+            home_prod=home_prod,
+            neutral_ships_min=neutral_ships_min,
+            neutral_ships_max=neutral_ships_max,
+            neutral_prod_min=neutral_prod_min,
+            neutral_prod_max=neutral_prod_max,
+            symmetric=symmetric,
+        )
         for swap in (False, True):
             _reset_bot(bot_a)
             _reset_bot(bot_b)
@@ -182,6 +205,13 @@ class SimArena:
         num_planets: int = 16,
         width: float = DEFAULT_MAP_WIDTH,
         height: float = DEFAULT_MAP_HEIGHT,
+        home_ships: float = 100.0,
+        home_prod: float = 100.0,
+        neutral_ships_min: int = NEUTRAL_SHIPS_MIN,
+        neutral_ships_max: int = NEUTRAL_SHIPS_MAX,
+        neutral_prod_min: int = NEUTRAL_PROD_MIN,
+        neutral_prod_max: int = NEUTRAL_PROD_MAX,
+        symmetric: bool = True,
         fleet_speed: float = DEFAULT_FLEET_SPEED,
         tick_dt: float = DEFAULT_TICK_DT,
         max_ticks: int = DEFAULT_MAX_TICKS,
@@ -193,6 +223,13 @@ class SimArena:
             num_planets=num_planets,
             width=width,
             height=height,
+            home_ships=home_ships,
+            home_prod=home_prod,
+            neutral_ships_min=neutral_ships_min,
+            neutral_ships_max=neutral_ships_max,
+            neutral_prod_min=neutral_prod_min,
+            neutral_prod_max=neutral_prod_max,
+            symmetric=symmetric,
             fleet_speed=fleet_speed,
             tick_dt=tick_dt,
             max_ticks=max_ticks,

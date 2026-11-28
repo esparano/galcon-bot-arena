@@ -1,7 +1,19 @@
 {
   "schema": "galcon_bot_arena_ladder_v1",
   "sim_config": {
+    "rules_profile": "g2_classic",
+    "width": 480.0,
+    "height": 320.0,
     "num_planets": 16,
+    "symmetric": true,
+    "home_ships": 100.0,
+    "home_prod": 100.0,
+    "neutral_ships_min": 0,
+    "neutral_ships_max": 45,
+    "neutral_prod_min": 15,
+    "neutral_prod_max": 100,
+    "fleet_speed": 40.0,
+    "tick_dt": 0.25,
     "max_ticks": 240,
     "allow_redirect": true
   },

@@ -582,6 +582,10 @@ def generate_galcon_map(
     height: float = DEFAULT_MAP_HEIGHT,
     home_ships: float = 100.0,
     home_prod: float = 100.0,
+    neutral_ships_min: int = NEUTRAL_SHIPS_MIN,
+    neutral_ships_max: int = NEUTRAL_SHIPS_MAX,
+    neutral_prod_min: int = NEUTRAL_PROD_MIN,
+    neutral_prod_max: int = NEUTRAL_PROD_MAX,
     symmetric: bool = True,
 ) -> List[Planet]:
     """Generate a balanced 2P Galcon map (180-degree rotationally symmetric by default).
@@ -590,6 +594,15 @@ def generate_galcon_map(
     symmetric 1v1 maps always have strictly even planet counts with no central odd planet at
     ``(width / 2, height / 2)``.
     """
+    n_ships_lo = int(neutral_ships_min)
+    n_ships_hi = int(neutral_ships_max)
+    n_prod_lo = int(neutral_prod_min)
+    n_prod_hi = int(neutral_prod_max)
+    if n_ships_lo < 0 or n_ships_hi < n_ships_lo:
+        raise ValueError(f"Invalid neutral ship range: [{n_ships_lo}, {n_ships_hi}]")
+    if n_prod_lo < 0 or n_prod_hi < n_prod_lo:
+        raise ValueError(f"Invalid neutral production range: [{n_prod_lo}, {n_prod_hi}]")
+
     rng = random.Random(seed)
     width = float(width)
     height = float(height)
@@ -653,9 +666,9 @@ def generate_galcon_map(
         pair_planets: List[Planet] = [home1, home2]
 
         for _ in range(pairs):
-            prod = float(rng.randint(NEUTRAL_PROD_MIN, NEUTRAL_PROD_MAX))
+            prod = float(rng.randint(n_prod_lo, n_prod_hi))
             r = planet_radius_from_production(prod)
-            ships = float(rng.randint(NEUTRAL_SHIPS_MIN, NEUTRAL_SHIPS_MAX))
+            ships = float(rng.randint(n_ships_lo, n_ships_hi))
             lo_x, hi_x = _axis_bounds(r, width)
             lo_y, hi_y = _axis_bounds(r, height)
             placed = False
@@ -706,9 +719,9 @@ def generate_galcon_map(
         target_neutrals = max(2, int(num_planets) - 2)
         planets = [home1, home2]
         for _ in range(target_neutrals):
-            prod = float(rng.randint(NEUTRAL_PROD_MIN, NEUTRAL_PROD_MAX))
+            prod = float(rng.randint(n_prod_lo, n_prod_hi))
             r = planet_radius_from_production(prod)
-            ships = float(rng.randint(NEUTRAL_SHIPS_MIN, NEUTRAL_SHIPS_MAX))
+            ships = float(rng.randint(n_ships_lo, n_ships_hi))
             lo_x, hi_x = _axis_bounds(r, width)
             lo_y, hi_y = _axis_bounds(r, height)
             placed = False
