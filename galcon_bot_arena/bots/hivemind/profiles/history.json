@@ -1,7 +1,7 @@
 {
   "current_version": "1.0.0",
   "redir_on_version": "1.0.0",
-  "redir_off_version": "1.0.0-nr",
+  "redir_off_version": "1.0.1-nr",
   "releases": [
     {
       "version": "1.0.0",
@@ -16,6 +16,106 @@
       "timestamp": "2026-11-29T09:23:30Z",
       "profile": "v1.0.0-nr.json",
       "notes": "Initial v1.0.0-nr Redirects-OFF baseline"
+    },
+    {
+      "version": "1.0.1-nr",
+      "mode": "redir_off",
+      "timestamp": "2026-11-29T10:59:26Z",
+      "profile": "v1.0.1-nr.json",
+      "discovered_by": "Stage-1 Global 160-D Sep-CMA-ES (Worker 4)",
+      "gate_vs_incumbent": {
+        "pairs": 1000,
+        "games": 2000,
+        "wins": 1422,
+        "draws": 269,
+        "losses": 309,
+        "win_rate": 0.77825,
+        "mean_margin": 0.5595,
+        "elo_diff": 217.96,
+        "elo_low95": 199.66,
+        "elo_high95": 237.4,
+        "ci95_half_width": 18.87,
+        "se_paired": 0.00955,
+        "elapsed_sec": 2791.95
+      },
+      "anchors": {
+        "waffleopt": {
+          "pairs": 30,
+          "games": 60,
+          "wins": 25,
+          "draws": 5,
+          "losses": 30,
+          "win_rate": 0.45833,
+          "mean_margin": -0.0515,
+          "elo_diff": -28.54,
+          "elo_low95": -147.58,
+          "elo_high95": 83.94,
+          "ci95_half_width": 115.76,
+          "se_paired": 0.08137,
+          "elapsed_sec": 21.35
+        },
+        "waffle": {
+          "pairs": 30,
+          "games": 60,
+          "wins": 37,
+          "draws": 5,
+          "losses": 18,
+          "win_rate": 0.65833,
+          "mean_margin": 0.2903,
+          "elo_diff": 111.94,
+          "elo_low95": 4.35,
+          "elo_high95": 246.55,
+          "ci95_half_width": 121.1,
+          "se_paired": 0.07627,
+          "elapsed_sec": 28.28
+        },
+        "sparky": {
+          "pairs": 30,
+          "games": 60,
+          "wins": 33,
+          "draws": 15,
+          "losses": 12,
+          "win_rate": 0.675,
+          "mean_margin": 0.397,
+          "elo_diff": 124.7,
+          "elo_low95": 37.89,
+          "elo_high95": 230.11,
+          "ci95_half_width": 96.11,
+          "se_paired": 0.06011,
+          "elapsed_sec": 23.92
+        },
+        "sparkyn": {
+          "pairs": 30,
+          "games": 60,
+          "wins": 26,
+          "draws": 15,
+          "losses": 19,
+          "win_rate": 0.55833,
+          "mean_margin": 0.1949,
+          "elo_diff": 40.05,
+          "elo_low95": -60.96,
+          "elo_high95": 148.51,
+          "ci95_half_width": 104.74,
+          "se_paired": 0.07358,
+          "elapsed_sec": 23.24
+        },
+        "counter": {
+          "pairs": 30,
+          "games": 60,
+          "wins": 43,
+          "draws": 5,
+          "losses": 12,
+          "win_rate": 0.75833,
+          "mean_margin": 0.4713,
+          "elo_diff": 194.67,
+          "elo_low95": 94.84,
+          "elo_high95": 338.04,
+          "ci95_half_width": 121.6,
+          "se_paired": 0.06169,
+          "elapsed_sec": 38.56
+        }
+      },
+      "notes": "Stage-1 internal calibration only (mind_weights=1.0, ctx=0.0, floors enforced). +217.96 Elo [199.66, 237.40] over 2000 held-out mirror games; Top-5 anchors jumped 39.3%->62.2% (+153 Elo)."
     }
   ]
 }
