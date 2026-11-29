@@ -1219,6 +1219,62 @@ def test_surrender_mind_caps_redirects_without_infinite_loop_when_enemy_drains_t
     assert 990 not in sim.fleets
 
 
+def test_surrender_mind_is_fixed_unweighted_and_excluded_from_optimizer_vectors() -> None:
+    from galcon_bot_arena.bots.hivemind.params import FIXED_MIND_NAMES, MIND_NAMES, MindWeights
+
+    # 1. Surrender has no weight entry and none of its settings appear in optimizer param_specs/vectors.
+    assert "Surrender" in FIXED_MIND_NAMES
+    assert "Surrender" not in MIND_NAMES
+    specs = HiveMindParams.param_specs()
+    assert all(sp.group != "surrender" and not sp.name.startswith("surrender_") for sp in specs)
+    assert HiveMindParams.param_specs(groups=["surrender"]) == []
+
+    # Even zeroing the entire optimizer vector cannot disable or alter SurrenderMind thresholds.
+    base = HiveMindParams()
+    zeroed = base.with_vector([0.0] * len(specs), clamp=True)
+    assert zeroed.surrender_enabled == base.surrender_enabled == 1.0
+    assert zeroed.surrender_min_sec == base.surrender_min_sec
+    assert zeroed.surrender_min_enemy_ships == base.surrender_min_enemy_ships
+    assert zeroed.surrender_ship_ratio == base.surrender_ship_ratio
+    assert zeroed.surrender_prod_ratio == base.surrender_prod_ratio
+
+    # 2. Even a hostile MindWeightPolicy attempting to zero out "Surrender" cannot silence it.
+    class ZeroSurrenderPolicy:
+        def compute_weights(self, features, mind_names):
+            assert "Surrender" not in mind_names
+            out = {name: MindWeights(propose_weight=1.0, grade_weight=1.0) for name in mind_names}
+            out["Surrender"] = MindWeights(propose_weight=0.0, grade_weight=0.0)
+            return out
+
+    planets = [
+        Planet(1, 1, 5.0, 40.0, 160.0, 20.0, 14.0),
+        Planet(3, 2, 60.0, 180.0, 160.0, 120.0, 20.0),
+        Planet(4, 2, 80.0, 320.0, 160.0, 120.0, 22.0),
+    ]
+    my_fl = Fleet(
+        id=991,
+        owner=1,
+        ships=6.0,
+        x=110.0,
+        y=160.0,
+        source=1,
+        target=1,
+        radius=4.0,
+        num_units=1,
+        units=[[110.0, 160.0]],
+        unit_headings=[[1.0, 0.0]],
+    )
+    sim = GalconSim(planets, [my_fl], allow_redirect=True, use_cpp=True)
+    sim.tick = 50
+    bot = HiveMindBot(weight_policy=ZeroSurrenderPolicy(), record_trace=True)
+    orders = bot.act(sim, player=1)
+
+    assert not any(isinstance(o, SendOrder) for o in orders)
+    assert any(isinstance(o, RedirOrder) and o.fleet_id == 991 and o.dst_id == 3 for o in orders)
+    assert bot.last_decision_trace is not None
+    assert "Surrender" not in bot.last_decision_trace.mind_weights
+
+
 def test_asymmetric_and_fleet_size_aware_tunnels() -> None:
     # Obstacle P3 sits near P2 (t=0.80 from P1->P2, t=0.20 from P2->P1)
     p1 = Planet(1, 1, 100.0, 40.0, 160.0, 100.0, 22.0)

@@ -256,7 +256,7 @@ class HiveContext:
     expand_staging_reserved: Dict[int, float] = field(default_factory=dict)
     expand_staging_value: Dict[int, float] = field(default_factory=dict)
     expand_busy_until: Dict[int, float] = field(default_factory=dict)
-    # SurrenderMind flag: when True, all planets pass, Evacuate/Float disable, and fleets crash into neutrals
+    # SurrenderMind flag: when True, all planets pass, Evacuate/Float disable, and fleets crash cleanly
     surrender_active: bool = False
     # Symmetric PressureMind enemy tie-down accounting (friendly fleet_id -> enemy ships tied down)
     fleet_enemy_tiedown: Dict[int, float] = field(default_factory=dict)

@@ -24,9 +24,11 @@ if TYPE_CHECKING:
     from .core import HiveContext
 
 
-# Canonical list of built-in HiveMind Mind names (proposers, hybrids, graders).
+# Fixed behavioral minds that are never weighted or modulated by MindWeightPolicy.
+FIXED_MIND_NAMES: Tuple[str, ...] = ("Surrender",)
+
+# Canonical list of weighted HiveMind Mind names (proposers, hybrids, graders).
 MIND_NAMES: Tuple[str, ...] = (
-    "Surrender",
     "Defend",
     "FloatDefense",
     "Evacuate",
@@ -166,11 +168,25 @@ class MindWeightPolicy(Protocol):
         """Return effective ``MindWeights`` for every mind on the current tick."""
 
 
-def _p(default: float, low: float, high: float, group: str, desc: str = ""):
+def _p(
+    default: float,
+    low: float,
+    high: float,
+    group: str,
+    desc: str = "",
+    *,
+    tunable: bool = True,
+):
     """Helper to attach ``ParamSpec`` metadata cleanly to a ``HiveMindParams`` field."""
     return field(
         default=float(default),
-        metadata={"low": float(low), "high": float(high), "group": group, "desc": desc},
+        metadata={
+            "low": float(low),
+            "high": float(high),
+            "group": group,
+            "desc": desc,
+            "tunable": bool(tunable),
+        },
     )
 
 
@@ -441,13 +457,23 @@ class HiveMindParams:
     )
 
     # ------------------------------------------------------------------
-    # 6d. SurrenderMind Parameters (End Hopeless Games Cleanly Without Stalling)
+    # 6d. SurrenderMind Fixed Behavior Config (Excluded from Optimizer Vectors)
     # ------------------------------------------------------------------
-    surrender_enabled: float = _p(1.0, 0.0, 1.0, "surrender", "Enable SurrenderMind (>0.5 active)")
-    surrender_min_sec: float = _p(8.0, 2.0, 40.0, "surrender", "Earliest match time (s) to surrender while still holding planets")
-    surrender_min_enemy_ships: float = _p(50.0, 15.0, 150.0, "surrender", "Min enemy ships before triggering surrender")
-    surrender_ship_ratio: float = _p(0.18, 0.05, 0.45, "surrender", "Surrender when my_ships <= en_ships * ratio")
-    surrender_prod_ratio: float = _p(0.30, 0.05, 0.65, "surrender", "Surrender when my_prod <= en_prod * ratio")
+    surrender_enabled: float = _p(
+        1.0, 0.0, 1.0, "surrender", "Enable SurrenderMind (>0.5 active)", tunable=False
+    )
+    surrender_min_sec: float = _p(
+        8.0, 2.0, 40.0, "surrender", "Earliest match time (s) to surrender while still holding planets", tunable=False
+    )
+    surrender_min_enemy_ships: float = _p(
+        50.0, 15.0, 150.0, "surrender", "Min enemy ships before triggering surrender", tunable=False
+    )
+    surrender_ship_ratio: float = _p(
+        0.18, 0.05, 0.45, "surrender", "Surrender when my_ships <= en_ships * ratio", tunable=False
+    )
+    surrender_prod_ratio: float = _p(
+        0.30, 0.05, 0.65, "surrender", "Surrender when my_prod <= en_prod * ratio", tunable=False
+    )
 
     # ------------------------------------------------------------------
     # 6c. SnipeMind Tactical Parameters (Soft-Reserve PV Sniping & Lookahead Anti-Sniping)
@@ -878,12 +904,23 @@ class HiveMindParams:
     # Serialization & Optimizer Vector Interface
     # ------------------------------------------------------------------
     @classmethod
-    def param_specs(cls, groups: Optional[Iterable[str]] = None) -> List[ParamSpec]:
-        """Return ordered ``ParamSpec`` descriptors (optionally filtered by parameter group)."""
+    def param_specs(
+        cls,
+        groups: Optional[Iterable[str]] = None,
+        *,
+        include_fixed: bool = False,
+    ) -> List[ParamSpec]:
+        """Return ordered ``ParamSpec`` descriptors (optionally filtered by parameter group).
+
+        Fixed non-tunable fields (such as ``SurrenderMind`` settings) are excluded unless
+        ``include_fixed=True`` so optimizers can never disable or optimize away fixed behaviors.
+        """
         group_set = set(groups) if groups is not None else None
         specs: List[ParamSpec] = []
         for f in fields(cls):
             meta = f.metadata
+            if not include_fixed and not bool(meta.get("tunable", True)):
+                continue
             grp = str(meta.get("group", "misc"))
             if group_set is not None and grp not in group_set:
                 continue
@@ -971,7 +1008,6 @@ class LinearWeightPolicy:
             return max(0.0, val)
 
         table: Dict[str, MindWeights] = {
-            "Surrender": MindWeights(propose_weight=1.0, grade_weight=1.0),
             "Defend": MindWeights(
                 propose_weight=_pos(
                     p.w_defend_propose + p.ctx_defend_ship_adv * sa + p.ctx_defend_prod_adv * pa + p.ctx_defend_threat * th
@@ -1054,5 +1090,7 @@ class LinearWeightPolicy:
 
         out: Dict[str, MindWeights] = {}
         for name in mind_names:
+            if name in FIXED_MIND_NAMES:
+                continue
             out[name] = table.get(name, MindWeights())
         return out

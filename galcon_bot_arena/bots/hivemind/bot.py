@@ -51,6 +51,7 @@ from .minds import (
     _effective_target_state,
 )
 from .params import (
+    FIXED_MIND_NAMES,
     HiveMindParams,
     LinearWeightPolicy,
     MindWeightPolicy,
@@ -229,9 +230,11 @@ class HiveMindBot:
             fleet_redir_history=self._fleet_redir_history,
         )
 
-        # Phase 0: Compute position-conditioned Mind weights for this tick.
+        # Phase 0: Compute position-conditioned Mind weights for weighted minds (fixed minds like Surrender are unweighted).
         features = extract_game_features(ctx)
-        mind_weights = active_policy.compute_weights(features, [m.name for m in self.minds])
+        weighted_mind_names = [m.name for m in self.minds if m.name not in FIXED_MIND_NAMES]
+        raw_weights = active_policy.compute_weights(features, weighted_mind_names)
+        mind_weights = {k: v for k, v in raw_weights.items() if k not in FIXED_MIND_NAMES}
         ctx.features = features
         ctx.mind_weights = mind_weights
         default_mw = MindWeights()
@@ -248,13 +251,14 @@ class HiveMindBot:
         for round_idx in range(self.max_rounds):
             candidates: List[Action] = []
             for mind in self.minds:
-                mw = mind_weights.get(mind.name, default_mw)
-                if mind.name != "Pass" and mw.propose_weight <= 1e-9 and abs(mw.propose_bias) <= 1e-9:
+                is_fixed = mind.name in FIXED_MIND_NAMES
+                mw = default_mw if is_fixed else mind_weights.get(mind.name, default_mw)
+                if not is_fixed and mind.name != "Pass" and mw.propose_weight <= 1e-9 and abs(mw.propose_bias) <= 1e-9:
                     continue
                 proposed = mind.suggest_actions(ctx)
                 if proposed:
-                    for action in proposed:
-                        if mw.propose_weight != 1.0 or mw.propose_bias != 0.0:
+                    if not is_fixed and (mw.propose_weight != 1.0 or mw.propose_bias != 0.0):
+                        for action in proposed:
                             action.initial_priority = mw.propose_weight * action.initial_priority + mw.propose_bias
                     candidates.extend(proposed)
 
@@ -265,12 +269,13 @@ class HiveMindBot:
                 for mind in self.minds:
                     if mind.name == action.mind_name:
                         continue
-                    mw = mind_weights.get(mind.name, default_mw)
-                    if mw.grade_weight <= 1e-9 and abs(mw.grade_bias) <= 1e-9:
+                    is_fixed = mind.name in FIXED_MIND_NAMES
+                    mw = default_mw if is_fixed else mind_weights.get(mind.name, default_mw)
+                    if not is_fixed and mw.grade_weight <= 1e-9 and abs(mw.grade_bias) <= 1e-9:
                         continue
                     opinion = mind.grade_action(action, ctx)
                     if opinion is not None:
-                        scaled_delta = mw.grade_weight * opinion.delta + mw.grade_bias
+                        scaled_delta = opinion.delta if is_fixed else (mw.grade_weight * opinion.delta + mw.grade_bias)
                         if abs(scaled_delta) > 1e-6:
                             action.add_opinion(
                                 Opinion(delta=scaled_delta, mind=opinion.mind, reason=opinion.reason)

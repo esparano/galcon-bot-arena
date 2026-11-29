@@ -11,7 +11,7 @@ Mind roster:
 - **Hybrid Minds** (both suggest Actions and grade others', plus optional ``prepare``):
   - ``SurrenderMind``: detects hopeless positions, vetoes all planet orders (passing),
     disables ``EvacuateMind``/``FloatMind``, and crashes remaining fleets into the nearest
-    absorbing high-value neutral without capturing it so lost games end cleanly.
+    absorbing non-friendly planet (neutral or enemy) without flipping it so lost games end cleanly.
   - ``DefendMind``: explicit incoming-threat reserves, Joint Planet + Fleet defense,
     immediate recaptures, and exposure grading.
   - ``FloatDefenseMind``: physics-based soft cluster reservations & proactive cover against
@@ -608,30 +608,67 @@ class SurrenderMind(Mind):
     When triggered (``ctx.surrender_active = True``):
     - Disables ``EvacuateMind`` and ``FloatMind`` so lost games are never stalled out.
     - Vetoes all actions from other minds via ``grade_action`` so every planet passes.
-    - Redirects remaining friendly fleets (when Redirects ON) into the nearest high-value
-      neutral that absorbs them *without capturing it* (or nearest fortified enemy planet
-      if no neutral can absorb the fleet), ending the game as quickly as possible.
+    - Redirects remaining friendly fleets (when Redirects ON) into the nearest non-friendly
+      planet (neutral or enemy) that absorbs them *without flipping it* (falling back to the
+      nearest non-friendly planet if none can absorb), with per-fleet redirect capping and
+      anti-backtrack hysteresis to guarantee finite termination with no oscillation loops.
       *(Ready to emit a dedicated Surrender order if the simulator/arena adds one.)*
     """
 
     name = "Surrender"
+    _MAX_CRASH_REDIRECTS_PER_FLEET = 2
+
+    def __init__(self) -> None:
+        self._last_sim_key: Optional[Tuple[int, int]] = None
+        self._last_tick: int = -1
+        self._was_surrendering: bool = False
+        self._crash_redir_counts: Dict[int, int] = {}
+
+    def reset(self) -> None:
+        self._last_sim_key = None
+        self._last_tick = -1
+        self._was_surrendering = False
+        self._crash_redir_counts.clear()
 
     def prepare(self, ctx: HiveContext) -> None:
         ctx.surrender_active = False
         sim = ctx.sim
         par = ctx.params
+
+        # Maintain per-match surrender state and count actually executed crash redirects.
+        sim_key = (id(sim), ctx.player)
+        if sim_key != self._last_sim_key or sim.tick < self._last_tick:
+            self._crash_redir_counts.clear()
+            self._was_surrendering = False
+        else:
+            if self._was_surrendering and self._last_tick >= 0:
+                for fid, (rtick, _prev_tid) in ctx.fleet_redir_history.items():
+                    if rtick == self._last_tick:
+                        self._crash_redir_counts[fid] = self._crash_redir_counts.get(fid, 0) + 1
+            if self._crash_redir_counts:
+                alive_fids = set(sim.fleets.keys())
+                for fid in list(self._crash_redir_counts.keys()):
+                    if fid not in alive_fids:
+                        self._crash_redir_counts.pop(fid, None)
+        prev_surrendering = self._was_surrendering
+        self._last_sim_key = sim_key
+        self._last_tick = sim.tick
+
         if par.surrender_enabled <= 0.5:
+            self._was_surrendering = False
             return
 
         my_planets = [p for p in sim.planets.values() if p.owner == ctx.player]
         en_planets = [p for p in sim.planets.values() if p.owner == ctx.opp]
         if not en_planets:
+            self._was_surrendering = False
             return
 
         # Case 1: Zero planets left — surrender if no realistic capture/comeback exists
         if not my_planets:
             if not sim.allow_redirect:
                 ctx.surrender_active = True
+                self._was_surrendering = True
                 return
             my_fleets = [fl for fl in sim.fleets.values() if fl.owner == ctx.player and fl.ships >= 1.0]
             max_fl = max((fl.ships for fl in my_fleets), default=0.0)
@@ -641,20 +678,34 @@ class SurrenderMind(Mind):
                 ctx.en_total_ships >= 20.0
                 and ctx.my_total_ships <= ctx.en_total_ships * par.surrender_ship_ratio
             )
-            if cannot_capture_any or hopeless_ships:
+            sticky_hopeless = (
+                prev_surrendering
+                and ctx.my_total_ships <= ctx.en_total_ships * max(par.surrender_ship_ratio, 0.25)
+            )
+            if cannot_capture_any or hopeless_ships or sticky_hopeless:
                 ctx.surrender_active = True
+            self._was_surrendering = ctx.surrender_active
             return
 
         # Case 2: Crushing ship AND production deficit after early game
         if float(sim.tick) * float(sim.tick_dt) < float(par.surrender_min_sec):
-            return
-        if ctx.en_total_ships < par.surrender_min_enemy_ships:
+            self._was_surrendering = False
             return
         if (
-            ctx.my_total_ships <= ctx.en_total_ships * par.surrender_ship_ratio
+            ctx.en_total_ships >= par.surrender_min_enemy_ships
+            and ctx.my_total_ships <= ctx.en_total_ships * par.surrender_ship_ratio
             and ctx.my_total_prod <= ctx.en_total_prod * par.surrender_prod_ratio
         ):
             ctx.surrender_active = True
+        elif (
+            prev_surrendering
+            and ctx.my_total_ships <= ctx.en_total_ships * max(par.surrender_ship_ratio, 0.25)
+            and ctx.my_total_prod <= ctx.en_total_prod * max(par.surrender_prod_ratio, 0.35)
+        ):
+            # Stay committed if our own crash into an enemy planet nudged enemy ships slightly under 50
+            ctx.surrender_active = True
+
+        self._was_surrendering = ctx.surrender_active
 
     def suggest_actions(self, ctx: HiveContext) -> List[Action]:
         if not ctx.surrender_active:
@@ -671,60 +722,122 @@ class SurrenderMind(Mind):
         if not my_fleets:
             return []
 
-        neutrals = [p for p in sim.planets.values() if p.owner == 0]
-        en_planets = [p for p in sim.planets.values() if p.owner == ctx.opp]
+        non_friendly = [p for p in sim.planets.values() if p.owner != ctx.player]
+        if not non_friendly:
+            return []
 
-        # Track ships already committed toward each neutral so crashing multiple fleets won't flip it!
-        committed_to_neutral: Dict[int, float] = {}
-        for np_p in neutrals:
-            tl = ctx.timelines[np_p.id]
-            committed_to_neutral[np_p.id] = tl.inc_friendly + max(0.0, ctx.extra_inc_my.get(np_p.id, 0.0))
+        # Track friendly ships already committed toward every non-friendly planet (neutral OR enemy)
+        # so crashing multiple fleets into the same planet never accidentally flips it.
+        committed: Dict[int, float] = {}
+        for p in non_friendly:
+            tl = ctx.timelines[p.id]
+            committed[p.id] = max(0.0, tl.inc_friendly + ctx.extra_inc_my.get(p.id, 0.0))
+        extra_assigned_pass: Dict[int, float] = {}
+
+        def _absorb_tier(p: Planet, fl: Fleet, eta: float, cur_tp: Optional[Planet]) -> int:
+            """Return 2 (strictly absorbing), 1 (projected absorbing), or 0 (may flip)."""
+            already = committed.get(p.id, 0.0)
+            if cur_tp is not None and cur_tp.id == p.id:
+                already = max(0.0, already - fl.ships)
+            extra_here = extra_assigned_pass.get(p.id, 0.0)
+
+            proj_owner, proj_ships = _project_planet_excluding_fleets(ctx, p, eta, {fl.id})
+            if proj_owner == ctx.player:
+                return 0
+            end_owner, end_ships = _project_planet_end_excluding_fleets(ctx, p, {fl.id})
+            if end_owner == ctx.player:
+                return 0
+
+            min_proj = min(float(proj_ships), float(end_ships))
+            if min_proj <= extra_here + fl.ships + 1.0:
+                return 0
+            if float(p.ships) > already + fl.ships + 1.0:
+                return 2
+            # Projected absorbing (e.g. enemy planet regenerating/reinforced by arrival)
+            return 1 if p.owner == ctx.opp else 0
 
         actions: List[Action] = []
         for fl in my_fleets:
             cur_tp = sim.planets.get(fl.target)
-            # If already crashing safely into an absorbing neutral (won't capture it), keep flying!
-            if cur_tp is not None and cur_tp.owner == 0:
-                if float(cur_tp.ships) > committed_to_neutral.get(cur_tp.id, fl.ships) + 0.5:
+            cur_is_non_friendly = cur_tp is not None and cur_tp.owner != ctx.player
+
+            cur_count = self._crash_redir_counts.get(fl.id, 0)
+            # Hard cap on surrender redirects per fleet once heading at any non-friendly planet:
+            # guarantees finite termination even if enemy owns all planets and drains targets.
+            if cur_is_non_friendly and cur_count >= self._MAX_CRASH_REDIRECTS_PER_FLEET:
+                continue
+
+            hist = ctx.fleet_redir_history.get(fl.id)
+            recent_prev_tid: Optional[int] = None
+            if hist is not None and (sim.tick - hist[0]) <= 8:
+                recent_prev_tid = hist[1]
+
+            cur_eta = (
+                fleet_calibrated_eta(fl, cur_tp, sim, include_turn=False)
+                if cur_is_non_friendly and cur_tp is not None
+                else float("inf")
+            )
+            cur_tier = (
+                _absorb_tier(cur_tp, fl, cur_eta, cur_tp)
+                if cur_is_non_friendly and cur_tp is not None
+                else 0
+            )
+            # Once already crash-redirected onto a still-absorbing non-friendly planet, stay on course!
+            if cur_is_non_friendly and cur_count >= 1 and cur_tier >= 1:
+                continue
+
+            # Find nearest absorbing non-friendly planet (neutral or enemy) by calibrated arrival ETA.
+            best_strict: Optional[Tuple[float, float, Planet]] = None     # (eta, -ships, planet)
+            best_projected: Optional[Tuple[float, float, Planet]] = None  # (eta, -ships, planet)
+            best_fallback: Optional[Tuple[float, float, Planet]] = None   # (eta, -ships, planet)
+
+            for p in non_friendly:
+                is_cur = cur_tp is not None and p.id == cur_tp.id
+                # Prevent immediate ping-pong back to the planet we just redirected away from.
+                if not is_cur and cur_is_non_friendly and recent_prev_tid is not None and p.id == recent_prev_tid:
+                    continue
+                eta = cur_eta if is_cur else fleet_calibrated_eta(fl, p, sim, include_turn=True)
+                tier = cur_tier if is_cur else _absorb_tier(p, fl, eta, cur_tp)
+                key = (eta, -min(float(p.ships), 200.0), p)
+                if tier == 2:
+                    if best_strict is None or key[:2] < best_strict[:2]:
+                        best_strict = key
+                elif tier == 1:
+                    if best_projected is None or key[:2] < best_projected[:2]:
+                        best_projected = key
+                if best_fallback is None or key[:2] < best_fallback[:2]:
+                    best_fallback = key
+
+            chosen_tier = 2 if best_strict is not None else (1 if best_projected is not None else 0)
+            chosen_entry = best_strict or best_projected or best_fallback
+            if chosen_entry is None:
+                continue
+            best_eta, _neg_sh, target_p = chosen_entry
+
+            if cur_is_non_friendly and cur_tp is not None:
+                # If already heading at an equally good tier (or fallback), stay on course unless
+                # switching cuts arrival ETA by at least 0.50s (prevents oscillation/jitter).
+                if cur_tier >= chosen_tier and best_eta >= cur_eta - 0.50:
+                    continue
+                if target_p.id == cur_tp.id:
                     continue
 
-            # Prefer the nearest high-value neutral that cleanly absorbs `fl` WITHOUT capturing it
-            best_neu: Optional[Tuple[float, Planet]] = None
-            for np_p in neutrals:
-                already = committed_to_neutral.get(np_p.id, 0.0)
-                if cur_tp is not None and cur_tp.id == np_p.id:
-                    already = max(0.0, already - fl.ships)
-                if float(np_p.ships) <= already + fl.ships + 1.0:
-                    continue  # Would capture (or nearly capture) the neutral!
-                d = fleet_direct_distance(fl, np_p)
-                # Nearest high-value neutral (proximity dominates, high neutral value breaks ties)
-                sc = -d + float(np_p.production) * 0.25 + float(np_p.ships) * 0.15
-                if best_neu is None or sc > best_neu[0]:
-                    best_neu = (sc, np_p)
+            if cur_is_non_friendly and cur_tp is not None:
+                committed[cur_tp.id] = max(0.0, committed.get(cur_tp.id, 0.0) - fl.ships)
+            committed[target_p.id] = committed.get(target_p.id, 0.0) + fl.ships
+            extra_assigned_pass[target_p.id] = extra_assigned_pass.get(target_p.id, 0.0) + fl.ships
 
-            target_p: Optional[Planet] = None
-            mode = "crash-neutral"
-            if best_neu is not None:
-                target_p = best_neu[1]
-                committed_to_neutral[target_p.id] = committed_to_neutral.get(target_p.id, 0.0) + fl.ships
-            elif en_planets:
-                # Fallback: no neutral can absorb without flipping -> crash into nearest fortified enemy planet
-                absorbing_en = [ep for ep in en_planets if float(ep.ships) > fl.ships + 1.0]
-                pool = absorbing_en if absorbing_en else en_planets
-                target_p = min(pool, key=lambda ep: fleet_direct_distance(fl, ep))
-                mode = "crash-enemy"
-
-            if target_p is not None and (cur_tp is None or target_p.id != cur_tp.id):
-                actions.append(
-                    Action.make_redirect(
-                        priority=500.0,
-                        mind=self.name,
-                        description=f"surrender {mode} fl#{fl.id} ({fl.ships:.0f}s) -> P{target_p.id}",
-                        target_id=target_p.id,
-                        fleet_ids=[fl.id],
-                        tags=("surrender", "surrender_crash"),
-                    )
+            mode = "crash-neutral" if target_p.owner == 0 else "crash-enemy"
+            actions.append(
+                Action.make_redirect(
+                    priority=500.0 - min(50.0, best_eta),
+                    mind=self.name,
+                    description=f"surrender {mode} fl#{fl.id} ({fl.ships:.0f}s) -> P{target_p.id}",
+                    target_id=target_p.id,
+                    fleet_ids=[fl.id],
+                    tags=("surrender", "surrender_crash"),
                 )
+            )
 
         return actions
 
