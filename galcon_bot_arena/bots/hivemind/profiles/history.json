@@ -1,7 +1,7 @@
 {
   "current_version": "1.0.2",
   "redir_on_version": "1.0.2",
-  "redir_off_version": "1.0.2-nr",
+  "redir_off_version": "1.0.3-nr",
   "releases": [
     {
       "version": "1.0.0",
@@ -416,6 +416,106 @@
         }
       },
       "notes": "Stage-1 internal calibration (mind_weights=1.0, ctx=0.0, all floors enforced). +90.53 Elo [69.93, 111.77] over 1400 held-out games vs v1.0.1 (8.9 sigma, 1.9% draws); FIRST Redir-ON version beating ALL 5 top C++ bots >50% (57.0% Top-5, 57.5% vs waffleopt)."
+    },
+    {
+      "version": "1.0.3-nr",
+      "mode": "redir_off",
+      "timestamp": "2026-11-29T14:42:15Z",
+      "profile": "v1.0.3-nr.json",
+      "discovered_by": "Stage-1 Orthogonal Graft: TuRBO-1 GP-UCB + Surgical 37-D EAC (Workers 4 & 6)",
+      "gate_vs_incumbent": {
+        "pairs": 1000,
+        "games": 2000,
+        "wins": 849,
+        "draws": 616,
+        "losses": 535,
+        "win_rate": 0.5785,
+        "mean_margin": 0.154,
+        "elo_diff": 54.97,
+        "elo_low95": 40.63,
+        "elo_high95": 69.51,
+        "ci95_half_width": 14.44,
+        "se_paired": 0.01034,
+        "elapsed_sec": 2024.62
+      },
+      "anchors": {
+        "waffleopt": {
+          "pairs": 30,
+          "games": 60,
+          "wins": 45,
+          "draws": 2,
+          "losses": 13,
+          "win_rate": 0.76667,
+          "mean_margin": 0.4735,
+          "elo_diff": 202.43,
+          "elo_low95": 93.67,
+          "elo_high95": 368.52,
+          "ci95_half_width": 137.42,
+          "se_paired": 0.06667,
+          "elapsed_sec": 20.78
+        },
+        "waffle": {
+          "pairs": 30,
+          "games": 60,
+          "wins": 46,
+          "draws": 0,
+          "losses": 14,
+          "win_rate": 0.76667,
+          "mean_margin": 0.4959,
+          "elo_diff": 202.43,
+          "elo_low95": 107.38,
+          "elo_high95": 337.73,
+          "ci95_half_width": 115.18,
+          "se_paired": 0.0574,
+          "elapsed_sec": 19.68
+        },
+        "sparky": {
+          "pairs": 30,
+          "games": 60,
+          "wins": 45,
+          "draws": 6,
+          "losses": 9,
+          "win_rate": 0.8,
+          "mean_margin": 0.6043,
+          "elo_diff": 235.53,
+          "elo_low95": 134.06,
+          "elo_high95": 394.16,
+          "ci95_half_width": 130.05,
+          "se_paired": 0.05673,
+          "elapsed_sec": 18.25
+        },
+        "sparkyn": {
+          "pairs": 30,
+          "games": 60,
+          "wins": 36,
+          "draws": 6,
+          "losses": 18,
+          "win_rate": 0.65,
+          "mean_margin": 0.365,
+          "elo_diff": 105.66,
+          "elo_low95": -1.5,
+          "elo_high95": 237.84,
+          "ci95_half_width": 119.67,
+          "se_paired": 0.07638,
+          "elapsed_sec": 16.97
+        },
+        "counter": {
+          "pairs": 30,
+          "games": 60,
+          "wins": 53,
+          "draws": 0,
+          "losses": 7,
+          "win_rate": 0.88333,
+          "mean_margin": 0.7119,
+          "elo_diff": 341.32,
+          "elo_low95": 226.9,
+          "elo_high95": 588.01,
+          "ci95_half_width": 180.55,
+          "se_paired": 0.04601,
+          "elapsed_sec": 28.86
+        }
+      },
+      "notes": "12/12 Minds positive pure Stage-1 (mind_weights=1.0, ctx=0.0). +54.97 +/- 14.44 Elo [40.63, 69.51] over 2000 held-out games vs v1.0.2-nr (~+352 Elo cumulative over v1.0.0-nr); ALL-TIME RECORD 77.33% Top-5 anchors (76.7% waffleopt/waffle, 80.0% sparky, 65.0% sparkyn, 88.3% counter)."
     }
   ]
 }
