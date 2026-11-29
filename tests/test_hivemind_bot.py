@@ -1502,6 +1502,142 @@ def test_redirect_defense_mind_multi_fleet_budget_turn_friendly_fleets_and_repos
     assert min_acts and min_acts[0].fleet_ids == (853,), f"Expected smallest covering fleet 853, got {min_acts}"
 
 
+def test_evacuate_leading_edge_and_snipe_soft_range_lookahead() -> None:
+    from galcon_bot_arena.bots.hivemind import DefendMind, EvacuateMind, SnipeMind
+    from galcon_bot_arena.bots.hivemind.core import HiveContext
+    from galcon_bot_arena.bots.hivemind.minds import _lethal_wave_edge_eta
+
+    # 1. EvacuateMind triggers off leading edge of a wide multi-unit cloud (conserving 100% of garrison!)
+    #    even when the flip slice (first_loss_eta) is still > evac_trigger_eta_sec!
+    planets_ev = [
+        Planet(1, 1, 30.0, 40.0, 160.0, 100.0, 22.0),    # Far rear planet (cannot save P2)
+        Planet(2, 1, 22.0, 280.0, 160.0, 60.0, 18.0),    # Outpost near enemy cluster
+        Planet(3, 2, 40.0, 420.0, 100.0, 90.0, 22.0),
+        Planet(4, 2, 40.0, 420.0, 220.0, 90.0, 22.0),
+    ]
+    # Wide 60-ship cloud (radius=24u -> h_front ~ 1.18s!) centered ~48u from P2 surface (~1.2s center, ~0.2s edge!)
+    wide_cloud = Fleet(
+        id=981,
+        owner=2,
+        ships=60.0,
+        x=350.0,
+        y=160.0,
+        source=3,
+        target=2,
+        radius=24.0,
+        num_units=20,
+        units=[[350.0, 160.0]] * 20,
+        unit_headings=[[-1.0, 0.0]] * 20,
+    )
+    sim_ev = GalconSim(planets_ev, [wide_cloud], allow_redirect=True, use_cpp=True)
+    tl_ev = build_planet_timelines(sim_ev, 1)[2]
+    edge_eta = _lethal_wave_edge_eta(tl_ev, 2)
+    assert tl_ev.first_loss_eta > 0.60, "Flip slice should be > 0.6s away"
+    assert edge_eta < 0.40, "Leading edge should already be < 0.4s away"
+    ctx_ev = HiveContext(
+        sim=sim_ev,
+        player=1,
+        opp=2,
+        tunnels=MapTunnels(StaticMapGeometry(planets_ev), [1, 2, 3, 4]),
+        timelines=build_planet_timelines(sim_ev, 1),
+        live_ships={1: 30.0, 2: 22.0, 3: 40.0, 4: 40.0},
+    )
+    ev_acts = EvacuateMind().suggest_actions(ctx_ev)
+    assert any(a.has_tag("evacuate") and a.send_legs[0].src_id == 2 and a.initial_priority > 0.0 for a in ev_acts)
+
+    # 2. SnipeMind soft JIT ambush reserves (never hard-blocks available_ships, graded by ambush PV)
+    planets_sn = [
+        Planet(1, 1, 25.0, 146.0, 160.0, 100.0, 22.0),
+        Planet(2, 0, 30.0, 240.0, 160.0, 90.0, 20.0),
+        Planet(3, 2, 40.0, 440.0, 160.0, 100.0, 22.0),
+    ]
+    en_cap_wait = Fleet(id=982, owner=2, ships=34.0, x=352.0, y=160.0, source=3, target=2, radius=5.0, num_units=1)
+    sim_sn = GalconSim(planets_sn, [en_cap_wait], allow_redirect=True, use_cpp=True)
+    ctx_sn = HiveContext(
+        sim=sim_sn,
+        player=1,
+        opp=2,
+        tunnels=MapTunnels(StaticMapGeometry(planets_sn), [1, 3]),
+        timelines=build_planet_timelines(sim_sn, 1),
+        live_ships={1: 25.0},
+    )
+    sm = SnipeMind()
+    sm.prepare(ctx_sn)
+    assert ctx_sn.snipe_reserved.get(1, 0.0) > 4.0
+    assert ctx_sn.reservations.get(1) == 0.0  # 100% soft!
+    assert ctx_sn.available_ships(1) == 25.0
+    assert ctx_sn.surplus_ships(1) < 25.0
+    drain_op = sm.grade_action(
+        Action.make_send(priority=10.0, mind="Attack", description="drain", target_id=3, legs=[SendLeg(1, 24.0)]),
+        ctx_sn,
+    )
+    assert drain_op is not None and drain_op.delta < -2.0
+
+    # 3. Short/mid-range snipe with presence >> cross-map snipe into reinforced enemy territory
+    p_short = [
+        Planet(1, 1, 50.0, 140.0, 160.0, 100.0, 22.0),  # Close to neutral P2 (~1.45s, lands +0.45s after enemy!)
+        Planet(2, 0, 28.0, 240.0, 160.0, 90.0, 20.0),
+        Planet(3, 2, 40.0, 440.0, 160.0, 100.0, 22.0),
+    ]
+    p_cross = [
+        Planet(1, 1, 50.0, 40.0, 160.0, 100.0, 22.0),   # Cross-map (~3.95s away!)
+        Planet(2, 0, 28.0, 240.0, 160.0, 90.0, 20.0),
+        Planet(3, 2, 60.0, 320.0, 160.0, 100.0, 22.0),  # Enemy reinforcement 1.0s away!
+    ]
+    fl_s = Fleet(id=983, owner=2, ships=32.0, x=304.0, y=160.0, source=3, target=2, radius=5.0, num_units=1)
+    fl_c = Fleet(id=984, owner=2, ships=32.0, x=404.0, y=160.0, source=3, target=2, radius=5.0, num_units=1)
+    sim_s = GalconSim(p_short, [fl_s], allow_redirect=True, use_cpp=True)
+    sim_c = GalconSim(p_cross, [fl_c], allow_redirect=True, use_cpp=True)
+    ctx_s = HiveContext(
+        sim=sim_s, player=1, opp=2, tunnels=MapTunnels(StaticMapGeometry(p_short), [1, 3]),
+        timelines=build_planet_timelines(sim_s, 1), live_ships={1: 50.0},
+    )
+    ctx_c = HiveContext(
+        sim=sim_c, player=1, opp=2, tunnels=MapTunnels(StaticMapGeometry(p_cross), [1, 3]),
+        timelines=build_planet_timelines(sim_c, 1), live_ships={1: 50.0},
+    )
+    sm.prepare(ctx_s)
+    sm.prepare(ctx_c)
+    a_s = [a for a in sm.suggest_actions(ctx_s) if a.has_tag("snipe") and a.action_type == "send"]
+    a_c = [a for a in sm.suggest_actions(ctx_c) if a.has_tag("snipe") and a.action_type == "send"]
+    assert a_s and a_s[0].initial_priority > 10.0
+    if a_c:
+        assert a_s[0].initial_priority > a_c[0].initial_priority + 8.0
+
+    # 4. Anti-snipe competing-deadline lookahead: peels off 1 tick earlier when another urgent
+    #    threatened-planet deadline looms in the same window!
+    p_lk = [
+        Planet(1, 1, 20.0, 60.0, 160.0, 100.0, 22.0),
+        Planet(2, 0, 22.0, 240.0, 160.0, 80.0, 18.0),
+        Planet(3, 2, 10.0, 380.0, 160.0, 100.0, 22.0),
+    ]
+    # Our fleet front_eta ~ 1.17s (> base trigger 1.00s, < padded trigger 1.25s!)
+    my_trap = Fleet(id=985, owner=1, ships=25.0, x=164.0, y=160.0, source=1, target=2, radius=4.0, num_units=1)
+    en_sniper = Fleet(id=986, owner=2, ships=18.0, x=330.0, y=160.0, source=3, target=2, radius=4.0, num_units=1)
+    # Without competing deadline -> holds bait (does NOT peel off yet at 1.15s > 1.00s)
+    sim_calm = GalconSim(p_lk, [my_trap, en_sniper], allow_redirect=True, use_cpp=True)
+    ctx_calm = HiveContext(
+        sim=sim_calm, player=1, opp=2, tunnels=MapTunnels(StaticMapGeometry(p_lk), [1, 3]),
+        timelines=build_planet_timelines(sim_calm, 1), live_ships={1: 20.0},
+    )
+    DefendMind().prepare(ctx_calm)
+    sm.prepare(ctx_calm)
+    assert not any(a.has_tag("anti_snipe") for a in sm.suggest_actions(ctx_calm))
+
+    # With competing lethal enemy wave hitting P1 at ~1.0s -> deadline_pad activates and anti-snipe peels off early!
+    en_crisis = Fleet(id=987, owner=2, ships=40.0, x=126.0, y=160.0, source=3, target=1, radius=4.0, num_units=1)
+    sim_busy = GalconSim(p_lk, [my_trap, en_sniper, en_crisis], allow_redirect=True, use_cpp=True)
+    ctx_busy = HiveContext(
+        sim=sim_busy, player=1, opp=2, tunnels=MapTunnels(StaticMapGeometry(p_lk), [1, 3]),
+        timelines=build_planet_timelines(sim_busy, 1), live_ships={1: 20.0},
+    )
+    DefendMind().prepare(ctx_busy)
+    sm.prepare(ctx_busy)
+    busy_anti = [a for a in sm.suggest_actions(ctx_busy) if a.has_tag("anti_snipe")]
+    assert busy_anti, "Competing urgent planet deadline must pad anti-snipe trigger earlier!"
+    assert busy_anti[0].meta["competing"] >= 1
+
+
 
 
 

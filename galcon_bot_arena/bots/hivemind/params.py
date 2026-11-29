@@ -382,21 +382,60 @@ class HiveMindParams:
     defend_grade_front_min_ships: float = _p(5.0, 0.0, 15.0, "defend", "Front-planet garrison floor under rush threat (Redirects ON)")
 
     # ------------------------------------------------------------------
-    # 6b. EvacuateMind Tactical Parameters (100% Doomed-Planet Evacuations)
+    # 6b. EvacuateMind Tactical Parameters (Leading-Edge 100% Doomed-Planet Evacuations)
     # ------------------------------------------------------------------
-    evac_min_ships: float = _p(6.0, 1.0, 20.0, "evacuate", "Min garrison ships worth evacuating")
-    evac_trigger_eta_sec: float = _p(0.38, 0.15, 2.50, "evacuate", "Base loss-ETA window (s) to launch 100% evacuation")
-    evac_cloud_lead_per_ship: float = _p(0.003, 0.0, 0.03, "evacuate", "Extra trigger lead (s/ship) for wide enemy clouds")
-    evac_harass_value_per_ship: float = _p(0.55, 0.0, 2.0, "evacuate", "Ship-value premium per evacuated ship (Redirects ON)")
-    evac_noredir_value_per_ship: float = _p(0.30, 0.0, 2.0, "evacuate", "Ship-value premium per evacuated ship (Redirects OFF)")
-    evac_base_bonus: float = _p(4.0, -10.0, 25.0, "evacuate", "Base evacuation priority offset (ships)")
-    evac_harass_min_dist: float = _p(85.0, 20.0, 200.0, "evacuate", "Preferred min flight dist for Redirects-ON harasser")
-    evac_enemy_harass_bonus: float = _p(5.5, -10.0, 20.0, "evacuate", "Priority bonus for enemy harasser launch (Redirects ON)")
-    evac_friendly_rally_bonus: float = _p(3.5, -10.0, 20.0, "evacuate", "Priority bonus for rallying to a friendly planet")
-    evac_min_enemy_depth: float = _p(0.0, -1.0, 0.80, "evacuate", "Min enemy-cluster depth (d_my-d_en)/(d_my+d_en) to evacuate")
-    evac_enemy_depth_bonus: float = _p(8.0, 0.0, 25.0, "evacuate", "Priority bonus for evacuating deep enemy-cluster outposts")
-    evac_core_cluster_penalty: float = _p(14.0, 0.0, 40.0, "evacuate", "Penalty for abandoning planets inside our own cluster")
-    evac_mid_centrality_penalty: float = _p(6.0, 0.0, 25.0, "evacuate", "Caution penalty for abandoning key central mid-planets")
+    evac_trigger_eta_sec: float = _p(
+        0.42, 0.15, 2.50, "evacuate", "Leading-edge ETA window (s) to launch 100% evacuation before impact"
+    )
+    evac_harass_value_per_ship: float = _p(
+        0.55, 0.0, 2.0, "evacuate", "Mobile-fleet ship value per evacuated ship (Redirects ON)"
+    )
+    evac_noredir_value_per_ship: float = _p(
+        0.35, 0.0, 2.0, "evacuate", "Mobile-fleet ship value per evacuated ship (Redirects OFF)"
+    )
+    evac_base_bonus: float = _p(2.0, -15.0, 25.0, "evacuate", "Baseline priority offset (ships) for evacuation")
+    evac_lost_prod_weight: float = _p(
+        1.00, 0.0, 3.0, "evacuate", "Weight on ships of production forfeited before leading-edge impact"
+    )
+    evac_harass_min_eta_sec: float = _p(
+        2.10, 0.50, 5.00, "evacuate", "Preferred min flight ETA (s) for Redirects-ON harasser hang-time"
+    )
+    evac_splat_penalty_per_sec: float = _p(
+        8.5, 0.0, 25.0, "evacuate", "Ship-value penalty per second short of preferred harasser hang-time"
+    )
+    evac_enemy_harass_bonus: float = _p(
+        4.5, -10.0, 20.0, "evacuate", "Baseline ship bonus for launching Redirects-ON harasser into enemy cluster"
+    )
+    evac_cap_pv_scale: float = _p(
+        0.30, 0.0, 1.5, "evacuate", "Scale on discounted future-ship PV for counter-capture destination"
+    )
+    evac_tiedown_weight: float = _p(
+        0.16, 0.0, 1.0, "evacuate", "Ship-value weight on estimated enemy cluster tie-down leverage"
+    )
+    evac_neutral_pv_scale: float = _p(
+        0.35, 0.0, 1.5, "evacuate", "Scale on discounted future-ship PV for replacement neutral destination"
+    )
+    evac_neutral_cost_weight: float = _p(
+        0.35, 0.0, 1.5, "evacuate", "Ship-value cost weight per neutral garrison ship on replacement capture"
+    )
+    evac_friendly_rally_bonus: float = _p(
+        3.5, -10.0, 20.0, "evacuate", "Baseline ship bonus for rallying evacuated garrison to friendly planet"
+    )
+    evac_rally_eta_penalty: float = _p(
+        1.2, 0.0, 6.0, "evacuate", "Ship-value penalty per second of transit time to friendly rally planet"
+    )
+    evac_rescue_pv_scale: float = _p(
+        0.35, 0.0, 1.5, "evacuate", "Scale on threatened ally discounted PV when evacuation rescues it"
+    )
+    evac_enemy_depth_bonus: float = _p(
+        0.45, 0.0, 2.0, "evacuate", "Bonus per evacuated ship * positive enemy-cluster depth"
+    )
+    evac_core_cluster_penalty: float = _p(
+        1.65, 0.0, 5.0, "evacuate", "Penalty per evacuated ship * own-cluster depth (avoid gifting core fortresses)"
+    )
+    evac_mid_centrality_penalty: float = _p(
+        4.5, 0.0, 25.0, "evacuate", "Caution penalty * closeness_adv * (prod/100) for abandoning key mid-planets"
+    )
 
     # ------------------------------------------------------------------
     # 6d. SurrenderMind Parameters (End Hopeless Games Cleanly Without Stalling)
@@ -408,23 +447,78 @@ class HiveMindParams:
     surrender_prod_ratio: float = _p(0.30, 0.05, 0.65, "surrender", "Surrender when my_prod <= en_prod * ratio")
 
     # ------------------------------------------------------------------
-    # 6c. SnipeMind Tactical Parameters (Split-Second Sniping & Last-Second Anti-Sniping)
+    # 6c. SnipeMind Tactical Parameters (Soft-Reserve PV Sniping & Lookahead Anti-Sniping)
     # ------------------------------------------------------------------
-    snipe_min_neutral_ships: float = _p(4.0, 1.0, 20.0, "snipe", "Min neutral ship cost worth sniping after enemy invests")
     snipe_min_lag_sec: float = _p(0.12, 0.02, 0.80, "snipe", "Min seconds after enemy neutral capture to land snipe")
-    snipe_max_lag_sec: float = _p(2.60, 0.40, 5.00, "snipe", "Max seconds after enemy neutral capture to land snipe")
-    snipe_wait_horizon_sec: float = _p(1.80, 0.0, 4.50, "snipe", "Max seconds to hold JIT snipe reserve when closer than enemy")
-    snipe_max_cost_ratio: float = _p(1.15, 0.50, 2.00, "snipe", "Max ratio of snipe cost vs neutral cost")
-    snipe_safety_margin_ships: float = _p(2.0, 0.5, 6.0, "snipe", "Extra ships added above projected enemy leftover")
-    snipe_base_bonus: float = _p(24.0, 0.0, 50.0, "snipe", "Base priority for clean split-second neutral snipe")
-    snipe_prod_weight: float = _p(0.28, 0.05, 1.00, "snipe", "Priority per production point of sniped neutral")
-    snipe_savings_weight: float = _p(0.55, 0.0, 2.00, "snipe", "Priority per neutral ship saved by letting enemy pay first")
-    snipe_lag_penalty: float = _p(2.0, 0.0, 10.0, "snipe", "Priority penalty per second of post-capture landing lag")
-    snipe_block_expand_scale: float = _p(0.65, 0.0, 2.50, "snipe", "Grader penalty per neutral ship to stop premature self-capture")
-    anti_snipe_trigger_eta_sec: float = _p(1.05, 0.30, 3.50, "snipe", "Leading-edge ETA (s) below which anti-snipe peels off")
-    anti_snipe_base_bonus: float = _p(32.0, 5.0, 60.0, "snipe", "Base priority for last-second anti-snipe redirect escape")
-    anti_snipe_ship_scale: float = _p(0.65, 0.10, 2.00, "snipe", "Anti-snipe priority per saved friendly ship")
-    anti_snipe_neutral_scale: float = _p(0.30, 0.0, 1.50, "snipe", "Anti-snipe priority per neutral ship avoided")
+    snipe_max_lag_sec: float = _p(2.40, 0.40, 5.00, "snipe", "Max seconds after enemy neutral capture to land snipe")
+    snipe_wait_horizon_sec: float = _p(
+        1.80, 0.0, 4.50, "snipe", "Max seconds to hold soft JIT ambush reserve when closer than enemy"
+    )
+    snipe_reserve_soft_frac: float = _p(
+        1.00, 0.0, 1.0, "snipe", "Soft fraction of JIT snipe ambush reserve (1.0 = always soft)"
+    )
+    snipe_safety_margin_ships: float = _p(
+        2.0, 0.5, 6.0, "snipe", "Extra ships added above projected enemy leftover on neutral snipe"
+    )
+    snipe_flight_tau_sec: float = _p(
+        2.50, 0.50, 8.0, "snipe", "Exponential decay constant (s) on snipe flight time (favors short/mid range)"
+    )
+    snipe_commit_tau_sec: float = _p(
+        2.20, 0.40, 8.0, "snipe", "Decay constant (s) on remaining enemy arrival ETA (Redirects ON commit factor)"
+    )
+    snipe_presence_slope: float = _p(
+        1.20, 0.0, 4.0, "snipe", "Attenuation slope when neutral sits deep in enemy territory vs our presence"
+    )
+    snipe_reinf_scale_ships: float = _p(
+        25.0, 5.0, 100.0, "snipe", "Enemy local-reinforcement ship scale attenuating snipe success"
+    )
+    snipe_base_bias: float = _p(0.0, -15.0, 25.0, "snipe", "Baseline priority offset (ships) for planet neutral snipe")
+    snipe_redir_base_bias: float = _p(
+        2.0, -15.0, 25.0, "snipe", "Baseline priority offset (ships) for fleet-redirect neutral snipe"
+    )
+    snipe_pv_scale: float = _p(
+        0.65, 0.0, 2.0, "snipe", "Scale on discounted future-ship PV swing of stealing the neutral"
+    )
+    snipe_savings_weight: float = _p(
+        0.85, 0.0, 2.5, "snipe", "Ship-value weight per neutral ship saved by letting enemy pay first"
+    )
+    snipe_cost_weight: float = _p(
+        0.35, 0.0, 1.5, "snipe", "Priority cost weight per ship committed to the snipe"
+    )
+    snipe_fleet_overshoot_weight: float = _p(
+        0.22, 0.0, 1.5, "snipe", "Priority cost weight per excess ship on a fleet-redirect snipe"
+    )
+    snipe_lag_penalty: float = _p(2.0, 0.0, 10.0, "snipe", "Ship-value penalty per second of post-capture landing lag")
+    snipe_block_expand_scale: float = _p(
+        0.85, 0.0, 2.5, "snipe", "Unbounded grader penalty per saved ship to stop premature self-capture"
+    )
+    snipe_grade_drain_scale: float = _p(
+        0.65, 0.0, 2.0, "snipe", "Grader penalty scale on expected ambush PV when draining soft snipe reserve"
+    )
+    anti_snipe_trigger_eta_sec: float = _p(
+        1.00, 0.25, 3.50, "snipe", "Base leading-edge ETA (s) below which anti-snipe peels off"
+    )
+    anti_snipe_deadline_pad_sec: float = _p(
+        0.25, 0.0, 1.00, "snipe", "Extra trigger lead (s) per competing urgent deadline to prevent override"
+    )
+    anti_snipe_base_bias: float = _p(
+        10.0, -10.0, 50.0, "snipe", "Baseline priority offset (ships) for last-second anti-snipe peel-off"
+    )
+    anti_snipe_ship_scale: float = _p(
+        1.00, 0.10, 3.0, "snipe", "Anti-snipe ship value per friendly ship saved from splatting"
+    )
+    anti_snipe_neutral_scale: float = _p(
+        0.45, 0.0, 2.0, "snipe", "Anti-snipe ship value per neutral ship cost avoided gifting to enemy"
+    )
+    anti_snipe_pv_scale: float = _p(
+        0.35, 0.0, 1.5, "snipe", "Anti-snipe scale on neutral discounted future-ship PV avoided gifting"
+    )
+    anti_snipe_imminence_bonus: float = _p(
+        14.0, 0.0, 45.0, "snipe", "Smooth deadline urgency boost * exp(-front_eta / tick_dt) right before impact"
+    )
+    anti_snipe_counter_pv_scale: float = _p(
+        0.25, 0.0, 1.5, "snipe", "Bonus scale on enemy snipe-source discounted PV when counter-punching it"
+    )
 
     # ------------------------------------------------------------------
     # 7. ExpandMind Tactical Parameters
