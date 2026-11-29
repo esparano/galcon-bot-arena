@@ -1,6 +1,6 @@
 {
-  "current_version": "1.0.4",
-  "redir_on_version": "1.0.4",
+  "current_version": "1.0.5",
+  "redir_on_version": "1.0.5",
   "redir_off_version": "1.0.3-nr",
   "releases": [
     {
@@ -716,6 +716,106 @@
         }
       },
       "notes": "Exact Paired-CRN DE/current-to-pbest/1 (mind_weights=1.0, ctx=0.0). +21.18 +/- 14.37 Elo [6.85, 35.58] over 2200 held-out games vs v1.0.3 (literal CI < 14.5, ~+443 Elo cumulative over v1.0.0); 69.50% Top-5 anchors (+11.25 pp over v1.0.3, beating all 5 C++ bots 60-90%, 6.0% draws)."
+    },
+    {
+      "version": "1.0.5",
+      "mode": "redir_on",
+      "timestamp": "2026-11-29T16:38:00Z",
+      "profile": "v1.0.5.json",
+      "discovered_by": "Stage-2 Unfloored 49-D LinearWeightPolicy TuRBO-1 GP-UCB (Worker 1)",
+      "gate_vs_incumbent": {
+        "pairs": 1000,
+        "games": 2000,
+        "wins": 1163,
+        "draws": 50,
+        "losses": 787,
+        "win_rate": 0.594,
+        "mean_margin": 0.1875,
+        "elo_diff": 66.07,
+        "elo_low95": 51.4,
+        "elo_high95": 80.97,
+        "ci95_half_width": 14.78,
+        "se_paired": 0.01047,
+        "elapsed_sec": 2768.88
+      },
+      "anchors": {
+        "waffleopt": {
+          "pairs": 20,
+          "games": 40,
+          "wins": 25,
+          "draws": 0,
+          "losses": 15,
+          "win_rate": 0.625,
+          "mean_margin": 0.0389,
+          "elo_diff": 86.48,
+          "elo_low95": -45.05,
+          "elo_high95": 250.06,
+          "ci95_half_width": 147.55,
+          "se_paired": 0.09511,
+          "elapsed_sec": 18.61
+        },
+        "waffle": {
+          "pairs": 20,
+          "games": 40,
+          "wins": 21,
+          "draws": 8,
+          "losses": 11,
+          "win_rate": 0.625,
+          "mean_margin": 0.25,
+          "elo_diff": 86.48,
+          "elo_low95": -24.38,
+          "elo_high95": 218.79,
+          "ci95_half_width": 121.58,
+          "se_paired": 0.08009,
+          "elapsed_sec": 17.71
+        },
+        "sparky": {
+          "pairs": 20,
+          "games": 40,
+          "wins": 33,
+          "draws": 0,
+          "losses": 7,
+          "win_rate": 0.825,
+          "mean_margin": 0.3644,
+          "elo_diff": 259.99,
+          "elo_low95": 137.71,
+          "elo_high95": 496.51,
+          "ci95_half_width": 179.4,
+          "se_paired": 0.06564,
+          "elapsed_sec": 21.86
+        },
+        "sparkyn": {
+          "pairs": 20,
+          "games": 40,
+          "wins": 27,
+          "draws": 0,
+          "losses": 13,
+          "win_rate": 0.675,
+          "mean_margin": 0.0954,
+          "elo_diff": 123.6,
+          "elo_low95": 5.17,
+          "elo_high95": 280.45,
+          "ci95_half_width": 137.64,
+          "se_paired": 0.08331,
+          "elapsed_sec": 22.17
+        },
+        "counter": {
+          "pairs": 20,
+          "games": 40,
+          "wins": 34,
+          "draws": 0,
+          "losses": 6,
+          "win_rate": 0.85,
+          "mean_margin": 0.6639,
+          "elo_diff": 289.96,
+          "elo_low95": 145.13,
+          "elo_high95": 731.98,
+          "ci95_half_width": 293.43,
+          "se_paired": 0.07345,
+          "elapsed_sec": 17.11
+        }
+      },
+      "notes": "PURE Stage-2 LinearWeightPolicy lift (all 244 Stage-1 internals frozen at v1.0.4, weight_floor=0.0, 0/22 Minds crushed). +66.07 +/- 14.78 Elo [51.40, 80.97] over 2000 held-out games vs v1.0.4 (literal CI < 15.0, 2.5% draws, ~+509 Elo cumulative over v1.0.0); ALL-TIME Redir-ON RECORD 72.00% Top-5 anchors (4.0% draws, 62.5-85.0% vs all 5 C++ bots)."
     }
   ]
 }
