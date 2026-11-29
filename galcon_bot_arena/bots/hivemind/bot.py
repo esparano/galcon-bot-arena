@@ -1,4 +1,4 @@
-"""HiveMind v1.3.0: Parameterized, Position-Conditioned Propose + Grade Galcon bot.
+"""HiveMind v1.4.0: Parameterized, Position-Conditioned Propose + Grade Galcon bot.
 
 Architecture:
 - Every ``Mind`` participates in a unified per-tick deliberation loop:
@@ -44,6 +44,7 @@ from .minds import (
     RedirectDefenseMind,
     RedirectMind,
     RedirectStabilityMind,
+    SnipeMind,
     _effective_target_state,
 )
 from .params import (
@@ -64,6 +65,7 @@ def default_minds() -> List[Mind]:
         DefendMind(),
         RedirectDefenseMind(),
         EvacuateMind(),
+        SnipeMind(),
         DefendRushMind(),
         FeedFrontMind(),
         ExpandMind(),

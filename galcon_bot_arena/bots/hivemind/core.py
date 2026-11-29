@@ -241,6 +241,9 @@ class HiveContext:
     # RedirectDefenseMind cluster-cover accounting (planet_id -> reserved / uncovered deficit)
     redir_def_reserved: Dict[int, float] = field(default_factory=dict)
     redir_def_deficit: Dict[int, float] = field(default_factory=dict)
+    # SnipeMind ambush accounting: neutral_id -> (enemy_cap_eta, enemy_leftover); planet_id -> ships reserved
+    snipe_targets: Dict[int, Tuple[float, float]] = field(default_factory=dict)
+    snipe_reserved: Dict[int, float] = field(default_factory=dict)
     # Symmetric PressureMind enemy tie-down accounting (friendly fleet_id -> enemy ships tied down)
     fleet_enemy_tiedown: Dict[int, float] = field(default_factory=dict)
     # CenterControlMind dynamic in-play closeness advantage (planet_id -> seconds faster than median)

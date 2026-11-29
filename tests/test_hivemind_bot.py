@@ -20,6 +20,7 @@ from galcon_bot_arena.bots.hivemind import (
     RedirectDefenseMind,
     RedirectStabilityMind,
     SendLeg,
+    SnipeMind,
     compute_cluster_tie_down,
     extract_game_features,
 )
@@ -835,6 +836,191 @@ def test_evacuate_mind_fires_100pct_harasser_only_when_doomed_and_imminent() -> 
     bot_jit = HiveMindBot(params=HiveMindParams(evac_trigger_eta_sec=1.50), record_trace=True)
     orders_jit = bot_jit.act(sim_jit, player=1)
     assert not any(isinstance(o, SendOrder) and o.src_id == 2 and o.percent == 100 for o in orders_jit)
+
+
+def test_snipe_mind_split_second_planet_and_fleet_snipe() -> None:
+    # Enemy 32-ship fleet lands on 28-ship neutral P2 in 1.00s (leaving ~4 enemy ships).
+    # Our planet P1 is 1.25s away (+0.25s post-capture) -> SnipeMind sends ~7 ships to steal P2!
+    planets = [
+        Planet(1, 1, 50.0, 140.0, 160.0, 100.0, 22.0),  # edge dist to P2: 100 - 22 - 20 - 8 = 50u -> 1.25s!
+        Planet(2, 0, 28.0, 240.0, 160.0, 90.0, 20.0),   # High-cost neutral
+        Planet(3, 2, 40.0, 420.0, 160.0, 100.0, 22.0),
+    ]
+    en_cap = Fleet(
+        id=960,
+        owner=2,
+        ships=32.0,
+        x=304.0,  # dist to P2 surface = 64 - 20 - 4 = 40u -> 1.00s ETA
+        y=160.0,
+        source=3,
+        target=2,
+        radius=5.0,
+        num_units=1,
+        units=[[304.0, 160.0]],
+        unit_headings=[[-1.0, 0.0]],
+    )
+    sim = GalconSim(planets, [en_cap], allow_redirect=True, use_cpp=True)
+    bot = HiveMindBot(record_trace=True)
+    orders = bot.act(sim, player=1)
+    snipe_sends = [o for o in orders if isinstance(o, SendOrder) and o.src_id == 1 and o.dst_id == 2]
+    assert len(snipe_sends) == 1
+    # Should send a small snipe (~7 ships = ~14%), NOT pay the full 29-ship neutral cost (~58%)!
+    assert snipe_sends[0].percent <= 25
+    assert bot.last_decision_trace is not None
+    assert any(a.mind_name == "Snipe" for a in bot.last_decision_trace.chosen)
+
+    # Fleet-redirect snipe: our planet is far away, but a nearby 10-ship friendly fleet heading toward
+    # fortified enemy P3 can redirect onto P2 and land +0.30s after the enemy pays 28 ships!
+    planets_fl = [
+        Planet(1, 1, 20.0, 20.0, 160.0, 100.0, 22.0),   # Far away (>4s)
+        Planet(2, 0, 28.0, 240.0, 160.0, 90.0, 20.0),
+        Planet(3, 2, 60.0, 420.0, 160.0, 100.0, 22.0),
+    ]
+    my_fl = Fleet(
+        id=961,
+        owner=1,
+        ships=10.0,
+        x=164.0,  # dist to P2 surface = 76 - 20 - 4 = 52u -> 1.30s ETA (+0.30s after enemy!)
+        y=160.0,
+        source=1,
+        target=3,
+        radius=4.0,
+        num_units=1,
+        units=[[164.0, 160.0]],
+        unit_headings=[[1.0, 0.0]],
+    )
+    sim_fl = GalconSim(planets_fl, [en_cap, my_fl], allow_redirect=True, use_cpp=True)
+    bot_fl = HiveMindBot(record_trace=True)
+    orders_fl = bot_fl.act(sim_fl, player=1)
+    assert any(isinstance(o, RedirOrder) and o.fleet_id == 961 and o.dst_id == 2 for o in orders_fl)
+
+
+def test_snipe_mind_jit_wait_and_blocks_premature_expand() -> None:
+    from galcon_bot_arena.bots.hivemind.core import HiveContext
+
+    # Enemy lands on 30-ship neutral P2 in 2.20s, while our P1 is only 1.10s away (1.10s too early!)
+    planets = [
+        Planet(1, 1, 50.0, 146.0, 160.0, 100.0, 22.0),  # edge dist to P2 = 94 - 22 - 20 - 8 = 44u -> 1.10s
+        Planet(2, 0, 30.0, 240.0, 160.0, 90.0, 20.0),
+        Planet(3, 2, 40.0, 440.0, 160.0, 100.0, 22.0),
+    ]
+    en_cap = Fleet(
+        id=962,
+        owner=2,
+        ships=34.0,
+        x=352.0,  # dist to P2 surface = 112 - 20 - 4 = 88u -> 2.20s ETA
+        y=160.0,
+        source=3,
+        target=2,
+        radius=5.0,
+        num_units=1,
+        units=[[352.0, 160.0]],
+        unit_headings=[[-1.0, 0.0]],
+    )
+    sim = GalconSim(planets, [en_cap], allow_redirect=True, use_cpp=True)
+    geom = StaticMapGeometry(planets)
+    ctx = HiveContext(
+        sim=sim,
+        player=1,
+        opp=2,
+        tunnels=MapTunnels(geom, [1, 3]),
+        timelines=build_planet_timelines(sim, 1),
+        live_ships={1: 50.0},
+    )
+    sm = SnipeMind()
+    sm.prepare(ctx)
+    # Must record snipe opportunity and hold a JIT snipe reserve on P1 (instead of firing early!)
+    assert 2 in ctx.snipe_targets
+    assert ctx.snipe_reserved.get(1, 0.0) > 4.0
+    assert not any(a.has_tag("snipe") and a.target_id == 2 for a in sm.suggest_actions(ctx))
+
+    # Must penalize premature full-cost Expand on P2 so we let the enemy pay 30 ships first!
+    premature_exp = Action.make_send(
+        priority=16.0,
+        mind="Expand",
+        description="premature expand P2",
+        target_id=2,
+        legs=[SendLeg(1, 31.0)],
+        tags=("expand",),
+    )
+    op = sm.grade_action(premature_exp, ctx)
+    assert op is not None and op.delta < -10.0
+
+
+def test_snipe_mind_last_second_anti_snipe_leading_edge() -> None:
+    # Neutral P2 (22 ships) at x=240, r=18. Enemy P3 (weak, emptied to 3 ships!) at x=360.
+    # Our 25-ship fleet approaches P2 while an enemy 18-ship snipe fleet trails right behind us!
+    planets = [
+        Planet(1, 1, 40.0, 40.0, 160.0, 100.0, 22.0),
+        Planet(2, 0, 22.0, 240.0, 160.0, 80.0, 18.0),
+        Planet(3, 2, 3.0, 360.0, 160.0, 100.0, 22.0),  # Weak snipe source!
+    ]
+    # Case 1: Still FAR away (front_eta = 2.40s > trigger) -> hold the bait, do NOT peel off early!
+    my_far = Fleet(
+        id=970,
+        owner=1,
+        ships=25.0,
+        x=122.0,  # dist to P2 surface = 118 - 18 - 4 = 96u -> 2.40s ETA
+        y=160.0,
+        source=1,
+        target=2,
+        radius=5.0,
+        num_units=1,
+        units=[[122.0, 160.0]],
+        unit_headings=[[1.0, 0.0]],
+    )
+    en_far = Fleet(
+        id=971,
+        owner=2,
+        ships=18.0,
+        x=370.0,  # dist to P2 surface = 130 - 18 - 4 = 108u -> 2.70s ETA
+        y=160.0,
+        source=3,
+        target=2,
+        radius=4.0,
+        num_units=1,
+        units=[[370.0, 160.0]],
+        unit_headings=[[-1.0, 0.0]],
+    )
+    sim_far = GalconSim(planets, [my_far, en_far], allow_redirect=True, use_cpp=True)
+    orders_far = HiveMindBot().act(sim_far, player=1)
+    assert not any(isinstance(o, RedirOrder) and o.fleet_id == 970 for o in orders_far)
+
+    # Case 2: Centroid is at 1.40s (outside default 1.05s trigger), BUT leading physical unit is at 0.45s!
+    # Leading-edge anti-snipe must catch it in time and counter-punch the enemy's weak snipe source P3!
+    my_lead = Fleet(
+        id=972,
+        owner=1,
+        ships=25.0,
+        x=162.0,  # centroid dist = 56u -> 1.40s
+        y=160.0,
+        source=1,
+        target=2,
+        radius=5.0,
+        num_units=2,
+        units=[[124.0, 160.0], [200.0, 160.0]],  # Leading unit at x=200 -> dist=18u -> 0.45s front_eta!
+        unit_headings=[[1.0, 0.0], [1.0, 0.0]],
+    )
+    en_close = Fleet(
+        id=973,
+        owner=2,
+        ships=18.0,
+        x=326.0,  # dist = 64u -> 1.60s ETA (right behind us to snipe!)
+        y=160.0,
+        source=3,
+        target=2,
+        radius=4.0,
+        num_units=1,
+        units=[[326.0, 160.0]],
+        unit_headings=[[-1.0, 0.0]],
+    )
+    sim_close = GalconSim(planets, [my_lead, en_close], allow_redirect=True, use_cpp=True)
+    bot_close = HiveMindBot(record_trace=True)
+    orders_close = bot_close.act(sim_close, player=1)
+    assert any(isinstance(o, RedirOrder) and o.fleet_id == 972 and o.dst_id == 3 for o in orders_close)
+    assert bot_close.last_decision_trace is not None
+    assert any(a.mind_name == "Snipe" and a.has_tag("anti_snipe") for a in bot_close.last_decision_trace.chosen)
+
 
 
 

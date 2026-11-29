@@ -44,6 +44,17 @@ def fleet_direct_distance(fleet: Fleet, target: Planet) -> float:
     return max(0.0, raw - target.radius - SHIP_RADIUS)
 
 
+def fleet_front_distance(fleet: Fleet, target: Planet) -> float:
+    """Remaining distance from a fleet's leading physical unit to a target planet's surface."""
+    units = getattr(fleet, "units", None)
+    if units:
+        tx = float(target.x)
+        ty = float(target.y)
+        min_c = min(math.hypot(tx - float(u[0]), ty - float(u[1])) for u in units)
+        return max(0.0, min_c - target.radius - SHIP_RADIUS)
+    return fleet_direct_distance(fleet, target)
+
+
 class StaticMapGeometry:
     """Precomputed static pairwise planet distances, calibrated obstruction detours, and centrality."""
 

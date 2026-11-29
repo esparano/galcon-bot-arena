@@ -1,4 +1,4 @@
-"""HiveMind v1.3.0 Minds: Parameterized Proposers, Hybrid Minds, and Grader-Only Minds.
+"""HiveMind v1.4.0 Minds: Parameterized Proposers, Hybrid Minds, and Grader-Only Minds.
 
 Priority calibration framework:
 - ``1.0`` priority unit corresponds approximately to ``1.0`` expected ship value
@@ -13,7 +13,10 @@ Mind roster:
     immediate recaptures, and exposure grading.
   - ``RedirectDefenseMind``: spatial distance-falloff cluster reservations against
     nearby redirectable enemy fleets, plus cover-drain / cover-reinforce grading.
-  - ``ExpandMind``: Full-Attack-Safe neutral expansion + opportunistic sniping.
+  - ``SnipeMind``: split-second neutral sniping (planet launches, JIT ambush reserves,
+    and fleet-redirect snipes right after enemy pays neutral cost), last-second
+    leading-edge anti-snipe redirects, and anti-self-snipe grading.
+  - ``ExpandMind``: Full-Attack-Safe neutral expansion.
   - ``AttackMind``: coordinated captures & front pressure, plus contested-finish grading.
   - ``ExploitEmptyMind``: fast strikes/redirects onto emptied high-prod enemy planets.
   - ``FeedFrontMind``: front-weight computation, rear-to-front tunnel feeds & forward redirects.
@@ -44,8 +47,8 @@ from typing import Dict, List, Optional, Sequence, Tuple
 from galcon_bot_arena.sim import DEFAULT_FLEET_SPEED, Fleet, GalconSim, PRODUCTION_DIVISOR, Planet
 
 from .core import Action, HiveContext, Mind, Opinion, Plan, SendLeg, exact_send_percent
-from .future import simulate_full_attack
-from .tunnels import fleet_direct_distance
+from .future import PlanetTimeline, simulate_full_attack
+from .tunnels import fleet_direct_distance, fleet_front_distance
 
 __all__ = [
     "exact_send_percent",
@@ -55,6 +58,7 @@ __all__ = [
     "DefendMind",
     "RedirectDefenseMind",
     "EvacuateMind",
+    "SnipeMind",
     "ExpandMind",
     "AttackMind",
     "ExploitEmptyMind",
@@ -857,8 +861,408 @@ class EvacuateMind(Mind):
         return actions
 
 
+def _enemy_neutral_capture_point(
+    tl: PlanetTimeline,
+    opp: int,
+) -> Optional[Tuple[float, float]]:
+    """Return ``(enemy_cap_eta, enemy_leftover_ships)`` for a neutral projected to flip to ``opp``.
+
+    Replays ``tl.arrivals`` exactly and merges any immediately trailing enemy waves arriving
+    within 0.6s of the initial flip so snipers land after the full enemy investment.
+    """
+    if tl.start_owner != 0 or tl.inc_enemy <= 0.0 or tl.final_owner != opp:
+        return None
+
+    prod_rate = 1.0 / float(PRODUCTION_DIVISOR)
+    owner = 0
+    ships = float(tl.start_ships)
+    cur_t = 0.0
+    first_flip_eta: Optional[float] = None
+    cap_eta = 0.0
+    leftover = 0.0
+
+    for ev in tl.arrivals:
+        dt = max(0.0, ev.eta - cur_t)
+        if owner != 0 and dt > 0.0:
+            ships += float(tl.production) * prod_rate * dt
+        cur_t = ev.eta
+        if ev.owner == owner:
+            ships += ev.ships
+        else:
+            ships -= ev.ships
+            if ships < 0.0:
+                owner = ev.owner
+                ships = -ships
+                if owner == opp and first_flip_eta is None:
+                    first_flip_eta = ev.eta
+                    cap_eta = ev.eta
+                    leftover = ships
+                    continue
+        if first_flip_eta is not None and owner == opp and ev.owner == opp and ev.eta <= first_flip_eta + 0.6:
+            cap_eta = ev.eta
+            leftover = ships
+
+    if first_flip_eta is None:
+        return None
+    return cap_eta, leftover
+
+
+class SnipeMind(Mind):
+    """Hybrid Mind: split-second neutral sniping and last-second leading-edge anti-sniping.
+
+    1. **JIT Ambush Preparation (``prepare``):** identifies neutrals the enemy is about to
+       capture and reserves minimal snipe ships on closer friendly planets so we wait until
+       right after the enemy pays the neutral cost rather than spending those ships early.
+    2. **Split-Second Sniping (``suggest_actions``):** proposes timed planet launches (1 or 2
+       sources) and Redirects-ON fleet redirects that land a split second after the enemy's
+       capture investment.
+    3. **Last-Second Anti-Sniping (``suggest_actions``):** monitors our fleets approaching
+       neutrals using exact leading-edge ``fleet_front_distance``; holds the bait while far
+       and peels off right before impact if an enemy snipe or underkill trap would kill us,
+       preferring counter-punishing the enemy's snipe source or an exposed target.
+    4. **Anti-Self-Snipe Grading (``grade_action``):** discourages premature full-cost
+       expansion onto neutrals that the enemy is already about to pay for and we can snipe.
+    """
+
+    name = "Snipe"
+
+    def prepare(self, ctx: HiveContext) -> None:
+        ctx.snipe_targets.clear()
+        ctx.snipe_reserved.clear()
+        sim = ctx.sim
+        par = ctx.params
+        speed = max(1e-6, float(sim.fleet_speed))
+        prod_rate = 1.0 / float(PRODUCTION_DIVISOR)
+
+        my_planets = [p for p in sim.planets.values() if p.owner == ctx.player]
+        if not my_planets:
+            return
+
+        for n in sim.planets.values():
+            if n.owner != 0 or n.ships < par.snipe_min_neutral_ships:
+                continue
+            tl = ctx.timelines[n.id]
+            if tl.inc_friendly > 0.0:
+                continue
+            cap_info = _enemy_neutral_capture_point(tl, ctx.opp)
+            if cap_info is None:
+                continue
+            cap_eta, leftover = cap_info
+            ctx.snipe_targets[n.id] = (cap_eta, leftover)
+
+            # If a close unthreatened friendly planet would arrive *before* the enemy captures `n`,
+            # hold a small JIT snipe reserve so we wait and fire right after the enemy invests!
+            if par.snipe_wait_horizon_sec <= 0.05:
+                continue
+            need_min = leftover + float(n.production) * prod_rate * (par.snipe_min_lag_sec + 0.25) + par.snipe_safety_margin_ships
+            if need_min > float(n.ships) * par.snipe_max_cost_ratio + 1.5:
+                continue
+
+            best_wait: Optional[Tuple[float, Planet]] = None
+            for s in my_planets:
+                if s.id in ctx.threatened_ids:
+                    continue
+                avail = ctx.available_ships(s.id)
+                if avail < need_min:
+                    continue
+                eta_s = ctx.tunnels.raw_dist(s.id, n.id) / speed
+                wait_dt = (cap_eta + par.snipe_min_lag_sec) - eta_s
+                if 0.0 < wait_dt <= par.snipe_wait_horizon_sec:
+                    if best_wait is None or wait_dt < best_wait[0]:
+                        best_wait = (wait_dt, s)
+
+            if best_wait is not None:
+                _wdt, src = best_wait
+                added = ctx.reservations.reserve(src.id, need_min, max_ships=ctx.live_ships[src.id])
+                if added > 0.25:
+                    ctx.snipe_reserved[src.id] = ctx.snipe_reserved.get(src.id, 0.0) + added
+
+    def suggest_actions(self, ctx: HiveContext) -> List[Action]:
+        sim = ctx.sim
+        par = ctx.params
+        speed = max(1e-6, float(sim.fleet_speed))
+        prod_rate = 1.0 / float(PRODUCTION_DIVISOR)
+
+        my_planets = [p for p in sim.planets.values() if p.owner == ctx.player]
+        my_fleets = (
+            [
+                fl
+                for fl in sim.fleets.values()
+                if fl.owner == ctx.player and fl.ships >= 1.0 and fl.id not in ctx.redirected_fleets
+            ]
+            if sim.allow_redirect
+            else []
+        )
+        actions: List[Action] = []
+
+        # ------------------------------------------------------------------
+        # 1. Split-second neutral snipes (land right after enemy pays neutral cost)
+        # ------------------------------------------------------------------
+        for nid, (cap_eta, leftover) in ctx.snipe_targets.items():
+            if nid in ctx.planned_captures:
+                continue
+            n = sim.planets.get(nid)
+            if n is None or n.owner != 0:
+                continue
+            tl = ctx.timelines[nid]
+            if tl.inc_friendly + ctx.extra_inc_my.get(nid, 0.0) > 0.0:
+                continue
+
+            min_eta = cap_eta + par.snipe_min_lag_sec
+            max_eta = cap_eta + par.snipe_max_lag_sec
+
+            # 1a. Timed planet launch(es) inside the post-capture snipe window
+            in_window: List[Tuple[float, float, Planet, float]] = []  # (lag, need, planet, avail)
+            for s in my_planets:
+                avail = ctx.available_ships(s.id)
+                if avail < 2.0:
+                    continue
+                eta_s = ctx.tunnels.raw_dist(s.id, nid) / speed
+                if min_eta <= eta_s <= max_eta:
+                    lag = eta_s - cap_eta
+                    # Include any enemy fleets arriving between cap_eta and eta_s
+                    extra_en = sum(
+                        ev.ships for ev in tl.arrivals if ev.owner == ctx.opp and cap_eta < ev.eta <= eta_s + 0.35
+                    )
+                    need = leftover + extra_en + float(n.production) * prod_rate * lag + par.snipe_safety_margin_ships
+                    if need < float(n.ships) * par.snipe_max_cost_ratio + 1.5:
+                        in_window.append((lag, need, s, avail))
+            in_window.sort(key=lambda item: (item[0], item[1]))
+
+            # Prefer tightest single-planet snipe; fall back to 2-planet coordinated snipe in window
+            snipe_legs: Optional[List[SendLeg]] = None
+            snipe_need = 0.0
+            snipe_lag = 0.0
+            snipe_cap_dist = 0.0
+
+            for lag, need, src, avail in in_window:
+                if avail >= need:
+                    snipe_legs = [SendLeg(src_id=src.id, desired_ships=need, use_tunnel=False)]
+                    snipe_need = need
+                    snipe_lag = lag
+                    snipe_cap_dist = ctx.tunnels.raw_dist(src.id, nid)
+                    break
+
+            if snipe_legs is None and len(in_window) >= 2:
+                # Try combining the 2 closest in-window planets
+                lag2, need2, s2, avail2 = in_window[1]
+                _lag1, _need1, s1, avail1 = in_window[0]
+                if avail1 + avail2 >= need2:
+                    t1 = min(avail1, need2)
+                    t2 = max(0.0, need2 - t1)
+                    if t1 >= 1.0 and t2 >= 1.0:
+                        snipe_legs = [
+                            SendLeg(src_id=s1.id, desired_ships=t1, use_tunnel=False),
+                            SendLeg(src_id=s2.id, desired_ships=t2, use_tunnel=False),
+                        ]
+                        snipe_need = need2
+                        snipe_lag = lag2
+                        snipe_cap_dist = ctx.tunnels.raw_dist(s2.id, nid)
+
+            if snipe_legs is not None:
+                saved = float(n.ships) - snipe_need
+                prio = (
+                    par.snipe_base_bonus
+                    + float(n.production) * par.snipe_prod_weight
+                    + saved * par.snipe_savings_weight
+                    - snipe_lag * par.snipe_lag_penalty
+                )
+                actions.append(
+                    Action.make_send(
+                        priority=max(10.0, prio),
+                        mind=self.name,
+                        description=f"snipe P{nid} (+{snipe_lag:.2f}s, cost={snipe_need:.1f}, neu={n.ships:.0f})",
+                        target_id=nid,
+                        legs=snipe_legs,
+                        plans=[
+                            Plan(
+                                mind=self.name,
+                                kind="expand_capture",
+                                target_id=nid,
+                                data={"cap_dist": snipe_cap_dist},
+                            )
+                        ],
+                        tags=("snipe", "expand"),
+                        meta={"neutral_cost": n.ships, "need": snipe_need, "lag": snipe_lag},
+                    )
+                )
+
+            # 1b. Redirects-ON: divert a nearby non-defending fleet to land a split second after enemy!
+            if sim.allow_redirect and my_fleets:
+                best_fl_snipe: Optional[Tuple[float, float, float, Fleet]] = None
+                for fl in my_fleets:
+                    if fl.target == nid:
+                        continue
+                    cur_tp = sim.planets.get(fl.target)
+                    if cur_tp is None:
+                        continue
+                    cur_tl = ctx.timelines[cur_tp.id]
+                    # Never pull a fleet off friendly defense or a clean winning capture of a better planet
+                    if cur_tp.owner == ctx.player and cur_tl.inc_enemy > 0.0:
+                        continue
+                    if (
+                        cur_tp.owner == ctx.opp
+                        and cur_tl.final_owner == ctx.player
+                        and cur_tp.production >= n.production - 10.0
+                    ):
+                        continue
+                    if cur_tp.owner == 0 and cur_tl.final_owner == ctx.player and cur_tl.inc_enemy == 0.0:
+                        continue
+                    eta_fl = fleet_direct_distance(fl, n) / speed
+                    if min_eta <= eta_fl <= max_eta:
+                        lag = eta_fl - cap_eta
+                        extra_en = sum(
+                            ev.ships for ev in tl.arrivals if ev.owner == ctx.opp and cap_eta < ev.eta <= eta_fl + 0.35
+                        )
+                        need = leftover + extra_en + float(n.production) * prod_rate * lag + par.snipe_safety_margin_ships
+                        if fl.ships >= need and fl.ships <= max(need * 2.4, float(n.ships) * 1.4):
+                            if best_fl_snipe is None or lag < best_fl_snipe[0]:
+                                best_fl_snipe = (lag, need, eta_fl, fl)
+
+                if best_fl_snipe is not None:
+                    lag, need, _eta_fl, fl = best_fl_snipe
+                    saved = float(n.ships) - need
+                    prio = (
+                        par.snipe_base_bonus
+                        + 2.0
+                        + float(n.production) * par.snipe_prod_weight
+                        + saved * par.snipe_savings_weight
+                        - lag * par.snipe_lag_penalty
+                    )
+                    actions.append(
+                        Action.make_redirect(
+                            priority=max(12.0, prio),
+                            mind=self.name,
+                            description=f"redir-snipe fl#{fl.id} ({fl.ships:.0f}s) -> P{nid} (+{lag:.2f}s)",
+                            target_id=nid,
+                            fleet_ids=[fl.id],
+                            tags=("snipe", "redirect_snipe"),
+                            meta={"neutral_cost": n.ships, "need": need, "lag": lag},
+                        )
+                    )
+
+        # ------------------------------------------------------------------
+        # 2. Last-second anti-snipe redirects (Redirects ON, leading-edge ETA!)
+        # ------------------------------------------------------------------
+        if sim.allow_redirect and my_fleets:
+            for fl in my_fleets:
+                tp = sim.planets.get(fl.target)
+                if tp is None or tp.owner != 0:
+                    continue
+                tl = ctx.timelines[tp.id]
+                cur_d = fleet_direct_distance(fl, tp)
+                centroid_eta = cur_d / speed
+                front_eta = fleet_front_distance(fl, tp) / speed
+
+                # Case A: Enemy snipe trap (we pay neutral cost and enemy steals it, or enemy overwhelms before us)
+                if tl.inc_enemy > 0.0 and tl.final_owner == ctx.opp:
+                    # Enemy arrives after us (classic snipe trap): hold bait until leading edge enters trigger window!
+                    # Enemy arrives well before us with overwhelming force: peel off slightly earlier so we don't waste flight.
+                    is_classic_trap = centroid_eta <= tl.first_enemy_eta + 0.35
+                    trig = (
+                        par.anti_snipe_trigger_eta_sec
+                        if is_classic_trap
+                        else par.anti_snipe_trigger_eta_sec + 0.45
+                    )
+                    if front_eta <= trig:
+                        # Prefer counter-punishing the enemy's snipe source if exposed, or best offensive/neutral target!
+                        candidates_dst: List[Tuple[int, str]] = []
+                        seen_dst: set[int] = set()
+
+                        # Check enemy sniping fleet's source planet for an immediate counter-punch
+                        snipe_srcs = [
+                            efl.source
+                            for efl in sim.fleets.values()
+                            if efl.owner == ctx.opp and efl.target == tp.id and efl.source in sim.planets
+                        ]
+                        for sid in snipe_srcs:
+                            sp = sim.planets[sid]
+                            if sp.owner == ctx.opp and sid not in seen_dst:
+                                d_sp = fleet_direct_distance(fl, sp)
+                                if d_sp <= cur_d + 190.0:
+                                    est_def = sp.ships + float(sp.production) * prod_rate * (d_sp / speed)
+                                    if fl.ships > est_def + 1.0:
+                                        candidates_dst.append((sid, "counter-snipe-src"))
+                                        seen_dst.add(sid)
+
+                        best_alt, _sc = _best_offensive_target_scored(
+                            ctx, fl, exclude_id=tp.id, max_dist=cur_d + 190.0
+                        )
+                        if best_alt is not None and best_alt not in seen_dst:
+                            candidates_dst.append((best_alt, "escape-trap"))
+                            seen_dst.add(best_alt)
+
+                        if not candidates_dst and my_planets:
+                            safe_fr = min(my_planets, key=lambda p: fleet_direct_distance(fl, p))
+                            candidates_dst.append((safe_fr.id, "retreat-trap"))
+
+                        base_prio = (
+                            par.anti_snipe_base_bonus
+                            + fl.ships * par.anti_snipe_ship_scale
+                            + float(tp.ships) * par.anti_snipe_neutral_scale
+                        )
+                        for dst_id, mode in candidates_dst[:2]:
+                            bonus = 4.0 if mode == "counter-snipe-src" else 0.0
+                            actions.append(
+                                Action.make_redirect(
+                                    priority=base_prio + bonus,
+                                    mind=self.name,
+                                    description=f"anti-snipe {mode} P{tp.id} (f_eta={front_eta:.2f}s) -> P{dst_id}",
+                                    target_id=dst_id,
+                                    fleet_ids=[fl.id],
+                                    tags=("anti_snipe", "redirect_trick"),
+                                    meta={"abandoned_neutral": tp.id, "front_eta": front_eta},
+                                )
+                            )
+                        continue
+
+                # Case B: Underkill neutral abort (our fleet would splat without flipping the neutral)
+                elif tl.final_owner == 0 and tp.ships > 4.0:
+                    if front_eta <= par.anti_snipe_trigger_eta_sec and (
+                        tl.inc_friendly + ctx.extra_inc_my.get(tp.id, 0.0) < tp.ships + 0.5
+                    ):
+                        best_alt, _sc = _best_offensive_target_scored(
+                            ctx, fl, exclude_id=tp.id, max_dist=cur_d + 170.0
+                        )
+                        if best_alt is None and my_planets:
+                            best_alt = min(my_planets, key=lambda p: fleet_direct_distance(fl, p)).id
+                        if best_alt is not None:
+                            prio = par.anti_snipe_base_bonus - 4.0 + fl.ships * (par.anti_snipe_ship_scale * 0.85)
+                            actions.append(
+                                Action.make_redirect(
+                                    priority=prio,
+                                    mind=self.name,
+                                    description=f"abort-underkill P{tp.id} (f_eta={front_eta:.2f}s) -> P{best_alt}",
+                                    target_id=best_alt,
+                                    fleet_ids=[fl.id],
+                                    tags=("anti_snipe", "redirect_trick"),
+                                    meta={"abandoned_neutral": tp.id, "front_eta": front_eta},
+                                )
+                            )
+
+        return actions
+
+    def grade_action(self, action: Action, ctx: HiveContext) -> Optional[Opinion]:
+        if action.action_type == "pass" or action.target_id is None:
+            return None
+        par = ctx.params
+
+        # Discourage paying full neutral cost ourselves when the enemy is already flying in to pay it!
+        if (
+            action.has_tag("expand")
+            and not action.has_tag("snipe")
+            and action.target_id in ctx.snipe_targets
+        ):
+            tp = ctx.sim.planets.get(action.target_id)
+            if tp is not None and tp.owner == 0 and tp.ships >= par.snipe_min_neutral_ships:
+                pen = -min(24.0, float(tp.ships) * par.snipe_block_expand_scale)
+                if pen < -0.5:
+                    return Opinion(delta=pen, mind=self.name, reason=f"let enemy pay P{tp.id} ({tp.ships:.0f}s) then snipe")
+        return None
+
+
 class ExpandMind(Mind):
-    """Full-Attack-Safe neutral expansion + opportunistic neutral sniping."""
+    """Full-Attack-Safe neutral expansion (neutral sniping is owned by ``SnipeMind``)."""
 
     name = "Expand"
 
@@ -876,53 +1280,8 @@ class ExpandMind(Mind):
 
         actions: List[Action] = []
 
-        # 1. Opportunistic snipes on enemy-targeted neutrals (land right after enemy pays neutral cost!).
-        for n in neutrals:
-            if n.id in ctx.planned_captures:
-                continue
-            tl = ctx.timelines[n.id]
-            if tl.inc_enemy <= 0.0 or tl.final_owner != ctx.opp:
-                continue
-            if tl.inc_friendly + ctx.extra_inc_my.get(n.id, 0.0) > 0.0:
-                continue
-            if n.ships < 4.0:
-                continue
-            best_snipe: Optional[Tuple[float, Planet, float]] = None
-            for s in my_planets:
-                avail = ctx.available_ships(s.id)
-                if avail < 2.0:
-                    continue
-                eta = ctx.tunnels.raw_dist(s.id, n.id) / speed
-                if tl.first_enemy_eta + 0.12 <= eta <= tl.first_enemy_eta + 2.8:
-                    dt_after = eta - tl.first_enemy_eta
-                    need = tl.final_ships + n.production * prod_rate * dt_after + 2.0
-                    if avail >= need and need < n.ships * 1.15:
-                        if best_snipe is None or need < best_snipe[0]:
-                            best_snipe = (need, s, eta)
-            if best_snipe is not None:
-                need, src, _eta = best_snipe
-                prio = 26.0 + n.production * par.expand_prod_weight + n.ships * 0.45 - need * 0.35
-                actions.append(
-                    Action.make_send(
-                        priority=max(10.0, prio),
-                        mind=self.name,
-                        description=f"snipe P{n.id} (cost={need:.1f}, saved={n.ships:.0f})",
-                        target_id=n.id,
-                        legs=[SendLeg(src_id=src.id, desired_ships=need, use_tunnel=False)],
-                        plans=[
-                            Plan(
-                                mind=self.name,
-                                kind="expand_capture",
-                                target_id=n.id,
-                                data={"cap_dist": ctx.tunnels.raw_dist(src.id, n.id)},
-                            )
-                        ],
-                        tags=("snipe", "expand"),
-                        meta={"neutral_cost": n.ships, "need": need},
-                    )
-                )
-
-        # 2. Pre-rank remaining uncaptured neutrals by fast ROI heuristic.
+        # 1. Pre-rank remaining uncaptured neutrals by fast ROI heuristic.
+        #    (Split-second neutral sniping is handled by dedicated SnipeMind.)
         ranked_neutrals: List[Tuple[float, float, float, Planet]] = []
         for n in neutrals:
             if n.id in ctx.planned_captures:
@@ -1635,9 +1994,10 @@ class FloatMind(Mind):
 
 
 class RedirectMind(Mind):
-    """Proposes RedirectTrick escapes, anti-overkill, losing-target pivots, and focus-fire finishers.
+    """Proposes anti-overkill, losing-target pivots, and focus-fire finishers.
 
-    Proposes redirects freely without hard cooldown lockouts — ``RedirectStabilityMind``
+    Neutral anti-snipe / RedirectTrick escapes are owned by ``SnipeMind``; all redirects
+    are proposed freely without hard cooldown lockouts while ``RedirectStabilityMind``
     grades flip-flop and backtrack cost via tunable decaying ``Opinion`` penalties.
     """
 
@@ -1667,96 +2027,50 @@ class RedirectMind(Mind):
 
         for fl in my_fleets:
             tp = sim.planets.get(fl.target)
-            if tp is None:
+            if tp is None or tp.owner != ctx.opp:
                 continue
-            tl = ctx.timelines[tp.id]
             cur_d = fleet_direct_distance(fl, tp)
-            fl_eta = cur_d / speed
 
-            # 1. RedirectTrick: abandon contested neutral traps (enemy snipes right after us, or neutral won't flip)
-            if tp.owner == 0:
-                if tl.final_owner == ctx.opp and tl.inc_enemy > 0.0:
-                    if fl_eta < tl.first_enemy_eta + 0.35:
-                        best_alt, _sc = _best_offensive_target_scored(
-                            ctx, fl, exclude_id=tp.id, max_dist=cur_d + 180.0
-                        )
-                        if best_alt is None and my_planets:
-                            best_alt = min(my_planets, key=lambda p: fleet_direct_distance(fl, p)).id
-                        if best_alt is not None:
-                            prio = 34.0 + fl.ships * 0.65
-                            actions.append(
-                                Action.make_redirect(
-                                    priority=prio,
-                                    mind=self.name,
-                                    description=f"redir-trick escape trap P{tp.id} -> P{best_alt}",
-                                    target_id=best_alt,
-                                    fleet_ids=[fl.id],
-                                    tags=("redirect_trick",),
-                                )
-                            )
-                            continue
-                elif tl.final_owner == 0 and tp.ships > 4.0:
-                    if fl_eta < 0.95 and (tl.inc_friendly + ctx.extra_inc_my.get(tp.id, 0.0) < tp.ships + 0.5):
-                        best_alt, _sc = _best_offensive_target_scored(
-                            ctx, fl, exclude_id=tp.id, max_dist=cur_d + 160.0
-                        )
-                        if best_alt is None and my_planets:
-                            best_alt = min(my_planets, key=lambda p: fleet_direct_distance(fl, p)).id
-                        if best_alt is not None:
-                            prio = 30.0 + fl.ships * 0.55
-                            actions.append(
-                                Action.make_redirect(
-                                    priority=prio,
-                                    mind=self.name,
-                                    description=f"abort-underkill neutral P{tp.id} -> P{best_alt}",
-                                    target_id=best_alt,
-                                    fleet_ids=[fl.id],
-                                    tags=("redirect_trick",),
-                                )
-                            )
-                            continue
+            # 1. Offensive anti-overkill / immediate losing-target pivot / hopeless trickle retargeting
+            proj_owner, proj_ships = _effective_target_state(ctx, tp.id)
+            overkilled = proj_owner == ctx.player and (proj_ships - fl.ships) > par.redirect_overkill_threshold
+            losing_target = proj_owner == ctx.opp and proj_ships >= 4.0
+            hopeless = losing_target and proj_ships > 14.0 and fl.ships < proj_ships * 0.45 and cur_d > 25.0
+            can_pivot = losing_target and fl.ships >= 8.0 and cur_d > 15.0
 
-            # 2. Offensive anti-overkill / immediate losing-target pivot / hopeless trickle retargeting
-            elif tp.owner == ctx.opp:
-                proj_owner, proj_ships = _effective_target_state(ctx, tp.id)
-                overkilled = proj_owner == ctx.player and (proj_ships - fl.ships) > par.redirect_overkill_threshold
-                losing_target = proj_owner == ctx.opp and proj_ships >= 4.0
-                hopeless = losing_target and proj_ships > 14.0 and fl.ships < proj_ships * 0.45 and cur_d > 25.0
-                can_pivot = losing_target and fl.ships >= 8.0 and cur_d > 15.0
-
-                if overkilled or hopeless or can_pivot:
-                    max_d = min(240.0, cur_d + 90.0)
-                    cur_score = _score_offensive_target(ctx, fl, tp)
-                    best_alt, alt_score = _best_offensive_target_scored(
-                        ctx, fl, exclude_id=tp.id, max_dist=max_d
+            if overkilled or hopeless or can_pivot:
+                max_d = min(240.0, cur_d + 90.0)
+                cur_score = _score_offensive_target(ctx, fl, tp)
+                best_alt, alt_score = _best_offensive_target_scored(
+                    ctx, fl, exclude_id=tp.id, max_dist=max_d
+                )
+                if best_alt is not None:
+                    alt_p = sim.planets[best_alt]
+                    alt_d = fleet_direct_distance(fl, alt_p)
+                    alt_owner, alt_ships = _effective_target_state(ctx, best_alt)
+                    alt_def = (
+                        (alt_ships + alt_p.production * prod_rate * (alt_d / speed))
+                        if alt_owner == ctx.opp
+                        else 0.0
                     )
-                    if best_alt is not None:
-                        alt_p = sim.planets[best_alt]
-                        alt_d = fleet_direct_distance(fl, alt_p)
-                        alt_owner, alt_ships = _effective_target_state(ctx, best_alt)
-                        alt_def = (
-                            (alt_ships + alt_p.production * prod_rate * (alt_d / speed))
-                            if alt_owner == ctx.opp
-                            else 0.0
-                        )
-                        alt_capturable = fl.ships > alt_def + 2.0 and alt_d < 190.0
-                        should_redir = (
-                            overkilled
-                            or (hopeless and alt_score > cur_score + par.redirect_hopeless_margin)
-                            or (can_pivot and alt_capturable and alt_score > cur_score + par.redirect_pivot_margin)
-                        )
-                        if should_redir:
-                            prio = 17.0 + fl.ships * 0.32 + max(0.0, (alt_score - cur_score) * 0.25)
-                            actions.append(
-                                Action.make_redirect(
-                                    priority=prio,
-                                    mind=self.name,
-                                    description=f"redir-offense fl#{fl.id} P{tp.id}->P{best_alt} ({'overkill' if overkilled else 'steer'})",
-                                    target_id=best_alt,
-                                    fleet_ids=[fl.id],
-                                    tags=("redirect_attack",),
-                                )
+                    alt_capturable = fl.ships > alt_def + 2.0 and alt_d < 190.0
+                    should_redir = (
+                        overkilled
+                        or (hopeless and alt_score > cur_score + par.redirect_hopeless_margin)
+                        or (can_pivot and alt_capturable and alt_score > cur_score + par.redirect_pivot_margin)
+                    )
+                    if should_redir:
+                        prio = 17.0 + fl.ships * 0.32 + max(0.0, (alt_score - cur_score) * 0.25)
+                        actions.append(
+                            Action.make_redirect(
+                                priority=prio,
+                                mind=self.name,
+                                description=f"redir-offense fl#{fl.id} P{tp.id}->P{best_alt} ({'overkill' if overkilled else 'steer'})",
+                                target_id=best_alt,
+                                fleet_ids=[fl.id],
+                                tags=("redirect_attack",),
                             )
+                        )
 
         # 3. Focus-fire finisher: redirect a nearby losing offensive fleet onto a contested enemy planet
         for ep in enemy_planets:

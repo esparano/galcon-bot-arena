@@ -29,6 +29,7 @@ MIND_NAMES: Tuple[str, ...] = (
     "Defend",
     "RedirectDefense",
     "Evacuate",
+    "Snipe",
     "DefendRush",
     "FeedFront",
     "Expand",
@@ -49,6 +50,7 @@ CONTEXT_MODULATED_MINDS: Tuple[str, ...] = (
     "Defend",
     "RedirectDefense",
     "Evacuate",
+    "Snipe",
     "Expand",
     "Attack",
     "ExploitEmpty",
@@ -192,6 +194,10 @@ class HiveMindParams:
     w_evacuate_propose: float = _p(1.0, 0.0, 3.0, "mind_weights", "EvacuateMind proposal multiplier")
     b_evacuate_propose: float = _p(0.0, -15.0, 15.0, "mind_weights", "EvacuateMind proposal bias")
 
+    w_snipe_propose: float = _p(1.0, 0.0, 3.0, "mind_weights", "SnipeMind proposal multiplier")
+    b_snipe_propose: float = _p(0.0, -15.0, 15.0, "mind_weights", "SnipeMind proposal bias")
+    w_snipe_grade: float = _p(1.0, 0.0, 3.0, "mind_weights", "SnipeMind opinion multiplier")
+
     w_expand_propose: float = _p(1.0, 0.0, 3.0, "mind_weights", "ExpandMind proposal multiplier")
     b_expand_propose: float = _p(0.0, -20.0, 20.0, "mind_weights", "ExpandMind proposal bias")
     w_expand_grade: float = _p(1.0, 0.0, 3.0, "mind_weights", "ExpandMind opinion multiplier")
@@ -306,6 +312,25 @@ class HiveMindParams:
     evac_harass_min_dist: float = _p(85.0, 20.0, 200.0, "evacuate", "Preferred min flight dist for Redirects-ON harasser")
     evac_enemy_harass_bonus: float = _p(5.5, -10.0, 20.0, "evacuate", "Priority bonus for enemy harasser launch (Redirects ON)")
     evac_friendly_rally_bonus: float = _p(3.5, -10.0, 20.0, "evacuate", "Priority bonus for rallying to a friendly planet")
+
+    # ------------------------------------------------------------------
+    # 6c. SnipeMind Tactical Parameters (Split-Second Sniping & Last-Second Anti-Sniping)
+    # ------------------------------------------------------------------
+    snipe_min_neutral_ships: float = _p(4.0, 1.0, 20.0, "snipe", "Min neutral ship cost worth sniping after enemy invests")
+    snipe_min_lag_sec: float = _p(0.12, 0.02, 0.80, "snipe", "Min seconds after enemy neutral capture to land snipe")
+    snipe_max_lag_sec: float = _p(2.60, 0.40, 5.00, "snipe", "Max seconds after enemy neutral capture to land snipe")
+    snipe_wait_horizon_sec: float = _p(1.80, 0.0, 4.50, "snipe", "Max seconds to hold JIT snipe reserve when closer than enemy")
+    snipe_max_cost_ratio: float = _p(1.15, 0.50, 2.00, "snipe", "Max ratio of snipe cost vs neutral cost")
+    snipe_safety_margin_ships: float = _p(2.0, 0.5, 6.0, "snipe", "Extra ships added above projected enemy leftover")
+    snipe_base_bonus: float = _p(24.0, 0.0, 50.0, "snipe", "Base priority for clean split-second neutral snipe")
+    snipe_prod_weight: float = _p(0.28, 0.05, 1.00, "snipe", "Priority per production point of sniped neutral")
+    snipe_savings_weight: float = _p(0.55, 0.0, 2.00, "snipe", "Priority per neutral ship saved by letting enemy pay first")
+    snipe_lag_penalty: float = _p(2.0, 0.0, 10.0, "snipe", "Priority penalty per second of post-capture landing lag")
+    snipe_block_expand_scale: float = _p(0.65, 0.0, 2.50, "snipe", "Grader penalty per neutral ship to stop premature self-capture")
+    anti_snipe_trigger_eta_sec: float = _p(1.05, 0.30, 3.50, "snipe", "Leading-edge ETA (s) below which anti-snipe peels off")
+    anti_snipe_base_bonus: float = _p(32.0, 5.0, 60.0, "snipe", "Base priority for last-second anti-snipe redirect escape")
+    anti_snipe_ship_scale: float = _p(0.65, 0.10, 2.00, "snipe", "Anti-snipe priority per saved friendly ship")
+    anti_snipe_neutral_scale: float = _p(0.30, 0.0, 1.50, "snipe", "Anti-snipe priority per neutral ship avoided")
 
     # ------------------------------------------------------------------
     # 7. ExpandMind Tactical Parameters
@@ -479,6 +504,11 @@ class LinearWeightPolicy:
             "Evacuate": MindWeights(
                 propose_weight=_pos(p.w_evacuate_propose),
                 propose_bias=p.b_evacuate_propose,
+            ),
+            "Snipe": MindWeights(
+                propose_weight=_pos(p.w_snipe_propose),
+                propose_bias=p.b_snipe_propose,
+                grade_weight=_pos(p.w_snipe_grade),
             ),
             "Expand": MindWeights(
                 propose_weight=_pos(
