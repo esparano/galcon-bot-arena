@@ -8,6 +8,7 @@ from galcon_bot_arena.bots.hivemind import (
     CenterControlMind,
     ClusterControlMind,
     DefendRushMind,
+    EvacuateMind,
     HiveMindBot,
     HiveMindParams,
     LinearWeightPolicy,
@@ -703,6 +704,138 @@ def test_horizon_cluster_control_and_smooth_synergy() -> None:
     assert syns[0] > syns[1] > syns[2] > syns[3] > 0.0
     # Change across 115->125 (10u) must be small and smooth, not a sharp cliff!
     assert (syns[1] - syns[2]) < 0.25 * syns[1]
+
+
+def test_evacuate_mind_fires_100pct_harasser_only_when_doomed_and_imminent() -> None:
+    # Scenario 1: P2 (20 ships) is about to be hit in ~0.55s by a 50-ship enemy fleet;
+    # our only other planet P1 is far away (220u = 5.5s) -> zero backup possible -> 100% evac harasser!
+    planets_doomed = [
+        Planet(1, 1, 30.0, 40.0, 160.0, 100.0, 22.0),    # Far rear planet (too far to save P2)
+        Planet(2, 1, 20.0, 280.0, 160.0, 60.0, 18.0),    # Doomed front planet
+        Planet(3, 2, 35.0, 420.0, 100.0, 90.0, 22.0),    # Enemy cluster planet A
+        Planet(4, 2, 35.0, 420.0, 220.0, 90.0, 22.0),    # Enemy cluster planet B
+    ]
+    en_imminent = Fleet(
+        id=950,
+        owner=2,
+        ships=50.0,
+        x=316.0,  # ~14u from P2 surface -> 0.35s ETA
+        y=160.0,
+        source=3,
+        target=2,
+        radius=5.0,
+        num_units=1,
+        units=[[324.0, 160.0]],
+        unit_headings=[[-1.0, 0.0]],
+    )
+    sim_doomed = GalconSim(planets_doomed, [en_imminent], allow_redirect=True, use_cpp=True)
+    bot = HiveMindBot(record_trace=True)
+    orders = bot.act(sim_doomed, player=1)
+    evac_orders = [o for o in orders if isinstance(o, SendOrder) and o.src_id == 2]
+    assert len(evac_orders) == 1
+    assert evac_orders[0].percent == 100
+    assert evac_orders[0].dst_id in (3, 4)  # Fired as Redirects-ON harasser into enemy cluster!
+    assert bot.last_decision_trace is not None
+    assert any(a.mind_name == "Evacuate" for a in bot.last_decision_trace.chosen)
+
+    # Scenario 2: Same doomed geometry, but enemy fleet is still FAR away (~3.5s) -> wait & collect prod!
+    en_far = Fleet(
+        id=951,
+        owner=2,
+        ships=50.0,
+        x=445.0,  # ~143u from P2 surface -> ~3.6s ETA
+        y=160.0,
+        source=3,
+        target=2,
+        radius=5.0,
+        num_units=1,
+        units=[[445.0, 160.0]],
+        unit_headings=[[-1.0, 0.0]],
+    )
+    sim_far = GalconSim(planets_doomed, [en_far], allow_redirect=True, use_cpp=True)
+    orders_far = HiveMindBot().act(sim_far, player=1)
+    assert not any(isinstance(o, SendOrder) and o.src_id == 2 and o.percent == 100 for o in orders_far)
+
+    # Scenario 3: Backup CAN save P2 (P1 sits right next door with 60 ships, arriving before impact) -> NO evac!
+    planets_saveable = [
+        Planet(1, 1, 60.0, 220.0, 160.0, 100.0, 22.0),  # Right next to P2 (~12u edge dist = 0.30s!)
+        Planet(2, 1, 20.0, 280.0, 160.0, 60.0, 18.0),
+        Planet(3, 2, 35.0, 420.0, 160.0, 90.0, 22.0),
+    ]
+    en_saveable = Fleet(
+        id=952,
+        owner=2,
+        ships=50.0,
+        x=335.0,  # ~33u from P2 surface -> ~0.82s ETA (> 0.30s backup ETA from P1)
+        y=160.0,
+        source=3,
+        target=2,
+        radius=5.0,
+        num_units=1,
+        units=[[335.0, 160.0]],
+        unit_headings=[[-1.0, 0.0]],
+    )
+    sim_save = GalconSim(planets_saveable, [en_saveable], allow_redirect=True, use_cpp=True)
+    orders_save = HiveMindBot().act(sim_save, player=1)
+    assert any(isinstance(o, SendOrder) and o.src_id == 1 and o.dst_id == 2 for o in orders_save)
+    assert not any(isinstance(o, SendOrder) and o.src_id == 2 and o.percent == 100 for o in orders_save)
+
+    # Scenario 4: Redirects OFF with fortified enemy planets -> evacuates 100% safely to friendly planet P1!
+    sim_noredir = GalconSim(planets_doomed, [en_imminent], allow_redirect=False, use_cpp=True)
+    orders_nr = HiveMindBot().act(sim_noredir, player=1)
+    evac_nr = [o for o in orders_nr if isinstance(o, SendOrder) and o.src_id == 2]
+    assert len(evac_nr) == 1
+    assert evac_nr[0].percent == 100
+    assert evac_nr[0].dst_id == 1
+
+    # Scenario 5: Last planet alive is about to be overwhelmed -> fires 100% into enemy harasser (transitions to Float!)
+    planets_last = [
+        Planet(2, 1, 22.0, 180.0, 160.0, 80.0, 20.0),
+        Planet(3, 2, 35.0, 360.0, 160.0, 90.0, 22.0),
+    ]
+    en_last = Fleet(
+        id=953,
+        owner=2,
+        ships=55.0,
+        x=218.0,  # ~14u from P2 surface -> 0.35s ETA
+        y=160.0,
+        source=3,
+        target=2,
+        radius=5.0,
+        num_units=1,
+        units=[[224.0, 160.0]],
+        unit_headings=[[-1.0, 0.0]],
+    )
+    sim_last = GalconSim(planets_last, [en_last], allow_redirect=True, use_cpp=True)
+    orders_last = HiveMindBot().act(sim_last, player=1)
+    assert any(isinstance(o, SendOrder) and o.src_id == 2 and o.dst_id == 3 and o.percent == 100 for o in orders_last)
+
+    # Scenario 6: JIT-defended planet (DefendMind reserves nearby P1 for JIT launch) must NEVER be evacuated!
+    planets_jit = [
+        Planet(1, 1, 65.0, 220.0, 160.0, 100.0, 22.0),  # 0.30s away from P2; enough spare ships for JIT save
+        Planet(2, 1, 20.0, 280.0, 160.0, 60.0, 18.0),
+        Planet(3, 2, 35.0, 420.0, 160.0, 90.0, 22.0),
+    ]
+    # Enemy arrives in 1.15s -> (1.15 - 0.30) = 0.85s > defend_jit_window_sec (0.65s) -> DefendMind JIT-reserves P1!
+    en_jit = Fleet(
+        id=954,
+        owner=2,
+        ships=50.0,
+        x=348.0,  # ~46u from P2 surface -> 1.15s ETA
+        y=160.0,
+        source=3,
+        target=2,
+        radius=5.0,
+        num_units=1,
+        units=[[348.0, 160.0]],
+        unit_headings=[[-1.0, 0.0]],
+    )
+    # Even with a wide evac_trigger_eta_sec=1.5s, EvacuateMind respects ctx.jit_defended_ids!
+    sim_jit = GalconSim(planets_jit, [en_jit], allow_redirect=True, use_cpp=True)
+    bot_jit = HiveMindBot(params=HiveMindParams(evac_trigger_eta_sec=1.50), record_trace=True)
+    orders_jit = bot_jit.act(sim_jit, player=1)
+    assert not any(isinstance(o, SendOrder) and o.src_id == 2 and o.percent == 100 for o in orders_jit)
+
 
 
 

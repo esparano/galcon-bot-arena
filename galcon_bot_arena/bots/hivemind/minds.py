@@ -1,4 +1,4 @@
-"""HiveMind v1.2.0 Minds: Parameterized Proposers, Hybrid Minds, and Grader-Only Minds.
+"""HiveMind v1.3.0 Minds: Parameterized Proposers, Hybrid Minds, and Grader-Only Minds.
 
 Priority calibration framework:
 - ``1.0`` priority unit corresponds approximately to ``1.0`` expected ship value
@@ -18,6 +18,8 @@ Mind roster:
   - ``ExploitEmptyMind``: fast strikes/redirects onto emptied high-prod enemy planets.
   - ``FeedFrontMind``: front-weight computation, rear-to-front tunnel feeds & forward redirects.
 - **Proposer-Only Minds**:
+  - ``EvacuateMind``: fires a 100% fleet out of doomed planets about to be overwhelmed with
+    no possibility of backup, converting doomed garrisons into high-value harassers or rallies.
   - ``FloatMind``: zero-planet survival floating.
   - ``RedirectMind``: RedirectTrick neutral-trap escapes, anti-overkill, losing-target
     pivots, and focus-fire finishers (all proposed freely without hard cooldown lockouts!).
@@ -52,6 +54,7 @@ __all__ = [
     "compute_cluster_tie_down",
     "DefendMind",
     "RedirectDefenseMind",
+    "EvacuateMind",
     "ExpandMind",
     "AttackMind",
     "ExploitEmptyMind",
@@ -285,6 +288,7 @@ class DefendMind(Mind):
         self._jit_reserved_targets = set()
         ctx.threatened_ids.clear()
         ctx.defended_need_remaining.clear()
+        ctx.jit_defended_ids.clear()
 
         my_planets = [p for p in sim.planets.values() if p.owner == ctx.player]
         for p in my_planets:
@@ -436,6 +440,7 @@ class DefendMind(Mind):
                     for sid, amt in jit_reserves:
                         ctx.reservations.reserve(sid, amt, max_ships=ctx.live_ships[sid])
                     self._jit_reserved_targets.add(target.id)
+                    ctx.jit_defended_ids.add(target.id)
 
                 if chosen_fids:
                     prio = 58.0 + target.production * 0.65 + min(25.0, fleet_ships_used * 0.4)
@@ -482,8 +487,10 @@ class DefendMind(Mind):
                     recap_helpers.sort(key=lambda h: h[0])
                     if recap_helpers:
                         worst_eta = recap_helpers[-1][0]
+                        evac_missing = max(0.0, -ctx.extra_inc_my.get(target.id, 0.0))
                         enemy_after = (
                             tl.final_ships
+                            + evac_missing
                             + target.production * prod_rate * max(0.0, worst_eta - loss_eta)
                             + 2.0
                         )
@@ -518,7 +525,7 @@ class DefendMind(Mind):
             return None
         if action.target_id in ctx.threatened_ids and not action.has_tag("defend"):
             return Opinion(delta=10.0, mind=self.name, reason="reinforces threatened planet")
-        if action.action_type == "send" and not action.has_tag("defend"):
+        if action.action_type == "send" and not action.has_tag("defend") and not action.has_tag("evacuate"):
             penalty = 0.0
             for leg in action.send_legs:
                 if leg.src_id in ctx.threatened_ids:
@@ -599,7 +606,7 @@ class RedirectDefenseMind(Mind):
                 reasons.append(f"covers P{action.target_id}")
 
         # Penalize non-defense sends draining ships from an actively covered/under-covered cluster
-        if action.action_type == "send" and not action.has_tag("defend"):
+        if action.action_type == "send" and not action.has_tag("defend") and not action.has_tag("evacuate"):
             drain_pen = 0.0
             for leg in action.send_legs:
                 if leg.src_id in ctx.redir_def_deficit:
@@ -614,6 +621,240 @@ class RedirectDefenseMind(Mind):
         if abs(delta) > 0.25:
             return Opinion(delta=delta, mind=self.name, reason=", ".join(reasons))
         return None
+
+
+class EvacuateMind(Mind):
+    """Fires a 100% fleet out of a doomed planet about to be overwhelmed with no backup.
+
+    Instead of letting a garrison die 1-for-1 on a planet that cannot be saved just to gain
+    a fraction of a second of production, evacuates 100% right before impact into a high-value
+    redirectable harasser, counter-capture, replacement neutral, or friendly rally — letting
+    all grading Minds (``Pressure``, ``CenterControl``, ``ClusterControl``, ``Defend``,
+    ``RedirectDefense``, ``Overcapture``) rank the candidate destinations.
+    """
+
+    name = "Evacuate"
+
+    def suggest_actions(self, ctx: HiveContext) -> List[Action]:
+        sim = ctx.sim
+        par = ctx.params
+        speed = max(1e-6, float(sim.fleet_speed))
+        prod_rate = 1.0 / float(PRODUCTION_DIVISOR)
+
+        my_planets = [p for p in sim.planets.values() if p.owner == ctx.player]
+        enemy_planets = [p for p in sim.planets.values() if p.owner == ctx.opp]
+        neutral_planets = [p for p in sim.planets.values() if p.owner == 0]
+        if not my_planets:
+            return []
+
+        avail_fleets: List[Fleet] = (
+            [
+                fl
+                for fl in sim.fleets.values()
+                if fl.owner == ctx.player and fl.ships >= 1.0 and fl.id not in ctx.redirected_fleets
+            ]
+            if sim.allow_redirect
+            else []
+        )
+
+        actions: List[Action] = []
+        td_scale = max(1.0, float(par.pressure_tiedown_falloff_scale))
+        td_exp = max(0.1, float(par.pressure_tiedown_falloff_exp))
+        td_range = max(1.0, float(par.pressure_tiedown_range))
+
+        for p in my_planets:
+            ships_now = ctx.live_ships.get(p.id, 0.0)
+            if ships_now < max(1.0, par.evac_min_ships):
+                continue
+
+            tl = ctx.timelines[p.id]
+            if tl.inc_enemy <= 0.0 or tl.max_deficit <= 0.0 or tl.final_owner == ctx.player:
+                continue
+            # Never evacuate a planet DefendMind is holding JIT reserves for or already defending/recapturing!
+            if p.id in ctx.jit_defended_ids or p.id in ctx.defend_queued_ids:
+                continue
+
+            loss_eta = tl.first_loss_eta
+            # Wait to collect production until the incoming enemy cloud is right before impact.
+            trigger_eta = par.evac_trigger_eta_sec + min(0.28, par.evac_cloud_lead_per_ship * tl.inc_enemy)
+            if loss_eta > trigger_eta:
+                continue
+
+            # Confirm NO possibility of backup (other friendly planets or redirectable fleets) saving p.
+            need = tl.max_deficit + 0.5
+            if need <= 0.5:
+                continue
+
+            backup_reach = 0.0
+            for s in my_planets:
+                if s.id == p.id:
+                    continue
+                # Include soft RedirectDefense cluster reserves when testing physical saveability
+                # so soft cluster cover never triggers a false evacuation of a saveable planet.
+                soft_res = ctx.redir_def_reserved.get(s.id, 0.0)
+                hard_res = max(0.0, ctx.reservations.get(s.id) - soft_res)
+                avail = max(0.0, ctx.live_ships.get(s.id, 0.0) - hard_res)
+                if avail < 1.0:
+                    continue
+                eta_s = min(ctx.tunnels.dist(s.id, p.id), ctx.tunnels.raw_dist(s.id, p.id)) / speed
+                if eta_s <= loss_eta - 0.08:
+                    backup_reach += avail
+                    if backup_reach >= need:
+                        break
+            if backup_reach >= need:
+                continue
+
+            if sim.allow_redirect:
+                for fl in avail_fleets:
+                    if fl.target == p.id:
+                        continue
+                    cur_tl = ctx.timelines.get(fl.target)
+                    if cur_tl is not None and cur_tl.start_owner == ctx.player and cur_tl.inc_enemy > 0.0:
+                        continue
+                    if (fleet_direct_distance(fl, p) / speed) <= loss_eta - 0.08:
+                        backup_reach += fl.ships
+                        if backup_reach >= need:
+                            break
+                if backup_reach >= need:
+                    continue
+
+            # Confirmed doomed with no backup: value converting ships_now into a mobile fleet
+            # minus the tiny fraction of production forfeited before impact.
+            lost_prod = float(p.production) * prod_rate * max(0.0, loss_eta - 0.15)
+            per_ship = par.evac_harass_value_per_ship if sim.allow_redirect else par.evac_noredir_value_per_ship
+            base_prio = par.evac_base_bonus + per_ship * ships_now - lost_prod
+            evac_leg = SendLeg(src_id=p.id, desired_ships=ships_now, use_tunnel=False, respect_reservations=False)
+
+            # Candidate A: Enemy harasser vector (Redirects ON) or clean counter-capture (ON / OFF)
+            best_en: Optional[Tuple[float, float, Planet, bool]] = None  # (score, prio, ep, can_cap)
+            for ep in enemy_planets:
+                proj_owner, proj_ships = _effective_target_state(ctx, ep.id)
+                if proj_owner == ctx.player and proj_ships > 4.0 and len(enemy_planets) > 1:
+                    continue
+                d_ep = ctx.tunnels.direct_dist(p.id, ep.id)
+                eta_ep = d_ep / speed
+                ep_def = (proj_ships if proj_owner == ctx.opp else 0.0) + float(ep.production) * prod_rate * eta_ep
+                can_cap = ships_now > ep_def + 1.0
+
+                if not sim.allow_redirect and not can_cap:
+                    continue
+
+                # Estimate enemy cluster tie-down leverage around `ep`
+                en_cluster = 0.0
+                for oep in enemy_planets:
+                    d_oe = ctx.tunnels.raw_dist(ep.id, oep.id)
+                    if d_oe <= td_range:
+                        w = (1.0 + d_oe / td_scale) ** (-td_exp)
+                        en_cluster += (float(oep.ships) + float(oep.production) * 0.25) * w
+                tiedown_est = min(ships_now * par.pressure_tiedown_coverage, en_cluster)
+
+                if sim.allow_redirect:
+                    if can_cap:
+                        sc = 14.0 + float(ep.production) * 0.16 + tiedown_est * 0.20 - 0.015 * d_ep
+                        prio = base_prio + par.evac_enemy_harass_bonus + min(12.0, float(ep.production) * 0.12)
+                    else:
+                        # Prefer hang-time over enemy clusters so the harasser doesn't splat immediately on a nearby fortress.
+                        splat_pen = (
+                            max(0.0, (par.evac_harass_min_dist - d_ep) * 0.22)
+                            if d_ep < par.evac_harass_min_dist
+                            else 0.0
+                        )
+                        sc = tiedown_est * 0.35 + float(ep.production) * 0.06 - splat_pen - 0.008 * max(0.0, d_ep - 180.0)
+                        prio = base_prio + par.evac_enemy_harass_bonus + min(7.0, tiedown_est * 0.16) - splat_pen
+                else:
+                    sc = float(ep.production) * 0.18 + (ships_now - ep_def) * 0.20 - 0.025 * d_ep
+                    prio = base_prio + min(12.0, float(ep.production) * 0.14)
+
+                if best_en is None or sc > best_en[0]:
+                    best_en = (sc, prio, ep, can_cap)
+
+            if best_en is not None:
+                _sc, prio, ep, can_cap = best_en
+                mode = "counter-cap" if can_cap else "harass"
+                actions.append(
+                    Action.make_send(
+                        priority=prio,
+                        mind=self.name,
+                        description=f"evacuate 100% P{p.id} ({ships_now:.0f}s, eta={loss_eta:.2f}s) -> {mode} P{ep.id}",
+                        target_id=ep.id,
+                        legs=[evac_leg],
+                        tags=("evacuate", "evacuate_harass"),
+                        meta={"evac_src": p.id, "loss_eta": loss_eta, "ships": ships_now},
+                    )
+                )
+
+            # Candidate B: Capturable neutral replacement planet
+            best_neu: Optional[Tuple[float, float, Planet]] = None
+            for np_p in neutral_planets:
+                if np_p.id in ctx.planned_captures:
+                    continue
+                ntl = ctx.timelines[np_p.id]
+                if ntl.final_owner == ctx.player:
+                    continue
+                if ships_now <= float(np_p.ships) + 1.5:
+                    continue
+                if ntl.inc_enemy > ships_now - float(np_p.ships) - 1.0:
+                    continue
+                d_np = ctx.tunnels.direct_dist(p.id, np_p.id)
+                sc = float(np_p.production) * 0.18 - float(np_p.ships) * 0.35 - 0.025 * d_np
+                if best_neu is None or sc > best_neu[0]:
+                    prio = base_prio + max(0.0, float(np_p.production) * 0.12 - float(np_p.ships) * 0.25)
+                    best_neu = (sc, prio, np_p)
+
+            if best_neu is not None:
+                _sc, prio, np_p = best_neu
+                actions.append(
+                    Action.make_send(
+                        priority=prio,
+                        mind=self.name,
+                        description=f"evacuate 100% P{p.id} ({ships_now:.0f}s, eta={loss_eta:.2f}s) -> neutral P{np_p.id}",
+                        target_id=np_p.id,
+                        legs=[evac_leg],
+                        tags=("evacuate", "evacuate_neutral"),
+                        meta={"evac_src": p.id, "loss_eta": loss_eta, "ships": ships_now},
+                    )
+                )
+
+            # Candidate C: Friendly rally / rescue (reinforce saveable ally or consolidate onto front)
+            best_fr: Optional[Tuple[float, float, Planet, bool]] = None
+            for fp in my_planets:
+                if fp.id == p.id:
+                    continue
+                ftl = ctx.timelines[fp.id]
+                # Don't evacuate from one doomed planet straight into another unsaveably doomed planet
+                if fp.id in ctx.defended_need_remaining and ftl.final_owner != ctx.player:
+                    d_check = ctx.tunnels.raw_dist(p.id, fp.id)
+                    can_save_fp = (d_check / speed) <= ftl.first_loss_eta - 0.08 and ships_now >= ctx.defended_need_remaining[fp.id]
+                    if not can_save_fp:
+                        continue
+                d_fp = ctx.tunnels.dist(p.id, fp.id)
+                helps_save = (
+                    fp.id in ctx.threatened_ids
+                    and ftl.max_deficit > 0.0
+                    and (d_fp / speed) <= ftl.first_loss_eta - 0.08
+                )
+                fw = ctx.front_weights.get(fp.id, 0.25)
+                sc = (16.0 if helps_save else 0.0) + fw * 7.0 + float(fp.production) * 0.03 - 0.025 * d_fp
+                if best_fr is None or sc > best_fr[0]:
+                    prio = base_prio + par.evac_friendly_rally_bonus + (6.0 if helps_save else 0.0)
+                    best_fr = (sc, prio, fp, helps_save)
+
+            if best_fr is not None:
+                _sc, prio, fp, helps_save = best_fr
+                rally_leg = SendLeg(src_id=p.id, desired_ships=ships_now, use_tunnel=True, respect_reservations=False)
+                actions.append(
+                    Action.make_send(
+                        priority=prio,
+                        mind=self.name,
+                        description=f"evacuate 100% P{p.id} ({ships_now:.0f}s, eta={loss_eta:.2f}s) -> {'rescue' if helps_save else 'rally'} P{fp.id}",
+                        target_id=fp.id,
+                        legs=[rally_leg],
+                        tags=("evacuate", "evacuate_rally"),
+                        meta={"evac_src": p.id, "loss_eta": loss_eta, "ships": ships_now},
+                    )
+                )
+
+        return actions
 
 
 class ExpandMind(Mind):
@@ -1700,7 +1941,13 @@ class CenterControlMind(Mind):
         par = ctx.params
         t_score = self._planet_centrality_score(action.target_id, ctx)
 
-        if action.has_tag("expand") or action.has_tag("attack") or action.has_tag("redirect_attack"):
+        if (
+            action.has_tag("expand")
+            or action.has_tag("attack")
+            or action.has_tag("redirect_attack")
+            or action.has_tag("evacuate_harass")
+            or action.has_tag("evacuate_neutral")
+        ):
             delta = max(-3.5, min(6.5, t_score + par.center_bias))
             if abs(delta) > 0.25:
                 s_adv = ctx.tunnels.geom.static_closeness_adv.get(action.target_id, 0.0)
@@ -1988,7 +2235,9 @@ class PressureMind(Mind):
 
         # 2. Symmetric enemy tie-down & harass-vs-land value (Redirects-ON)
         if sim.allow_redirect and par.pressure_tiedown_value_per_ship > 1e-6:
-            if tp.owner == ctx.opp and (action.has_tag("attack") or action.has_tag("redirect_attack")):
+            if tp.owner == ctx.opp and (
+                action.has_tag("attack") or action.has_tag("redirect_attack") or action.has_tag("evacuate_harass")
+            ):
                 # Estimate enemy cluster tie-down around `tp`: more nearby enemy planets/ships = higher leverage!
                 ships = action.planned_ships(sim)
                 scale = max(1.0, par.pressure_tiedown_falloff_scale)

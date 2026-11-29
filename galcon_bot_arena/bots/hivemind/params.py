@@ -28,6 +28,7 @@ if TYPE_CHECKING:
 MIND_NAMES: Tuple[str, ...] = (
     "Defend",
     "RedirectDefense",
+    "Evacuate",
     "DefendRush",
     "FeedFront",
     "Expand",
@@ -47,6 +48,7 @@ MIND_NAMES: Tuple[str, ...] = (
 CONTEXT_MODULATED_MINDS: Tuple[str, ...] = (
     "Defend",
     "RedirectDefense",
+    "Evacuate",
     "Expand",
     "Attack",
     "ExploitEmpty",
@@ -187,6 +189,9 @@ class HiveMindParams:
 
     w_redir_def_grade: float = _p(1.0, 0.0, 3.0, "mind_weights", "RedirectDefenseMind opinion multiplier")
 
+    w_evacuate_propose: float = _p(1.0, 0.0, 3.0, "mind_weights", "EvacuateMind proposal multiplier")
+    b_evacuate_propose: float = _p(0.0, -15.0, 15.0, "mind_weights", "EvacuateMind proposal bias")
+
     w_expand_propose: float = _p(1.0, 0.0, 3.0, "mind_weights", "ExpandMind proposal multiplier")
     b_expand_propose: float = _p(0.0, -20.0, 20.0, "mind_weights", "ExpandMind proposal bias")
     w_expand_grade: float = _p(1.0, 0.0, 3.0, "mind_weights", "ExpandMind opinion multiplier")
@@ -288,6 +293,19 @@ class HiveMindParams:
     defend_fleet_lead_front_sec: float = _p(1.65, 0.30, 3.50, "defend", "Max lead time to pull fleets to front")
     defend_fleet_lead_rear_sec: float = _p(1.25, 0.30, 3.00, "defend", "Max lead time to pull fleets to rear")
     defend_safety_margin_ships: float = _p(1.50, 0.50, 6.00, "defend", "Extra ship margin when defending")
+
+    # ------------------------------------------------------------------
+    # 6b. EvacuateMind Tactical Parameters (100% Doomed-Planet Evacuations)
+    # ------------------------------------------------------------------
+    evac_min_ships: float = _p(6.0, 1.0, 20.0, "evacuate", "Min garrison ships worth evacuating")
+    evac_trigger_eta_sec: float = _p(0.38, 0.15, 2.50, "evacuate", "Base loss-ETA window (s) to launch 100% evacuation")
+    evac_cloud_lead_per_ship: float = _p(0.003, 0.0, 0.03, "evacuate", "Extra trigger lead (s/ship) for wide enemy clouds")
+    evac_harass_value_per_ship: float = _p(0.55, 0.0, 2.0, "evacuate", "Ship-value premium per evacuated ship (Redirects ON)")
+    evac_noredir_value_per_ship: float = _p(0.30, 0.0, 2.0, "evacuate", "Ship-value premium per evacuated ship (Redirects OFF)")
+    evac_base_bonus: float = _p(4.0, -10.0, 25.0, "evacuate", "Base evacuation priority offset (ships)")
+    evac_harass_min_dist: float = _p(85.0, 20.0, 200.0, "evacuate", "Preferred min flight dist for Redirects-ON harasser")
+    evac_enemy_harass_bonus: float = _p(5.5, -10.0, 20.0, "evacuate", "Priority bonus for enemy harasser launch (Redirects ON)")
+    evac_friendly_rally_bonus: float = _p(3.5, -10.0, 20.0, "evacuate", "Priority bonus for rallying to a friendly planet")
 
     # ------------------------------------------------------------------
     # 7. ExpandMind Tactical Parameters
@@ -457,6 +475,10 @@ class LinearWeightPolicy:
                 grade_weight=_pos(
                     p.w_redir_def_grade + p.ctx_redir_def_float * ef + p.ctx_redir_def_prod_adv * pa
                 ),
+            ),
+            "Evacuate": MindWeights(
+                propose_weight=_pos(p.w_evacuate_propose),
+                propose_bias=p.b_evacuate_propose,
             ),
             "Expand": MindWeights(
                 propose_weight=_pos(

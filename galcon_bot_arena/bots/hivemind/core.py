@@ -235,6 +235,8 @@ class HiveContext:
     front_ids: Set[int] = field(default_factory=set)
     enemy_front_ids: Set[int] = field(default_factory=set)
     defended_need_remaining: Dict[int, float] = field(default_factory=dict)
+    jit_defended_ids: Set[int] = field(default_factory=set)
+    defend_queued_ids: Set[int] = field(default_factory=set)
     threatened_ids: Set[int] = field(default_factory=set)
     # RedirectDefenseMind cluster-cover accounting (planet_id -> reserved / uncovered deficit)
     redir_def_reserved: Dict[int, float] = field(default_factory=dict)

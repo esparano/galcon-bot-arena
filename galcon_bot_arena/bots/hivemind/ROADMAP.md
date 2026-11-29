@@ -5,7 +5,8 @@
 - **`v0.2.0`**: First sequential Python port (tunnels, timelines, `FullAttackSimulation`, 5 sequential minds).
 - **`v1.0.0`**: True **Propose + Grade** (`Action` / `Opinion` / `Mind`) multi-mind engine with grader-only and hybrid minds, ship-conserving `FullAttackSimulation`, and Joint Planet + Fleet defense (`#1` No-Redirect `+1250.0`, `#4` Redirects-ON `+1052.3`).
 - **`v1.1.0`**: Centralized `HiveMindParams` (`params.py`, modeled after optimized WaffleBot), position-conditioned `MindWeightPolicy` (`GameFeatures` + `LinearWeightPolicy`, NN drop-in ready), standalone `RedirectDefenseMind` (cluster-falloff reservations + grading), symmetric enemy tie-down in `PressureMind`, and soft decaying `RedirectStabilityMind` replacing hard redirect lockouts.
-- **`v1.2.0`** *(current)*: Simulator-calibrated analytic obstruction flight-distance model in `StaticMapGeometry` (unseen Val RMSE `5.88u / 0.15s` vs. legacy `17.03u / 0.43s`, 2.3x faster), outlier-proof median-centered dual centrality (static all-planet + dynamic in-play) in `CenterControlMind`, and dual horizon-$T$ payback + smooth congestion-corrected falloff in `ClusterControlMind`.
+- **`v1.2.0`**: Simulator-calibrated analytic obstruction flight-distance model in `StaticMapGeometry` (unseen Val RMSE `5.88u / 0.15s` vs. legacy `17.03u / 0.43s`, 2.3x faster), outlier-proof median-centered dual centrality (static all-planet + dynamic in-play) in `CenterControlMind`, and dual horizon-$T$ payback + smooth congestion-corrected falloff in `ClusterControlMind`.
+- **`v1.3.0`** *(current)*: Added `EvacuateMind` — fires a 100% fleet out of imminently doomed planets with no possibility of backup saving them, converting doomed garrisons into high-value Redirects-ON harassers / counter-captures / replacement neutrals / friendly rallies right before impact, with full `HiveMindParams` parameterization (`evacuate` group) and `ctx.jit_defended_ids` / `ctx.defend_queued_ids` guards.
 
 ---
 
@@ -47,5 +48,5 @@
 
 ## Discussion Queue (Before Running Optimizer)
 - [x] Walk through **`StaticMapGeometry`** (`tunnels.py`): congestion distances, map centrality, and production cluster density (upgrade plan agreed above!).
-- [ ] Walk through **each individual Mind** in `minds.py`: code structure, proposal priority formulas (in ship units), decision logic, and grading opinions.
+- [ ] Walk through **each individual Mind** in `minds.py`: code structure, proposal priority formulas (in ship units), decision logic, and grading opinions (including letting `DefendMind` tap soft `RedirectDefense` cluster reserves when saving explicit threats, and upgrading `StaticMapGeometry` to the directed fleet-size-aware flight-distance model).
 - [ ] Review **`HiveMindParams`**, **`GameFeatures`**, and **`LinearWeightPolicy`** bounds & parameter groups before running the first evolutionary optimizer pass.

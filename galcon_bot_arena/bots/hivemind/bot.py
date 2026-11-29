@@ -1,4 +1,4 @@
-"""HiveMind v1.2.0: Parameterized, Position-Conditioned Propose + Grade Galcon bot.
+"""HiveMind v1.3.0: Parameterized, Position-Conditioned Propose + Grade Galcon bot.
 
 Architecture:
 - Every ``Mind`` participates in a unified per-tick deliberation loop:
@@ -33,6 +33,7 @@ from .minds import (
     ClusterControlMind,
     DefendMind,
     DefendRushMind,
+    EvacuateMind,
     ExpandMind,
     ExploitEmptyMind,
     FeedFrontMind,
@@ -56,12 +57,13 @@ from .tunnels import MapTunnels, StaticMapGeometry
 
 
 def default_minds() -> List[Mind]:
-    """Return the default ordered HiveMind v1.1.0 roster (hybrids, proposers, and graders)."""
+    """Return the default ordered HiveMind roster (hybrids, proposers, and graders)."""
     return [
         # Preparation & core hybrid minds
         # (Defend prepares explicit threats first; RedirectDefense adds cluster-falloff cover next)
         DefendMind(),
         RedirectDefenseMind(),
+        EvacuateMind(),
         DefendRushMind(),
         FeedFrontMind(),
         ExpandMind(),
@@ -256,6 +258,8 @@ class HiveMindBot:
                     continue
                 if ctx.issue_redirect(fl, action.target_id):
                     issued_any = True
+            if issued_any and action.has_tag("defend"):
+                ctx.defend_queued_ids.add(action.target_id)
             return issued_any
 
         if action.action_type != "send" or action.target_id is None or not action.send_legs:
@@ -279,20 +283,27 @@ class HiveMindBot:
                 return False
 
         launched = 0.0
+        is_evac = action.has_tag("evacuate")
         for leg in action.send_legs:
             avail = ctx.available_ships(leg.src_id) if leg.respect_reservations else ctx.live_ships.get(leg.src_id, 0.0)
             want = min(avail, leg.desired_ships)
             if want >= 1.0:
-                launched += ctx.issue_send(
+                sent = ctx.issue_send(
                     leg.src_id,
                     target_id,
                     want,
                     use_tunnel=leg.use_tunnel,
                     respect_reservations=leg.respect_reservations,
                 )
+                launched += sent
+                if sent > 0.0 and is_evac:
+                    ctx.extra_inc_my[leg.src_id] = ctx.extra_inc_my.get(leg.src_id, 0.0) - sent
 
         if launched < 1.0 - 1e-9:
             return False
+
+        if action.has_tag("defend"):
+            ctx.defend_queued_ids.add(target_id)
 
         for plan in action.plans:
             if plan.kind == "expand_capture":
