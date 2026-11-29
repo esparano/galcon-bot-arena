@@ -75,11 +75,11 @@ ITEMS_MAX = 4096
 ITEMS_RESERVED = 16
 BASE_ITEM_USERS = 3  # neutral + P1 + P2
 DEFAULT_PHYSICS_SUBSTEPS = 5  # 20 Hz physics at tick_dt=0.25s (sub_dt=0.05s, sub_step_dist=2.0u)
-SHIP_SEP_DIST = 13.5  # ship-to-ship separation buffer (calibrated against real Galcon 2 congestion/landing spread)
+SHIP_SEP_DIST = 12.5  # ship-to-ship separation buffer (real G2 collide_do @0x43db40 uses 2*SHIP_RADIUS=12.0 at 40 Hz; 12.5 calibrated at 20 Hz)
 SHIP_SEP_STIFFNESS = 1.0
 SHIP_SEP_MAX_DISP = 6.0  # per-ship displacement cap (20 Hz substep separation)
-SPAWN_AREA_RADIUS = 6.0  # base spawn disc radius; multi-unit fleets scale as SPAWN_AREA_RADIUS * sqrt(parts)
-SPAWN_SETTLE_ITERS = 0  # real G2 settles ship overlaps gradually across ticks (verified via 60 Hz spawn probe)
+SPAWN_AREA_RADIUS = 6.0  # exact G2 _fleet_init @0x442330 area-conserving disc: SPAWN_AREA_RADIUS * sqrt(parts)
+SPAWN_SETTLE_ITERS = 0  # real G2 settles ship overlaps organically in collide_loop (verified via 60 Hz spawn probe)
 SPAWN_SETTLE_TOL = 0.05  # early-exit tolerance if launch-tick settling is enabled
 ANTIPODE_DOT_THRESHOLD = -0.995
 ANTIPODE_ESCAPE_TANGENT = 0.0  # Replaced by G2 stuck-unit jitter rule (unit_move @0x453ac0)
@@ -87,7 +87,7 @@ SHIP_TURN_RATE = math.pi * 40.0 / 32.0  # Real G2 (unit_move @0x453ac0): 3.92699
 TURN_ESCALATE_PER_SEC = math.pi * 40.0 / 32.0  # Escalation per second after >1.0s sustained turning
 SHIP_TURN_MIN_SPEED_FACTOR = 1.0  # real G2 ships maintain full 40 u/s speed through turns
 STUCK_DIST_DIVISOR = 15.0  # Real G2 (unit_move @0x453ac0): |x-px|+|y-py| < travel / 15
-STUCK_JITTER_MOD = 48  # Real G2 (unit_move @0x453ac0): (uid + age) % 48 == 0
+STUCK_JITTER_MOD = 24  # Real G2 (unit_move @0x453ac0): 48 frames at 40 Hz = 1.20s => 24 substeps at 20 Hz
 _GOLDEN_ANGLE = 2.399963229728653  # pi * (3 - sqrt(5))
 _SPAWN_SPIRAL_STEP = 0.05
 _EPS_DIST2 = 1e-12
@@ -184,9 +184,11 @@ def spawn_fleet_units(
 ) -> Tuple[List[List[float]], List[List[float]], float, float, float]:
     """Spawn ``parts >= 1`` multi-unit fleet coordinates, headings, centroid, and spread radius.
 
-    Matches Galcon 2 launch geometry (``spawn_r = src_radius + SHIP_RADIUS``, deterministic
-    ``SPAWN_AREA_RADIUS * sqrt(parts)`` disc via ``_spawn_hash_u01``) and optionally runs
-    launch-tick settling when ``SPAWN_SETTLE_ITERS > 0``.
+    Matches real Galcon 2 launch geometry (``fleet_init @0x4425e0`` surface anchor at ``src_radius``,
+    ``_fleet_init @0x442330`` area-conserving ``SPAWN_AREA_RADIUS * sqrt(parts)`` disc populated with
+    a low-variance deterministic Vogel spiral rotated per fleet ID via ``_spawn_hash_u01``, followed by
+    ``unit_init @0x454109``'s ``6.0u`` free pre-step along each unit's bearing toward ``dst``), and
+    optionally runs launch-tick settling when ``SPAWN_SETTLE_ITERS > 0``.
     """
     _sqrt = math.sqrt
     _cos = math.cos
@@ -196,29 +198,43 @@ def spawn_fleet_units(
     raw_d = _sqrt(dx * dx + dy * dy)
     hx0 = (dx / raw_d) if raw_d > 1e-6 else 1.0
     hy0 = (dy / raw_d) if raw_d > 1e-6 else 0.0
-    spawn_r = float(src_radius) + SHIP_RADIUS
-    sx = float(src_x) + hx0 * spawn_r
-    sy = float(src_y) + hy0 * spawn_r
 
     if parts <= 1:
+        spawn_r = float(src_radius) + SHIP_RADIUS
+        sx = float(src_x) + hx0 * spawn_r
+        sy = float(src_y) + hy0 * spawn_r
         return [[sx, sy]], [[hx0, hy0]], sx, sy, 0.0
 
-    two_pi = 2.0 * math.pi
-    seed_base = (int(fid) * 1000003) & 0xFFFFFFFF
-    ux = [0.0] * parts
-    uy = [0.0] * parts
-    spawn_disc_r = SPAWN_AREA_RADIUS * _sqrt(float(parts))
-    for j in range(parts):
-        u1 = _spawn_hash_u01((seed_base + j * 2 + 1) & 0xFFFFFFFF)
-        u2 = _spawn_hash_u01((seed_base + j * 2 + 2) & 0xFFFFFFFF)
-        r = spawn_disc_r * _sqrt(u1)
-        ang = two_pi * u2
-        ux[j] = sx + r * _cos(ang)
-        uy[j] = sy + r * _sin(ang)
-
+    lx = float(src_x) + hx0 * float(src_radius)
+    ly = float(src_y) + hy0 * float(src_radius)
     tx = float(dst_x)
     ty = float(dst_y)
     eps_dist2 = _EPS_DIST2
+    two_pi = 2.0 * math.pi
+    seed_base = (int(fid) * 1000003) & 0xFFFFFFFF
+    base_ang = two_pi * _spawn_hash_u01(seed_base)
+    golden_angle = _GOLDEN_ANGLE
+    ux = [0.0] * parts
+    uy = [0.0] * parts
+    spawn_disc_r = SPAWN_AREA_RADIUS * _sqrt(float(parts))
+    parts_f = float(parts)
+    for j in range(parts):
+        r = spawn_disc_r * _sqrt((float(j) + 0.5) / parts_f)
+        ang = base_ang + golden_angle * float(j)
+        px = lx + r * _cos(ang)
+        py = ly + r * _sin(ang)
+        hdx = tx - px
+        hdy = ty - py
+        hd2 = hdx * hdx + hdy * hdy
+        if hd2 > eps_dist2:
+            hd = _sqrt(hd2)
+            chx = hdx / hd
+            chy = hdy / hd
+        else:
+            chx = hx0
+            chy = hy0
+        ux[j] = px + chx * SHIP_RADIUS
+        uy[j] = py + chy * SHIP_RADIUS
 
     if SPAWN_SETTLE_ITERS > 0:
         min_sep = SHIP_SEP_DIST
@@ -1241,7 +1257,259 @@ class GalconSim:
                 if p.owner > 0:
                     p.ships += p_prod_sub[i]
 
-            # 2. Same-owner same-target ship-ship circle separation (Gauss-Seidel + per-ship substep cap)
+            # 2. Exact Galcon 2 sys_loop (@0x442e40) order:
+            #    unit_loop (move -> touch-to-land) then collide_loop (planet pushout -> ship separation).
+            arrivals: Dict[int, Dict[int, float]] = {}
+            for fi in range(n_fleets):
+                alive_c = fl_alive_cnt[fi]
+                if alive_c <= 0:
+                    continue
+                tgt = fl_tgt_idx[fi]
+                if tgt < 0:
+                    fl_alive_cnt[fi] = 0
+                    continue
+                dst = planets[tgt]
+                tx = p_x[tgt]
+                ty = p_y[tgt]
+                ux = fl_ux[fi]
+                uy = fl_uy[fi]
+                uhx = fl_uhx[fi]
+                uhy = fl_uhy[fi]
+                upx = fl_upx[fi]
+                upy = fl_upy[fi]
+                uage = fl_uage[fi]
+                uuid = fl_uuid[fi]
+                utr = fl_utr[fi]
+                utc = fl_utc[fi]
+                alive = fl_alive[fi]
+                m = len(ux)
+                all_alive = alive_c == m
+
+                # 2a. G2 stuck-unit jitter + move toward target with heading turn limit + track exact fleet AABB
+                min_x = 1e300
+                max_x = -1e300
+                min_y = 1e300
+                max_y = -1e300
+                stuck_thresh = sub_step_dist / STUCK_DIST_DIVISOR
+                for u in range(m):
+                    if not all_alive and not alive[u]:
+                        continue
+                    x = ux[u]
+                    y = uy[u]
+                    age_u = uage[u]
+                    if age_u > 0:
+                        if (abs(x - upx[u]) + abs(y - upy[u]) < stuck_thresh) and ((uuid[u] + age_u) % STUCK_JITTER_MOD == 0):
+                            hseed = ((uuid[u] * 1000003) & 0xFFFFFFFF) ^ ((age_u * 2654435761) & 0xFFFFFFFF)
+                            x += (_spawn_hash_u01((hseed + 1) & 0xFFFFFFFF) * 2.0 - 1.0) * sub_step_dist
+                            y += (_spawn_hash_u01((hseed + 2) & 0xFFFFFFFF) * 2.0 - 1.0) * sub_step_dist
+                    upx[u] = x
+                    upy[u] = y
+                    dx = tx - x
+                    dy = ty - y
+                    dist = _sqrt(dx * dx + dy * dy)
+                    if dist > 0.0:
+                        des_x = dx / dist
+                        des_y = dy / dist
+                        hx = uhx[u]
+                        hy = uhy[u]
+                        dot = hx * des_x + hy * des_y
+                        u_tr = utr[u]
+                        if u_tr == turn_rate:
+                            u_cos = cos_max
+                            u_sin = sin_max
+                            u_instant = instant_turn
+                        else:
+                            u_max_turn = u_tr * sub_dt
+                            u_instant = u_tr <= 0.0 or u_max_turn >= math.pi
+                            if u_instant:
+                                u_cos = -2.0
+                                u_sin = 0.0
+                            else:
+                                u_cos = _cos(u_max_turn)
+                                u_sin = _sin(u_max_turn)
+                        if u_instant or dot >= u_cos:
+                            hx = des_x
+                            hy = des_y
+                            utc[u] = 0.0
+                            if dist <= sub_step_dist:
+                                x = tx
+                                y = ty
+                            else:
+                                x += hx * sub_step_dist
+                                y += hy * sub_step_dist
+                        else:
+                            cross = hx * des_y - hy * des_x
+                            turn_sign = 1.0 if cross >= 0.0 else -1.0
+                            s_rot = turn_sign * u_sin
+                            nhx = hx * u_cos - hy * s_rot
+                            nhy = hx * s_rot + hy * u_cos
+                            hn = _sqrt(nhx * nhx + nhy * nhy)
+                            if hn > 0.0:
+                                hx = nhx / hn
+                                hy = nhy / hn
+                            else:
+                                hx = des_x
+                                hy = des_y
+                            tc = utc[u] + sub_dt
+                            utc[u] = tc
+                            if tc > 1.0:
+                                utr[u] = u_tr + sub_dt * TURN_ESCALATE_PER_SEC
+                            align = hx * des_x + hy * des_y
+                            speed_scale = min_speed_factor + (1.0 - min_speed_factor) * (
+                                align if align > 0.0 else 0.0
+                            )
+                            step = sub_step_dist * speed_scale
+                            x += hx * step
+                            y += hy * step
+                        uhx[u] = hx
+                        uhy[u] = hy
+                        ux[u] = x
+                        uy[u] = y
+                    uage[u] = age_u + 1
+                    if x < min_x:
+                        min_x = x
+                    if x > max_x:
+                        max_x = x
+                    if y < min_y:
+                        min_y = y
+                    if y > max_y:
+                        max_y = y
+
+                # 2b. Touch-to-land check (before collide_loop, matching real G2 unit_loop @0x453e50)
+                lr = p_land_r[tgt]
+                lr2_g = p_land_r2_guard[tgt]
+                spu = fl_spu[fi]
+                own = fl_owner[fi]
+                alive_left = alive_c
+                for u in range(m):
+                    if not all_alive and not alive[u]:
+                        continue
+                    dx = tx - ux[u]
+                    dy = ty - uy[u]
+                    d2 = dx * dx + dy * dy
+                    if d2 <= lr2_g and _sqrt(d2) <= lr:
+                        alive[u] = False
+                        alive_left -= 1
+                        forces = arrivals.get(tgt)
+                        if forces is None:
+                            forces = {}
+                            if dst.ships > 0.0:
+                                forces[dst.owner] = dst.ships
+                            arrivals[tgt] = forces
+                        forces[own] = forces.get(own, 0.0) + spu
+                fl_alive_cnt[fi] = alive_left
+                if alive_left <= 0:
+                    continue
+                all_alive_after = alive_left == m
+
+                # 3. collide_loop phase 1: Planet collider radial pushout (zero-margin AABB broadphase)
+                any_exact_hit = False
+                for pi in range(n_planets):
+                    if pi == tgt:
+                        continue
+                    mr = p_min_r[pi]
+                    px_i = p_x[pi]
+                    py_i = p_y[pi]
+                    if px_i + mr >= min_x and px_i - mr <= max_x and py_i + mr >= min_y and py_i - mr <= max_y:
+                        any_exact_hit = True
+                        break
+
+                if any_exact_hit:
+                    near_planets: List[int] = []
+                    pad_min_x = min_x - max_mr
+                    pad_max_x = max_x + max_mr
+                    pad_min_y = min_y - max_mr
+                    pad_max_y = max_y + max_mr
+                    for pi in range(n_planets):
+                        if pi == tgt:
+                            continue
+                        mr = p_min_r[pi]
+                        px_i = p_x[pi]
+                        py_i = p_y[pi]
+                        if (
+                            px_i + mr >= pad_min_x
+                            and px_i - mr <= pad_max_x
+                            and py_i + mr >= pad_min_y
+                            and py_i - mr <= pad_max_y
+                        ):
+                            near_planets.append(pi)
+                    for u in range(m):
+                        if not all_alive_after and not alive[u]:
+                            continue
+                        x = ux[u]
+                        y = uy[u]
+                        for pi in near_planets:
+                            px_i = p_x[pi]
+                            py_i = p_y[pi]
+                            dx = x - px_i
+                            dy = y - py_i
+                            d2 = dx * dx + dy * dy
+                            if d2 < p_min_r2[pi]:
+                                mr = p_min_r[pi]
+                                if d2 > eps_dist2:
+                                    dist = _sqrt(d2)
+                                    nx = dx / dist
+                                    ny = dy / dist
+                                    if esc_eps > 0.0:
+                                        tdx = tx - px_i
+                                        tdy = ty - py_i
+                                        td = _sqrt(tdx * tdx + tdy * tdy)
+                                        if td > 1e-6:
+                                            tnx = tdx / td
+                                            tny = tdy / td
+                                            if nx * tnx + ny * tny < antipode_dot:
+                                                cross = tnx * ny - tny * nx
+                                                if abs(cross) > 1e-9:
+                                                    sign = 1.0 if cross > 0.0 else -1.0
+                                                else:
+                                                    sign = 1.0 if (u & 1) == 0 else -1.0
+                                                nx += (-tny) * sign * esc_eps
+                                                ny += tnx * sign * esc_eps
+                                                nn = _sqrt(nx * nx + ny * ny)
+                                                nx /= nn
+                                                ny /= nn
+                                    x = px_i + nx * mr
+                                    y = py_i + ny * mr
+                                else:
+                                    tdx = tx - px_i
+                                    tdy = ty - py_i
+                                    td2 = tdx * tdx + tdy * tdy
+                                    if td2 > eps_dist2:
+                                        td = _sqrt(td2)
+                                        x = px_i + (tdx / td) * mr
+                                        y = py_i + (tdy / td) * mr
+                                    else:
+                                        x = px_i + mr
+                                        y = py_i
+                        ux[u] = x
+                        uy[u] = y
+
+            # 2c. Resolve gradual combat on planets with arrivals
+            for pi, forces in arrivals.items():
+                p = planets[pi]
+                n_forces = len(forces)
+                if n_forces == 1:
+                    only_o, only_v = next(iter(forces.items()))
+                    p.owner = only_o
+                    p.ships = only_v
+                elif n_forces >= 2:
+                    top_v = -1.0
+                    sec_v = -1.0
+                    top_o = p.owner
+                    for o, v in forces.items():
+                        if v > top_v:
+                            sec_v = top_v
+                            top_v = v
+                            top_o = o
+                        elif v > sec_v:
+                            sec_v = v
+                    if abs(top_v - sec_v) <= tie_eps:
+                        p.ships = 0.0
+                    else:
+                        p.owner = top_o
+                        p.ships = top_v - sec_v
+
+            # 4. collide_loop phase 2: Same-owner same-target ship-ship circle separation
             if sep_k > 0.0:
                 for grp in owner_tgt_fleets.values():
                     n_grp = len(grp)
@@ -1406,255 +1674,6 @@ class GalconSim:
                             fi_r, u_r = g_ref[idx_g]
                             fl_ux[fi_r][u_r] = gx[idx_g]
                             fl_uy[fi_r][u_r] = gy[idx_g]
-
-            # 3. Move toward target + 4. Planet collider pushout + 5a. Touch-to-land
-            arrivals: Dict[int, Dict[int, float]] = {}
-            for fi in range(n_fleets):
-                alive_c = fl_alive_cnt[fi]
-                if alive_c <= 0:
-                    continue
-                tgt = fl_tgt_idx[fi]
-                if tgt < 0:
-                    fl_alive_cnt[fi] = 0
-                    continue
-                dst = planets[tgt]
-                tx = p_x[tgt]
-                ty = p_y[tgt]
-                ux = fl_ux[fi]
-                uy = fl_uy[fi]
-                uhx = fl_uhx[fi]
-                uhy = fl_uhy[fi]
-                upx = fl_upx[fi]
-                upy = fl_upy[fi]
-                uage = fl_uage[fi]
-                uuid = fl_uuid[fi]
-                utr = fl_utr[fi]
-                utc = fl_utc[fi]
-                alive = fl_alive[fi]
-                m = len(ux)
-                all_alive = alive_c == m
-
-                # 3. G2 stuck-unit jitter + move toward target with heading turn limit + track exact fleet AABB
-                min_x = 1e300
-                max_x = -1e300
-                min_y = 1e300
-                max_y = -1e300
-                stuck_thresh = sub_step_dist / STUCK_DIST_DIVISOR
-                for u in range(m):
-                    if not all_alive and not alive[u]:
-                        continue
-                    x = ux[u]
-                    y = uy[u]
-                    age_u = uage[u]
-                    if age_u > 0:
-                        if (abs(x - upx[u]) + abs(y - upy[u]) < stuck_thresh) and ((uuid[u] + age_u) % STUCK_JITTER_MOD == 0):
-                            hseed = ((uuid[u] * 1000003) & 0xFFFFFFFF) ^ ((age_u * 2654435761) & 0xFFFFFFFF)
-                            x += (_spawn_hash_u01((hseed + 1) & 0xFFFFFFFF) * 2.0 - 1.0) * sub_step_dist
-                            y += (_spawn_hash_u01((hseed + 2) & 0xFFFFFFFF) * 2.0 - 1.0) * sub_step_dist
-                    upx[u] = x
-                    upy[u] = y
-                    dx = tx - x
-                    dy = ty - y
-                    dist = _sqrt(dx * dx + dy * dy)
-                    if dist > 0.0:
-                        des_x = dx / dist
-                        des_y = dy / dist
-                        hx = uhx[u]
-                        hy = uhy[u]
-                        dot = hx * des_x + hy * des_y
-                        u_tr = utr[u]
-                        if u_tr == turn_rate:
-                            u_cos = cos_max
-                            u_sin = sin_max
-                            u_instant = instant_turn
-                        else:
-                            u_max_turn = u_tr * sub_dt
-                            u_instant = u_tr <= 0.0 or u_max_turn >= math.pi
-                            if u_instant:
-                                u_cos = -2.0
-                                u_sin = 0.0
-                            else:
-                                u_cos = _cos(u_max_turn)
-                                u_sin = _sin(u_max_turn)
-                        if u_instant or dot >= u_cos:
-                            hx = des_x
-                            hy = des_y
-                            utc[u] = 0.0
-                            if dist <= sub_step_dist:
-                                x = tx
-                                y = ty
-                            else:
-                                x += hx * sub_step_dist
-                                y += hy * sub_step_dist
-                        else:
-                            cross = hx * des_y - hy * des_x
-                            turn_sign = 1.0 if cross >= 0.0 else -1.0
-                            s_rot = turn_sign * u_sin
-                            nhx = hx * u_cos - hy * s_rot
-                            nhy = hx * s_rot + hy * u_cos
-                            hn = _sqrt(nhx * nhx + nhy * nhy)
-                            if hn > 0.0:
-                                hx = nhx / hn
-                                hy = nhy / hn
-                            else:
-                                hx = des_x
-                                hy = des_y
-                            tc = utc[u] + sub_dt
-                            utc[u] = tc
-                            if tc > 1.0:
-                                utr[u] = u_tr + sub_dt * TURN_ESCALATE_PER_SEC
-                            align = hx * des_x + hy * des_y
-                            speed_scale = min_speed_factor + (1.0 - min_speed_factor) * (
-                                align if align > 0.0 else 0.0
-                            )
-                            step = sub_step_dist * speed_scale
-                            x += hx * step
-                            y += hy * step
-                        uhx[u] = hx
-                        uhy[u] = hy
-                        ux[u] = x
-                        uy[u] = y
-                    uage[u] = age_u + 1
-                    if x < min_x:
-                        min_x = x
-                    if x > max_x:
-                        max_x = x
-                    if y < min_y:
-                        min_y = y
-                    if y > max_y:
-                        max_y = y
-
-                # Zero-margin AABB broadphase for planet obstacle colliders
-                any_exact_hit = False
-                for pi in range(n_planets):
-                    if pi == tgt:
-                        continue
-                    mr = p_min_r[pi]
-                    px_i = p_x[pi]
-                    py_i = p_y[pi]
-                    if px_i + mr >= min_x and px_i - mr <= max_x and py_i + mr >= min_y and py_i - mr <= max_y:
-                        any_exact_hit = True
-                        break
-
-                # 4. Planet collider radial pushout (padded candidate list preserves exactness)
-                if any_exact_hit:
-                    near_planets: List[int] = []
-                    pad_min_x = min_x - max_mr
-                    pad_max_x = max_x + max_mr
-                    pad_min_y = min_y - max_mr
-                    pad_max_y = max_y + max_mr
-                    for pi in range(n_planets):
-                        if pi == tgt:
-                            continue
-                        mr = p_min_r[pi]
-                        px_i = p_x[pi]
-                        py_i = p_y[pi]
-                        if (
-                            px_i + mr >= pad_min_x
-                            and px_i - mr <= pad_max_x
-                            and py_i + mr >= pad_min_y
-                            and py_i - mr <= pad_max_y
-                        ):
-                            near_planets.append(pi)
-                    for u in range(m):
-                        if not all_alive and not alive[u]:
-                            continue
-                        x = ux[u]
-                        y = uy[u]
-                        for pi in near_planets:
-                            px_i = p_x[pi]
-                            py_i = p_y[pi]
-                            dx = x - px_i
-                            dy = y - py_i
-                            d2 = dx * dx + dy * dy
-                            if d2 < p_min_r2[pi]:
-                                mr = p_min_r[pi]
-                                if d2 > eps_dist2:
-                                    dist = _sqrt(d2)
-                                    nx = dx / dist
-                                    ny = dy / dist
-                                    if esc_eps > 0.0:
-                                        tdx = tx - px_i
-                                        tdy = ty - py_i
-                                        td = _sqrt(tdx * tdx + tdy * tdy)
-                                        if td > 1e-6:
-                                            tnx = tdx / td
-                                            tny = tdy / td
-                                            if nx * tnx + ny * tny < antipode_dot:
-                                                cross = tnx * ny - tny * nx
-                                                if abs(cross) > 1e-9:
-                                                    sign = 1.0 if cross > 0.0 else -1.0
-                                                else:
-                                                    sign = 1.0 if (u & 1) == 0 else -1.0
-                                                nx += (-tny) * sign * esc_eps
-                                                ny += tnx * sign * esc_eps
-                                                nn = _sqrt(nx * nx + ny * ny)
-                                                nx /= nn
-                                                ny /= nn
-                                    x = px_i + nx * mr
-                                    y = py_i + ny * mr
-                                else:
-                                    tdx = tx - px_i
-                                    tdy = ty - py_i
-                                    td2 = tdx * tdx + tdy * tdy
-                                    if td2 > eps_dist2:
-                                        td = _sqrt(td2)
-                                        x = px_i + (tdx / td) * mr
-                                        y = py_i + (tdy / td) * mr
-                                    else:
-                                        x = px_i + mr
-                                        y = py_i
-                        ux[u] = x
-                        uy[u] = y
-
-                # 5a. Touch-to-land check
-                lr = p_land_r[tgt]
-                lr2_g = p_land_r2_guard[tgt]
-                spu = fl_spu[fi]
-                own = fl_owner[fi]
-                alive_left = alive_c
-                for u in range(m):
-                    if not all_alive and not alive[u]:
-                        continue
-                    dx = tx - ux[u]
-                    dy = ty - uy[u]
-                    d2 = dx * dx + dy * dy
-                    if d2 <= lr2_g and _sqrt(d2) <= lr:
-                        alive[u] = False
-                        alive_left -= 1
-                        forces = arrivals.get(tgt)
-                        if forces is None:
-                            forces = {}
-                            if dst.ships > 0.0:
-                                forces[dst.owner] = dst.ships
-                            arrivals[tgt] = forces
-                        forces[own] = forces.get(own, 0.0) + spu
-                fl_alive_cnt[fi] = alive_left
-
-            # 5b. Resolve gradual combat on planets with arrivals
-            for pi, forces in arrivals.items():
-                p = planets[pi]
-                n_forces = len(forces)
-                if n_forces == 1:
-                    only_o, only_v = next(iter(forces.items()))
-                    p.owner = only_o
-                    p.ships = only_v
-                elif n_forces >= 2:
-                    top_v = -1.0
-                    sec_v = -1.0
-                    top_o = p.owner
-                    for o, v in forces.items():
-                        if v > top_v:
-                            sec_v = top_v
-                            top_v = v
-                            top_o = o
-                        elif v > sec_v:
-                            sec_v = v
-                    if abs(top_v - sec_v) <= tie_eps:
-                        p.ships = 0.0
-                    else:
-                        p.owner = top_o
-                        p.ships = top_v - sec_v
 
         # 6. Compact surviving units & update fleet summaries
         for fi in range(n_fleets):

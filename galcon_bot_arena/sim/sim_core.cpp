@@ -18,7 +18,7 @@ namespace {
 
 constexpr double PRODUCTION_DIVISOR = 50.0;
 constexpr double DEFAULT_SHIP_RADIUS = 6.0;
-constexpr double DEFAULT_SHIP_SEP_DIST = 13.5;
+constexpr double DEFAULT_SHIP_SEP_DIST = 12.5;
 constexpr double TIE_EPS = 1e-9;
 constexpr double ARRIVAL_EPS = 1e-9;
 constexpr double GOLDEN_ANGLE = 2.399963229728653; // pi * (3 - sqrt(5))
@@ -34,9 +34,10 @@ constexpr double DEFAULT_SHIP_TURN_RATE = PI * 40.0 / 32.0;
 constexpr double TURN_ESCALATE_PER_SEC = PI * 40.0 / 32.0;
 constexpr double DEFAULT_SHIP_TURN_MIN_SPEED_FACTOR = 1.0;
 // Real Galcon 2 (unit_move @0x453ac0) stuck-unit jitter rule:
-// if age > 0, |x-px|+|y-py| < travel/15, and (uid + age) % 48 == 0, nudge x,y in [-travel, +travel].
+// if age > 0, |x-px|+|y-py| < travel/15, and (uid + age) % mod == 0, nudge x,y in [-travel, +travel].
+// Real G2 uses 48 frames at 40 Hz (1.20s) => 24 substeps at 20 Hz.
 constexpr double STUCK_DIST_DIVISOR = 15.0;
-constexpr int32_t STUCK_JITTER_MOD = 48;
+constexpr int32_t STUCK_JITTER_MOD = 24;
 
 constexpr int32_t ITEMS_MAX = 4096;
 constexpr int32_t ITEMS_RESERVED = 16;
@@ -654,7 +655,284 @@ static int32_t run_physics_substeps_core(
             }
         }
 
-        // 2. Same-owner same-target ship-ship circle separation
+        // 2. Exact Galcon 2 sys_loop (@0x442e40) order:
+        //    unit_loop (move -> touch-to-land) then collide_loop (planet pushout -> ship separation).
+        int32_t n_dirty = 0;
+
+        for (int32_t f = 0; f < n_fleets; ++f) {
+            const int32_t alive_c = fl_alive_cnt[f];
+            if (alive_c <= 0) continue;
+            const int32_t tgt = fl_target_idx[f];
+            if (tgt < 0 || tgt >= n_planets) {
+                fl_alive_cnt[f] = 0;
+                continue;
+            }
+            const double tx = p_x[tgt];
+            const double ty = p_y[tgt];
+            const int32_t start = fl_unit_start[f];
+            const int32_t cnt = fl_unit_count[f];
+            const int32_t end = start + cnt;
+            const bool all_alive = (alive_c == cnt);
+
+            // Step 2a: G2 stuck-unit jitter + move toward target with heading turn limit + track exact fleet AABB
+            double min_x = 1e300, max_x = -1e300, min_y = 1e300, max_y = -1e300;
+            const double stuck_thresh = sub_step_dist / STUCK_DIST_DIVISOR;
+            for (int32_t u = start; u < end; ++u) {
+                if (!all_alive && !u_alive[u]) continue;
+                double x = ux[u];
+                double y = uy[u];
+                if (u_age && u_age[u] > 0) {
+                    if (std::fabs(x - u_px[u]) + std::fabs(y - u_py[u]) < stuck_thresh
+                        && ((u_uid[u] + u_age[u]) % STUCK_JITTER_MOD) == 0) {
+                        const uint32_t hseed = static_cast<uint32_t>(u_uid[u]) * 1000003u
+                                             ^ static_cast<uint32_t>(u_age[u]) * 2654435761u;
+                        x += (spawn_hash_u01(hseed + 1u) * 2.0 - 1.0) * sub_step_dist;
+                        y += (spawn_hash_u01(hseed + 2u) * 2.0 - 1.0) * sub_step_dist;
+                    }
+                }
+                if (u_px) {
+                    u_px[u] = x;
+                    u_py[u] = y;
+                }
+                const double dx = tx - x;
+                const double dy = ty - y;
+                const double dist = dist2d(dx, dy);
+                if (dist > 0.0) {
+                    const double des_x = dx / dist;
+                    const double des_y = dy / dist;
+                    double hx = uhx[u];
+                    double hy = uhy[u];
+                    const double dot = hx * des_x + hy * des_y;
+                    const double u_tr = u_turn_rate ? u_turn_rate[u] : turn_rate;
+                    double u_cos = cos_max;
+                    double u_sin = sin_max;
+                    bool u_instant = instant_turn;
+                    if (u_tr != turn_rate) {
+                        const double u_max_turn = u_tr * sub_dt;
+                        u_instant = (u_tr <= 0.0) || (u_max_turn >= PI);
+                        if (!u_instant) {
+                            u_cos = std::cos(u_max_turn);
+                            u_sin = std::sin(u_max_turn);
+                        }
+                    }
+                    if (u_instant || dot >= u_cos) {
+                        hx = des_x;
+                        hy = des_y;
+                        if (u_turn_clock) u_turn_clock[u] = 0.0;
+                        if (dist <= sub_step_dist) {
+                            x = tx;
+                            y = ty;
+                        } else {
+                            x += hx * sub_step_dist;
+                            y += hy * sub_step_dist;
+                        }
+                    } else {
+                        const double cross = hx * des_y - hy * des_x;
+                        const double turn_sign = (cross >= 0.0) ? 1.0 : -1.0;
+                        const double s_rot = turn_sign * u_sin;
+                        const double nhx = hx * u_cos - hy * s_rot;
+                        const double nhy = hx * s_rot + hy * u_cos;
+                        const double hn = dist2d(nhx, nhy);
+                        if (hn > 0.0) {
+                            hx = nhx / hn;
+                            hy = nhy / hn;
+                        } else {
+                            hx = des_x;
+                            hy = des_y;
+                        }
+                        if (u_turn_clock) {
+                            const double tc = u_turn_clock[u] + sub_dt;
+                            u_turn_clock[u] = tc;
+                            if (tc > 1.0 && u_turn_rate) {
+                                u_turn_rate[u] = u_tr + sub_dt * TURN_ESCALATE_PER_SEC;
+                            }
+                        }
+                        const double align = hx * des_x + hy * des_y;
+                        const double speed_scale =
+                            turn_min_speed_factor + (1.0 - turn_min_speed_factor) * (align > 0.0 ? align : 0.0);
+                        const double step = sub_step_dist * speed_scale;
+                        x += hx * step;
+                        y += hy * step;
+                    }
+                    uhx[u] = hx;
+                    uhy[u] = hy;
+                    ux[u] = x;
+                    uy[u] = y;
+                }
+                if (u_age) ++u_age[u];
+                if (x < min_x) min_x = x;
+                if (x > max_x) max_x = x;
+                if (y < min_y) min_y = y;
+                if (y > max_y) max_y = y;
+            }
+
+            // Step 2b: Touch-to-land check (before collide_loop, matching real G2 unit_loop @0x453e50)
+            int32_t alive_left = alive_c;
+            const double land_r = p_land_r[tgt];
+            const double land_r_g = land_r + 1e-6;
+            if (max_x >= tx - land_r_g && min_x <= tx + land_r_g &&
+                max_y >= ty - land_r_g && min_y <= ty + land_r_g) {
+                const double land_r2_g = p_land_r2_guard[tgt];
+                const int32_t owner = fl_owner[f];
+                const double spu = fl_spu[f];
+
+                for (int32_t u = start; u < end; ++u) {
+                    if (!all_alive && !u_alive[u]) continue;
+                    const double dx = tx - ux[u];
+                    const double dy = ty - uy[u];
+                    const double d2 = dx * dx + dy * dy;
+                    if (d2 <= land_r2_g && std::sqrt(d2) <= land_r) {
+                        u_alive[u] = 0;
+                        --alive_left;
+
+                        ArrivalBucket& b = arr_buckets[tgt];
+                        if (b.count == 0) {
+                            dirty_planets[n_dirty++] = tgt;
+                            if (p_ships[tgt] > 0.0) {
+                                b.owners[0] = p_owner[tgt];
+                                b.ships[0] = p_ships[tgt];
+                                b.count = 1;
+                            }
+                        }
+                        bool found = false;
+                        for (int32_t k = 0; k < b.count; ++k) {
+                            if (b.owners[k] == owner) {
+                                b.ships[k] += spu;
+                                found = true;
+                                break;
+                            }
+                        }
+                        if (!found && b.count < MAX_ARR_OWNERS) {
+                            b.owners[b.count] = owner;
+                            b.ships[b.count] = spu;
+                            b.count++;
+                        }
+                    }
+                }
+                fl_alive_cnt[f] = alive_left;
+            }
+            if (alive_left <= 0) continue;
+            const bool all_alive_after = (alive_left == cnt);
+
+            // Step 3: collide_loop phase 1 - Planet collider radial pushout (exact AABB broadphase)
+            bool any_exact_hit = false;
+            for (int32_t p = 0; p < n_planets; ++p) {
+                if (p == tgt) continue;
+                const double mr = p_min_r[p];
+                if (p_x[p] + mr >= min_x && p_x[p] - mr <= max_x &&
+                    p_y[p] + mr >= min_y && p_y[p] - mr <= max_y) {
+                    any_exact_hit = true;
+                    break;
+                }
+            }
+
+            if (any_exact_hit) {
+                int32_t n_near = 0;
+                const double pad_min_x = min_x - max_mr;
+                const double pad_max_x = max_x + max_mr;
+                const double pad_min_y = min_y - max_mr;
+                const double pad_max_y = max_y + max_mr;
+                for (int32_t p = 0; p < n_planets; ++p) {
+                    if (p == tgt) continue;
+                    const double mr = p_min_r[p];
+                    if (p_x[p] + mr >= pad_min_x && p_x[p] - mr <= pad_max_x &&
+                        p_y[p] + mr >= pad_min_y && p_y[p] - mr <= pad_max_y) {
+                        near_planets[n_near++] = p;
+                    }
+                }
+                for (int32_t u = start; u < end; ++u) {
+                    if (!all_alive_after && !u_alive[u]) continue;
+                    double x = ux[u];
+                    double y = uy[u];
+                    for (int32_t ni = 0; ni < n_near; ++ni) {
+                        const int32_t p = near_planets[ni];
+                        const double dx = x - p_x[p];
+                        const double dy = y - p_y[p];
+                        const double d2 = dx * dx + dy * dy;
+                        if (d2 < p_min_r2[p]) {
+                            const double mr = p_min_r[p];
+                            if (d2 > EPS_DIST2) {
+                                const double dist = std::sqrt(d2);
+                                double nx = dx / dist;
+                                double ny = dy / dist;
+                                if (obstacle_escape_eps > 0.0) {
+                                    const double tdx = tx - p_x[p];
+                                    const double tdy = ty - p_y[p];
+                                    const double td = std::sqrt(tdx * tdx + tdy * tdy);
+                                    if (td > 1e-6) {
+                                        const double tnx = tdx / td;
+                                        const double tny = tdy / td;
+                                        const double dot = nx * tnx + ny * tny;
+                                        if (dot < ANTIPODE_DOT_THRESHOLD) {
+                                            const double cross = tnx * ny - tny * nx;
+                                            const double sign = (std::fabs(cross) > 1e-9)
+                                                ? (cross > 0.0 ? 1.0 : -1.0)
+                                                : ((((u - start) & 1) == 0) ? 1.0 : -1.0);
+                                            nx += (-tny) * sign * obstacle_escape_eps;
+                                            ny += (tnx) * sign * obstacle_escape_eps;
+                                            const double nn = std::sqrt(nx * nx + ny * ny);
+                                            nx /= nn;
+                                            ny /= nn;
+                                        }
+                                    }
+                                }
+                                x = p_x[p] + nx * mr;
+                                y = p_y[p] + ny * mr;
+                            } else {
+                                const double tdx = tx - p_x[p];
+                                const double tdy = ty - p_y[p];
+                                const double td2 = tdx * tdx + tdy * tdy;
+                                if (td2 > EPS_DIST2) {
+                                    const double td = std::sqrt(td2);
+                                    x = p_x[p] + (tdx / td) * mr;
+                                    y = p_y[p] + (tdy / td) * mr;
+                                } else {
+                                    x = p_x[p] + mr;
+                                    y = p_y[p];
+                                }
+                            }
+                        }
+                    }
+                    ux[u] = x;
+                    uy[u] = y;
+                }
+            }
+        }
+
+        // Step 2c: Resolve gradual combat on planets with arrivals
+        for (int32_t di = 0; di < n_dirty; ++di) {
+            const int32_t p = dirty_planets[di];
+            ArrivalBucket& b = arr_buckets[p];
+            const int32_t cnt = b.count;
+            if (cnt == 1) {
+                p_owner[p] = b.owners[0];
+                p_ships[p] = b.ships[0];
+            } else if (cnt >= 2) {
+                double top_v = -1.0;
+                double sec_v = -1.0;
+                int32_t top_o = p_owner[p];
+                for (int32_t k = 0; k < cnt; ++k) {
+                    const double v = b.ships[k];
+                    const int32_t o = b.owners[k];
+                    if (v > top_v) {
+                        sec_v = top_v;
+                        top_v = v;
+                        top_o = o;
+                    } else if (v > sec_v) {
+                        sec_v = v;
+                    }
+                }
+                if (std::fabs(top_v - sec_v) <= TIE_EPS) {
+                    p_ships[p] = 0.0;
+                } else {
+                    p_owner[p] = top_o;
+                    p_ships[p] = top_v - sec_v;
+                }
+            }
+            b.count = 0;
+        }
+
+        // Step 4: collide_loop phase 2 - Same-owner same-target ship-ship circle separation
         if (sep_stiffness > 0.0) {
             const bool ship_cap = (sep_mode == 1 && max_sep_push > 0.0);
             const bool pair_cap = (sep_mode == 0 && max_sep_push > 0.0);
@@ -870,285 +1148,6 @@ static int32_t run_physics_substeps_core(
                     }
                 }
             }
-        }
-
-        // 3. Move toward target + 4. Planet collider pushout + 5a. Touch-to-land
-        int32_t n_dirty = 0;
-
-        for (int32_t f = 0; f < n_fleets; ++f) {
-            const int32_t alive_c = fl_alive_cnt[f];
-            if (alive_c <= 0) continue;
-            const int32_t tgt = fl_target_idx[f];
-            if (tgt < 0 || tgt >= n_planets) {
-                fl_alive_cnt[f] = 0;
-                continue;
-            }
-            const double tx = p_x[tgt];
-            const double ty = p_y[tgt];
-            const int32_t start = fl_unit_start[f];
-            const int32_t cnt = fl_unit_count[f];
-            const int32_t end = start + cnt;
-            const bool all_alive = (alive_c == cnt);
-
-            // Step 3: G2 stuck-unit jitter + move toward target with heading turn limit + track exact fleet AABB
-            double min_x = 1e300, max_x = -1e300, min_y = 1e300, max_y = -1e300;
-            const double stuck_thresh = sub_step_dist / STUCK_DIST_DIVISOR;
-            for (int32_t u = start; u < end; ++u) {
-                if (!all_alive && !u_alive[u]) continue;
-                double x = ux[u];
-                double y = uy[u];
-                if (u_age && u_age[u] > 0) {
-                    if (std::fabs(x - u_px[u]) + std::fabs(y - u_py[u]) < stuck_thresh
-                        && ((u_uid[u] + u_age[u]) % STUCK_JITTER_MOD) == 0) {
-                        const uint32_t hseed = static_cast<uint32_t>(u_uid[u]) * 1000003u
-                                             ^ static_cast<uint32_t>(u_age[u]) * 2654435761u;
-                        x += (spawn_hash_u01(hseed + 1u) * 2.0 - 1.0) * sub_step_dist;
-                        y += (spawn_hash_u01(hseed + 2u) * 2.0 - 1.0) * sub_step_dist;
-                    }
-                }
-                if (u_px) {
-                    u_px[u] = x;
-                    u_py[u] = y;
-                }
-                const double dx = tx - x;
-                const double dy = ty - y;
-                const double dist = dist2d(dx, dy);
-                if (dist > 0.0) {
-                    const double des_x = dx / dist;
-                    const double des_y = dy / dist;
-                    double hx = uhx[u];
-                    double hy = uhy[u];
-                    const double dot = hx * des_x + hy * des_y;
-                    const double u_tr = u_turn_rate ? u_turn_rate[u] : turn_rate;
-                    double u_cos = cos_max;
-                    double u_sin = sin_max;
-                    bool u_instant = instant_turn;
-                    if (u_tr != turn_rate) {
-                        const double u_max_turn = u_tr * sub_dt;
-                        u_instant = (u_tr <= 0.0) || (u_max_turn >= PI);
-                        if (!u_instant) {
-                            u_cos = std::cos(u_max_turn);
-                            u_sin = std::sin(u_max_turn);
-                        }
-                    }
-                    if (u_instant || dot >= u_cos) {
-                        hx = des_x;
-                        hy = des_y;
-                        if (u_turn_clock) u_turn_clock[u] = 0.0;
-                        if (dist <= sub_step_dist) {
-                            x = tx;
-                            y = ty;
-                        } else {
-                            x += hx * sub_step_dist;
-                            y += hy * sub_step_dist;
-                        }
-                    } else {
-                        const double cross = hx * des_y - hy * des_x;
-                        const double turn_sign = (cross >= 0.0) ? 1.0 : -1.0;
-                        const double s_rot = turn_sign * u_sin;
-                        const double nhx = hx * u_cos - hy * s_rot;
-                        const double nhy = hx * s_rot + hy * u_cos;
-                        const double hn = dist2d(nhx, nhy);
-                        if (hn > 0.0) {
-                            hx = nhx / hn;
-                            hy = nhy / hn;
-                        } else {
-                            hx = des_x;
-                            hy = des_y;
-                        }
-                        if (u_turn_clock) {
-                            const double tc = u_turn_clock[u] + sub_dt;
-                            u_turn_clock[u] = tc;
-                            if (tc > 1.0 && u_turn_rate) {
-                                u_turn_rate[u] = u_tr + sub_dt * TURN_ESCALATE_PER_SEC;
-                            }
-                        }
-                        const double align = hx * des_x + hy * des_y;
-                        const double speed_scale =
-                            turn_min_speed_factor + (1.0 - turn_min_speed_factor) * (align > 0.0 ? align : 0.0);
-                        const double step = sub_step_dist * speed_scale;
-                        x += hx * step;
-                        y += hy * step;
-                    }
-                    uhx[u] = hx;
-                    uhy[u] = hy;
-                    ux[u] = x;
-                    uy[u] = y;
-                }
-                if (u_age) ++u_age[u];
-                if (x < min_x) min_x = x;
-                if (x > max_x) max_x = x;
-                if (y < min_y) min_y = y;
-                if (y > max_y) max_y = y;
-            }
-
-            // Exact zero-margin broadphase: check if any planet p != tgt overlaps the fleet AABB
-            bool any_exact_hit = false;
-            for (int32_t p = 0; p < n_planets; ++p) {
-                if (p == tgt) continue;
-                const double mr = p_min_r[p];
-                if (p_x[p] + mr >= min_x && p_x[p] - mr <= max_x &&
-                    p_y[p] + mr >= min_y && p_y[p] - mr <= max_y) {
-                    any_exact_hit = true;
-                    break;
-                }
-            }
-
-            // Step 4: Planet collider radial pushout (padded candidate list preserves exactness)
-            if (any_exact_hit) {
-                int32_t n_near = 0;
-                const double pad_min_x = min_x - max_mr;
-                const double pad_max_x = max_x + max_mr;
-                const double pad_min_y = min_y - max_mr;
-                const double pad_max_y = max_y + max_mr;
-                for (int32_t p = 0; p < n_planets; ++p) {
-                    if (p == tgt) continue;
-                    const double mr = p_min_r[p];
-                    if (p_x[p] + mr >= pad_min_x && p_x[p] - mr <= pad_max_x &&
-                        p_y[p] + mr >= pad_min_y && p_y[p] - mr <= pad_max_y) {
-                        near_planets[n_near++] = p;
-                    }
-                }
-                for (int32_t u = start; u < end; ++u) {
-                    if (!all_alive && !u_alive[u]) continue;
-                    double x = ux[u];
-                    double y = uy[u];
-                    for (int32_t ni = 0; ni < n_near; ++ni) {
-                        const int32_t p = near_planets[ni];
-                        const double dx = x - p_x[p];
-                        const double dy = y - p_y[p];
-                        const double d2 = dx * dx + dy * dy;
-                        if (d2 < p_min_r2[p]) {
-                            const double mr = p_min_r[p];
-                            if (d2 > EPS_DIST2) {
-                                const double dist = std::sqrt(d2);
-                                double nx = dx / dist;
-                                double ny = dy / dist;
-                                if (obstacle_escape_eps > 0.0) {
-                                    const double tdx = tx - p_x[p];
-                                    const double tdy = ty - p_y[p];
-                                    const double td = std::sqrt(tdx * tdx + tdy * tdy);
-                                    if (td > 1e-6) {
-                                        const double tnx = tdx / td;
-                                        const double tny = tdy / td;
-                                        const double dot = nx * tnx + ny * tny;
-                                        if (dot < ANTIPODE_DOT_THRESHOLD) {
-                                            const double cross = tnx * ny - tny * nx;
-                                            const double sign = (std::fabs(cross) > 1e-9)
-                                                ? (cross > 0.0 ? 1.0 : -1.0)
-                                                : ((((u - start) & 1) == 0) ? 1.0 : -1.0);
-                                            nx += (-tny) * sign * obstacle_escape_eps;
-                                            ny += (tnx) * sign * obstacle_escape_eps;
-                                            const double nn = std::sqrt(nx * nx + ny * ny);
-                                            nx /= nn;
-                                            ny /= nn;
-                                        }
-                                    }
-                                }
-                                x = p_x[p] + nx * mr;
-                                y = p_y[p] + ny * mr;
-                            } else {
-                                const double tdx = tx - p_x[p];
-                                const double tdy = ty - p_y[p];
-                                const double td2 = tdx * tdx + tdy * tdy;
-                                if (td2 > EPS_DIST2) {
-                                    const double td = std::sqrt(td2);
-                                    x = p_x[p] + (tdx / td) * mr;
-                                    y = p_y[p] + (tdy / td) * mr;
-                                } else {
-                                    x = p_x[p] + mr;
-                                    y = p_y[p];
-                                }
-                            }
-                        }
-                    }
-                    ux[u] = x;
-                    uy[u] = y;
-                    if (x < min_x) min_x = x;
-                    if (x > max_x) max_x = x;
-                    if (y < min_y) min_y = y;
-                    if (y > max_y) max_y = y;
-                }
-            }
-
-            // Step 5a: Touch-to-land check (exact fleet-AABB early-out skips mid-flight fleets)
-            const double land_r = p_land_r[tgt];
-            const double land_r_g = land_r + 1e-6;
-            if (max_x >= tx - land_r_g && min_x <= tx + land_r_g &&
-                max_y >= ty - land_r_g && min_y <= ty + land_r_g) {
-                const double land_r2_g = p_land_r2_guard[tgt];
-                const int32_t owner = fl_owner[f];
-                const double spu = fl_spu[f];
-                int32_t alive_left = alive_c;
-
-                for (int32_t u = start; u < end; ++u) {
-                    if (!all_alive && !u_alive[u]) continue;
-                    const double dx = tx - ux[u];
-                    const double dy = ty - uy[u];
-                    const double d2 = dx * dx + dy * dy;
-                    if (d2 <= land_r2_g && std::sqrt(d2) <= land_r) {
-                        u_alive[u] = 0;
-                        --alive_left;
-
-                        ArrivalBucket& b = arr_buckets[tgt];
-                        if (b.count == 0) {
-                            dirty_planets[n_dirty++] = tgt;
-                            if (p_ships[tgt] > 0.0) {
-                                b.owners[0] = p_owner[tgt];
-                                b.ships[0] = p_ships[tgt];
-                                b.count = 1;
-                            }
-                        }
-                        bool found = false;
-                        for (int32_t k = 0; k < b.count; ++k) {
-                            if (b.owners[k] == owner) {
-                                b.ships[k] += spu;
-                                found = true;
-                                break;
-                            }
-                        }
-                        if (!found && b.count < MAX_ARR_OWNERS) {
-                            b.owners[b.count] = owner;
-                            b.ships[b.count] = spu;
-                            b.count++;
-                        }
-                    }
-                }
-                fl_alive_cnt[f] = alive_left;
-            }
-        }
-
-        // Step 5b: Resolve gradual combat on planets with arrivals
-        for (int32_t di = 0; di < n_dirty; ++di) {
-            const int32_t p = dirty_planets[di];
-            ArrivalBucket& b = arr_buckets[p];
-            const int32_t cnt = b.count;
-            if (cnt == 1) {
-                p_owner[p] = b.owners[0];
-                p_ships[p] = b.ships[0];
-            } else if (cnt >= 2) {
-                double top_v = -1.0;
-                double sec_v = -1.0;
-                int32_t top_o = p_owner[p];
-                for (int32_t k = 0; k < cnt; ++k) {
-                    const double v = b.ships[k];
-                    const int32_t o = b.owners[k];
-                    if (v > top_v) {
-                        sec_v = top_v;
-                        top_v = v;
-                        top_o = o;
-                    } else if (v > sec_v) {
-                        sec_v = v;
-                    }
-                }
-                if (std::fabs(top_v - sec_v) <= TIE_EPS) {
-                    p_ships[p] = 0.0;
-                } else {
-                    p_owner[p] = top_o;
-                    p_ships[p] = top_v - sec_v;
-                }
-            }
-            b.count = 0;
         }
         } // end substeps loop
 
@@ -1559,12 +1558,11 @@ struct SimState {
         const double dx = p_x[di] - p_x[si];
         const double dy = p_y[di] - p_y[si];
         const double raw_d = dist2d(dx, dy);
-        const double d = (raw_d > 1e-6) ? raw_d : 1e-6;
+        const double hx0 = (raw_d > 1e-6) ? (dx / raw_d) : 1.0;
+        const double hy0 = (raw_d > 1e-6) ? (dy / raw_d) : 0.0;
         const double spawn_r = p_radius[si] + ship_radius;
-        const double sx = p_x[si] + (dx / d) * spawn_r;
-        const double sy = p_y[si] + (dy / d) * spawn_r;
-        const double hx0 = (raw_d > 1e-6) ? (dx / d) : 1.0;
-        const double hy0 = (raw_d > 1e-6) ? (dy / d) : 0.0;
+        const double sx = p_x[si] + hx0 * spawn_r;
+        const double sy = p_y[si] + hy0 * spawn_r;
 
         const int32_t f = n_fleets++;
         const int32_t fid = next_fleet_id++;
@@ -1595,21 +1593,34 @@ struct SimState {
         } else {
             double* const fux = ux + u_start;
             double* const fuy = uy + u_start;
-            const double two_pi = 2.0 * PI;
-            const uint32_t seed_base = static_cast<uint32_t>(fid) * 1000003u;
-            const double spawn_disc_r = SPAWN_AREA_RADIUS * std::sqrt(static_cast<double>(parts));
-            for (int32_t j = 0; j < parts; ++j) {
-                const uint32_t uj = static_cast<uint32_t>(j);
-                const double u1 = spawn_hash_u01(seed_base + uj * 2u + 1u);
-                const double u2 = spawn_hash_u01(seed_base + uj * 2u + 2u);
-                const double r = spawn_disc_r * std::sqrt(u1);
-                const double ang = two_pi * u2;
-                fux[j] = sx + r * std::cos(ang);
-                fuy[j] = sy + r * std::sin(ang);
-            }
-
+            const double lx = p_x[si] + hx0 * p_radius[si];
+            const double ly = p_y[si] + hy0 * p_radius[si];
             const double tx = p_x[di];
             const double ty = p_y[di];
+            const double two_pi = 2.0 * PI;
+            const uint32_t seed_base = static_cast<uint32_t>(fid) * 1000003u;
+            const double base_ang = two_pi * spawn_hash_u01(seed_base);
+            const double spawn_disc_r = SPAWN_AREA_RADIUS * std::sqrt(static_cast<double>(parts));
+            const double parts_f = static_cast<double>(parts);
+            for (int32_t j = 0; j < parts; ++j) {
+                const double r = spawn_disc_r * std::sqrt((static_cast<double>(j) + 0.5) / parts_f);
+                const double ang = base_ang + GOLDEN_ANGLE * static_cast<double>(j);
+                const double px = lx + r * std::cos(ang);
+                const double py = ly + r * std::sin(ang);
+                const double hdx = tx - px;
+                const double hdy = ty - py;
+                const double hd2 = hdx * hdx + hdy * hdy;
+                double chx = hx0;
+                double chy = hy0;
+                if (hd2 > EPS_DIST2) {
+                    const double hd = std::sqrt(hd2);
+                    chx = hdx / hd;
+                    chy = hdy / hd;
+                }
+                fux[j] = px + chx * ship_radius;
+                fuy[j] = py + chy * ship_radius;
+            }
+
             const double min_sep = DEFAULT_SHIP_SEP_DIST;
             const double min_sep2 = min_sep * min_sep;
             const double half_k = 0.5 * sep_stiffness;
@@ -2680,10 +2691,9 @@ int32_t sim_spawn_fleet_exact(
 
     const double dx = st->p_x[dst_idx] - st->p_x[src_idx];
     const double dy = st->p_y[dst_idx] - st->p_y[src_idx];
-    const double raw_d = std::hypot(dx, dy);
-    const double d = (raw_d > 1e-6) ? raw_d : 1e-6;
-    const double hx0 = (raw_d > 1e-6) ? (dx / d) : 1.0;
-    const double hy0 = (raw_d > 1e-6) ? (dy / d) : 0.0;
+    const double raw_d = dist2d(dx, dy);
+    const double hx0 = (raw_d > 1e-6) ? (dx / raw_d) : 1.0;
+    const double hy0 = (raw_d > 1e-6) ? (dy / raw_d) : 0.0;
     const double spawn_r = st->p_radius[src_idx] + st->ship_radius;
     const double sx = st->p_x[src_idx] + hx0 * spawn_r;
     const double sy = st->p_y[src_idx] + hy0 * spawn_r;
@@ -2718,22 +2728,35 @@ int32_t sim_spawn_fleet_exact(
         double* const fuy = st->uy + u_start;
         double* const fuhx = st->uhx + u_start;
         double* const fuhy = st->uhy + u_start;
+        const double lx = st->p_x[src_idx] + hx0 * st->p_radius[src_idx];
+        const double ly = st->p_y[src_idx] + hy0 * st->p_radius[src_idx];
         const double two_pi = 2.0 * PI;
         const uint32_t seed_base = static_cast<uint32_t>(fleet_id) * 1000003u;
+        const double base_ang = two_pi * spawn_hash_u01(seed_base);
         const double spawn_disc_r = SPAWN_AREA_RADIUS * std::sqrt(static_cast<double>(parts));
+        const double parts_f = static_cast<double>(parts);
         const double tx = st->p_x[dst_idx];
         const double ty = st->p_y[dst_idx];
         double sum_x = 0.0;
         double sum_y = 0.0;
         double min_x = 1e300, max_x = -1e300, min_y = 1e300, max_y = -1e300;
         for (int32_t j = 0; j < parts; ++j) {
-            const uint32_t uj = static_cast<uint32_t>(j);
-            const double u1 = spawn_hash_u01(seed_base + uj * 2u + 1u);
-            const double u2 = spawn_hash_u01(seed_base + uj * 2u + 2u);
-            const double r = spawn_disc_r * std::sqrt(u1);
-            const double ang = two_pi * u2;
-            const double xj = sx + r * std::cos(ang);
-            const double yj = sy + r * std::sin(ang);
+            const double r = spawn_disc_r * std::sqrt((static_cast<double>(j) + 0.5) / parts_f);
+            const double ang = base_ang + GOLDEN_ANGLE * static_cast<double>(j);
+            const double px = lx + r * std::cos(ang);
+            const double py = ly + r * std::sin(ang);
+            const double pdx = tx - px;
+            const double pdy = ty - py;
+            const double pd2 = pdx * pdx + pdy * pdy;
+            double chx = hx0;
+            double chy = hy0;
+            if (pd2 > EPS_DIST2) {
+                const double pd = std::sqrt(pd2);
+                chx = pdx / pd;
+                chy = pdy / pd;
+            }
+            const double xj = px + chx * st->ship_radius;
+            const double yj = py + chy * st->ship_radius;
             fux[j] = xj;
             fuy[j] = yj;
             sum_x += xj;

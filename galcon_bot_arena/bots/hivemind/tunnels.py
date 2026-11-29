@@ -8,7 +8,8 @@ across the full 1..100 ship combat range:
   2. Directed (asymmetric ``t``-weighted) corridor obstacle descriptors ``corridor_obs[i][j]``
      and nominal combat-fleet ``direct_dist[i][j]``, plus ``O(1)`` fleet-size-aware
      ``fleet_direct_dist(src_id, dst_id, ships)`` (validated on 2,493 unseen directed
-     flights across 1..100 ships at RMSE 5.50u / 0.14s, MAE 3.86u / 0.10s, bias +0.25u).
+     flights across 5..100 ships at RMSE 5.34u / 0.13s, MAE 3.52u / 0.09s; 1..100 ships
+     RMSE 7.16u, MAE 3.80u, bias -0.01u).
   3. Outlier-resistant, median-centered production-weighted closeness centrality
      (``static_closeness_adv`` in seconds faster than median planet, plus ``centrality``
      in ``[0, 1]``).
@@ -26,16 +27,16 @@ from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from galcon_bot_arena.sim import DEFAULT_FLEET_SPEED, Fleet, GalconSim, Planet, SHIP_RADIUS
 
-# Empirically calibrated against 20 Hz GalconSim multi-unit flights across 1..100 ships,
-# varying planet radii (14..30) and impact parameters / longitudinal placements (t in 0.2..0.8):
-# Unseen validation (2,493 directed flights, 5..100 ships): RMSE = 5.50u (0.14s), MAE = 3.86u (0.10s).
-SIZE_LAG_SU: float = 0.56          # Spawn-disc & separation lag slope per sqrt(U - 1)
-SIZE_LAG_RSRC: float = 15.0        # Small-source-radius lag term (15 / r_src) * sqrt(U - 1)
-SIZE_PAD_SU: float = 3.71          # Effective cloud corridor half-width per sqrt(U - 1) (~62% of 6*sqrt(U))
-ASYM_DETOUR_COEF: float = 1.009    # Detour slope per (r_k + SHIP_RADIUS) * penetration ratio
-ASYM_T_SLOPE: float = 0.897        # Longitudinal asymmetry: obstacles near target hurt more than near source
-SMALL_PEAK_COEF: float = 1.52      # Small-fleet (1-4 unit) dead-center antipode stagnation peak
-SMALL_PEAK_DECAY: float = 4.04     # Exponential decay (in physical units) of dead-center stagnation peak
+# Empirically calibrated against 20 Hz GalconSim (G2 sys_loop parity) multi-unit flights across
+# 1..100 ships, varying planet radii (14..30) and impact parameters / longitudinal placements (t in 0.2..0.8):
+# Unseen validation (2,493 directed flights, 5..100 ships): RMSE = 5.34u (0.13s), MAE = 3.52u (0.09s).
+SIZE_LAG_SU: float = 0.15          # Spawn-disc & separation lag slope per sqrt(U - 1)
+SIZE_LAG_RSRC: float = 16.4        # Small-source-radius lag term (16.4 / r_src) * sqrt(U - 1)
+SIZE_PAD_SU: float = 3.51          # Effective cloud corridor half-width per sqrt(U - 1)
+ASYM_DETOUR_COEF: float = 1.048    # Detour slope per (r_k + SHIP_RADIUS) * penetration ratio
+ASYM_T_SLOPE: float = 0.763        # Longitudinal asymmetry: obstacles near target hurt more than near source
+SMALL_PEAK_COEF: float = 1.41      # Small-fleet (1-4 unit) dead-center antipode stagnation peak
+SMALL_PEAK_DECAY: float = 4.17     # Exponential decay (in physical units) of dead-center stagnation peak
 NOMINAL_COMBAT_SHIPS: float = 20.0 # Representative fleet size for static graph direct_dist[i][j]
 MAX_CORRIDOR_PAD: float = 36.0     # Pre-filter pad covering fleets up to ~100 physical units
 
