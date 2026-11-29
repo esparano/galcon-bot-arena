@@ -215,8 +215,8 @@
         "active": false,
         "created_at": 1795895647.7295945
       },
-      "hivemind_v1.0.0": {
-        "player_id": "hivemind_v1.0.0",
+      "hivemind_v0.3.0": {
+        "player_id": "hivemind_v0.3.0",
         "kind": "checkpoint",
         "ckpt_path": null,
         "config_path": null,
@@ -227,8 +227,8 @@
         "active": false,
         "created_at": 1795898412.3594966
       },
-      "hivemind_v1.1.0": {
-        "player_id": "hivemind_v1.1.0",
+      "hivemind_v0.3.1": {
+        "player_id": "hivemind_v0.3.1",
         "kind": "checkpoint",
         "ckpt_path": null,
         "config_path": null,
@@ -239,8 +239,8 @@
         "active": false,
         "created_at": 1795902510.6067631
       },
-      "hivemind_v1.2.0": {
-        "player_id": "hivemind_v1.2.0",
+      "hivemind_v0.3.2": {
+        "player_id": "hivemind_v0.3.2",
         "kind": "checkpoint",
         "ckpt_path": null,
         "config_path": null,
@@ -251,8 +251,8 @@
         "active": false,
         "created_at": 1795906514.3041968
       },
-      "hivemind_v1.3.0": {
-        "player_id": "hivemind_v1.3.0",
+      "hivemind_v0.3.3": {
+        "player_id": "hivemind_v0.3.3",
         "kind": "checkpoint",
         "ckpt_path": null,
         "config_path": null,
@@ -263,8 +263,8 @@
         "active": false,
         "created_at": 1795910610.076637
       },
-      "hivemind_v1.4.0": {
-        "player_id": "hivemind_v1.4.0",
+      "hivemind_v0.3.4": {
+        "player_id": "hivemind_v0.3.4",
         "kind": "checkpoint",
         "ckpt_path": null,
         "config_path": null,
@@ -275,8 +275,8 @@
         "active": false,
         "created_at": 1795911000.5718343
       },
-      "hivemind_v1.5.0": {
-        "player_id": "hivemind_v1.5.0",
+      "hivemind_v0.3.5": {
+        "player_id": "hivemind_v0.3.5",
         "kind": "checkpoint",
         "ckpt_path": null,
         "config_path": null,
@@ -287,8 +287,8 @@
         "active": false,
         "created_at": 1795911647.4600713
       },
-      "hivemind_v1.6.0": {
-        "player_id": "hivemind_v1.6.0",
+      "hivemind_v0.3.6": {
+        "player_id": "hivemind_v0.3.6",
         "kind": "checkpoint",
         "ckpt_path": null,
         "config_path": null,
@@ -1658,7 +1658,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.0.0",
+        "player_a": "hivemind_v0.3.0",
         "player_b": "bot:random",
         "wins_a": 40,
         "draws": 0,
@@ -1675,7 +1675,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.0.0",
+        "player_a": "hivemind_v0.3.0",
         "player_b": "bot:pass",
         "wins_a": 40,
         "draws": 0,
@@ -1692,7 +1692,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.0.0",
+        "player_a": "hivemind_v0.3.0",
         "player_b": "bot:greedy",
         "wins_a": 40,
         "draws": 0,
@@ -1709,7 +1709,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.0.0",
+        "player_a": "hivemind_v0.3.0",
         "player_b": "bot:arcade",
         "wins_a": 40,
         "draws": 0,
@@ -1726,7 +1726,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.0.0",
+        "player_a": "hivemind_v0.3.0",
         "player_b": "bot:expand",
         "wins_a": 40,
         "draws": 0,
@@ -1743,7 +1743,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.0.0",
+        "player_a": "hivemind_v0.3.0",
         "player_b": "bot:pressure",
         "wins_a": 40,
         "draws": 0,
@@ -1760,7 +1760,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.0.0",
+        "player_a": "hivemind_v0.3.0",
         "player_b": "bot:mcts",
         "wins_a": 35,
         "draws": 0,
@@ -1777,7 +1777,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.0.0",
+        "player_a": "hivemind_v0.3.0",
         "player_b": "bot:counter",
         "wins_a": 21,
         "draws": 4,
@@ -1794,7 +1794,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.0.0",
+        "player_a": "hivemind_v0.3.0",
         "player_b": "bot:sparky",
         "wins_a": 25,
         "draws": 6,
@@ -1811,7 +1811,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.0.0",
+        "player_a": "hivemind_v0.3.0",
         "player_b": "bot:waffleopt",
         "wins_a": 27,
         "draws": 4,
@@ -1828,7 +1828,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.0.0",
+        "player_a": "hivemind_v0.3.0",
         "player_b": "bot:waffle",
         "wins_a": 18,
         "draws": 4,
@@ -1845,7 +1845,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.0.0",
+        "player_a": "hivemind_v0.3.0",
         "player_b": "bot:sparkyn",
         "wins_a": 22,
         "draws": 6,
@@ -1862,7 +1862,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.1.0",
+        "player_a": "hivemind_v0.3.1",
         "player_b": "bot:random",
         "wins_a": 40,
         "draws": 0,
@@ -1879,7 +1879,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.1.0",
+        "player_a": "hivemind_v0.3.1",
         "player_b": "bot:pass",
         "wins_a": 40,
         "draws": 0,
@@ -1896,7 +1896,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.1.0",
+        "player_a": "hivemind_v0.3.1",
         "player_b": "bot:greedy",
         "wins_a": 40,
         "draws": 0,
@@ -1913,7 +1913,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.1.0",
+        "player_a": "hivemind_v0.3.1",
         "player_b": "bot:arcade",
         "wins_a": 40,
         "draws": 0,
@@ -1930,7 +1930,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.1.0",
+        "player_a": "hivemind_v0.3.1",
         "player_b": "bot:expand",
         "wins_a": 40,
         "draws": 0,
@@ -1947,7 +1947,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.1.0",
+        "player_a": "hivemind_v0.3.1",
         "player_b": "bot:pressure",
         "wins_a": 40,
         "draws": 0,
@@ -1964,7 +1964,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.1.0",
+        "player_a": "hivemind_v0.3.1",
         "player_b": "bot:mcts",
         "wins_a": 35,
         "draws": 0,
@@ -1981,7 +1981,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.1.0",
+        "player_a": "hivemind_v0.3.1",
         "player_b": "bot:counter",
         "wins_a": 21,
         "draws": 4,
@@ -1998,7 +1998,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.1.0",
+        "player_a": "hivemind_v0.3.1",
         "player_b": "bot:sparky",
         "wins_a": 25,
         "draws": 6,
@@ -2015,7 +2015,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.1.0",
+        "player_a": "hivemind_v0.3.1",
         "player_b": "bot:waffleopt",
         "wins_a": 27,
         "draws": 4,
@@ -2032,7 +2032,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.1.0",
+        "player_a": "hivemind_v0.3.1",
         "player_b": "bot:waffle",
         "wins_a": 18,
         "draws": 4,
@@ -2049,7 +2049,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.1.0",
+        "player_a": "hivemind_v0.3.1",
         "player_b": "bot:sparkyn",
         "wins_a": 22,
         "draws": 6,
@@ -2066,7 +2066,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.2.0",
+        "player_a": "hivemind_v0.3.2",
         "player_b": "bot:random",
         "wins_a": 40,
         "draws": 0,
@@ -2083,7 +2083,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.2.0",
+        "player_a": "hivemind_v0.3.2",
         "player_b": "bot:pass",
         "wins_a": 40,
         "draws": 0,
@@ -2100,7 +2100,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.2.0",
+        "player_a": "hivemind_v0.3.2",
         "player_b": "bot:greedy",
         "wins_a": 40,
         "draws": 0,
@@ -2117,7 +2117,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.2.0",
+        "player_a": "hivemind_v0.3.2",
         "player_b": "bot:arcade",
         "wins_a": 40,
         "draws": 0,
@@ -2134,7 +2134,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.2.0",
+        "player_a": "hivemind_v0.3.2",
         "player_b": "bot:expand",
         "wins_a": 39,
         "draws": 0,
@@ -2151,7 +2151,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.2.0",
+        "player_a": "hivemind_v0.3.2",
         "player_b": "bot:pressure",
         "wins_a": 40,
         "draws": 0,
@@ -2168,7 +2168,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.2.0",
+        "player_a": "hivemind_v0.3.2",
         "player_b": "bot:mcts",
         "wins_a": 37,
         "draws": 0,
@@ -2185,7 +2185,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.2.0",
+        "player_a": "hivemind_v0.3.2",
         "player_b": "bot:counter",
         "wins_a": 19,
         "draws": 4,
@@ -2202,7 +2202,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.2.0",
+        "player_a": "hivemind_v0.3.2",
         "player_b": "bot:sparky",
         "wins_a": 25,
         "draws": 8,
@@ -2219,7 +2219,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.2.0",
+        "player_a": "hivemind_v0.3.2",
         "player_b": "bot:waffleopt",
         "wins_a": 26,
         "draws": 4,
@@ -2236,7 +2236,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.2.0",
+        "player_a": "hivemind_v0.3.2",
         "player_b": "bot:waffle",
         "wins_a": 19,
         "draws": 4,
@@ -2253,7 +2253,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.2.0",
+        "player_a": "hivemind_v0.3.2",
         "player_b": "bot:sparkyn",
         "wins_a": 17,
         "draws": 8,
@@ -2270,7 +2270,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.3.0",
+        "player_a": "hivemind_v0.3.3",
         "player_b": "bot:random",
         "wins_a": 40,
         "draws": 0,
@@ -2287,7 +2287,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.3.0",
+        "player_a": "hivemind_v0.3.3",
         "player_b": "bot:pass",
         "wins_a": 40,
         "draws": 0,
@@ -2304,7 +2304,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.3.0",
+        "player_a": "hivemind_v0.3.3",
         "player_b": "bot:greedy",
         "wins_a": 40,
         "draws": 0,
@@ -2321,7 +2321,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.3.0",
+        "player_a": "hivemind_v0.3.3",
         "player_b": "bot:arcade",
         "wins_a": 40,
         "draws": 0,
@@ -2338,7 +2338,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.3.0",
+        "player_a": "hivemind_v0.3.3",
         "player_b": "bot:expand",
         "wins_a": 39,
         "draws": 0,
@@ -2355,7 +2355,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.3.0",
+        "player_a": "hivemind_v0.3.3",
         "player_b": "bot:pressure",
         "wins_a": 40,
         "draws": 0,
@@ -2372,7 +2372,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.3.0",
+        "player_a": "hivemind_v0.3.3",
         "player_b": "bot:mcts",
         "wins_a": 38,
         "draws": 0,
@@ -2389,7 +2389,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.3.0",
+        "player_a": "hivemind_v0.3.3",
         "player_b": "bot:counter",
         "wins_a": 19,
         "draws": 4,
@@ -2406,7 +2406,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.3.0",
+        "player_a": "hivemind_v0.3.3",
         "player_b": "bot:sparky",
         "wins_a": 24,
         "draws": 8,
@@ -2423,7 +2423,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.3.0",
+        "player_a": "hivemind_v0.3.3",
         "player_b": "bot:waffleopt",
         "wins_a": 26,
         "draws": 4,
@@ -2440,7 +2440,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.3.0",
+        "player_a": "hivemind_v0.3.3",
         "player_b": "bot:waffle",
         "wins_a": 19,
         "draws": 4,
@@ -2457,7 +2457,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.3.0",
+        "player_a": "hivemind_v0.3.3",
         "player_b": "bot:sparkyn",
         "wins_a": 17,
         "draws": 8,
@@ -2474,7 +2474,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.4.0",
+        "player_a": "hivemind_v0.3.4",
         "player_b": "bot:random",
         "wins_a": 40,
         "draws": 0,
@@ -2491,7 +2491,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.4.0",
+        "player_a": "hivemind_v0.3.4",
         "player_b": "bot:pass",
         "wins_a": 40,
         "draws": 0,
@@ -2508,7 +2508,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.4.0",
+        "player_a": "hivemind_v0.3.4",
         "player_b": "bot:greedy",
         "wins_a": 40,
         "draws": 0,
@@ -2525,7 +2525,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.4.0",
+        "player_a": "hivemind_v0.3.4",
         "player_b": "bot:arcade",
         "wins_a": 40,
         "draws": 0,
@@ -2542,7 +2542,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.4.0",
+        "player_a": "hivemind_v0.3.4",
         "player_b": "bot:expand",
         "wins_a": 39,
         "draws": 0,
@@ -2559,7 +2559,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.4.0",
+        "player_a": "hivemind_v0.3.4",
         "player_b": "bot:pressure",
         "wins_a": 40,
         "draws": 0,
@@ -2576,7 +2576,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.4.0",
+        "player_a": "hivemind_v0.3.4",
         "player_b": "bot:mcts",
         "wins_a": 38,
         "draws": 0,
@@ -2593,7 +2593,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.4.0",
+        "player_a": "hivemind_v0.3.4",
         "player_b": "bot:counter",
         "wins_a": 19,
         "draws": 4,
@@ -2610,7 +2610,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.4.0",
+        "player_a": "hivemind_v0.3.4",
         "player_b": "bot:sparky",
         "wins_a": 24,
         "draws": 8,
@@ -2627,7 +2627,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.4.0",
+        "player_a": "hivemind_v0.3.4",
         "player_b": "bot:waffleopt",
         "wins_a": 26,
         "draws": 4,
@@ -2644,7 +2644,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.4.0",
+        "player_a": "hivemind_v0.3.4",
         "player_b": "bot:waffle",
         "wins_a": 19,
         "draws": 4,
@@ -2661,7 +2661,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.4.0",
+        "player_a": "hivemind_v0.3.4",
         "player_b": "bot:sparkyn",
         "wins_a": 17,
         "draws": 8,
@@ -2678,7 +2678,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.5.0",
+        "player_a": "hivemind_v0.3.5",
         "player_b": "bot:random",
         "wins_a": 40,
         "draws": 0,
@@ -2695,7 +2695,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.5.0",
+        "player_a": "hivemind_v0.3.5",
         "player_b": "bot:pass",
         "wins_a": 40,
         "draws": 0,
@@ -2712,7 +2712,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.5.0",
+        "player_a": "hivemind_v0.3.5",
         "player_b": "bot:greedy",
         "wins_a": 40,
         "draws": 0,
@@ -2729,7 +2729,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.5.0",
+        "player_a": "hivemind_v0.3.5",
         "player_b": "bot:arcade",
         "wins_a": 40,
         "draws": 0,
@@ -2746,7 +2746,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.5.0",
+        "player_a": "hivemind_v0.3.5",
         "player_b": "bot:expand",
         "wins_a": 39,
         "draws": 0,
@@ -2763,7 +2763,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.5.0",
+        "player_a": "hivemind_v0.3.5",
         "player_b": "bot:pressure",
         "wins_a": 40,
         "draws": 0,
@@ -2780,7 +2780,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.5.0",
+        "player_a": "hivemind_v0.3.5",
         "player_b": "bot:mcts",
         "wins_a": 37,
         "draws": 0,
@@ -2797,7 +2797,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.5.0",
+        "player_a": "hivemind_v0.3.5",
         "player_b": "bot:counter",
         "wins_a": 20,
         "draws": 4,
@@ -2814,7 +2814,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.5.0",
+        "player_a": "hivemind_v0.3.5",
         "player_b": "bot:sparky",
         "wins_a": 25,
         "draws": 8,
@@ -2831,7 +2831,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.5.0",
+        "player_a": "hivemind_v0.3.5",
         "player_b": "bot:waffleopt",
         "wins_a": 26,
         "draws": 4,
@@ -2848,7 +2848,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.5.0",
+        "player_a": "hivemind_v0.3.5",
         "player_b": "bot:waffle",
         "wins_a": 20,
         "draws": 4,
@@ -2865,7 +2865,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.5.0",
+        "player_a": "hivemind_v0.3.5",
         "player_b": "bot:sparkyn",
         "wins_a": 17,
         "draws": 8,
@@ -2882,7 +2882,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.6.0",
+        "player_a": "hivemind_v0.3.6",
         "player_b": "bot:random",
         "wins_a": 40,
         "draws": 0,
@@ -2899,7 +2899,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.6.0",
+        "player_a": "hivemind_v0.3.6",
         "player_b": "bot:pass",
         "wins_a": 40,
         "draws": 0,
@@ -2916,7 +2916,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.6.0",
+        "player_a": "hivemind_v0.3.6",
         "player_b": "bot:greedy",
         "wins_a": 40,
         "draws": 0,
@@ -2933,7 +2933,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.6.0",
+        "player_a": "hivemind_v0.3.6",
         "player_b": "bot:arcade",
         "wins_a": 40,
         "draws": 0,
@@ -2950,7 +2950,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.6.0",
+        "player_a": "hivemind_v0.3.6",
         "player_b": "bot:expand",
         "wins_a": 39,
         "draws": 0,
@@ -2967,7 +2967,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.6.0",
+        "player_a": "hivemind_v0.3.6",
         "player_b": "bot:pressure",
         "wins_a": 40,
         "draws": 0,
@@ -2984,7 +2984,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.6.0",
+        "player_a": "hivemind_v0.3.6",
         "player_b": "bot:mcts",
         "wins_a": 37,
         "draws": 0,
@@ -3001,7 +3001,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.6.0",
+        "player_a": "hivemind_v0.3.6",
         "player_b": "bot:counter",
         "wins_a": 21,
         "draws": 4,
@@ -3018,7 +3018,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.6.0",
+        "player_a": "hivemind_v0.3.6",
         "player_b": "bot:sparky",
         "wins_a": 24,
         "draws": 8,
@@ -3035,7 +3035,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.6.0",
+        "player_a": "hivemind_v0.3.6",
         "player_b": "bot:waffleopt",
         "wins_a": 26,
         "draws": 4,
@@ -3052,7 +3052,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.6.0",
+        "player_a": "hivemind_v0.3.6",
         "player_b": "bot:waffle",
         "wins_a": 21,
         "draws": 4,
@@ -3069,7 +3069,7 @@
         }
       },
       {
-        "player_a": "hivemind_v1.6.0",
+        "player_a": "hivemind_v0.3.6",
         "player_b": "bot:sparkyn",
         "wins_a": 17,
         "draws": 8,
@@ -3213,8 +3213,8 @@
         "draws": 28,
         "losses": 67
       },
-      "hivemind_v1.0.0": {
-        "player_id": "hivemind_v1.0.0",
+      "hivemind_v0.3.0": {
+        "player_id": "hivemind_v0.3.0",
         "elo": 1242.6889593889764,
         "elo_std": 34.1889277840993,
         "games": 480,
@@ -3222,8 +3222,8 @@
         "draws": 24,
         "losses": 68
       },
-      "hivemind_v1.1.0": {
-        "player_id": "hivemind_v1.1.0",
+      "hivemind_v0.3.1": {
+        "player_id": "hivemind_v0.3.1",
         "elo": 1242.6889593889764,
         "elo_std": 34.1889277840993,
         "games": 480,
@@ -3231,8 +3231,8 @@
         "draws": 24,
         "losses": 68
       },
-      "hivemind_v1.2.0": {
-        "player_id": "hivemind_v1.2.0",
+      "hivemind_v0.3.2": {
+        "player_id": "hivemind_v0.3.2",
         "elo": 1228.8922809525611,
         "elo_std": 33.97757681597471,
         "games": 480,
@@ -3240,8 +3240,8 @@
         "draws": 28,
         "losses": 70
       },
-      "hivemind_v1.3.0": {
-        "player_id": "hivemind_v1.3.0",
+      "hivemind_v0.3.3": {
+        "player_id": "hivemind_v0.3.3",
         "elo": 1228.8922809525611,
         "elo_std": 33.97757681597471,
         "games": 480,
@@ -3249,8 +3249,8 @@
         "draws": 28,
         "losses": 70
       },
-      "hivemind_v1.4.0": {
-        "player_id": "hivemind_v1.4.0",
+      "hivemind_v0.3.4": {
+        "player_id": "hivemind_v0.3.4",
         "elo": 1228.8922809525611,
         "elo_std": 33.977576815974714,
         "games": 480,
@@ -3258,8 +3258,8 @@
         "draws": 28,
         "losses": 70
       },
-      "hivemind_v1.5.0": {
-        "player_id": "hivemind_v1.5.0",
+      "hivemind_v0.3.5": {
+        "player_id": "hivemind_v0.3.5",
         "elo": 1235.7538156768162,
         "elo_std": 34.080157807376644,
         "games": 480,
@@ -3267,8 +3267,8 @@
         "draws": 28,
         "losses": 68
       },
-      "hivemind_v1.6.0": {
-        "player_id": "hivemind_v1.6.0",
+      "hivemind_v0.3.6": {
+        "player_id": "hivemind_v0.3.6",
         "elo": 1239.2118501025004,
         "elo_std": 34.13374363226769,
         "games": 480,
@@ -3337,7 +3337,7 @@
         "timestamp": 1795895655.256864
       },
       {
-        "player_id": "hivemind_v1.0.0",
+        "player_id": "hivemind_v0.3.0",
         "bot_spec": "hivemind",
         "elo": 1249.99,
         "elo_std": 34.74,
@@ -3359,7 +3359,7 @@
         "timestamp": 1795898422.1190405
       },
       {
-        "player_id": "hivemind_v1.1.0",
+        "player_id": "hivemind_v0.3.1",
         "bot_spec": "hivemind",
         "elo": 1247.0,
         "elo_std": 34.6,
@@ -3381,7 +3381,7 @@
         "timestamp": 1795902520.65165
       },
       {
-        "player_id": "hivemind_v1.2.0",
+        "player_id": "hivemind_v0.3.2",
         "bot_spec": "hivemind",
         "elo": 1231.24,
         "elo_std": 34.28,
@@ -3404,7 +3404,7 @@
         "timestamp": 1795906534.902465
       },
       {
-        "player_id": "hivemind_v1.3.0",
+        "player_id": "hivemind_v0.3.3",
         "bot_spec": "hivemind",
         "elo": 1230.55,
         "elo_std": 34.19,
@@ -3427,7 +3427,7 @@
         "timestamp": 1795910631.074065
       },
       {
-        "player_id": "hivemind_v1.4.0",
+        "player_id": "hivemind_v0.3.4",
         "bot_spec": "hivemind",
         "elo": 1230.16,
         "elo_std": 34.12,
@@ -3450,7 +3450,7 @@
         "timestamp": 1795911022.908813
       },
       {
-        "player_id": "hivemind_v1.5.0",
+        "player_id": "hivemind_v0.3.5",
         "bot_spec": "hivemind",
         "elo": 1236.28,
         "elo_std": 34.15,
@@ -3473,7 +3473,7 @@
         "timestamp": 1795911668.6745777
       },
       {
-        "player_id": "hivemind_v1.6.0",
+        "player_id": "hivemind_v0.3.6",
         "bot_spec": "hivemind",
         "elo": 1239.21,
         "elo_std": 34.13,

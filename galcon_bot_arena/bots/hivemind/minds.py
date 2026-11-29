@@ -1,4 +1,4 @@
-"""HiveMind v1.6.0 Minds: Parameterized Proposers, Hybrid Minds, and Grader-Only Minds.
+"""HiveMind v0.3.6 Minds: Parameterized Proposers, Hybrid Minds, and Grader-Only Minds.
 
 Priority calibration framework:
 - ``1.0`` priority unit corresponds approximately to ``1.0`` expected ship value
