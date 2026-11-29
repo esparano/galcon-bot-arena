@@ -1098,6 +1098,47 @@ def test_surrender_mind_passes_all_planets_disables_evac_and_crashes_fleets_into
     assert any(a.mind_name == "Surrender" for a in bot.last_decision_trace.chosen)
 
 
+def test_asymmetric_and_fleet_size_aware_tunnels() -> None:
+    # Obstacle P3 sits near P2 (t=0.80 from P1->P2, t=0.20 from P2->P1)
+    p1 = Planet(1, 1, 100.0, 40.0, 160.0, 100.0, 22.0)
+    p2 = Planet(2, 2, 100.0, 320.0, 160.0, 100.0, 22.0)
+    p3_near_dst = Planet(3, 0, 20.0, 264.0, 160.0, 80.0, 22.0)  # t = (264-40)/280 = 0.80
+    geom = StaticMapGeometry([p1, p2, p3_near_dst])
+    tunnels = MapTunnels(geom, tunnelable_ids=[1, 2])
+
+    # Directed asymmetry: obstacle close to destination hurts strictly more than close to source!
+    d_12 = tunnels.direct_dist(1, 2)
+    d_21 = tunnels.direct_dist(2, 1)
+    assert d_12 > d_21 + 5.0
+    assert tunnels.dist(1, 2) > tunnels.dist(2, 1) + 5.0
+
+    # Clear flight size-awareness: 1 ship has 0 lag; 100 ships has larger lag on small r=14 than large r=28
+    g_small = StaticMapGeometry([Planet(1, 1, 100.0, 40.0, 160.0, 20.0, 14.0), Planet(2, 2, 100.0, 260.0, 160.0, 80.0, 22.0)])
+    g_large = StaticMapGeometry([Planet(1, 1, 100.0, 40.0, 160.0, 100.0, 28.0), Planet(2, 2, 100.0, 260.0, 160.0, 80.0, 22.0)])
+    assert abs(g_small.fleet_direct_dist(1, 2, 1.0) - g_small.raw_dist[0][1]) < 1e-9
+    lag_small_100 = g_small.fleet_direct_dist(1, 2, 100.0) - g_small.raw_dist[0][1]
+    lag_large_100 = g_large.fleet_direct_dist(1, 2, 100.0) - g_large.raw_dist[0][1]
+    assert lag_small_100 > lag_large_100 > 4.0
+
+    # Wide-flank obstacle (b = 1.25 * R_phys): 1 ship clears it with 0 detour; 100 ships still clip it!
+    r_obs = 22.0
+    b_flank = 1.25 * (r_obs + 4.0)
+    g_flank = StaticMapGeometry([
+        Planet(1, 1, 100.0, 40.0, 160.0, 100.0, 22.0),
+        Planet(2, 2, 100.0, 320.0, 160.0, 100.0, 22.0),
+        Planet(3, 0, 20.0, 180.0, 160.0 + b_flank, 80.0, r_obs),
+    ])
+    g_no_flank = StaticMapGeometry([
+        Planet(1, 1, 100.0, 40.0, 160.0, 100.0, 22.0),
+        Planet(2, 2, 100.0, 320.0, 160.0, 100.0, 22.0),
+    ])
+    det_1 = g_flank.fleet_direct_dist(1, 2, 1.0) - g_no_flank.fleet_direct_dist(1, 2, 1.0)
+    det_100 = g_flank.fleet_direct_dist(1, 2, 100.0) - g_no_flank.fleet_direct_dist(1, 2, 100.0)
+    assert det_1 < 1e-6
+    assert det_100 > 5.0
+
+
+
 
 
 

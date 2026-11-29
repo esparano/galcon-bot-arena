@@ -1,4 +1,4 @@
-"""HiveMind v1.4.0 Minds: Parameterized Proposers, Hybrid Minds, and Grader-Only Minds.
+"""HiveMind v1.6.0 Minds: Parameterized Proposers, Hybrid Minds, and Grader-Only Minds.
 
 Priority calibration framework:
 - ``1.0`` priority unit corresponds approximately to ``1.0`` expected ship value
@@ -493,10 +493,11 @@ class DefendMind(Mind):
                 avail = ctx.available_ships(s.id)
                 if avail < 1.0:
                     continue
-                d_tun = ctx.tunnels.dist(s.id, target.id)
-                d_raw = ctx.tunnels.raw_dist(s.id, target.id)
-                use_tun = d_tun <= d_raw + 1e-3 and (d_tun / speed) <= loss_eta - 0.08
-                best_eta = (d_tun / speed) if use_tun else (d_raw / speed)
+                want_est = min(need, avail)
+                d_tun = ctx.tunnels.dist_for_ships(s.id, target.id, want_est)
+                d_dir = ctx.tunnels.direct_dist_for_ships(s.id, target.id, want_est)
+                use_tun = d_tun < d_dir - 1e-3 and (d_tun / speed) <= loss_eta - 0.08
+                best_eta = (d_tun / speed) if use_tun else (d_dir / speed)
                 if best_eta <= loss_eta - 0.08:
                     helpers.append((best_eta, use_tun, s, avail))
             helpers.sort(key=lambda h: h[0])
@@ -841,7 +842,13 @@ class EvacuateMind(Mind):
                 avail = max(0.0, ctx.live_ships.get(s.id, 0.0) - hard_res)
                 if avail < 1.0:
                     continue
-                eta_s = min(ctx.tunnels.dist(s.id, p.id), ctx.tunnels.raw_dist(s.id, p.id)) / speed
+                eta_s = (
+                    min(
+                        ctx.tunnels.dist_for_ships(s.id, p.id, min(need, avail)),
+                        ctx.tunnels.direct_dist_for_ships(s.id, p.id, min(need, avail)),
+                    )
+                    / speed
+                )
                 if eta_s <= loss_eta - 0.08:
                     backup_reach += avail
                     if backup_reach >= need:
@@ -890,7 +897,7 @@ class EvacuateMind(Mind):
                 proj_owner, proj_ships = _effective_target_state(ctx, ep.id)
                 if proj_owner == ctx.player and proj_ships > 4.0 and len(enemy_planets) > 1:
                     continue
-                d_ep = ctx.tunnels.direct_dist(p.id, ep.id)
+                d_ep = ctx.tunnels.direct_dist_for_ships(p.id, ep.id, ships_now)
                 eta_ep = d_ep / speed
                 ep_def = (proj_ships if proj_owner == ctx.opp else 0.0) + float(ep.production) * prod_rate * eta_ep
                 can_cap = ships_now > ep_def + 1.0
@@ -1120,7 +1127,7 @@ class SnipeMind(Mind):
                 avail = ctx.available_ships(s.id)
                 if avail < need_min:
                     continue
-                eta_s = ctx.tunnels.raw_dist(s.id, n.id) / speed
+                eta_s = ctx.tunnels.direct_dist_for_ships(s.id, n.id, max(2.0, need_min)) / speed
                 wait_dt = (cap_eta + par.snipe_min_lag_sec) - eta_s
                 if 0.0 < wait_dt <= par.snipe_wait_horizon_sec:
                     if best_wait is None or wait_dt < best_wait[0]:
@@ -1172,7 +1179,8 @@ class SnipeMind(Mind):
                 avail = ctx.available_ships(s.id)
                 if avail < 2.0:
                     continue
-                eta_s = ctx.tunnels.raw_dist(s.id, nid) / speed
+                est_snipe = max(2.0, leftover + par.snipe_safety_margin_ships)
+                eta_s = ctx.tunnels.direct_dist_for_ships(s.id, nid, est_snipe) / speed
                 if min_eta <= eta_s <= max_eta:
                     lag = eta_s - cap_eta
                     # Include any enemy fleets arriving between cap_eta and eta_s

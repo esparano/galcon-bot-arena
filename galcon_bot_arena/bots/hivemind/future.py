@@ -224,12 +224,12 @@ def simulate_full_attack(
     for p in sim.planets.values():
         if p.owner == 0:
             continue
-        d = tunnels.dist(p.id, target_id)
         p_ships = (
             float(planet_ships_override[p.id])
             if (planet_ships_override is not None and p.id in planet_ships_override)
             else float(p.ships)
         )
+        d = tunnels.dist_for_ships(p.id, target_id, max(1.0, p_ships))
         sources.append((d, True, False, p.owner, p.id, p_ships, float(p.production)))
 
     # Conserve already-queued same-tick sends to non-neutral planets (neutral sends pay neutral capture cost).
@@ -243,9 +243,11 @@ def simulate_full_attack(
             if dst_p.owner == 0 and dst_id != target_id:
                 continue
             if sim.allow_redirect:
-                d = tunnels.dist(src_id, target_id)
+                d = tunnels.dist_for_ships(src_id, target_id, sent_ships)
             else:
-                d = tunnels.dist(src_id, dst_id) + tunnels.dist(dst_id, target_id)
+                d = tunnels.dist_for_ships(src_id, dst_id, sent_ships) + tunnels.dist_for_ships(
+                    dst_id, target_id, sent_ships
+                )
             sources.append((d, False, False, player, -1000 - idx, float(sent_ships), 0.0))
 
     for fl in sim.fleets.values():

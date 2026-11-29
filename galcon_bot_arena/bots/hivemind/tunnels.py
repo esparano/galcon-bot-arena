@@ -1,18 +1,21 @@
-"""Congestion-aware planet tunneling, calibrated flight distances, and map geometry for HiveMind.
+"""Congestion-aware planet tunneling, directed fleet-size-aware flight distances, and map geometry.
 
 Ported from ``GalconModVault/esparano/utils/map/mod_map_tunnels.lua`` and calibrated
-directly against ``GalconSim``'s 20 Hz steering & radial-pushout physics:
+directly against ``GalconSim``'s 20 Hz multi-unit steering & radial-pushout physics
+across the full 1..100 ship combat range:
 - ``StaticMapGeometry`` computes once per map layout:
   1. Exact surface-to-surface ``raw_dist``.
-  2. Simulator-calibrated obstruction flight distance ``direct_dist`` (empirically
-     validated on unseen 16-planet maps at RMSE 5.88u / 0.15s vs. 17.03u / 0.43s for
-     the legacy ``diff^2 / 120`` heuristic, and >2x faster).
+  2. Directed (asymmetric ``t``-weighted) corridor obstacle descriptors ``corridor_obs[i][j]``
+     and nominal combat-fleet ``direct_dist[i][j]``, plus ``O(1)`` fleet-size-aware
+     ``fleet_direct_dist(src_id, dst_id, ships)`` (validated on 2,493 unseen directed
+     flights across 1..100 ships at RMSE 5.50u / 0.14s, MAE 3.86u / 0.10s, bias +0.25u).
   3. Outlier-resistant, median-centered production-weighted closeness centrality
      (``static_closeness_adv`` in seconds faster than median planet, plus ``centrality``
      in ``[0, 1]``).
   4. Static congestion-corrected local production cluster density ``cluster_prod``.
-- ``MapTunnels`` runs incremental Floyd-Warshall pivots over tunnelable planets to give
-  ``tunnel_dist``, first-hop ``alias_id``, and ``front_planets``.
+- ``MapTunnels`` runs directed incremental Floyd-Warshall pivots over tunnelable planets
+  to give ``tunnel_dist``, first-hop ``alias_id``, fleet-size-aware ``dist_for_ships``,
+  and ``front_planets``.
 """
 
 from __future__ import annotations
@@ -23,11 +26,63 @@ from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from galcon_bot_arena.sim import DEFAULT_FLEET_SPEED, Fleet, GalconSim, Planet, SHIP_RADIUS
 
-# Empirically calibrated against 20 Hz GalconSim multi-unit fleet landings (10-ship & 25-ship
-# combat fleets across 50 generated 16-planet maps: unseen Val RMSE = 5.88u / 0.15s, MAE = 4.12u).
-CORRIDOR_SPREAD_PAD: float = 12.0   # Effective half-width padding for multi-unit fleet clouds
-OBSTACLE_DETOUR_COEF: float = 1.194  # Detour slope per (r_k + SHIP_RADIUS) * penetration ratio
-LAUNCH_SPREAD_LAG: float = 3.8      # Mean perimeter launch-ring lag on multi-unit sends
+# Empirically calibrated against 20 Hz GalconSim multi-unit flights across 1..100 ships,
+# varying planet radii (14..30) and impact parameters / longitudinal placements (t in 0.2..0.8):
+# Unseen validation (2,493 directed flights, 5..100 ships): RMSE = 5.50u (0.14s), MAE = 3.86u (0.10s).
+SIZE_LAG_SU: float = 0.56          # Spawn-disc & separation lag slope per sqrt(U - 1)
+SIZE_LAG_RSRC: float = 15.0        # Small-source-radius lag term (15 / r_src) * sqrt(U - 1)
+SIZE_PAD_SU: float = 3.71          # Effective cloud corridor half-width per sqrt(U - 1) (~62% of 6*sqrt(U))
+ASYM_DETOUR_COEF: float = 1.009    # Detour slope per (r_k + SHIP_RADIUS) * penetration ratio
+ASYM_T_SLOPE: float = 0.897        # Longitudinal asymmetry: obstacles near target hurt more than near source
+SMALL_PEAK_COEF: float = 1.52      # Small-fleet (1-4 unit) dead-center antipode stagnation peak
+SMALL_PEAK_DECAY: float = 4.04     # Exponential decay (in physical units) of dead-center stagnation peak
+NOMINAL_COMBAT_SHIPS: float = 20.0 # Representative fleet size for static graph direct_dist[i][j]
+MAX_CORRIDOR_PAD: float = 36.0     # Pre-filter pad covering fleets up to ~100 physical units
+
+# Backwards-compatible constants retained for external callers/tests
+CORRIDOR_SPREAD_PAD: float = 12.0
+OBSTACLE_DETOUR_COEF: float = ASYM_DETOUR_COEF
+LAUNCH_SPREAD_LAG: float = 3.8
+
+
+def effective_physical_units(ships: float) -> int:
+    """Approximate unthrottled Galcon 2 physical unit count ``min(N, sqrt(17*N))`` for ``ships``."""
+    s = float(ships)
+    if s <= 1.5:
+        return 1
+    return max(1, min(int(s), int(math.sqrt(17.0 * s))))
+
+
+def _eval_directed_flight_dist(
+    raw_d: float,
+    r_src: float,
+    obs_list: Tuple[Tuple[float, float, float], ...],
+    ships: float,
+) -> float:
+    """Evaluate calibrated directed flight distance for a fleet of ``ships`` ships."""
+    u = effective_physical_units(ships)
+    if u <= 1:
+        lag = 0.0
+        pad = 0.0
+        small_w = 1.0
+    else:
+        su = math.sqrt(float(u) - 1.0)
+        lag = (SIZE_LAG_SU + SIZE_LAG_RSRC / max(10.0, r_src)) * su
+        pad = SIZE_PAD_SU * su
+        small_w = math.exp(-(float(u) - 1.0) / SMALL_PEAK_DECAY) if u <= 14 else 0.0
+
+    if not obs_list:
+        return raw_d + lag
+
+    det = 0.0
+    for r_phys, perp, t_mult in obs_list:
+        r_eff = r_phys + pad
+        if perp < r_eff:
+            det += ASYM_DETOUR_COEF * r_phys * (1.0 - perp / r_eff) * t_mult
+        if small_w > 1e-3 and perp < r_phys:
+            pen0 = 1.0 - perp / r_phys
+            det += SMALL_PEAK_COEF * small_w * r_phys * (pen0 * pen0 * pen0)
+    return raw_d + lag + det
 
 
 def edge_distance(src: Planet, dst: Planet) -> float:
@@ -56,13 +111,15 @@ def fleet_front_distance(fleet: Fleet, target: Planet) -> float:
 
 
 class StaticMapGeometry:
-    """Precomputed static pairwise planet distances, calibrated obstruction detours, and centrality."""
+    """Precomputed static pairwise planet distances, directed corridor obstacles, and centrality."""
 
     __slots__ = (
         "planet_ids",
         "id_to_idx",
         "n",
+        "radii",
         "raw_dist",
+        "corridor_obs",
         "direct_dist",
         "avg_congestion_ratio",
         "sorted_neighbors",
@@ -80,6 +137,11 @@ class StaticMapGeometry:
         n = len(ordered)
         self.n: int = n
 
+        xs = [float(p.x) for p in ordered]
+        ys = [float(p.y) for p in ordered]
+        rs = [float(p.radius) for p in ordered]
+        self.radii: Tuple[float, ...] = tuple(rs)
+
         raw_dist: List[List[float]] = [[0.0] * n for _ in range(n)]
         for i in range(n):
             pi = ordered[i]
@@ -89,30 +151,33 @@ class StaticMapGeometry:
                 raw_dist[j][i] = d
         self.raw_dist = raw_dist
 
-        # Simulator-calibrated obstruction flight distance:
-        # For each pair (i, j), project non-endpoint planets k onto segment i->j and accumulate
-        # radial-pushout detour proportional to (r_k + SHIP_RADIUS) * corridor penetration ratio.
+        # Precompute directed corridor obstacle tuples `(r_phys, perp, t_mult)` for every (i, j)
+        # and nominal combat-fleet directed distances `direct_dist[i][j]` (asymmetric: obstacles
+        # near the destination impede more than obstacles near the source).
+        empty_obs: Tuple[Tuple[float, float, float], ...] = ()
+        corridor_obs: List[List[Tuple[Tuple[float, float, float], ...]]] = [
+            [empty_obs] * n for _ in range(n)
+        ]
         direct_dist: List[List[float]] = [[0.0] * n for _ in range(n)]
         sum_dist = 0.0
         sum_obs_corr = 0.0
-        xs = [float(p.x) for p in ordered]
-        ys = [float(p.y) for p in ordered]
-        rs = [float(p.radius) for p in ordered]
 
         for i in range(n):
             xi, yi, ri = xs[i], ys[i], rs[i]
             for j in range(i + 1, n):
                 d_ij = raw_dist[i][j]
+                rj = rs[j]
                 vx = xs[j] - xi
                 vy = ys[j] - yi
                 seg_len = math.hypot(vx, vy)
-                corr = 0.0
+                obs_ij: List[Tuple[float, float, float]] = []
+                obs_ji: List[Tuple[float, float, float]] = []
                 if seg_len > 1e-6:
                     inv_len = 1.0 / seg_len
                     ux = vx * inv_len
                     uy = vy * inv_len
                     min_proj = ri * 0.5
-                    max_proj = seg_len - rs[j] * 0.5
+                    max_proj = seg_len - rj * 0.5
                     for k in range(n):
                         if k == i or k == j:
                             continue
@@ -123,17 +188,30 @@ class StaticMapGeometry:
                             continue
                         perp = abs(wx * uy - wy * ux)
                         r_phys = rs[k] + SHIP_RADIUS
-                        r_eff = r_phys + CORRIDOR_SPREAD_PAD
-                        if perp < r_eff:
-                            u = 1.0 - perp / r_eff
-                            corr += OBSTACLE_DETOUR_COEF * r_phys * u
+                        if perp < r_phys + MAX_CORRIDOR_PAD:
+                            t_frac = proj * inv_len
+                            t_mult_ij = max(0.2, 1.0 + ASYM_T_SLOPE * (t_frac - 0.5))
+                            t_mult_ji = max(0.2, 1.0 + ASYM_T_SLOPE * ((1.0 - t_frac) - 0.5))
+                            obs_ij.append((r_phys, perp, t_mult_ij))
+                            obs_ji.append((r_phys, perp, t_mult_ji))
 
-                val = d_ij + LAUNCH_SPREAD_LAG + corr
-                direct_dist[i][j] = val
-                direct_dist[j][i] = val
+                tup_ij = tuple(obs_ij) if obs_ij else empty_obs
+                tup_ji = tuple(obs_ji) if obs_ji else empty_obs
+                corridor_obs[i][j] = tup_ij
+                corridor_obs[j][i] = tup_ji
+
+                val_ij = _eval_directed_flight_dist(d_ij, ri, tup_ij, NOMINAL_COMBAT_SHIPS)
+                val_ji = _eval_directed_flight_dist(d_ij, rj, tup_ji, NOMINAL_COMBAT_SHIPS)
+                direct_dist[i][j] = val_ij
+                direct_dist[j][i] = val_ji
+
+                # Track pure obstacle detour ratio (excluding launch lag) for already-flying fleets
+                clear_ij = _eval_directed_flight_dist(d_ij, ri, empty_obs, NOMINAL_COMBAT_SHIPS)
+                clear_ji = _eval_directed_flight_dist(d_ij, rj, empty_obs, NOMINAL_COMBAT_SHIPS)
                 sum_dist += 2.0 * d_ij
-                sum_obs_corr += 2.0 * corr
+                sum_obs_corr += (val_ij - clear_ij) + (val_ji - clear_ji)
 
+        self.corridor_obs = corridor_obs
         self.direct_dist = direct_dist
         # Pure obstacle detour ratio (excludes launch lag since already-flying fleets have launched).
         self.avg_congestion_ratio: float = (sum_obs_corr / sum_dist) if sum_dist > 1e-9 else 0.0
@@ -200,6 +278,23 @@ class StaticMapGeometry:
             self.centrality = {}
             self.cluster_prod = {}
 
+    def fleet_direct_dist_by_idx(self, i: int, j: int, ships: float) -> float:
+        """O(1) directed fleet-size-aware direct flight distance between indices ``i -> j``."""
+        if i == j:
+            return 0.0
+        return _eval_directed_flight_dist(
+            self.raw_dist[i][j],
+            self.radii[i],
+            self.corridor_obs[i][j],
+            ships,
+        )
+
+    def fleet_direct_dist(self, src_id: int, dst_id: int, ships: float) -> float:
+        """O(1) directed fleet-size-aware direct flight distance for ``src_id -> dst_id``."""
+        if src_id == dst_id:
+            return 0.0
+        return self.fleet_direct_dist_by_idx(self.id_to_idx[src_id], self.id_to_idx[dst_id], ships)
+
 
 class MapTunnels:
     """Dynamic shortest-path tunnel graph over non-neutral (and planned-capture) planets."""
@@ -236,23 +331,25 @@ class MapTunnels:
         self._relax_via(idx)
 
     def _relax_via(self, k: int) -> None:
-        """One Floyd-Warshall pivot step through planet index ``k``."""
+        """One directed Floyd-Warshall pivot step through planet index ``k``."""
         n = self.geom.n
         td = self.tunnel_dist
         al = self.alias_idx
         row_k = td[k]
         for i in range(n):
+            if i == k:
+                continue
             dik = td[i][k]
             row_i = td[i]
             al_i = al[i]
             al_ik = al_i[k]
-            for j in range(i + 1, n):
+            for j in range(n):
+                if j == i or j == k:
+                    continue
                 cand = dik + row_k[j]
                 if cand < row_i[j] - 1e-5:
                     row_i[j] = cand
-                    td[j][i] = cand
                     al_i[j] = al_ik
-                    al[j][i] = al[j][k]
 
     def dist(self, src_id: int, dst_id: int) -> float:
         i = self.geom.id_to_idx[src_id]
@@ -263,6 +360,35 @@ class MapTunnels:
         i = self.geom.id_to_idx[src_id]
         j = self.geom.id_to_idx[dst_id]
         return self.geom.direct_dist[i][j]
+
+    def direct_dist_for_ships(self, src_id: int, dst_id: int, ships: float) -> float:
+        """Directed fleet-size-aware direct flight distance for ``ships`` leaving ``src_id``."""
+        return self.geom.fleet_direct_dist(src_id, dst_id, ships)
+
+    def dist_for_ships(self, src_id: int, dst_id: int, ships: float) -> float:
+        """Directed fleet-size-aware shortest path (direct vs. multi-hop tunnel) for ``ships``."""
+        if src_id == dst_id:
+            return 0.0
+        geom = self.geom
+        i = geom.id_to_idx[src_id]
+        j = geom.id_to_idx[dst_id]
+        d_dir = geom.fleet_direct_dist_by_idx(i, j, ships)
+        nxt = self.alias_idx[i][j]
+        if nxt == j:
+            return d_dir
+        # Sum fleet-size-aware hop distances along the tunnel route (typically 2 hops)
+        tun = 0.0
+        cur = i
+        steps = 0
+        limit = geom.n
+        while cur != j and steps < limit:
+            hop = self.alias_idx[cur][j]
+            if hop == cur:
+                return d_dir
+            tun += geom.fleet_direct_dist_by_idx(cur, hop, ships)
+            cur = hop
+            steps += 1
+        return tun if (cur == j and tun < d_dir) else d_dir
 
     def raw_dist(self, src_id: int, dst_id: int) -> float:
         i = self.geom.id_to_idx[src_id]
@@ -280,13 +406,13 @@ class MapTunnels:
     def fleet_tunnel_dist(self, fleet: Fleet, target: Planet, sim: GalconSim) -> float:
         best = self.fleet_direct_dist(fleet, target)
         t_idx = self.geom.id_to_idx[target.id]
-        td_t = self.tunnel_dist[t_idx]
+        td = self.tunnel_dist
         mul = 1.0 + self.geom.avg_congestion_ratio
         for k, is_tun in enumerate(self.tunnelable):
             if not is_tun:
                 continue
             p = sim.planets[self.geom.planet_ids[k]]
-            d = mul * fleet_direct_distance(fleet, p) + td_t[k]
+            d = mul * fleet_direct_distance(fleet, p) + td[k][t_idx]
             if d < best:
                 best = d
         return best

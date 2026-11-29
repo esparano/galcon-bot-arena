@@ -9,6 +9,7 @@
 - **`v1.3.0`**: Added `EvacuateMind` — fires a 100% fleet out of imminently doomed planets with no possibility of backup saving them, converting doomed garrisons into high-value Redirects-ON harassers / counter-captures / replacement neutrals / friendly rallies right before impact, with full `HiveMindParams` parameterization (`evacuate` group) and `ctx.jit_defended_ids` / `ctx.defend_queued_ids` guards.
 - **`v1.4.0`**: Added hybrid `SnipeMind` (split-second planet & fleet-redirect neutral sniping, JIT ambush reservations, anti-self-snipe grading, and last-second leading-edge `fleet_front_distance` anti-snipe redirects that hold bait while far and counter-punch exposed snipe sources), deduplicating snipe/redirect-trick logic out of `ExpandMind` and `RedirectMind` (`#4` Redirects-ON `+1081.8`, `42.5%` vs `bot:waffleopt`).
 - **`v1.5.0`**: Added `SurrenderMind` (passes all planets, disables `EvacuateMind`/`FloatMind`, crashes remaining fleets into nearest absorbing high-value neutral without capturing it) and refined `EvacuateMind` (never evacuates last planet alive, prefers enemy-cluster outposts over own-cluster/central mid-planets — `#4` Redirects-ON `+1091.3`, Redirects-OFF `+1236.3`).
+- **`v1.6.0`** *(current)*: Upgraded `tunnels.py` to the directed (asymmetric $t$-weighted) + fleet-size-aware (`1..100` ship) flight-distance model with directed Floyd-Warshall relaxation and `dist_for_ships` / `direct_dist_for_ships` wired into `simulate_full_attack`, `DefendMind`, `SnipeMind`, and `EvacuateMind`.
 
 ---
 

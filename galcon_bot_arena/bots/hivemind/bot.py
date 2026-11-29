@@ -1,4 +1,4 @@
-"""HiveMind v1.4.0: Parameterized, Position-Conditioned Propose + Grade Galcon bot.
+"""HiveMind v1.6.0: Parameterized, Position-Conditioned Propose + Grade Galcon bot.
 
 Architecture:
 - Every ``Mind`` participates in a unified per-tick deliberation loop:
