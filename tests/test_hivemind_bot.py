@@ -733,8 +733,9 @@ def test_evacuate_mind_fires_100pct_harasser_only_when_doomed_and_imminent() -> 
         units=[[324.0, 160.0]],
         unit_headings=[[-1.0, 0.0]],
     )
+    default_p = HiveMindParams()
     sim_doomed = GalconSim(planets_doomed, [en_imminent], allow_redirect=True, use_cpp=True)
-    bot = HiveMindBot(record_trace=True)
+    bot = HiveMindBot(params=default_p, record_trace=True)
     orders = bot.act(sim_doomed, player=1)
     evac_orders = [o for o in orders if isinstance(o, SendOrder) and o.src_id == 2]
     assert len(evac_orders) == 1
@@ -758,7 +759,7 @@ def test_evacuate_mind_fires_100pct_harasser_only_when_doomed_and_imminent() -> 
         unit_headings=[[-1.0, 0.0]],
     )
     sim_far = GalconSim(planets_doomed, [en_far], allow_redirect=True, use_cpp=True)
-    orders_far = HiveMindBot().act(sim_far, player=1)
+    orders_far = HiveMindBot(params=default_p).act(sim_far, player=1)
     assert not any(isinstance(o, SendOrder) and o.src_id == 2 and o.percent == 100 for o in orders_far)
 
     # Scenario 3: Backup CAN save P2 (P1 sits right next door with 60 ships, arriving before impact) -> NO evac!
@@ -781,13 +782,13 @@ def test_evacuate_mind_fires_100pct_harasser_only_when_doomed_and_imminent() -> 
         unit_headings=[[-1.0, 0.0]],
     )
     sim_save = GalconSim(planets_saveable, [en_saveable], allow_redirect=True, use_cpp=True)
-    orders_save = HiveMindBot().act(sim_save, player=1)
+    orders_save = HiveMindBot(params=default_p).act(sim_save, player=1)
     assert any(isinstance(o, SendOrder) and o.src_id == 1 and o.dst_id == 2 for o in orders_save)
     assert not any(isinstance(o, SendOrder) and o.src_id == 2 and o.percent == 100 for o in orders_save)
 
     # Scenario 4: Redirects OFF with fortified enemy planets -> evacuates 100% safely to friendly planet P1!
     sim_noredir = GalconSim(planets_doomed, [en_imminent], allow_redirect=False, use_cpp=True)
-    orders_nr = HiveMindBot().act(sim_noredir, player=1)
+    orders_nr = HiveMindBot(params=default_p).act(sim_noredir, player=1)
     evac_nr = [o for o in orders_nr if isinstance(o, SendOrder) and o.src_id == 2]
     assert len(evac_nr) == 1
     assert evac_nr[0].percent == 100
@@ -812,7 +813,7 @@ def test_evacuate_mind_fires_100pct_harasser_only_when_doomed_and_imminent() -> 
         unit_headings=[[-1.0, 0.0]],
     )
     sim_last = GalconSim(planets_last, [en_last], allow_redirect=True, use_cpp=True)
-    orders_last = HiveMindBot().act(sim_last, player=1)
+    orders_last = HiveMindBot(params=default_p).act(sim_last, player=1)
     assert not any(isinstance(o, SendOrder) and o.src_id == 2 and o.percent == 100 for o in orders_last)
 
     # Scenario 7: Doomed planet embedded inside OUR OWN cluster (closer to friendly P1 than enemy P3)
@@ -836,7 +837,7 @@ def test_evacuate_mind_fires_100pct_harasser_only_when_doomed_and_imminent() -> 
         unit_headings=[[-1.0, 0.0]],
     )
     sim_own = GalconSim(planets_own_cluster, [en_own], allow_redirect=True, use_cpp=True)
-    orders_own = HiveMindBot().act(sim_own, player=1)
+    orders_own = HiveMindBot(params=default_p).act(sim_own, player=1)
     assert not any(isinstance(o, SendOrder) and o.src_id == 2 and o.percent == 100 for o in orders_own)
 
     # Scenario 6: JIT-defended planet (DefendMind reserves nearby P1 for JIT launch) must NEVER be evacuated!
