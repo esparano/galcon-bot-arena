@@ -921,6 +921,10 @@ class DefendMind(Mind):
         target_floor = surv_buf + max(0.0, float(par.defend_safety_margin_ships))
 
         my_planets = [p for p in sim.planets.values() if p.owner == ctx.player]
+        speed = max(1e-6, float(sim.fleet_speed))
+        prod_rate = 1.0 / float(PRODUCTION_DIVISOR)
+        nbr_prod_cred = max(0.0, float(par.defend_neighbor_future_prod_credit))
+
         for p in my_planets:
             tl = ctx.timelines[p.id]
             if tl.inc_enemy <= 0.0:
@@ -929,12 +933,26 @@ class DefendMind(Mind):
             # (0 <= min_hold < survival_buffer) so bare-minimum captures are never ignored!
             trigger_waves = _compute_deficit_waves(tl, surv_buf, target_floor)
             if trigger_waves:
-                ideal_keep = ctx.live_ships[p.id]
-                ctx.defend_desired_reserved[p.id] = max(ctx.defend_desired_reserved.get(p.id, 0.0), ideal_keep)
-                if hard_frac > 1e-6:
-                    ctx.reservations.reserve(p.id, ideal_keep * hard_frac, max_ships=ctx.live_ships[p.id])
-                ctx.threatened_ids.add(p.id)
                 first_eta = trigger_waves[0][0]
+                peak_req = trigger_waves[-1][1]
+                # Credit closer neighbors' future pre-launch production so far-away enemy fleets
+                # don't prematurely lock up our planets when future production already covers them!
+                nbr_future_prod = 0.0
+                if nbr_prod_cred > 1e-6 and first_eta > par.defend_planet_eta_margin_sec:
+                    for q in my_planets:
+                        if q.id == p.id:
+                            continue
+                        eta_qp = ctx.tunnels.dist(q.id, p.id) / speed
+                        pre_launch = first_eta - eta_qp - par.defend_planet_eta_margin_sec
+                        if pre_launch > 0.0:
+                            nbr_future_prod += float(q.production) * prod_rate * pre_launch
+                prod_surplus_over_need = max(0.0, nbr_prod_cred * nbr_future_prod - peak_req)
+                ideal_keep = max(0.0, ctx.live_ships[p.id] - prod_surplus_over_need)
+                if ideal_keep > 1e-4:
+                    ctx.defend_desired_reserved[p.id] = max(ctx.defend_desired_reserved.get(p.id, 0.0), ideal_keep)
+                    if hard_frac > 1e-6:
+                        ctx.reservations.reserve(p.id, ideal_keep * hard_frac, max_ships=ctx.live_ships[p.id])
+                ctx.threatened_ids.add(p.id)
                 def_val = _planet_defense_value(ctx, p, delay_sec=first_eta, saved_garrison=ctx.live_ships[p.id])
                 self._threatened.append((first_eta, p, def_val))
             else:
@@ -963,7 +981,7 @@ class DefendMind(Mind):
                 fl for fl in sim.fleets.values() if fl.owner == ctx.player and fl.ships >= 1.0
             ]
             used_fids: set[int] = set()
-            for _first_eta, target, _def_val in self._threatened:
+            for first_eta, target, _def_val in self._threatened:
                 tl = ctx.timelines[target.id]
                 waves = _compute_deficit_waves(tl, surv_buf, target_floor)
                 if not waves:
@@ -973,12 +991,19 @@ class DefendMind(Mind):
                 )
                 if savable and jit_res and not legs and not fids:
                     for sid, amt in jit_res:
-                        ctx.defend_desired_reserved[sid] = min(
-                            ctx.live_ships[sid],
-                            ctx.defend_desired_reserved.get(sid, 0.0) + amt,
-                        )
-                        if hard_frac > 1e-6:
-                            ctx.reservations.reserve(sid, amt * hard_frac, max_ships=ctx.live_ships[sid])
+                        # Only reserve the deficit above what sid will produce before its JIT launch!
+                        sp = sim.planets[sid]
+                        eta_st = ctx.tunnels.dist(sid, target.id) / speed
+                        pre_jit_sec = max(0.0, first_eta - eta_st - par.defend_jit_window_sec)
+                        pre_jit_prod = nbr_prod_cred * float(sp.production) * prod_rate * pre_jit_sec
+                        net_jit_res = max(0.0, amt - pre_jit_prod)
+                        if net_jit_res > 1e-4:
+                            ctx.defend_desired_reserved[sid] = min(
+                                ctx.live_ships[sid],
+                                ctx.defend_desired_reserved.get(sid, 0.0) + net_jit_res,
+                            )
+                            if hard_frac > 1e-6:
+                                ctx.reservations.reserve(sid, net_jit_res * hard_frac, max_ships=ctx.live_ships[sid])
                     ctx.jit_defended_ids.add(target.id)
 
     def suggest_actions(self, ctx: HiveContext) -> List[Action]:
@@ -3179,18 +3204,135 @@ class ExpandMind(Mind):
 
 
 class AttackMind(Mind):
-    """Front-line pressure, opportunistic enemy captures, and coordinated endgame push."""
+    """Coordinated enemy captures, base-trade swaps, attrition push & back-planet harass launches.
+
+    - Planet sends only (offensive fleet redirects are owned by ``RedirectMind``).
+    - Evaluates ALL enemy planets in exact discounted future-ship PV swing (2 * PV) plus
+      nearby lightly-defended enemy-cluster richness, using surplus-first Pass A plus an optional
+      soft-borrow Pass B so huge enemy-cluster swaps / base-trades naturally beat weak-planet reserves.
+    - Strong fronts with local ship dominance or tunneling reinforcements push hard for attrition
+      (10-0 > 110-100); when behind or on a single front without breakthrough, penalizes fruitless
+      splatting into fortified fronts and (on Redirects ON) proposes back-planet harasser launches
+      that hand off cleanly to ``RedirectMind``.
+    """
 
     name = "Attack"
 
-    def suggest_actions(self, ctx: HiveContext) -> List[Action]:
+    @staticmethod
+    def _enemy_cluster_richness(
+        ctx: HiveContext,
+        ep: Planet,
+        en_planets: Sequence[Planet],
+        tau_pv: float,
+        tau_cl: float,
+        ship_scale: float,
+    ) -> Tuple[float, float]:
+        """Return ``(nearby_enemy_cluster_pv, nearby_enemy_ships)`` smoothly weighted by ETA."""
+        speed = max(1e-6, float(ctx.sim.fleet_speed))
+        cl_pv = 0.0
+        cl_ships = 0.0
+        for oep in en_planets:
+            if oep.id == ep.id:
+                continue
+            eta_oe = ctx.tunnels.dist(ep.id, oep.id) / speed
+            w = math.exp(-eta_oe / tau_cl)
+            cl_pv += discounted_future_prod(ctx, oep.production, tau_pv, delay_sec=eta_oe) * w
+            cl_ships += float(oep.ships) * w
+        richness = cl_pv / (1.0 + cl_ships / max(1.0, ship_scale))
+        return richness, cl_ships
+
+    def _propose_capture_for_pool(
+        self,
+        ctx: HiveContext,
+        ep: Planet,
+        my_planets: Sequence[Planet],
+        ships_map: Dict[int, float],
+        *,
+        ep_cluster_rich: float,
+        is_borrow: bool,
+        emitted_sigs: Set[Tuple[int, Tuple[Tuple[int, int], ...]]],
+    ) -> Optional[Action]:
         sim = ctx.sim
         par = ctx.params
         speed = max(1e-6, float(sim.fleet_speed))
         prod_rate = 1.0 / float(PRODUCTION_DIVISOR)
+        tau_pv = max(0.5, float(par.attack_prod_discount_tau_sec))
+        tl = ctx.timelines[ep.id]
+        base_def = tl.final_ships if tl.final_owner == ctx.opp else float(ep.ships)
+        already_extra = ctx.extra_inc_my.get(ep.id, 0.0)
 
+        attackers: List[Tuple[float, Planet, float]] = []
+        for p in my_planets:
+            av = ships_map.get(p.id, 0.0)
+            if av >= 1.0:
+                d = ctx.tunnels.dist_for_ships(p.id, ep.id, min(av, max(1.0, base_def + 5.0)))
+                attackers.append((d, p, av))
+        if not attackers:
+            return None
+        attackers.sort(key=lambda item: item[0])
+
+        cum_ships = 0.0
+        chosen: List[Tuple[float, Planet, float]] = []
+        for d, p, av in attackers:
+            chosen.append((d, p, av))
+            cum_ships += av
+            eta = d / speed
+            need = max(1.0, base_def + float(ep.production) * prod_rate * eta + 1.5 - already_extra)
+            if cum_ships >= need:
+                target_send = min(cum_ships, need * par.attack_wave_margin)
+                legs: List[SendLeg] = []
+                rem = target_send
+                for _cd, cp, cav in chosen:
+                    if rem < 1.0 - 1e-6:
+                        break
+                    take = min(rem, cav)
+                    if take >= 1.0:
+                        legs.append(SendLeg(src_id=cp.id, desired_ships=take, use_tunnel=True))
+                        rem -= take
+                if not legs:
+                    return None
+                sig = (ep.id, tuple((lg.src_id, int(round(lg.desired_ships))) for lg in legs))
+                if sig in emitted_sigs:
+                    return None
+                emitted_sigs.add(sig)
+
+                fa_ep = ctx.get_full_attack(ep.id)
+                sent_tot = sum(lg.desired_ships for lg in legs)
+                pv_swing = par.defend_prod_swing_mult * discounted_future_prod(
+                    ctx, ep.production, tau_pv, delay_sec=eta
+                )
+                prio = (
+                    par.attack_base_bias
+                    + par.attack_pv_scale * pv_swing
+                    + par.attack_cluster_richness_weight * ep_cluster_rich
+                    + par.attack_fa_net_weight * float(fa_ep.net_ships)
+                    - par.attack_cost_weight * sent_tot
+                )
+                tag_lbl = "attack-swap" if is_borrow else "attack"
+                return Action.make_send(
+                    priority=prio,
+                    mind=self.name,
+                    description=f"{tag_lbl} P{ep.id} (send={sent_tot:.0f}s, eta={eta:.1f}s, fa={fa_ep.net_ships:+.0f})",
+                    target_id=ep.id,
+                    legs=legs,
+                    tags=("attack",),
+                    meta={"need": need, "fa_net": fa_ep.net_ships, "pv_swing": pv_swing},
+                )
+        return None
+
+    def suggest_actions(self, ctx: HiveContext) -> List[Action]:
+        if ctx.surrender_active:
+            return []
+        sim = ctx.sim
+        par = ctx.params
+        speed = max(1e-6, float(sim.fleet_speed))
+        prod_rate = 1.0 / float(PRODUCTION_DIVISOR)
+        tau_pv = max(0.5, float(par.attack_prod_discount_tau_sec))
+        tau_cl = max(0.25, float(par.attack_cluster_tau_sec))
+
+        my_planets = [p for p in sim.planets.values() if p.owner == ctx.player]
         en_planets = [p for p in sim.planets.values() if p.owner == ctx.opp]
-        if not en_planets:
+        if not my_planets or not en_planets:
             return []
 
         owned_fronts = [
@@ -3199,171 +3341,193 @@ class AttackMind(Mind):
             if pid in sim.planets and sim.planets[pid].owner == ctx.player
         ]
         if not owned_fronts:
-            owned_fronts = [p for p in sim.planets.values() if p.owner == ctx.player]
-        if not owned_fronts:
-            return []
+            owned_fronts = list(my_planets)
 
-        ahead = (ctx.my_total_ships > ctx.en_total_ships * par.attack_ahead_ship_ratio) or (
-            ctx.my_total_prod > ctx.en_total_prod + 15.0 and ctx.my_total_ships > ctx.en_total_ships * 0.96
-        )
+        surplus_map = {p.id: ctx.surplus_ships(p.id) for p in my_planets}
+        live_map = {p.id: ctx.available_ships(p.id) for p in my_planets}
+        has_soft_diff = any(live_map[p.id] > surplus_map[p.id] + 0.5 for p in my_planets)
 
         actions: List[Action] = []
+        emitted_sigs: Set[Tuple[int, Tuple[Tuple[int, int], ...]]] = set()
 
-        # 1. Rank enemy targets for coordinated capture
-        en_targets_ranked: List[Tuple[float, Planet]] = []
+        # Precompute enemy cluster richness per enemy planet
+        en_rich: Dict[int, float] = {}
+        for ep in en_planets:
+            rich, _cl_sh = self._enemy_cluster_richness(
+                ctx, ep, en_planets, tau_pv, tau_cl, par.attack_cluster_ship_scale
+            )
+            en_rich[ep.id] = rich
+
+        # 1. Coordinated multi-planet captures on ALL enemy planets (Pass A surplus-first + Pass B base-trade swap)
         for ep in en_planets:
             proj_owner, proj_ships = _effective_target_state(ctx, ep.id)
             if proj_owner == ctx.player and proj_ships > 3.0:
                 continue
-            d_min = min(ctx.tunnels.dist(fp.id, ep.id) for fp in owned_fronts)
-            eta = d_min / speed
-            tl = ctx.timelines[ep.id]
-            base_gar = (
-                tl.final_ships if tl.final_owner == ctx.opp else max(0.0, ep.ships + tl.inc_enemy - tl.inc_friendly)
+            act_a = self._propose_capture_for_pool(
+                ctx,
+                ep,
+                my_planets,
+                surplus_map,
+                ep_cluster_rich=en_rich[ep.id],
+                is_borrow=False,
+                emitted_sigs=emitted_sigs,
             )
-            est_def = max(0.0, base_gar + ep.production * prod_rate * eta - ctx.extra_inc_my.get(ep.id, 0.0))
-            is_front = ep.id in ctx.enemy_front_ids
-            score = (ep.production * 0.45 + (15.0 if is_front else 0.0)) - 1.5 * est_def - 0.08 * d_min
-            en_targets_ranked.append((score, ep))
-        en_targets_ranked.sort(key=lambda item: item[0], reverse=True)
-
-        # 2. Coordinated multi-front captures on top vulnerable enemy targets
-        for _score, ep in en_targets_ranked[:4]:
-            tl = ctx.timelines[ep.id]
-            attackers: List[Tuple[float, Planet, float]] = []
-            for fp in owned_fronts:
-                avail = ctx.available_ships(fp.id)
-                if avail < 2.0:
-                    continue
-                d = ctx.tunnels.dist(fp.id, ep.id)
-                if d > 360.0 and not ahead:
-                    continue
-                attackers.append((d, fp, avail))
-            attackers.sort(key=lambda item: item[0])
-            if not attackers:
-                continue
-
-            fa_ep = ctx.get_full_attack(ep.id)
-            can_win_contest = fa_ep.owns_at_end or (fa_ep.net_ships > -4.0 and ahead)
-
-            cum_ships = 0.0
-            chosen: List[Tuple[float, Planet, float]] = []
-            for d, fp, avail in attackers:
-                keep_buf = (
-                    0.0
-                    if (ahead and ctx.my_total_ships > ctx.en_total_ships * 1.25)
-                    else (0.0 if fa_ep.owns_at_end and fa_ep.net_ships > 10.0 else min(avail * 0.25, 8.0))
+            if act_a is not None:
+                actions.append(act_a)
+            if has_soft_diff:
+                act_b = self._propose_capture_for_pool(
+                    ctx,
+                    ep,
+                    my_planets,
+                    live_map,
+                    ep_cluster_rich=en_rich[ep.id],
+                    is_borrow=True,
+                    emitted_sigs=emitted_sigs,
                 )
-                spendable = max(0.0, avail - keep_buf)
-                if spendable < 1.5:
-                    continue
-                chosen.append((d, fp, spendable))
-                cum_ships += spendable
-                eta = d / speed
-                base_def = tl.final_ships if tl.final_owner == ctx.opp else ep.ships
-                need = max(
-                    1.0,
-                    base_def + ep.production * prod_rate * eta + 2.0 - ctx.extra_inc_my.get(ep.id, 0.0),
-                )
-                if cum_ships >= need and (can_win_contest or need <= cum_ships * 0.85):
-                    rem = min(cum_ships, need * par.attack_wave_margin)
-                    legs: List[SendLeg] = []
-                    for _cd, cfp, cspend in chosen:
-                        if rem <= 0.5:
-                            break
-                        take = min(rem, cspend)
-                        if take >= 1.0:
-                            legs.append(SendLeg(src_id=cfp.id, desired_ships=take, use_tunnel=True))
-                            rem -= take
-                    if legs:
-                        prio = (
-                            16.0
-                            + ep.production * par.attack_prod_weight
-                            + (7.0 if ep.id in ctx.enemy_front_ids else 0.0)
-                            + min(16.0, max(-8.0, fa_ep.net_ships * 0.25))
-                            - need * 0.20
-                        )
-                        actions.append(
-                            Action.make_send(
-                                priority=max(6.0, prio),
-                                mind=self.name,
-                                description=f"attack P{ep.id} (need={need:.1f}, fa={fa_ep.net_ships:+.0f})",
-                                target_id=ep.id,
-                                legs=legs,
-                                tags=("attack",),
-                                meta={"need": need, "fa_net": fa_ep.net_ships},
-                            )
-                        )
-                    break
+                if act_b is not None:
+                    actions.append(act_b)
 
-        # 3. Sustained pressure from front planets with surplus or when ahead
+        # 2. Front-line attrition push (when locally ahead / tunneling momentum) & Redirects-ON back-planet harass!
+        ship_ratio = ctx.my_total_ships / max(1.0, ctx.en_total_ships)
+        empire_adv = (ctx.my_total_ships - ctx.en_total_ships) / max(20.0, ctx.my_total_ships + ctx.en_total_ships)
+        single_front_caution = 1.0 if len(owned_fronts) <= 1 else 0.0
+
         for fp in owned_fronts:
-            avail = ctx.available_ships(fp.id)
-            if avail < 6.0:
+            surplus = surplus_map.get(fp.id, 0.0)
+            if surplus < 1.0:
                 continue
             fp_fa = ctx.get_full_attack(fp.id)
-            surplus = fp_fa.net_ships if fp_fa.owns_at_end else 0.0
-            if ahead and avail >= 8.0:
-                send_amt = avail * 0.75 if ctx.my_total_ships > ctx.en_total_ships * 1.2 else avail * 0.55
-            elif surplus > par.attack_surplus_threshold:
-                send_amt = min(avail, surplus * par.attack_surplus_send_frac)
-            else:
-                continue
-            if send_amt < 2.0:
+            inc_to_fp = ctx.timelines[fp.id].inc_friendly + ctx.extra_inc_my.get(fp.id, 0.0)
+
+            # Local ship dominance around front planet `fp` (smooth exponential ETA weighting)
+            local_my = float(ctx.live_ships.get(fp.id, 0.0)) + inc_to_fp
+            for mp in my_planets:
+                if mp.id != fp.id:
+                    eta_m = ctx.tunnels.dist(mp.id, fp.id) / speed
+                    local_my += float(ctx.live_ships.get(mp.id, 0.0)) * math.exp(-eta_m / tau_cl)
+            local_en = 0.0
+            for ep in en_planets:
+                eta_e = ctx.tunnels.dist(ep.id, fp.id) / speed
+                local_en += float(ep.ships) * math.exp(-eta_e / tau_cl)
+            local_adv = (local_my - local_en) / max(20.0, local_my + local_en)
+
+            # Smooth push fraction: scales up when locally ahead or empire-wide ahead
+            push_frac = max(
+                0.15,
+                min(
+                    1.0,
+                    par.attack_pressure_send_frac
+                    * (1.0 + max(0.0, local_adv) + max(0.0, ship_ratio - par.attack_ahead_ship_ratio)),
+                ),
+            )
+            send_amt = surplus * push_frac
+            if send_amt < 1.0:
                 continue
 
-            best_ep: Optional[Planet] = None
-            best_sc = -1e18
-            best_def = 0.0
-            best_d = 0.0
+            # 2a. Front attrition / breakthrough push onto best enemy target
+            best_push: Optional[Tuple[float, Planet, float]] = None
             for ep in en_planets:
                 proj_owner, proj_ships = _effective_target_state(ctx, ep.id)
-                if proj_owner == ctx.player and proj_ships > 8.0:
+                if proj_owner == ctx.player and proj_ships > 6.0:
                     continue
                 tl = ctx.timelines[ep.id]
-                d = ctx.tunnels.dist(fp.id, ep.id)
-                eta = d / speed
+                eta = ctx.tunnels.dist_for_ships(fp.id, ep.id, send_amt) / speed
                 est_def = max(
                     0.0,
-                    (tl.final_ships if tl.final_owner == ctx.opp else ep.ships)
-                    + ep.production * prod_rate * eta
+                    (tl.final_ships if tl.final_owner == ctx.opp else float(ep.ships))
+                    + float(ep.production) * prod_rate * eta
                     - ctx.extra_inc_my.get(ep.id, 0.0),
                 )
-                can_capture = send_amt > est_def + 1.5
-                if not can_capture:
-                    if sim.tick < 6 and est_def > 35.0:
-                        continue
-                    if send_amt < 5.0 and est_def > 20.0:
-                        continue
-                sc = ep.production * 0.35 - 1.4 * est_def - 0.11 * d
-                if can_capture:
-                    sc += 24.0
-                if sc > best_sc:
-                    best_sc = sc
-                    best_ep = ep
-                    best_def = est_def
-                    best_d = d
-            if best_ep is not None:
-                prio = (
-                    8.0
-                    + best_ep.production * 0.16
-                    + (8.0 if ahead else 0.0)
-                    + (10.0 if send_amt > best_def + 1.5 else -3.0)
-                    - best_def * 0.16
-                    - best_d * 0.025
+                fa_ep = ctx.get_full_attack(ep.id)
+                can_capture = send_amt > est_def + 1.0
+                pv_swing = par.defend_prod_swing_mult * discounted_future_prod(
+                    ctx, ep.production, tau_pv, delay_sec=eta
                 )
-                if prio > 1.5:
+                if can_capture:
+                    prio = (
+                        par.attack_base_bias
+                        + par.attack_pv_scale * pv_swing
+                        + par.attack_cluster_richness_weight * en_rich[ep.id]
+                        + par.attack_fa_net_weight * float(fa_ep.net_ships)
+                        + par.attack_attrition_weight * max(0.0, local_adv) * send_amt
+                        + par.attack_tunnel_momentum_weight * inc_to_fp
+                        - par.attack_cost_weight * send_amt
+                    )
+                else:
+                    # Attrition is desirable when locally ahead (10-0 > 110-100) or tunneling into strong front;
+                    # when behind or single-front without breakthrough, penalize fruitless splatting!
+                    disadv = max(0.0, -local_adv) + max(0.0, -empire_adv) + 0.5 * single_front_caution * (
+                        1.0 if fa_ep.net_ships <= 0.0 else 0.0
+                    )
+                    prio = (
+                        par.attack_pressure_bias
+                        + par.attack_attrition_weight * max(0.0, local_adv) * send_amt
+                        + par.attack_tunnel_momentum_weight * inc_to_fp
+                        + par.attack_fa_net_weight * float(fa_ep.net_ships)
+                        + 0.15 * par.attack_cluster_richness_weight * en_rich[ep.id]
+                        - par.attack_fruitless_splat_weight * disadv * send_amt
+                        - 0.25 * par.attack_cost_weight * max(0.0, est_def - send_amt) * 0.2
+                    )
+                if best_push is None or prio > best_push[0]:
+                    best_push = (prio, ep, est_def)
+
+            if best_push is not None:
+                prio_p, ep, est_def = best_push
+                sig_p = (ep.id, ((fp.id, int(round(send_amt))),))
+                if sig_p not in emitted_sigs:
+                    emitted_sigs.add(sig_p)
                     actions.append(
                         Action.make_send(
-                            priority=prio,
+                            priority=prio_p,
                             mind=self.name,
-                            description=f"pressure P{best_ep.id} from P{fp.id} ({send_amt:.0f}s vs {best_def:.0f})",
-                            target_id=best_ep.id,
+                            description=f"pressure P{ep.id} from P{fp.id} ({send_amt:.0f}s vs {est_def:.0f}, adv={local_adv:+.2f})",
+                            target_id=ep.id,
                             legs=[SendLeg(src_id=fp.id, desired_ships=send_amt, use_tunnel=True)],
                             tags=("attack", "pressure_attack"),
-                            meta={"need": best_def + 1.5},
+                            meta={"need": est_def + 1.5, "local_adv": local_adv},
                         )
                     )
+
+            # 2b. Redirects-ON back-planet harasser launch: send toward an enemy back planet with good
+            #     hang-time so RedirectMind steers it dynamically instead of splatting into a fortified front!
+            if sim.allow_redirect and len(en_planets) >= 2:
+                best_harass: Optional[Tuple[float, Planet, float]] = None
+                tau_td = max(0.25, float(par.redir_def_threat_tau_sec))
+                for ep in en_planets:
+                    eta_h = ctx.tunnels.direct_dist_for_ships(fp.id, ep.id, send_amt) / speed
+                    # Estimate enemy cluster tie-down around this vector
+                    en_cl = 0.0
+                    for oep in en_planets:
+                        eta_oe = ctx.tunnels.raw_dist(ep.id, oep.id) / speed
+                        en_cl += float(oep.ships) * math.exp(-eta_oe / tau_td)
+                    tiedown_est = min(send_amt * par.pressure_tiedown_coverage, en_cl)
+                    short_hang_pen = max(0.0, par.attack_harass_min_eta_sec - eta_h) * 4.0
+                    back_bonus = 1.5 if ep.id not in ctx.enemy_front_ids else 0.0
+                    prio_h = (
+                        par.attack_harass_bias
+                        + back_bonus
+                        + par.attack_harass_tiedown_weight * tiedown_est
+                        + 0.35 * par.attack_tunnel_momentum_weight * inc_to_fp
+                        - short_hang_pen
+                    )
+                    if best_harass is None or prio_h > best_harass[0]:
+                        best_harass = (prio_h, ep, eta_h)
+                if best_harass is not None:
+                    prio_h, ep_h, eta_h = best_harass
+                    sig_h = (ep_h.id, ((fp.id, int(round(send_amt))),))
+                    if sig_h not in emitted_sigs:
+                        emitted_sigs.add(sig_h)
+                        actions.append(
+                            Action.make_send(
+                                priority=prio_h,
+                                mind=self.name,
+                                description=f"harass-launch P{fp.id}->P{ep_h.id} ({send_amt:.0f}s, hang={eta_h:.1f}s)",
+                                target_id=ep_h.id,
+                                legs=[SendLeg(src_id=fp.id, desired_ships=send_amt, use_tunnel=False)],
+                                tags=("attack", "harass_launch"),
+                                meta={"hang_eta": eta_h},
+                            )
+                        )
 
         return actions
 
@@ -3377,17 +3541,121 @@ class AttackMind(Mind):
         if tl.final_owner == ctx.opp and tl.inc_friendly > 0.0:
             ships = action.planned_ships(ctx.sim)
             if tl.final_ships > 0.0 and ships >= tl.final_ships + 1.0:
-                bonus = min(9.0, 3.0 + tp.production * 0.06)
-                return Opinion(delta=bonus, mind=self.name, reason="finishes contested enemy planet")
+                par = ctx.params
+                pv_swing = par.defend_prod_swing_mult * discounted_future_prod(
+                    ctx, tp.production, par.attack_prod_discount_tau_sec, delay_sec=0.0
+                )
+                bonus = par.attack_grade_finish_pv_scale * pv_swing
+                if bonus > 1e-4:
+                    return Opinion(delta=bonus, mind=self.name, reason="finishes contested enemy planet (PV)")
         return None
 
 
 class ExploitEmptyMind(Mind):
-    """Detects emptied high-value enemy planets (e.g., enemy floating 80-95% of home) and punishes them."""
+    """Explosive empty-territory punish backed by an enemy recapture hold-time model.
+
+    Models how long ``T_hold`` we can hold an enemy planet after capturing it before nearby enemy
+    planets and redirectable enemy fleets recapture it:
+    - If enemy backup is wide open (long ``T_hold`` -> permanent capture): scores full discounted
+      ownership-swing PV plus nearby empty enemy cluster explosion value and pushes extra garrison
+      to snowball into empty territory.
+    - If enemy neighbors can recapture immediately (tiny ``T_hold``): avoids throwing away a strike
+      for a quarter-second of prod denial, while still crediting the tunable APM/action-tax value of
+      forcing the enemy onto defense when profitable.
+    - Planet strikes only (offensive fleet redirects are owned by ``RedirectMind``).
+    """
 
     name = "ExploitEmpty"
 
+    @staticmethod
+    def _estimate_hold_and_cluster(
+        ctx: HiveContext,
+        ep: Planet,
+        *,
+        strike_eta: float,
+        post_cap_garrison: float,
+    ) -> Tuple[float, float, bool]:
+        """Estimate ``(hold_sec, empty_cluster_pv, forces_enemy_move)`` after capturing ``ep`` at ``strike_eta``."""
+        sim = ctx.sim
+        par = ctx.params
+        speed = max(1e-6, float(sim.fleet_speed))
+        prod_rate = 1.0 / float(PRODUCTION_DIVISOR)
+        tau_pv = max(0.5, float(par.attack_prod_discount_tau_sec))
+        tau_cl = max(0.25, float(par.exploit_cluster_tau_sec))
+        react = max(0.05, float(par.exploit_recap_reaction_sec))
+        rem_match = max(0.0, (int(sim.max_ticks) - int(sim.tick)) * float(sim.tick_dt) - strike_eta)
+        if rem_match <= 1e-6:
+            return 0.0, 0.0, False
+
+        # Gather enemy recapture waves arriving after strike_eta (other enemy planets + redirectable fleets)
+        en_waves: List[Tuple[float, float]] = []  # (hold_elapsed_t, enemy_ships)
+        en_planets = [p for p in sim.planets.values() if p.owner == ctx.opp]
+        empty_cluster_pv = 0.0
+
+        for oep in en_planets:
+            if oep.id == ep.id:
+                continue
+            eta_oe = ctx.tunnels.dist(oep.id, ep.id) / speed
+            # Enemy reacts after seeing our strike or after landing -> recapture arrives at max(0, eta_oe + react - strike_eta)
+            # (or if enemy reacts only at capture, at eta_oe + react; blend cleanly via max(react, eta_oe))
+            recap_t = max(react, eta_oe)
+            if oep.ships > 0.5:
+                en_waves.append((recap_t, float(oep.ships) + float(oep.production) * prod_rate * strike_eta))
+            # Neighboring empty enemy planet contributes to "explode into empty territory" PV!
+            w_cl = math.exp(-eta_oe / tau_cl)
+            emptiness = math.exp(-float(oep.ships) / max(5.0, par.attack_cluster_ship_scale))
+            empty_cluster_pv += (
+                par.defend_prod_swing_mult
+                * discounted_future_prod(ctx, oep.production, tau_pv, delay_sec=strike_eta + eta_oe)
+                * w_cl
+                * emptiness
+            )
+
+        for fl in sim.fleets.values():
+            if fl.owner != ctx.opp or fl.ships <= 0.0:
+                continue
+            if fl.target == ep.id:
+                eta_f = fleet_calibrated_eta(fl, ep, sim, include_turn=False)
+                if eta_f > strike_eta:
+                    en_waves.append((eta_f - strike_eta, float(fl.ships)))
+            elif sim.allow_redirect:
+                eta_f = fleet_calibrated_eta(fl, ep, sim, include_turn=True)
+                recap_t = max(react, eta_f + react - strike_eta)
+                en_waves.append((recap_t, float(fl.ships)))
+
+        en_waves.sort(key=lambda item: item[0])
+        gar = max(0.5, float(post_cap_garrison))
+        cur_t = 0.0
+        hold_sec = rem_match
+        forces_move = False
+        for w_t, w_sh in en_waves:
+            if w_t > rem_match:
+                break
+            dt = max(0.0, w_t - cur_t)
+            gar += float(ep.production) * prod_rate * dt
+            cur_t = w_t
+            gar -= w_sh
+            forces_move = True
+            if gar < 0.0:
+                hold_sec = w_t
+                break
+
+        return min(rem_match, hold_sec), empty_cluster_pv, forces_move
+
+    @classmethod
+    def _held_pv_swing(cls, ctx: HiveContext, ep: Planet, strike_eta: float, hold_sec: float) -> float:
+        """Exact discounted future-ship ownership swing earned over ``[strike_eta, strike_eta + hold_sec]``."""
+        if hold_sec <= 1e-6:
+            return 0.0
+        par = ctx.params
+        tau_pv = max(0.5, float(par.attack_prod_discount_tau_sec))
+        pv_start = discounted_future_prod(ctx, ep.production, tau_pv, delay_sec=strike_eta)
+        pv_after = discounted_future_prod(ctx, ep.production, tau_pv, delay_sec=strike_eta + hold_sec)
+        return par.defend_prod_swing_mult * max(0.0, pv_start - pv_after)
+
     def suggest_actions(self, ctx: HiveContext) -> List[Action]:
+        if ctx.surrender_active:
+            return []
         sim = ctx.sim
         par = ctx.params
         speed = max(1e-6, float(sim.fleet_speed))
@@ -3395,99 +3663,104 @@ class ExploitEmptyMind(Mind):
 
         my_planets = [p for p in sim.planets.values() if p.owner == ctx.player]
         en_planets = [p for p in sim.planets.values() if p.owner == ctx.opp]
-        if not en_planets:
+        if not my_planets or not en_planets:
             return []
 
+        surplus_map = {p.id: ctx.surplus_ships(p.id) for p in my_planets}
+        live_map = {p.id: ctx.available_ships(p.id) for p in my_planets}
+        has_soft_diff = any(live_map[p.id] > surplus_map[p.id] + 0.5 for p in my_planets)
+
         actions: List[Action] = []
+        emitted_sigs: Set[Tuple[int, Tuple[Tuple[int, int], ...]]] = set()
+
         for ep in en_planets:
-            if ep.production < par.exploit_min_enemy_prod or ep.ships > par.exploit_max_enemy_ships:
-                continue
             proj_owner, proj_ships = _effective_target_state(ctx, ep.id)
             if proj_owner == ctx.player and proj_ships > 2.0:
                 continue
             tl = ctx.timelines[ep.id]
-            if tl.inc_enemy > 10.0:
-                continue
+            base_def = tl.final_ships if tl.final_owner == ctx.opp else float(ep.ships)
+            already_extra = ctx.extra_inc_my.get(ep.id, 0.0)
 
-            # 1. Fast direct strike from closest friendly planet
-            best_strike: Optional[Tuple[float, Planet, float]] = None
-            for s in my_planets:
-                avail = ctx.available_ships(s.id)
-                if avail < 3.0:
+            for ships_map in ([surplus_map, live_map] if has_soft_diff else [surplus_map]):
+                # Find fastest tunnel strike from our planets onto `ep`
+                cands: List[Tuple[float, Planet, float]] = []
+                for s in my_planets:
+                    av = ships_map.get(s.id, 0.0)
+                    if av < 1.0:
+                        continue
+                    eta = ctx.tunnels.dist_for_ships(s.id, ep.id, min(av, max(1.0, base_def + 4.0))) / speed
+                    cands.append((eta, s, av))
+                if not cands:
                     continue
-                d = ctx.tunnels.raw_dist(s.id, ep.id)
-                if d > 250.0:
-                    continue
-                eta = d / speed
-                need = max(
-                    2.0,
-                    tl.final_ships + ep.production * prod_rate * eta + 2.5 - ctx.extra_inc_my.get(ep.id, 0.0),
-                )
-                keep_min = 10.0 if (len(my_planets) == 1 and ctx.sim.allow_redirect) else 0.0
-                if avail - keep_min >= need and need <= 28.0:
-                    if best_strike is None or d < best_strike[0]:
-                        best_strike = (d, s, need)
-            if best_strike is not None:
-                d, src, need = best_strike
-                prio = 19.0 + ep.production * 0.28 - need * 0.50 - d * 0.035
-                if ctx.enemy_float_ratio > 0.50:
-                    prio += 6.0
-                if prio > 5.0:
-                    actions.append(
-                        Action.make_send(
-                            priority=prio,
-                            mind=self.name,
-                            description=f"exploit-empty P{ep.id} (prod={ep.production:.0f}, ships={ep.ships:.0f}, need={need:.1f})",
-                            target_id=ep.id,
-                            legs=[SendLeg(src_id=src.id, desired_ships=need, use_tunnel=False)],
-                            tags=("attack", "exploit_empty"),
-                            meta={"need": need},
+                cands.sort(key=lambda item: item[0])
+
+                # Assemble minimum capture legs (prefer closest planet, expand multi-planet if needed)
+                cum = 0.0
+                picked: List[Tuple[float, Planet, float]] = []
+                for eta, s, av in cands:
+                    picked.append((eta, s, av))
+                    cum += av
+                    need = max(
+                        1.0,
+                        base_def + float(ep.production) * prod_rate * eta + par.exploit_safety_margin_ships - already_extra,
+                    )
+                    if cum >= need:
+                        # Probe hold-time with overcommit push so wide-open empty clusters trigger explosive
+                        # snowball captures, while guarded clusters (where even overcommit gets recaptured) stay lean!
+                        base_extra = max(1.0, par.exploit_safety_margin_ships)
+                        max_extra = max(0.0, cum - need) * par.exploit_overcommit_frac
+                        hold_sec, empty_cl_pv, forces_move = self._estimate_hold_and_cluster(
+                            ctx, ep, strike_eta=eta, post_cap_garrison=base_extra + max_extra
                         )
-                    )
+                        rem_match = max(1.0, (int(sim.max_ticks) - int(sim.tick)) * float(sim.tick_dt) - eta)
+                        openness = min(1.0, hold_sec / max(2.0, min(8.0, rem_match)))
+                        extra_push = max_extra * openness
+                        send_total = need + extra_push
 
-            # 2. Fast redirect from a nearby non-defending fleet (no hard cooldown lockout:
-            #    RedirectStabilityMind grades flip-flop cost instead!)
-            if sim.allow_redirect:
-                for fl in sim.fleets.values():
-                    if fl.owner != ctx.player or fl.id in ctx.redirected_fleets or fl.target == ep.id:
-                        continue
-                    cur_tp = sim.planets.get(fl.target)
-                    if cur_tp is None:
-                        continue
-                    cur_tl = ctx.timelines[cur_tp.id]
-                    if cur_tp.owner == ctx.player and cur_tl.inc_enemy > 0.0:
-                        continue
-                    if cur_tp.owner == 0 and cur_tl.final_owner == ctx.player and cur_tl.inc_enemy == 0.0:
-                        continue
-                    if cur_tp.owner == ctx.opp and cur_tl.final_owner == ctx.player and cur_tl.final_ships - fl.ships < 4.0:
-                        continue
-                    d_ep = fleet_direct_distance(fl, ep)
-                    d_cur = fleet_direct_distance(fl, cur_tp)
-                    if d_ep > 165.0 or d_ep > d_cur + 45.0:
-                        continue
-                    eta = d_ep / speed
-                    est_def = max(
-                        0.0,
-                        tl.final_ships + ep.production * prod_rate * eta - ctx.extra_inc_my.get(ep.id, 0.0),
-                    )
-                    if fl.ships >= est_def + 2.0 and (
-                        cur_tp.owner != ctx.opp
-                        or cur_tp.production < ep.production - 12.0
-                        or cur_tl.final_owner == ctx.opp
-                    ):
-                        prio = 17.0 + ep.production * 0.24 - est_def * 0.55 - d_ep * 0.04
-                        if prio > 6.0:
-                            actions.append(
-                                Action.make_redirect(
-                                    priority=prio,
-                                    mind=self.name,
-                                    description=f"redir-exploit P{ep.id} ({fl.ships:.0f}s)",
-                                    target_id=ep.id,
-                                    fleet_ids=[fl.id],
-                                    tags=("attack", "exploit_empty", "redirect_exploit"),
-                                    meta={"need": est_def + 1.5},
-                                )
+                        legs: List[SendLeg] = []
+                        rem = send_total
+                        for _ce, cs, cav in picked:
+                            if rem < 1.0 - 1e-6:
+                                break
+                            take = min(rem, cav)
+                            if take >= 1.0:
+                                legs.append(SendLeg(src_id=cs.id, desired_ships=take, use_tunnel=True))
+                                rem -= take
+                        if not legs:
+                            break
+                        sig = (ep.id, tuple((lg.src_id, int(round(lg.desired_ships))) for lg in legs))
+                        if sig in emitted_sigs:
+                            break
+                        emitted_sigs.add(sig)
+
+                        actual_sent = sum(lg.desired_ships for lg in legs)
+                        post_gar = max(1.0, actual_sent - max(0.0, need - par.exploit_safety_margin_ships))
+                        hold_sec, empty_cl_pv, forces_move = self._estimate_hold_and_cluster(
+                            ctx, ep, strike_eta=eta, post_cap_garrison=post_gar
+                        )
+                        openness = min(1.0, hold_sec / max(2.0, min(8.0, rem_match)))
+
+                        held_pv = self._held_pv_swing(ctx, ep, eta, hold_sec)
+                        apm_bonus = par.exploit_force_response_bonus if forces_move else 0.0
+                        prio = (
+                            par.exploit_base_bias
+                            + par.exploit_held_pv_scale * held_pv
+                            + par.exploit_cluster_explode_scale * empty_cl_pv * openness
+                            + apm_bonus
+                            - par.exploit_cost_weight * actual_sent
+                        )
+                        actions.append(
+                            Action.make_send(
+                                priority=prio,
+                                mind=self.name,
+                                description=f"exploit-empty P{ep.id} ({actual_sent:.0f}s, hold={hold_sec:.1f}s, pv={held_pv:.1f})",
+                                target_id=ep.id,
+                                legs=legs,
+                                tags=("attack", "exploit_empty"),
+                                meta={"need": need, "hold_sec": hold_sec, "held_pv": held_pv},
                             )
+                        )
+                        break
 
         return actions
 
@@ -3497,10 +3770,40 @@ class ExploitEmptyMind(Mind):
         tp = ctx.sim.planets.get(action.target_id)
         if tp is None or tp.owner != ctx.opp:
             return None
+        sim = ctx.sim
         par = ctx.params
-        if tp.ships <= par.exploit_max_enemy_ships and tp.production >= par.exploit_min_enemy_prod and ctx.timelines[tp.id].inc_enemy < 10.0:
-            bonus = min(7.0, (tp.production / 100.0) * 4.5 + (par.exploit_max_enemy_ships - tp.ships) * 0.3)
-            return Opinion(delta=bonus, mind=self.name, reason=f"empty high-prod enemy P{tp.id}")
+        speed = max(1e-6, float(sim.fleet_speed))
+        ships = action.planned_ships(sim)
+        if ships < 1.0:
+            return None
+        # Estimate arrival ETA and recapture hold-time for any action targeting this enemy planet
+        if action.action_type == "send" and action.send_legs:
+            eta = max(ctx.tunnels.dist(lg.src_id, tp.id) / speed for lg in action.send_legs)
+        elif action.action_type == "redirect" and action.fleet_ids:
+            etas = [
+                fleet_calibrated_eta(sim.fleets[fid], tp, sim, include_turn=True)
+                for fid in action.fleet_ids
+                if fid in sim.fleets
+            ]
+            eta = max(etas) if etas else 0.0
+        else:
+            return None
+
+        tl = ctx.timelines[tp.id]
+        base_def = tl.final_ships if tl.final_owner == ctx.opp else float(tp.ships)
+        est_def = base_def + float(tp.production) / float(PRODUCTION_DIVISOR) * eta
+        if ships <= est_def + 0.5:
+            return None
+        post_gar = ships - est_def
+        hold_sec, empty_cl_pv, _fm = self._estimate_hold_and_cluster(
+            ctx, tp, strike_eta=eta, post_cap_garrison=post_gar
+        )
+        # Weight smoothly by emptiness of target planet (high when target was emptied!)
+        emptiness = math.exp(-base_def / max(5.0, par.attack_cluster_ship_scale * 0.6))
+        held_pv = self._held_pv_swing(ctx, tp, eta, hold_sec)
+        bonus = par.exploit_grade_pv_scale * emptiness * (held_pv + 0.25 * empty_cl_pv)
+        if bonus > 1e-4:
+            return Opinion(delta=bonus, mind=self.name, reason=f"empty enemy P{tp.id} (hold={hold_sec:.1f}s)")
         return None
 
 

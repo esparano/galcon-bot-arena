@@ -359,6 +359,9 @@ class HiveMindParams:
     defend_survival_buffer_ships: float = _p(1.50, 0.00, 6.00, "defend", "Min surviving garrison margin below which planet is threatened")
     defend_danger_margin_ships: float = _p(8.00, 1.00, 25.00, "defend", "Projected surviving ships below which planet is flagged threatened")
     defend_reserve_soft_frac: float = _p(1.00, 0.00, 1.00, "defend", "Soft fraction of explicit defense reserve (1.0 = always soft)")
+    defend_neighbor_future_prod_credit: float = _p(
+        0.75, 0.00, 1.50, "defend", "Credit for closer neighbors' pre-launch future prod against far-away attacks"
+    )
     defend_planet_eta_margin_sec: float = _p(0.08, 0.00, 0.50, "defend", "Arrival lead buffer (s) required for planet defense helpers")
     defend_fleet_eta_margin_sec: float = _p(0.10, 0.00, 0.50, "defend", "Arrival lead buffer (s) required for fleet defense helpers")
     defend_prod_discount_tau_sec: float = _p(12.0, 2.0, 40.0, "defend", "Exponential discount time constant (s) for future planet production")
@@ -585,16 +588,90 @@ class HiveMindParams:
     )
 
     # ------------------------------------------------------------------
-    # 8. AttackMind, ExploitEmptyMind, FeedFrontMind, RedirectMind Params
+    # 8. AttackMind & ExploitEmptyMind Parameters (PV Swings, Attrition, Base-Trade & Recapture Model)
     # ------------------------------------------------------------------
-    attack_wave_margin: float = _p(1.15, 1.00, 1.60, "attack", "Over-send multiplier for coordinated captures")
-    attack_surplus_threshold: float = _p(10.0, 3.0, 30.0, "attack", "Min FullAttack front surplus for pressure")
-    attack_surplus_send_frac: float = _p(0.65, 0.20, 1.00, "attack", "Fraction of front surplus sent in pressure")
-    attack_ahead_ship_ratio: float = _p(1.06, 0.95, 1.35, "attack", "Ship ratio considered 'ahead'")
-    attack_prod_weight: float = _p(0.30, 0.05, 1.00, "attack", "Priority per enemy production point")
+    attack_prod_discount_tau_sec: float = _p(
+        14.0, 3.0, 45.0, "attack", "Exponential discount time constant (s) for enemy planet PV swing"
+    )
+    attack_pv_scale: float = _p(
+        1.00, 0.10, 3.0, "attack", "Scale on discounted future-ship ownership swing (2 * PV)"
+    )
+    attack_cost_weight: float = _p(
+        0.85, 0.10, 2.5, "attack", "Ship-value cost weight per ship needed to capture enemy planet"
+    )
+    attack_wave_margin: float = _p(1.12, 1.00, 1.60, "attack", "Over-send safety margin for coordinated captures")
+    attack_base_bias: float = _p(0.0, -15.0, 25.0, "attack", "Baseline priority offset (ships) for coordinated captures")
+    attack_fa_net_weight: float = _p(
+        0.18, 0.0, 1.0, "attack", "Ship-value weight on FullAttack net-ship margin at target"
+    )
+    attack_cluster_richness_weight: float = _p(
+        0.25, 0.0, 2.0, "attack", "Bonus for breaking into rich, lightly-defended enemy clusters"
+    )
+    attack_cluster_tau_sec: float = _p(
+        2.5, 0.4, 8.0, "attack", "Smooth ETA decay (s) for enemy cluster richness & local ship dominance"
+    )
+    attack_cluster_ship_scale: float = _p(
+        25.0, 5.0, 100.0, "attack", "Ship denominator scale for enemy cluster emptiness"
+    )
+    attack_ahead_ship_ratio: float = _p(1.05, 0.90, 1.40, "attack", "Ship ratio baseline for aggressive attrition")
+    attack_attrition_weight: float = _p(
+        0.35, 0.0, 2.0, "attack", "Bonus per pushed ship when locally ahead (attrition: 10-0 > 110-100)"
+    )
+    attack_tunnel_momentum_weight: float = _p(
+        0.20, 0.0, 1.5, "attack", "Push momentum bonus per friendly ship currently tunneling into front"
+    )
+    attack_pressure_bias: float = _p(
+        -1.0, -15.0, 15.0, "attack", "Baseline priority offset (ships) for non-capturing front pressure sends"
+    )
+    attack_pressure_send_frac: float = _p(
+        0.55, 0.10, 1.0, "attack", "Fraction of front surplus pushed during local dominance"
+    )
+    attack_fruitless_splat_weight: float = _p(
+        0.65, 0.0, 2.5, "attack", "Penalty per ship for splatting into fortified front when behind or single-front"
+    )
+    attack_harass_bias: float = _p(
+        1.0, -15.0, 20.0, "attack", "Baseline offset (ships) for Redirects-ON back-planet harasser launch"
+    )
+    attack_harass_tiedown_weight: float = _p(
+        0.28, 0.0, 1.5, "attack", "Ship value per estimated enemy ship tied down by back-planet harasser"
+    )
+    attack_harass_min_eta_sec: float = _p(
+        2.2, 0.5, 5.0, "attack", "Preferred hang-time ETA (s) for Redirects-ON back-planet harasser launches"
+    )
+    attack_grade_finish_pv_scale: float = _p(
+        0.35, 0.0, 2.0, "attack", "Unbounded grader bonus scale on PV swing for finishing contested enemy planet"
+    )
 
-    exploit_max_enemy_ships: float = _p(9.0, 2.0, 25.0, "exploit", "Max ships for enemy planet to count as empty")
-    exploit_min_enemy_prod: float = _p(40.0, 15.0, 90.0, "exploit", "Min prod for enemy planet to exploit")
+    exploit_base_bias: float = _p(
+        0.0, -15.0, 25.0, "exploit", "Baseline priority offset (ships) for explosive empty-territory punish"
+    )
+    exploit_held_pv_scale: float = _p(
+        1.00, 0.0, 3.0, "exploit", "Scale on discounted future-ship PV swing over estimated hold window"
+    )
+    exploit_cluster_explode_scale: float = _p(
+        0.35, 0.0, 2.0, "exploit", "Bonus scale on nearby empty enemy cluster PV when enemy can't recapture"
+    )
+    exploit_cluster_tau_sec: float = _p(
+        2.5, 0.4, 8.0, "exploit", "Smooth ETA decay (s) for empty enemy cluster explosion value"
+    )
+    exploit_recap_reaction_sec: float = _p(
+        0.50, 0.05, 2.5, "exploit", "Estimated enemy reaction delay (s) before enemy recaptures"
+    )
+    exploit_force_response_bonus: float = _p(
+        1.8, 0.0, 10.0, "exploit", "Ship value of forcing enemy to spend an action defending/recapturing"
+    )
+    exploit_cost_weight: float = _p(
+        0.65, 0.0, 2.0, "exploit", "Ship-value cost weight per strike ship committed"
+    )
+    exploit_safety_margin_ships: float = _p(
+        2.0, 0.5, 6.0, "exploit", "Capture safety cushion above projected enemy garrison at impact"
+    )
+    exploit_overcommit_frac: float = _p(
+        0.30, 0.0, 1.0, "exploit", "Extra surplus fraction pushed into wide-open empty territory to snowball"
+    )
+    exploit_grade_pv_scale: float = _p(
+        0.35, 0.0, 2.0, "exploit", "Unbounded grader bonus scale on held PV swing for attacks on empty planets"
+    )
 
     # ------------------------------------------------------------------
     # 8b. FeedFrontMind Parameters (Smooth Front Weights, Feeds, Rebalance & Fwd Redirects)

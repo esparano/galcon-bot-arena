@@ -1803,6 +1803,75 @@ def test_expand_mind_vacuum_time_circle_soft_safety_and_minimax() -> None:
     assert act_on.initial_priority <= act_off.initial_priority  # Minimax never rewards unlocking enemy neutrals!
 
 
+def test_defend_distant_prod_credit_exploit_recapture_and_attack_upgrades() -> None:
+    from galcon_bot_arena.bots.hivemind import AttackMind, DefendMind, ExploitEmptyMind
+    from galcon_bot_arena.bots.hivemind.core import HiveContext
+
+    # 1. Far-away enemy fleet doesn't lock up our planet when closer neighbor pre-launch future prod covers it!
+    p_far = [
+        Planet(1, 1, 15.0, 140.0, 160.0, 50.0, 16.0),   # Targeted by 30-ship fleet from 6.5s away
+        Planet(2, 1, 10.0, 80.0, 160.0, 100.0, 22.0),   # Close neighbor (0.55s away, produces +12 ships before launch!)
+        Planet(3, 1, 10.0, 140.0, 95.0, 100.0, 22.0),   # Close neighbor (0.68s away, produces +11 ships before launch!)
+        Planet(4, 2, 50.0, 440.0, 160.0, 100.0, 22.0),
+    ]
+    fl_distant = Fleet(id=911, owner=2, ships=30.0, x=418.0, y=160.0, source=4, target=1, radius=4.0, num_units=2)
+    sim_far = GalconSim(p_far, [fl_distant], allow_redirect=True, use_cpp=True)
+    ctx_far = HiveContext(
+        sim=sim_far, player=1, opp=2, tunnels=MapTunnels(StaticMapGeometry(p_far), [1, 2, 3, 4]),
+        timelines=build_planet_timelines(sim_far, 1), live_ships={1: 15.0, 2: 10.0, 3: 10.0},
+    )
+    DefendMind().prepare(ctx_far)
+    assert ctx_far.defend_desired_reserved.get(1, 0.0) < 10.0, "Neighbor pre-launch prod must prevent locking up P1!"
+
+    # 2. ExploitEmptyMind recapture hold-time model: wide-open empty enemy cluster >> enemy planet with 60-ship guard next door!
+    p_open = [
+        Planet(1, 1, 50.0, 120.0, 160.0, 100.0, 22.0),
+        Planet(2, 2, 2.0, 260.0, 160.0, 90.0, 20.0),    # Empty enemy planet
+        Planet(3, 2, 1.0, 320.0, 160.0, 90.0, 20.0),    # Neighbor is ALSO empty -> explodes into empty cluster!
+    ]
+    p_guarded = [
+        Planet(1, 1, 50.0, 120.0, 160.0, 100.0, 22.0),
+        Planet(2, 2, 2.0, 260.0, 160.0, 90.0, 20.0),    # Empty enemy planet...
+        Planet(3, 2, 65.0, 315.0, 160.0, 90.0, 20.0),   # ...BUT 65-ship guard 0.4s away recaptures instantly!
+    ]
+    sim_op = GalconSim(p_open, [], allow_redirect=True, use_cpp=True)
+    sim_gd = GalconSim(p_guarded, [], allow_redirect=True, use_cpp=True)
+    ctx_op = HiveContext(
+        sim=sim_op, player=1, opp=2, tunnels=MapTunnels(StaticMapGeometry(p_open), [1, 2, 3]),
+        timelines=build_planet_timelines(sim_op, 1), live_ships={1: 50.0},
+    )
+    ctx_gd = HiveContext(
+        sim=sim_gd, player=1, opp=2, tunnels=MapTunnels(StaticMapGeometry(p_guarded), [1, 2, 3]),
+        timelines=build_planet_timelines(sim_gd, 1), live_ships={1: 50.0},
+    )
+    ee = ExploitEmptyMind()
+    act_op = next((a for a in ee.suggest_actions(ctx_op) if a.target_id == 2), None)
+    act_gd = next((a for a in ee.suggest_actions(ctx_gd) if a.target_id == 2), None)
+    assert act_op is not None and act_gd is not None
+    assert act_op.meta["hold_sec"] > act_gd.meta["hold_sec"] + 10.0
+    assert act_op.initial_priority > act_gd.initial_priority + 20.0
+
+    # 3. AttackMind: strictly planet sends (no redirects!), attrition push beats fruitless splat,
+    #    and Redirects-ON proposes back-planet harasser launch when facing fortified enemy front!
+    p_atk = [
+        Planet(1, 1, 35.0, 100.0, 160.0, 100.0, 22.0),  # Single front (behind on total ships!)
+        Planet(2, 2, 55.0, 230.0, 160.0, 90.0, 20.0),   # Fortified enemy front
+        Planet(3, 2, 30.0, 410.0, 160.0, 100.0, 22.0),  # Enemy back planet (good hang-time harasser target)
+    ]
+    sim_atk = GalconSim(p_atk, [], allow_redirect=True, use_cpp=True)
+    ctx_atk = HiveContext(
+        sim=sim_atk, player=1, opp=2, tunnels=MapTunnels(StaticMapGeometry(p_atk), [1, 2, 3]),
+        timelines=build_planet_timelines(sim_atk, 1), live_ships={1: 35.0},
+        front_ids={1}, enemy_front_ids={2}, my_total_ships=35.0, en_total_ships=85.0,
+    )
+    atk_acts = AttackMind().suggest_actions(ctx_atk)
+    assert all(a.action_type == "send" for a in atk_acts), "AttackMind must emit planet sends only!"
+    harass = next((a for a in atk_acts if a.has_tag("harass_launch") and a.target_id == 3), None)
+    splat = next((a for a in atk_acts if a.has_tag("pressure_attack") and a.target_id == 2), None)
+    assert harass is not None and splat is not None
+    assert harass.initial_priority > splat.initial_priority, "Back-planet harasser must beat fruitless front splat when behind!"
+
+
 
 
 
