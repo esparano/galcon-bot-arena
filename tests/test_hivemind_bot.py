@@ -1723,6 +1723,86 @@ def test_snipe_front_edge_defend_rush_and_feed_front_upgrades() -> None:
     assert any(a.has_tag("redirect_forward") and a.fleet_ids == (998,) for a in ff_acts)
 
 
+def test_expand_mind_vacuum_time_circle_soft_safety_and_minimax() -> None:
+    from galcon_bot_arena.bots.hivemind import ExpandMind
+    from galcon_bot_arena.bots.hivemind.core import HiveContext
+    from galcon_bot_arena.bots.hivemind.minds import discounted_future_prod, solve_vacuum_capture
+
+    # 1. Exact time-discounted PV integral: faster T_cap yields strictly higher PV than slower T_cap!
+    p_pv = [Planet(1, 1, 50.0, 80.0, 160.0, 100.0, 22.0), Planet(2, 2, 50.0, 420.0, 160.0, 100.0, 22.0)]
+    sim_pv = GalconSim(p_pv, [], allow_redirect=True, use_cpp=True)
+    ctx_pv = HiveContext(
+        sim=sim_pv, player=1, opp=2, tunnels=MapTunnels(StaticMapGeometry(p_pv), [1, 2]),
+        timelines=build_planet_timelines(sim_pv, 1), live_ships={1: 50.0},
+    )
+    pv_fast = discounted_future_prod(ctx_pv, 100.0, 12.0, delay_sec=1.0)
+    pv_slow = discounted_future_prod(ctx_pv, 100.0, 12.0, delay_sec=5.0)
+    assert pv_fast > pv_slow + 5.0
+
+    # 2. Contracting time-circle solver:
+    #    P1 (inner, closer to T, 10 ships, prod=100) + P2 (outer, farther from T, 25 ships)
+    #    capturing neutral T (28 ships) -> P2 is on the outer edge (launches NOW, busy_until=0!),
+    #    while P1 is strictly INSIDE the circle (does NOT pre-splat early; holds soft reserve &
+    #    exact busy_until = T_cap - tau_P1 < T_cap)!
+    p_vac = [
+        Planet(2, 1, 25.0, 40.0, 160.0, 60.0, 18.0),    # Outer planet (~2.8s to T)
+        Planet(1, 1, 10.0, 140.0, 160.0, 100.0, 20.0),  # Inner planet (~1.1s to T)
+        Planet(3, 0, 28.0, 225.0, 160.0, 90.0, 20.0),   # Neutral target T (needs 29 ships)
+        Planet(4, 2, 40.0, 440.0, 160.0, 100.0, 22.0),
+    ]
+    sim_vac = GalconSim(p_vac, [], allow_redirect=True, use_cpp=True)
+    ctx_vac = HiveContext(
+        sim=sim_vac, player=1, opp=2, tunnels=MapTunnels(StaticMapGeometry(p_vac), [1, 2, 4]),
+        timelines=build_planet_timelines(sim_vac, 1), live_ships={1: 10.0, 2: 25.0},
+    )
+    plan_v = solve_vacuum_capture(ctx_vac, p_vac[2], {1: 10.0, 2: 25.0}, sync_window_sec=0.30)
+    assert plan_v is not None
+    # Outer planet P2 launches immediately (exact minimum ships, NOT all 25!); inner P1 does NOT pre-splat!
+    assert len(plan_v.immediate_legs) == 1 and plan_v.immediate_legs[0].src_id == 2
+    assert plan_v.immediate_legs[0].desired_ships < 20.0
+    assert 1 in plan_v.inner_reserves and 2 not in plan_v.inner_reserves
+    # Exact busy_until fix: inner P1 unfreezes at T_cap - tau_P1 (strictly less than T_cap!), outer P2 is free now!
+    assert 0.5 < plan_v.busy_until[1] < plan_v.t_cap - 0.5
+    assert 2 not in plan_v.busy_until
+
+    # 3. Incoming tunnel fleet already heading to intermediate P1 is credited automatically!
+    fl_tun = Fleet(id=999, owner=1, ships=20.0, x=90.0, y=160.0, source=2, target=1, radius=4.0, num_units=3)
+    sim_tun = GalconSim(p_vac, [fl_tun], allow_redirect=True, use_cpp=True)
+    ctx_tun = HiveContext(
+        sim=sim_tun, player=1, opp=2, tunnels=MapTunnels(StaticMapGeometry(p_vac), [1, 2, 4]),
+        timelines=build_planet_timelines(sim_tun, 1), live_ships={1: 10.0, 2: 5.0},
+    )
+    plan_t = solve_vacuum_capture(ctx_tun, p_vac[2], {1: 10.0, 2: 5.0}, sync_window_sec=0.30)
+    assert plan_t is not None
+    assert plan_t.sunk_in_flight >= 19.5
+    assert plan_t.t_cap < plan_v.t_cap  # Tunnel fleet already halfway to P1 captures T strictly faster!
+
+    # 4. Tunable minimax enemy-neutral-response check reduces priority when expanding unlocks a better neutral for enemy!
+    p_mm = [
+        Planet(1, 1, 55.0, 120.0, 160.0, 100.0, 22.0),
+        Planet(2, 0, 28.0, 175.0, 80.0, 50.0, 16.0),    # Mediocre side neutral (cost 28)
+        Planet(3, 0, 12.0, 260.0, 160.0, 100.0, 22.0),  # Huge mid neutral (cost 12, contested!)
+        Planet(4, 2, 50.0, 360.0, 160.0, 100.0, 22.0),
+    ]
+    sim_mm = GalconSim(p_mm, [], allow_redirect=True, use_cpp=True)
+    tun_mm = MapTunnels(StaticMapGeometry(p_mm), [1, 4])
+    ctx_mm_on = HiveContext(
+        sim=sim_mm, player=1, opp=2, tunnels=tun_mm, timelines=build_planet_timelines(sim_mm, 1),
+        params=HiveMindParams(expand_enemy_response_weight=1.0), live_ships={1: 55.0},
+    )
+    ctx_mm_off = HiveContext(
+        sim=sim_mm, player=1, opp=2, tunnels=tun_mm, timelines=build_planet_timelines(sim_mm, 1),
+        params=HiveMindParams(expand_enemy_response_weight=0.0), live_ships={1: 55.0},
+    )
+    em_on, em_off = ExpandMind(), ExpandMind()
+    em_on.prepare(ctx_mm_on)
+    em_off.prepare(ctx_mm_off)
+    act_on = next((a for a in em_on.suggest_actions(ctx_mm_on) if a.target_id == 2), None)
+    act_off = next((a for a in em_off.suggest_actions(ctx_mm_off) if a.target_id == 2), None)
+    assert act_on is not None and act_off is not None
+    assert act_on.initial_priority <= act_off.initial_priority  # Minimax never rewards unlocking enemy neutrals!
+
+
 
 
 

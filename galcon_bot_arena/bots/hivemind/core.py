@@ -252,6 +252,10 @@ class HiveContext:
     snipe_targets: Dict[int, Tuple[float, float]] = field(default_factory=dict)
     snipe_reserved: Dict[int, float] = field(default_factory=dict)
     snipe_reserve_value: Dict[int, float] = field(default_factory=dict)
+    # ExpandMind soft contracting-circle staging reserves: planet_id -> soft reserved / expected neutral net PV
+    expand_staging_reserved: Dict[int, float] = field(default_factory=dict)
+    expand_staging_value: Dict[int, float] = field(default_factory=dict)
+    expand_busy_until: Dict[int, float] = field(default_factory=dict)
     # SurrenderMind flag: when True, all planets pass, Evacuate/Float disable, and fleets crash into neutrals
     surrender_active: bool = False
     # Symmetric PressureMind enemy tie-down accounting (friendly fleet_id -> enemy ships tied down)
@@ -281,12 +285,13 @@ class HiveContext:
         return max(0.0, cur - res)
 
     def soft_reserved(self, planet_id: int) -> float:
-        """Total advisory soft+hard reservation desired on ``planet_id`` across defense & ambush Minds."""
+        """Total advisory soft+hard reservation desired on ``planet_id`` across defense, ambush & staging Minds."""
         return max(
             self.reservations.get(planet_id),
             self.defend_desired_reserved.get(planet_id, 0.0),
             self.redir_def_reserved.get(planet_id, 0.0),
             self.snipe_reserved.get(planet_id, 0.0),
+            self.expand_staging_reserved.get(planet_id, 0.0),
         )
 
     def surplus_ships(self, planet_id: int) -> float:

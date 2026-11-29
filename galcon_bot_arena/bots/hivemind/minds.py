@@ -100,14 +100,19 @@ class ClusterCoverResult:
 
 
 def _discounted_prod_raw(sim: GalconSim, production: float, tau_sec: float, delay_sec: float = 0.0) -> float:
-    """Discounted future ship production from ``delay_sec`` until round end (works without ``HiveContext``)."""
+    """Exact continuous discounted future ship production from ``delay_sec`` until round end.
+
+    Evaluates ``integral_{t0}^{T} (prod / 50) * exp(-t / tau) dt = rate * tau * (exp(-t0/tau) - exp(-T/tau))``
+    in pure ship units, strictly discounting delayed captures at ``t0 = delay_sec > 0``.
+    """
     rem_ticks = max(0, int(sim.max_ticks) - int(sim.tick))
-    rem_sec = max(0.0, rem_ticks * float(sim.tick_dt) - max(0.0, float(delay_sec)))
-    if rem_sec <= 1e-6 or production <= 0.0:
+    total_rem = rem_ticks * float(sim.tick_dt)
+    t0 = max(0.0, float(delay_sec))
+    if t0 >= total_rem - 1e-6 or production <= 0.0:
         return 0.0
     rate = float(production) / float(PRODUCTION_DIVISOR)
     tau = max(0.5, float(tau_sec))
-    return rate * tau * (1.0 - math.exp(-rem_sec / tau))
+    return rate * tau * (math.exp(-t0 / tau) - math.exp(-total_rem / tau))
 
 
 def compute_cluster_tie_down(
@@ -660,19 +665,8 @@ def discounted_future_prod(
     tau_sec: float,
     delay_sec: float = 0.0,
 ) -> float:
-    """Discounted future ship production from ``prod`` starting at ``delay_sec`` until round end.
-
-    Evaluates ``integral_0^{T_rem} (prod / 50) * exp(-t / tau) dt = (prod / 50) * tau * (1 - exp(-T_rem / tau))``.
-    """
-    sim = ctx.sim
-    rem_ticks = max(0, int(getattr(sim, "max_ticks", 240)) - int(sim.tick))
-    t_rem = max(0.0, float(rem_ticks) * float(sim.tick_dt) - max(0.0, float(delay_sec)))
-    if t_rem <= 1e-6 or prod <= 0.0:
-        return 0.0
-    rate = float(prod) / float(PRODUCTION_DIVISOR)
-    tau = max(0.5, float(tau_sec))
-    eff_horizon = tau * (1.0 - math.exp(-t_rem / tau))
-    return rate * eff_horizon
+    """Exact discounted future ship production from ``delay_sec`` until round end."""
+    return _discounted_prod_raw(ctx.sim, prod, tau_sec, delay_sec)
 
 
 def _compute_deficit_waves(
@@ -2464,178 +2458,415 @@ class SnipeMind(Mind):
         return None
 
 
+@dataclass(frozen=True)
+class VacuumCapturePlan:
+    """Result of the contracting time-circle earliest-capture-time solver for a neutral planet."""
+
+    target_id: int
+    t_cap: float                           # Earliest capture arrival time (seconds from now)
+    rem_cost: float                        # Remaining neutral ships still needing friendly delivery
+    sunk_in_flight: float                  # Friendly ships already in flight directly or via tunnels
+    immediate_legs: Tuple[SendLeg, ...]    # Outer-edge planets launching right now along their tunnel hop
+    inner_reserves: Dict[int, float]       # Inner-circle planets holding ships/prod until circle reaches them
+    busy_until: Dict[int, float]           # Exact per-planet freeze deadline: max(busy_p, t_cap - tau_p)
+    max_wait_sec: float                    # Longest inner-circle wait (0.0 when captured in one wave now)
+
+
+def solve_vacuum_capture(
+    ctx: HiveContext,
+    target: Planet,
+    ships_map: Dict[int, float],
+    *,
+    busy_until_map: Optional[Dict[int, float]] = None,
+    sync_window_sec: float = 0.30,
+) -> Optional[VacuumCapturePlan]:
+    """Contracting time-circle solver (adapted from ``bot_vacuum_v0.4`` with exact ``T_cap - tau_p``).
+
+    Finds the earliest capture time ``T_cap`` such that all owned planets inside the time-circle
+    (``tau_p = tunnel_eta(p -> target) <= T_cap``), together with their stored ships, future
+    production over ``[busy_p, T_cap - tau_p]``, direct incoming friendly fleets to ``target``,
+    and incoming friendly fleets already heading along tunnel paths to intermediate planets ``p``,
+    deliver ``target.ships + 1`` ships at ``T_cap``.
+
+    - Planets on the **outer edge** of the contracting circle (``T_cap - tau_p <= sync_window_sec``)
+      launch their exact minimum ``edge_need`` ships right now along ``alias(p -> target)``.
+    - Planets strictly **inside** the circle (``T_cap - tau_p > sync_window_sec``) do NOT launch
+      early (preventing premature neutral pre-splat!); they hold soft staging reserves until the
+      contracting circle reaches them at ``t = T_cap - tau_p``, after which they immediately unfreeze.
+    """
+    sim = ctx.sim
+    speed = max(1e-6, float(sim.fleet_speed))
+    prod_rate = 1.0 / float(PRODUCTION_DIVISOR)
+
+    raw_need = float(target.ships) + 1.0 - ctx.extra_inc_my.get(target.id, 0.0)
+    if raw_need <= 1e-4:
+        return None
+
+    my_planets = [p for p in sim.planets.values() if p.owner == ctx.player]
+    if not my_planets:
+        return None
+
+    busy_in = busy_until_map or {}
+    tau_of: Dict[int, float] = {}
+    busy_of: Dict[int, float] = {}
+    avail_of: Dict[int, float] = {}
+    for p in my_planets:
+        av = max(0.0, float(ships_map.get(p.id, 0.0)))
+        avail_of[p.id] = av
+        busy_of[p.id] = max(0.0, float(busy_in.get(p.id, 0.0)))
+        want_est = max(1.0, min(av if av >= 1.0 else raw_need, raw_need))
+        tau_of[p.id] = ctx.tunnels.dist_for_ships(p.id, target.id, want_est) / speed
+
+    # Gather direct incoming friendly fleets to target and tunnel-staged fleets arriving at owned planets
+    direct_fleets: List[Tuple[float, float]] = []  # (eta_to_target, ships)
+    tunnel_fleets: Dict[int, List[Tuple[float, float]]] = {p.id: [] for p in my_planets}
+    for fl in sim.fleets.values():
+        if fl.owner != ctx.player or fl.ships <= 0.0:
+            continue
+        if fl.target == target.id:
+            eta_d = fleet_calibrated_eta(fl, target, sim, include_turn=False)
+            direct_fleets.append((eta_d, float(fl.ships)))
+        elif fl.target in tau_of:
+            dst_p = sim.planets[fl.target]
+            eta_p = fleet_calibrated_eta(fl, dst_p, sim, include_turn=False)
+            tunnel_fleets[fl.target].append((eta_p, float(fl.ships)))
+
+    # Build sorted arrival-time breakpoints at `target` for exact piecewise-linear T_cap solve
+    # Entries: (t_arrival_at_target, instant_ships, added_prod_rate)
+    events: List[Tuple[float, float, float]] = []
+    for eta_d, sh in direct_fleets:
+        events.append((eta_d, sh, 0.0))
+    for p in my_planets:
+        t_act = busy_of[p.id] + tau_of[p.id]
+        events.append((t_act, avail_of[p.id], float(p.production) * prod_rate))
+        for eta_p, sh in tunnel_fleets[p.id]:
+            t_arr = max(busy_of[p.id], eta_p) + tau_of[p.id]
+            events.append((t_arr, sh, 0.0))
+
+    events.sort(key=lambda item: item[0])
+
+    # Sweep expanding time-circle until cumulative delivered ships >= raw_need
+    amount_left = raw_need
+    cur_t = 0.0
+    prod_sum = 0.0
+    t_cap: Optional[float] = None
+    n_ev = len(events)
+    idx = 0
+    while idx < n_ev:
+        t_ev = events[idx][0]
+        dt = max(0.0, t_ev - cur_t)
+        if prod_sum > 1e-9 and amount_left <= prod_sum * dt + 1e-6:
+            t_cap = cur_t + amount_left / prod_sum
+            amount_left = 0.0
+            break
+        amount_left -= prod_sum * dt
+        cur_t = t_ev
+
+        # Group simultaneous breakpoints at t_ev cleanly
+        inst_sh = 0.0
+        add_pr = 0.0
+        while idx < n_ev and events[idx][0] <= t_ev + 1e-6:
+            inst_sh += events[idx][1]
+            add_pr += events[idx][2]
+            idx += 1
+
+        if inst_sh >= amount_left - 1e-6:
+            t_cap = cur_t
+            amount_left = 0.0
+            break
+        amount_left -= inst_sh
+        prod_sum += add_pr
+
+    if t_cap is None:
+        if prod_sum <= 1e-9:
+            return None
+        t_cap = cur_t + amount_left / prod_sum
+
+    # Partition circle participants into outer-edge immediate launchers vs inner-circle soft stagers
+    sync_w = max(0.05, float(sync_window_sec))
+    direct_in = sum(sh for eta_d, sh in direct_fleets if eta_d <= t_cap + 1e-4)
+    tunnel_in = 0.0
+    inner_reserves: Dict[int, float] = {}
+    busy_updates: Dict[int, float] = {}
+    edge_planets: List[Tuple[float, Planet]] = []
+    inner_total = direct_in
+    max_wait = 0.0
+
+    for p in my_planets:
+        tau_p = tau_of[p.id]
+        busy_p = busy_of[p.id]
+        if busy_p + tau_p > t_cap + 1e-4:
+            continue
+        t_launch = max(0.0, t_cap - tau_p)
+        # Exact freeze deadline: planet unfreezes at t_cap - tau_p (NOT t_cap!)
+        if t_launch > 1e-4:
+            busy_updates[p.id] = max(busy_p, t_launch)
+
+        fl_on_p = sum(sh for eta_p, sh in tunnel_fleets[p.id] if max(busy_p, eta_p) <= t_launch + 1e-4)
+        tunnel_in += fl_on_p
+        prod_on_p = float(p.production) * prod_rate * max(0.0, t_launch - busy_p)
+
+        if busy_p <= 1e-4 and t_launch <= sync_w:
+            # Contracting circle is touching p right now!
+            edge_planets.append((tau_p, p))
+            # Any incoming tunnel fleets arriving within the sync window and tiny prod still count
+            inner_total += fl_on_p + prod_on_p
+        else:
+            # Strictly inside the circle: hold ships & produce until t_launch (do NOT pre-splat neutral!)
+            if avail_of[p.id] > 1e-4:
+                inner_reserves[p.id] = avail_of[p.id]
+            inner_total += avail_of[p.id] + fl_on_p + prod_on_p
+            if t_launch > max_wait:
+                max_wait = t_launch
+
+    # Allocate exact minimum ships needed across outer-edge launching planets (closest-first tiebreak)
+    edge_need = max(0.0, raw_need - inner_total)
+    immediate_legs: List[SendLeg] = []
+    edge_planets.sort(key=lambda item: item[0])
+    rem_edge = edge_need
+    for _tau_p, p in edge_planets:
+        if rem_edge < 1.0 - 1e-6:
+            break
+        av = avail_of[p.id]
+        if av < 1.0:
+            continue
+        take = min(av, rem_edge)
+        if take >= 1.0:
+            immediate_legs.append(SendLeg(src_id=p.id, desired_ships=take, use_tunnel=True))
+            rem_edge -= take
+
+    # If exact integer/1-ship rounding left a tiny edge shortfall while a single edge planet can cover it
+    if not immediate_legs and edge_planets and edge_need > 0.0:
+        for _tau_p, p in edge_planets:
+            if avail_of[p.id] >= 1.0:
+                immediate_legs.append(
+                    SendLeg(src_id=p.id, desired_ships=min(avail_of[p.id], max(1.0, edge_need)), use_tunnel=True)
+                )
+                break
+
+    rem_cost = max(0.0, raw_need - direct_in)
+    return VacuumCapturePlan(
+        target_id=target.id,
+        t_cap=t_cap,
+        rem_cost=rem_cost,
+        sunk_in_flight=direct_in + tunnel_in,
+        immediate_legs=tuple(immediate_legs),
+        inner_reserves=inner_reserves,
+        busy_until=busy_updates,
+        max_wait_sec=max_wait,
+    )
+
+
 class ExpandMind(Mind):
-    """Full-Attack-Safe neutral expansion (neutral sniping is owned by ``SnipeMind``)."""
+    """Contracting Time-Circle neutral expansion with soft all-out-rush safety & minimax response.
+
+    - Uses ``solve_vacuum_capture`` (adapted from ``bot_vacuum_v0.4`` with exact ``T_cap - tau_p``
+      unfreeze deadlines, incoming tunnel-fleet accounting, and synchronized edge launching so
+      close planets never pre-splat neutrals early).
+    - Prices every candidate neutral in exact time-discounted future-ship PV (``e^{-T_cap/tau}``),
+      replacing ad-hoc ROI heuristics, artificial priority floors, and hard boolean safety cutoffs.
+    - Pulls surplus ships first (respecting soft defense/snipe reserves) and optionally also
+      evaluates a soft-reserve borrow candidate when faster, letting ``DefendMind`` /
+      ``RedirectDefenseMind`` weigh payback credit vs. drain risk.
+    - Soft tunable ``FullAttack`` front-territory safety + tunable enemy-neutral-response minimax
+      check + single-type fleet-redirect neutral capture proposals (with retreat-time cost).
+    """
 
     name = "Expand"
 
-    def suggest_actions(self, ctx: HiveContext) -> List[Action]:
+    def __init__(self) -> None:
+        self._en_minimax_pool: List[Tuple[int, float, bool]] = []  # (nid, en_net_pv, base_en_safe)
+        self._committed_inner_reserves: Dict[int, float] = {}
+        self._tunnel_cache: Dict[int, MapTunnels] = {}
+        self._safety_cache: Dict[Tuple[int, Tuple[Tuple[int, int], ...], int], Tuple[float, float, float, float]] = {}
+
+    @staticmethod
+    def _other_soft_reserved(ctx: HiveContext, pid: int) -> float:
+        """Soft+hard reserves from all non-Expand Minds (so Expand never self-blocks its own pre-staging)."""
+        return max(
+            ctx.reservations.get(pid),
+            ctx.defend_desired_reserved.get(pid, 0.0),
+            ctx.redir_def_reserved.get(pid, 0.0),
+            ctx.snipe_reserved.get(pid, 0.0),
+        )
+
+    def _expand_surplus_map(self, ctx: HiveContext) -> Dict[int, float]:
+        """Per-planet surplus ships available for expansion (respecting other Minds + executed captures)."""
+        out: Dict[int, float] = {}
+        for pid, live in ctx.live_ships.items():
+            other_res = self._other_soft_reserved(ctx, pid)
+            committed_res = self._committed_inner_reserves.get(pid, 0.0)
+            out[pid] = max(0.0, live - max(other_res, committed_res))
+        return out
+
+    def _candidate_neutrals(self, ctx: HiveContext) -> List[Tuple[float, float, Planet]]:
+        """Return all uncaptured neutrals within ``expand_max_en_dist_ratio * d_en + margin``."""
         sim = ctx.sim
         par = ctx.params
-        speed = max(1e-6, float(sim.fleet_speed))
-        prod_rate = 1.0 / float(PRODUCTION_DIVISOR)
-
         my_planets = [p for p in sim.planets.values() if p.owner == ctx.player]
         en_planets = [p for p in sim.planets.values() if p.owner == ctx.opp]
-        neutrals = [p for p in sim.planets.values() if p.owner == 0]
-        if not my_planets or not neutrals:
+        if not my_planets:
             return []
 
-        actions: List[Action] = []
-
-        # 1. Pre-rank remaining uncaptured neutrals by fast ROI heuristic.
-        #    (Split-second neutral sniping is handled by dedicated SnipeMind.)
-        ranked_neutrals: List[Tuple[float, float, float, Planet]] = []
-        for n in neutrals:
-            if n.id in ctx.planned_captures:
+        out: List[Tuple[float, float, Planet]] = []
+        for n in sim.planets.values():
+            if n.owner != 0 or n.id in ctx.planned_captures:
                 continue
             tl = ctx.timelines[n.id]
             already_inc = tl.inc_friendly + ctx.extra_inc_my.get(n.id, 0.0)
-            if tl.final_owner == ctx.player or already_inc >= n.ships + 0.5:
+            if tl.final_owner == ctx.player or already_inc >= float(n.ships) + 0.5:
                 continue
             d_my = min(ctx.tunnels.dist(p.id, n.id) for p in my_planets)
             d_en = min((ctx.tunnels.dist(p.id, n.id) for p in en_planets), default=1e6)
-            if d_my > d_en * 1.45 + 60.0 and n.ships > 8.0:
-                continue
-            roi = (n.production + 6.0) / (n.ships + 2.5 + d_my / 16.0)
-            if d_my < d_en:
-                roi *= 1.25
-            ranked_neutrals.append((roi, d_my, d_en, n))
+            if d_my <= d_en * par.expand_max_en_dist_ratio + par.expand_dist_margin:
+                out.append((d_my, d_en, n))
+        return out
 
-        ranked_neutrals.sort(key=lambda item: item[0], reverse=True)
+    def prepare(self, ctx: HiveContext) -> None:
+        ctx.expand_staging_reserved.clear()
+        ctx.expand_staging_value.clear()
+        ctx.expand_busy_until.clear()
+        self._en_minimax_pool.clear()
+        self._committed_inner_reserves.clear()
+        self._tunnel_cache.clear()
+        self._safety_cache.clear()
 
-        # 3. Evaluate top candidates with FullAttackSimulation + front-safety minimax!
-        for roi, d_my, d_en, target in ranked_neutrals[:8]:
-            tl = ctx.timelines[target.id]
-            already_inc = tl.inc_friendly + ctx.extra_inc_my.get(target.id, 0.0)
-            rem_cost = target.ships + 1.0 - already_inc
-            if rem_cost <= 0.0:
-                continue
-
-            fa = ctx.get_full_attack(target.id)
-            if not (fa.owns_at_end and fa.enemy_prod_from_target <= 0.5):
-                continue
-
-            needed_sources: List[Tuple[float, Planet, float]] = []
-            for p in my_planets:
-                avail = ctx.available_ships(p.id)
-                if avail >= 1.0:
-                    needed_sources.append((ctx.tunnels.dist(p.id, target.id), p, avail))
-            needed_sources.sort(key=lambda item: item[0])
-
-            plan_send: List[Tuple[Planet, float]] = []
-            rem = rem_cost
-            max_cap_dist = 0.0
-            for d, p, avail in needed_sources:
-                if d > 280.0 and plan_send:
-                    break
-                take = min(avail, rem)
-                if take >= 1.0:
-                    plan_send.append((p, take))
-                    rem -= take
-                    max_cap_dist = d
-                if rem <= 0.1:
-                    break
-            if rem > 0.1 or not plan_send:
-                continue
-
-            if not self.is_expansion_front_safe(ctx, target.id, plan_send, max_cap_dist):
-                continue
-
-            legs = [SendLeg(src_id=p.id, desired_ships=take, use_tunnel=True) for p, take in plan_send]
-            prio = (
-                12.0
-                + target.production * par.expand_prod_weight
-                - rem_cost * par.expand_cost_weight
-                + min(14.0, max(-3.0, fa.net_ships * par.expand_fa_net_weight))
-                + (par.expand_closer_bonus if d_my < d_en else -2.0)
-                + min(10.0, roi * par.expand_roi_weight)
-            )
-            prio = max(10.0, prio)
-            actions.append(
-                Action.make_send(
-                    priority=prio,
-                    mind=self.name,
-                    description=f"expand P{target.id} (prod={target.production:.0f}, cost={rem_cost:.1f}, fa={fa.net_ships:+.0f})",
-                    target_id=target.id,
-                    legs=legs,
-                    plans=[
-                        Plan(
-                            mind=self.name,
-                            kind="expand_capture",
-                            target_id=target.id,
-                            data={"cap_dist": max_cap_dist},
-                        )
-                    ],
-                    tags=("expand",),
-                    meta={
-                        "neutral_cost": rem_cost,
-                        "cap_dist": max_cap_dist,
-                        "fa_net": fa.net_ships,
-                    },
-                )
-            )
-
-        # 4. Passive stalemate breaker (tick >= 10, 1 planet each, no fleets in flight)
-        if (
-            sim.tick >= 10
-            and not actions
-            and not ctx.orders
-            and not ctx.planned_captures
-            and len(my_planets) == 1
-            and not sim.fleets
-            and ranked_neutrals
-        ):
-            src = my_planets[0]
-            avail = ctx.available_ships(src.id)
-            max_frac = 0.45 if sim.tick < 25 else 0.85
-            for _roi, _d_my, _d_en, target in sorted(ranked_neutrals, key=lambda x: x[3].ships):
-                need = target.ships + 1.0
-                if need <= avail * max_frac:
-                    actions.append(
-                        Action.make_send(
-                            priority=14.0,
-                            mind=self.name,
-                            description=f"stalemate-expand P{target.id} (cost={need:.1f})",
-                            target_id=target.id,
-                            legs=[SendLeg(src_id=src.id, desired_ships=need, use_tunnel=False)],
-                            plans=[
-                                Plan(
-                                    mind=self.name,
-                                    kind="expand_capture",
-                                    target_id=target.id,
-                                    data={"cap_dist": ctx.tunnels.dist(src.id, target.id)},
-                                )
-                            ],
-                            tags=("expand", "expand_stalemate"),
-                            meta={"neutral_cost": need, "cap_dist": ctx.tunnels.dist(src.id, target.id)},
-                        )
-                    )
-                    break
-
-        return actions
-
-    @staticmethod
-    def is_expansion_front_safe(
-        ctx: HiveContext,
-        target_id: int,
-        plan_send: Sequence[Tuple[Planet, float]],
-        max_cap_dist: float,
-    ) -> bool:
-        """Minimax front-safety check: simulate enemy all-out attack on every front after spending."""
         sim = ctx.sim
+        par = ctx.params
+        if ctx.surrender_active:
+            return
+
+        speed = max(1e-6, float(sim.fleet_speed))
+        tau_pv = max(0.5, float(par.expand_prod_discount_tau_sec))
+        my_planets = [p for p in sim.planets.values() if p.owner == ctx.player]
+        en_planets = [p for p in sim.planets.values() if p.owner == ctx.opp]
+        if not my_planets:
+            return
+
+        # 1. Precompute enemy baseline FullAttack capture status for top-K enemy-accessible neutrals
+        #    (only once per tick, gated smoothly by expand_enemy_response_weight & expand_minimax_top_k!)
+        top_k = int(round(max(0.0, par.expand_minimax_top_k)))
+        if par.expand_enemy_response_weight > 1e-6 and top_k > 0 and en_planets:
+            en_cands: List[Tuple[float, Planet, float]] = []
+            for n in sim.planets.values():
+                if n.owner != 0:
+                    continue
+                tl = ctx.timelines[n.id]
+                if tl.final_owner != 0:
+                    continue
+                d_en = min(ctx.tunnels.dist(ep.id, n.id) for ep in en_planets)
+                d_my = min(ctx.tunnels.dist(mp.id, n.id) for mp in my_planets)
+                if d_en <= d_my * 1.50 + 40.0:
+                    en_pv = discounted_future_prod(ctx, n.production, tau_pv, delay_sec=d_en / speed)
+                    en_net = en_pv - float(n.ships)
+                    if en_net > 0.0:
+                        eff = en_net / max(1.0, float(n.ships) + 2.0)
+                        en_cands.append((eff, n, en_net))
+            en_cands.sort(key=lambda item: -item[0])
+            for _eff, n, en_net in en_cands[:top_k]:
+                en_fa = simulate_full_attack(
+                    sim,
+                    ctx.tunnels,
+                    ctx.opp,
+                    n.id,
+                    reservations=None,
+                    planned_captures=None,
+                    allow_enemy_redirect=sim.allow_redirect,
+                    planet_ships_override=ctx.live_ships,
+                    pending_sends=ctx.pending_sends,
+                )
+                base_safe = bool(en_fa.owns_at_end and en_fa.enemy_prod_from_target <= 0.5)
+                self._en_minimax_pool.append((n.id, en_net, base_safe))
+
+        # 2. Pre-populate soft staging reserves for the best upcoming neutral that needs inner-circle
+        #    production waiting so FeedFrontMind doesn't drain planets currently saving up for it!
+        surplus_map = self._expand_surplus_map(ctx)
+        best_stage: Optional[Tuple[float, VacuumCapturePlan]] = None
+        for d_my, d_en, n in self._candidate_neutrals(ctx):
+            plan = solve_vacuum_capture(
+                ctx, n, surplus_map, busy_until_map=None, sync_window_sec=par.expand_sync_window_sec
+            )
+            if plan is None or not plan.inner_reserves or plan.max_wait_sec > par.expand_staging_horizon_sec:
+                continue
+            pv = par.expand_pv_scale * discounted_future_prod(ctx, n.production, tau_pv, delay_sec=plan.t_cap)
+            net_val = pv - par.expand_cost_weight * plan.rem_cost
+            if net_val > 0.0 and (best_stage is None or net_val > best_stage[0]):
+                best_stage = (net_val, plan)
+        if best_stage is not None:
+            net_val, plan = best_stage
+            for pid, amt in plan.inner_reserves.items():
+                if amt > 1e-4 and pid in ctx.live_ships:
+                    ctx.expand_staging_reserved[pid] = min(ctx.live_ships[pid], amt)
+                    ctx.expand_staging_value[pid] = net_val
+
+    def _eval_safety_and_minimax(
+        self,
+        ctx: HiveContext,
+        target: Planet,
+        plan: VacuumCapturePlan,
+        our_net_pv: float,
+    ) -> Tuple[float, float, float, float]:
+        """Return ``(fa_net, front_risk_pv, target_risk_pv, enemy_resp_pv)`` in ship units."""
+        sim = ctx.sim
+        par = ctx.params
+        speed = max(1e-6, float(sim.fleet_speed))
+        tau_pv = max(0.5, float(par.expand_prod_discount_tau_sec))
+
+        fa_t = ctx.get_full_attack(target.id)
+        target_risk_pv = 0.0
+        if not fa_t.owns_at_end:
+            target_risk_pv += (
+                discounted_future_prod(ctx, target.production, tau_pv, delay_sec=plan.t_cap)
+                + par.expand_target_flip_cost_mult * float(target.ships)
+            )
+        target_risk_pv += 2.0 * max(0.0, fa_t.enemy_prod_from_target)
+
+        # Lossless fast-path pruning: if priority is ALREADY deeply negative even before front/minimax risk,
+        # skip the expensive hypothetical tunnel + multi-front FullAttack sweep!
+        upper_est = (
+            par.expand_base_bias
+            + our_net_pv
+            + par.expand_continuity_weight * plan.sunk_in_flight
+            + par.expand_fa_net_weight * float(fa_t.net_ships)
+            - par.expand_target_loss_weight * target_risk_pv
+        )
+        if upper_est < -15.0:
+            return float(fa_t.net_ships), 0.0, target_risk_pv, 0.0
+
+        # Cache per-tick safety evaluations across deliberation rounds when spend & plans are unchanged
+        spend_sig = tuple(
+            sorted(
+                [(lg.src_id, int(round(lg.desired_ships))) for lg in plan.immediate_legs]
+                + [(pid, int(round(amt))) for pid, amt in plan.inner_reserves.items()]
+            )
+        )
+        cache_key = (target.id, spend_sig, len(ctx.planned_captures) + len(ctx.pending_sends))
+        cached = self._safety_cache.get(cache_key)
+        if cached is not None:
+            return cached
+
+        # Build hypothetical post-spend reservation & tunnel state for all-out-rush front check
         test_res = ctx.reservations.copy()
-        for p, take in plan_send:
-            test_res.reserve(p.id, take, max_ships=ctx.live_ships[p.id])
+        hyp_ships = dict(ctx.live_ships)
+        for lg in plan.immediate_legs:
+            test_res.reserve(lg.src_id, lg.desired_ships, max_ships=ctx.live_ships.get(lg.src_id, 0.0))
+            hyp_ships[lg.src_id] = max(0.0, hyp_ships.get(lg.src_id, 0.0) - lg.desired_ships)
+        for pid, amt in plan.inner_reserves.items():
+            test_res.reserve(pid, amt, max_ships=ctx.live_ships.get(pid, 0.0))
+            hyp_ships[pid] = max(0.0, hyp_ships.get(pid, 0.0) - amt)
 
-        test_tunnels = ctx.tunnels.copy()
-        test_tunnels.set_tunnelable(target_id)
+        test_tunnels = self._tunnel_cache.get(target.id)
+        if test_tunnels is None:
+            test_tunnels = ctx.tunnels.copy()
+            test_tunnels.set_tunnelable(target.id)
+            self._tunnel_cache[target.id] = test_tunnels
         test_plans = dict(ctx.planned_captures)
-        test_plans[target_id] = max_cap_dist
+        test_plans[target.id] = plan.t_cap * speed
 
+        front_risk_pv = 0.0
         fronts_after = test_tunnels.front_planets(sim, ctx.player, set(test_plans.keys()))
         for fp in fronts_after:
-            if fp.id == target_id:
+            if fp.id == target.id:
                 continue
             fp_fa = simulate_full_attack(
                 sim,
@@ -2648,15 +2879,302 @@ class ExpandMind(Mind):
                 planet_ships_override=ctx.live_ships,
                 pending_sends=ctx.pending_sends,
             )
-            if not fp_fa.owns_at_end or fp_fa.enemy_prod_from_target > 2.0:
-                return False
-        return True
+            if not fp_fa.owns_at_end:
+                front_risk_pv += par.defend_prod_swing_mult * discounted_future_prod(
+                    ctx, fp.production, tau_pv, delay_sec=0.0
+                )
+            front_risk_pv += 2.0 * max(0.0, fp_fa.enemy_prod_from_target)
+
+        # Tunable Minimax Enemy-Neutral-Response check: does spending for `target` unlock
+        # a higher-PV neutral capture for the enemy that they couldn't already safely take?
+        enemy_resp_pv = 0.0
+        if par.expand_enemy_response_weight > 1e-6 and self._en_minimax_pool:
+            for n2_id, en_net_pv, base_en_safe in self._en_minimax_pool:
+                if n2_id == target.id or base_en_safe:
+                    continue
+                if en_net_pv < max(1.0, our_net_pv * 0.85):
+                    continue
+                en_fa_after = simulate_full_attack(
+                    sim,
+                    test_tunnels,
+                    ctx.opp,
+                    n2_id,
+                    reservations=None,
+                    planned_captures=None,
+                    allow_enemy_redirect=sim.allow_redirect,
+                    planet_ships_override=hyp_ships,
+                    pending_sends=ctx.pending_sends,
+                )
+                if en_fa_after.owns_at_end and en_fa_after.enemy_prod_from_target <= 0.5:
+                    if en_net_pv > enemy_resp_pv:
+                        enemy_resp_pv = en_net_pv
+
+        result = (float(fa_t.net_ships), front_risk_pv, target_risk_pv, enemy_resp_pv)
+        self._safety_cache[cache_key] = result
+        return result
+
+    def _score_plan(
+        self,
+        ctx: HiveContext,
+        target: Planet,
+        plan: VacuumCapturePlan,
+        d_my: float,
+        d_en: float,
+    ) -> Tuple[float, float, float]:
+        """Return ``(priority, fa_net, net_pv)`` in unbounded ship units."""
+        par = ctx.params
+        tau_pv = max(0.5, float(par.expand_prod_discount_tau_sec))
+        target_pv = par.expand_pv_scale * discounted_future_prod(ctx, target.production, tau_pv, delay_sec=plan.t_cap)
+        our_net_pv = target_pv - par.expand_cost_weight * plan.rem_cost
+
+        fa_net, front_risk_pv, target_risk_pv, en_resp_pv = self._eval_safety_and_minimax(
+            ctx, target, plan, our_net_pv
+        )
+
+        # Smooth enemy-side penalty (0 on our side so CenterControl/ClusterControl rank our-side neutrals cleanly!)
+        enemy_side = max(0.0, (d_my - d_en) / max(40.0, d_my + d_en))
+        prio = (
+            par.expand_base_bias
+            + our_net_pv
+            + par.expand_continuity_weight * plan.sunk_in_flight
+            - par.expand_closer_weight * enemy_side * target_pv
+            + par.expand_fa_net_weight * fa_net
+            - par.expand_front_loss_weight * front_risk_pv
+            - par.expand_target_loss_weight * target_risk_pv
+            - par.expand_enemy_response_weight * en_resp_pv
+        )
+        return prio, fa_net, our_net_pv
+
+    def suggest_actions(self, ctx: HiveContext) -> List[Action]:
+        if ctx.surrender_active:
+            return []
+        sim = ctx.sim
+        par = ctx.params
+        speed = max(1e-6, float(sim.fleet_speed))
+        tau_pv = max(0.5, float(par.expand_prod_discount_tau_sec))
+
+        my_planets = [p for p in sim.planets.values() if p.owner == ctx.player]
+        en_planets = [p for p in sim.planets.values() if p.owner == ctx.opp]
+        if not my_planets:
+            return []
+
+        # Track actually-committed inner reserves from earlier execution rounds on this tick
+        if ctx.planned_captures and ctx.expand_staging_reserved:
+            for pid, amt in ctx.expand_staging_reserved.items():
+                if pid in ctx.expand_busy_until:
+                    self._committed_inner_reserves[pid] = amt
+
+        surplus_map = self._expand_surplus_map(ctx)
+        live_map = {pid: max(0.0, ctx.available_ships(pid)) for pid in ctx.live_ships}
+        has_soft_diff = any(live_map.get(pid, 0.0) > surplus_map.get(pid, 0.0) + 0.5 for pid in live_map)
+
+        # Idle friendly fleets eligible for single-type fleet-redirect neutral captures (Redirects ON)
+        idle_fleets: List[Fleet] = []
+        if sim.allow_redirect:
+            for fl in sim.fleets.values():
+                if fl.owner != ctx.player or fl.ships < 1.0 or fl.id in ctx.redirected_fleets:
+                    continue
+                cur_tp = sim.planets.get(fl.target)
+                cur_tl = ctx.timelines.get(fl.target)
+                if cur_tp is not None and cur_tl is not None:
+                    # Don't divert fleets already defending our planet or winning a neutral/enemy capture
+                    if cur_tp.owner == ctx.player and cur_tl.inc_enemy > 0.0:
+                        continue
+                    if cur_tl.final_owner == ctx.player and cur_tp.owner != ctx.player:
+                        continue
+                idle_fleets.append(fl)
+
+        actions: List[Action] = []
+        candidates = self._candidate_neutrals(ctx)
+
+        for d_my, d_en, target in candidates:
+            # Pass A: Clean surplus-first contracting time-circle plan (zero soft-reserve drain!)
+            plan_a = solve_vacuum_capture(
+                ctx,
+                target,
+                surplus_map,
+                busy_until_map=ctx.expand_busy_until,
+                sync_window_sec=par.expand_sync_window_sec,
+            )
+            best_planet_tcap = plan_a.t_cap if plan_a is not None else 999.0
+            emitted_leg_sigs: Set[Tuple[Tuple[int, int], ...]] = set()
+
+            if plan_a is not None and plan_a.immediate_legs:
+                prio_a, fa_net_a, net_pv_a = self._score_plan(ctx, target, plan_a, d_my, d_en)
+                sig_a = tuple((lg.src_id, int(round(lg.desired_ships))) for lg in plan_a.immediate_legs)
+                emitted_leg_sigs.add(sig_a)
+                actions.append(
+                    Action.make_send(
+                        priority=prio_a,
+                        mind=self.name,
+                        description=f"expand P{target.id} (T={plan_a.t_cap:.1f}s, cost={plan_a.rem_cost:.1f}, fa={fa_net_a:+.0f})",
+                        target_id=target.id,
+                        legs=list(plan_a.immediate_legs),
+                        plans=[
+                            Plan(
+                                mind=self.name,
+                                kind="expand_capture",
+                                target_id=target.id,
+                                data={
+                                    "cap_dist": plan_a.t_cap * speed,
+                                    "inner_reserves": dict(plan_a.inner_reserves),
+                                    "busy_until": dict(plan_a.busy_until),
+                                    "stage_val": max(0.0, net_pv_a),
+                                },
+                            )
+                        ],
+                        tags=("expand",),
+                        meta={
+                            "neutral_cost": plan_a.rem_cost,
+                            "cap_dist": plan_a.t_cap * speed,
+                            "t_cap": plan_a.t_cap,
+                            "fa_net": fa_net_a,
+                        },
+                    )
+                )
+
+            # Pass B: Soft-reserve borrow plan when tapping soft reserves captures noticeably faster
+            # (DefendMind / RedirectDefenseMind grade this cleanly with pre-arrival payback credit!)
+            if has_soft_diff:
+                plan_b = solve_vacuum_capture(
+                    ctx,
+                    target,
+                    live_map,
+                    busy_until_map=ctx.expand_busy_until,
+                    sync_window_sec=par.expand_sync_window_sec,
+                )
+                if (
+                    plan_b is not None
+                    and plan_b.immediate_legs
+                    and (plan_a is None or plan_b.t_cap < plan_a.t_cap - 0.10)
+                ):
+                    sig_b = tuple((lg.src_id, int(round(lg.desired_ships))) for lg in plan_b.immediate_legs)
+                    if sig_b not in emitted_leg_sigs:
+                        emitted_leg_sigs.add(sig_b)
+                        best_planet_tcap = min(best_planet_tcap, plan_b.t_cap)
+                        prio_b, fa_net_b, net_pv_b = self._score_plan(ctx, target, plan_b, d_my, d_en)
+                        actions.append(
+                            Action.make_send(
+                                priority=prio_b,
+                                mind=self.name,
+                                description=f"expand-borrow P{target.id} (T={plan_b.t_cap:.1f}s, cost={plan_b.rem_cost:.1f})",
+                                target_id=target.id,
+                                legs=list(plan_b.immediate_legs),
+                                plans=[
+                                    Plan(
+                                        mind=self.name,
+                                        kind="expand_capture",
+                                        target_id=target.id,
+                                        data={
+                                            "cap_dist": plan_b.t_cap * speed,
+                                            "inner_reserves": dict(plan_b.inner_reserves),
+                                            "busy_until": dict(plan_b.busy_until),
+                                            "stage_val": max(0.0, net_pv_b),
+                                        },
+                                    )
+                                ],
+                                tags=("expand",),
+                                meta={
+                                    "neutral_cost": plan_b.rem_cost,
+                                    "cap_dist": plan_b.t_cap * speed,
+                                    "t_cap": plan_b.t_cap,
+                                    "fa_net": fa_net_b,
+                                },
+                            )
+                        )
+
+            # Pass C: Single-type fleet-redirect neutral capture (Redirects ON) for nearby idle fleets!
+            if idle_fleets:
+                tl_t = ctx.timelines[target.id]
+                rem_fl_need = float(target.ships) + 1.0 - tl_t.inc_friendly - ctx.extra_inc_my.get(target.id, 0.0)
+                if rem_fl_need > 0.0:
+                    d_t_en = min((ctx.tunnels.raw_dist(target.id, ep.id) for ep in en_planets), default=0.0)
+                    best_fl_act: Optional[Tuple[float, float, Fleet]] = None
+                    for fl in idle_fleets:
+                        if fl.target == target.id or fl.ships < rem_fl_need:
+                            continue
+                        eta_fl = fleet_calibrated_eta(fl, target, sim, include_turn=True)
+                        pv_fl = par.expand_pv_scale * discounted_future_prod(ctx, target.production, tau_pv, delay_sec=eta_fl)
+                        pv_pl = (
+                            par.expand_pv_scale * discounted_future_prod(ctx, target.production, tau_pv, delay_sec=best_planet_tcap)
+                            if best_planet_tcap < 900.0
+                            else 0.0
+                        )
+                        # Incremental acceleration gain if planets can take it, or full PV if planets can't
+                        gain_pv = (pv_fl - pv_pl) if best_planet_tcap < 900.0 else pv_fl
+                        d_fl_en = min((fleet_direct_distance(fl, ep) for ep in en_planets), default=0.0)
+                        retreat_sec = max(0.0, (d_t_en - d_fl_en) / speed)
+                        prio_fl = (
+                            par.expand_fleet_redir_bias
+                            + gain_pv
+                            - par.expand_cost_weight * rem_fl_need
+                            - par.expand_fleet_retreat_weight * float(fl.ships) * retreat_sec
+                        )
+                        if best_fl_act is None or prio_fl > best_fl_act[0]:
+                            best_fl_act = (prio_fl, eta_fl, fl)
+                    if best_fl_act is not None:
+                        prio_fl, eta_fl, fl = best_fl_act
+                        actions.append(
+                            Action.make_redirect(
+                                priority=prio_fl,
+                                mind=self.name,
+                                description=f"redir-expand fl#{fl.id} ({fl.ships:.0f}s) -> P{target.id} (eta={eta_fl:.1f}s)",
+                                target_id=target.id,
+                                fleet_ids=[fl.id],
+                                tags=("expand", "redirect_expand"),
+                                meta={"neutral_cost": rem_fl_need, "t_cap": eta_fl},
+                            )
+                        )
+
+        return actions
 
     def grade_action(self, action: Action, ctx: HiveContext) -> Optional[Opinion]:
-        if action.action_type == "pass" or action.target_id is None:
+        if action.action_type == "pass":
             return None
-        if action.target_id in ctx.planned_captures and not action.has_tag("expand"):
-            return Opinion(delta=-16.0, mind=self.name, reason="target already planned for capture")
+        sim = ctx.sim
+        par = ctx.params
+        tau_pv = max(0.5, float(par.expand_prod_discount_tau_sec))
+        delta = 0.0
+        reasons: List[str] = []
+
+        # 1. PV-scaled penalty for non-expand actions colliding with an already-planned capture
+        if (
+            action.target_id is not None
+            and action.target_id in ctx.planned_captures
+            and not action.has_tag("expand")
+        ):
+            tp = sim.planets.get(action.target_id)
+            if tp is not None:
+                tp_pv = max(5.0, discounted_future_prod(ctx, tp.production, tau_pv, delay_sec=0.0))
+                delta -= par.expand_grade_planned_scale * tp_pv
+                reasons.append("target already planned for capture")
+
+        # 2. Soft inner-circle staging reserve grading: penalize draining ships saved for an upcoming capture
+        if (
+            action.action_type == "send"
+            and ctx.expand_staging_reserved
+            and not action.has_tag("expand")
+            and not action.has_tag("defend")
+            and not action.has_tag("evacuate")
+        ):
+            drain_pen = 0.0
+            for leg in action.send_legs:
+                st_res = ctx.expand_staging_reserved.get(leg.src_id, 0.0)
+                if st_res <= 1e-4:
+                    continue
+                live_now = ctx.live_ships.get(leg.src_id, 0.0)
+                free_s = max(0.0, live_now - st_res)
+                excess = max(0.0, leg.desired_ships - free_s)
+                if excess > 1e-4:
+                    st_val = ctx.expand_staging_value.get(leg.src_id, 0.0)
+                    drain_frac = min(1.0, excess / max(1.0, st_res))
+                    drain_pen += par.expand_grade_staging_drain_scale * st_val * drain_frac
+            if drain_pen > 1e-4:
+                delta -= drain_pen
+                reasons.append("drains expand staging save-up")
+
+        if abs(delta) > 1e-4:
+            return Opinion(delta=delta, mind=self.name, reason=", ".join(reasons))
         return None
 
 

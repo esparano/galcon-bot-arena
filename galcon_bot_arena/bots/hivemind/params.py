@@ -521,13 +521,68 @@ class HiveMindParams:
     )
 
     # ------------------------------------------------------------------
-    # 7. ExpandMind Tactical Parameters
+    # 7. ExpandMind Tactical & Economic Parameters (Vacuum Time-Circle + Soft Safety + Minimax)
     # ------------------------------------------------------------------
-    expand_prod_weight: float = _p(0.28, 0.05, 1.00, "expand", "Priority per neutral production point")
-    expand_cost_weight: float = _p(0.45, 0.05, 1.50, "expand", "Priority penalty per neutral ship cost")
-    expand_fa_net_weight: float = _p(0.22, 0.0, 1.00, "expand", "Weight on FullAttack net-ship safety margin")
-    expand_closer_bonus: float = _p(4.5, -2.0, 15.0, "expand", "Bonus for neutrals closer to us than enemy")
-    expand_roi_weight: float = _p(2.5, 0.0, 10.0, "expand", "Weight on fast production/cost ROI")
+    expand_prod_discount_tau_sec: float = _p(
+        18.0, 4.0, 50.0, "expand", "Exponential discount time constant (s) for neutral future production PV"
+    )
+    expand_pv_scale: float = _p(
+        1.00, 0.10, 3.0, "expand", "Scale on exact time-discounted future-ship PV of neutral"
+    )
+    expand_cost_weight: float = _p(
+        0.95, 0.10, 2.5, "expand", "Ship-value cost weight per remaining neutral ship required"
+    )
+    expand_base_bias: float = _p(
+        0.0, -15.0, 20.0, "expand", "Baseline priority offset (ships) for neutral expansion"
+    )
+    expand_continuity_weight: float = _p(
+        0.55, 0.0, 2.0, "expand", "Bonus per already-in-flight ship committed toward neutral capture"
+    )
+    expand_closer_weight: float = _p(
+        0.25, -0.5, 1.5, "expand", "Smooth closeness advantage scale * (d_en-d_my)/(d_en+d_my) * PV"
+    )
+    expand_fa_net_weight: float = _p(
+        0.15, 0.0, 1.0, "expand", "Ship-value weight on FullAttack net-ship safety margin"
+    )
+    expand_front_loss_weight: float = _p(
+        0.85, 0.0, 3.0, "expand", "Risk-aversion weight on discounted front territory PV lost in all-out rush"
+    )
+    expand_target_loss_weight: float = _p(
+        1.00, 0.0, 3.0, "expand", "Risk-aversion weight when target neutral itself fails FullAttack"
+    )
+    expand_target_flip_cost_mult: float = _p(
+        1.50, 0.0, 3.0, "expand", "Neutral-ship penalty multiplier when cleared neutral would flip to enemy"
+    )
+    expand_enemy_response_weight: float = _p(
+        0.60, 0.0, 2.5, "expand", "Minimax penalty weight on newly enabled enemy neutral capture PV (0=off)"
+    )
+    expand_minimax_top_k: float = _p(
+        4.0, 0.0, 12.0, "expand", "Max enemy-accessible candidate neutrals checked in minimax response"
+    )
+    expand_max_en_dist_ratio: float = _p(
+        1.25, 0.70, 3.0, "expand", "Evaluate neutrals with d_my <= d_en * ratio + margin"
+    )
+    expand_dist_margin: float = _p(
+        35.0, 0.0, 150.0, "expand", "Additive distance margin (u) for candidate neutral evaluation"
+    )
+    expand_sync_window_sec: float = _p(
+        0.30, 0.05, 1.50, "expand", "Contracting-circle edge launch window (s) so wave lands together"
+    )
+    expand_staging_horizon_sec: float = _p(
+        4.50, 0.50, 12.0, "expand", "Max wait time (s) to hold soft inner-circle staging reserves"
+    )
+    expand_fleet_redir_bias: float = _p(
+        -1.0, -15.0, 15.0, "expand", "Baseline priority offset (ships) for fleet-redirect neutral capture"
+    )
+    expand_fleet_retreat_weight: float = _p(
+        0.22, 0.0, 1.5, "expand", "Cost per ship-second of pulling a forward fleet backward away from enemy"
+    )
+    expand_grade_planned_scale: float = _p(
+        0.60, 0.0, 2.0, "expand", "Grader penalty scale on target PV when non-expand hits planned capture"
+    )
+    expand_grade_staging_drain_scale: float = _p(
+        0.55, 0.0, 2.0, "expand", "Grader penalty scale on staging PV when draining inner-circle save-up"
+    )
 
     # ------------------------------------------------------------------
     # 8. AttackMind, ExploitEmptyMind, FeedFrontMind, RedirectMind Params

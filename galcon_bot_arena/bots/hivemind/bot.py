@@ -319,6 +319,22 @@ class HiveMindBot:
         for plan in action.plans:
             if plan.kind == "expand_capture":
                 ctx.planned_captures[plan.target_id] = float(plan.data.get("cap_dist", 0.0))
+                inner_res = plan.data.get("inner_reserves")
+                if isinstance(inner_res, dict):
+                    stage_val = float(plan.data.get("stage_val", 0.0))
+                    for sid, amt in inner_res.items():
+                        if amt > 1e-4 and sid in ctx.live_ships:
+                            ctx.expand_staging_reserved[sid] = min(
+                                ctx.live_ships[sid],
+                                ctx.expand_staging_reserved.get(sid, 0.0) + float(amt),
+                            )
+                            ctx.expand_staging_value[sid] = max(
+                                ctx.expand_staging_value.get(sid, 0.0), stage_val
+                            )
+                busy_upd = plan.data.get("busy_until")
+                if isinstance(busy_upd, dict):
+                    for sid, b_t in busy_upd.items():
+                        ctx.expand_busy_until[sid] = max(ctx.expand_busy_until.get(sid, 0.0), float(b_t))
                 ctx.full_attack_cache.clear()
                 for mind in self.minds:
                     if isinstance(mind, FeedFrontMind):
