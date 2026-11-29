@@ -53,10 +53,17 @@ python -m galcon_bot_arena ladder show --no-redirect            # g2_480x320_16p
 # Evaluate a candidate on either leaderboard (~5s)
 python -m galcon_bot_arena ladder eval hivemind --as hivemind_v1
 python -m galcon_bot_arena ladder eval hivemind --as hivemind_v1 --no-redirect
-python -m galcon_bot_arena ladder eval mcts:32 --dry-run
+python -m galcon_bot_arena ladder eval mcts:32 --no-save                   # read-only (alias: --dry-run)
+python -m galcon_bot_arena ladder eval hivemind --as nn_step_500 --no-save-checkpoint
+python -m galcon_bot_arena ladder eval hivemind --as hivemind_v2 --prune-keep-latest 2 --prune-keep-best 1
+
+# Prune old checkpoints of a bot (removes players + matches while preserving anchor connectivity)
+python -m galcon_bot_arena ladder prune --bot hivemind --keep-latest 2 --keep-best 1
+python -m galcon_bot_arena ladder prune --bot hivemind --keep-latest 1 --dry-run
 
 # Calibrate a custom map/rules distribution (auto-names file in ladders/)
 python -m galcon_bot_arena ladder calibrate --width 600 --height 400 --planets 24 --neutral-ships-max 50 --asymmetric
+python -m galcon_bot_arena ladder calibrate --no-save-checkpoints          # anchor-only ladder for training loops
 
 # Optional map density & auto-size presets (sqrt(N) constant-density scaling)
 #   --density:   dense (6000), tight (7000), standard (9800), open (12000), sparse (15000), or numeric u^2/planet

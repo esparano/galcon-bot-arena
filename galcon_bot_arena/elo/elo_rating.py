@@ -418,6 +418,33 @@ def fit_bradley_terry_elo(
     return estimates
 
 
+def _connected_to_anchor(
+    anchor_id: str,
+    player_ids: Iterable[str],
+    matches: Sequence[MatchRecord],
+) -> Set[str]:
+    """Return the set of ``player_ids`` reachable from ``anchor_id`` via played matches."""
+    allowed = set(player_ids)
+    if anchor_id not in allowed:
+        return set()
+    adj: Dict[str, List[str]] = {pid: [] for pid in allowed}
+    for m in matches:
+        if m.total_games <= 0 or m.player_a == m.player_b:
+            continue
+        if m.player_a in allowed and m.player_b in allowed:
+            adj[m.player_a].append(m.player_b)
+            adj[m.player_b].append(m.player_a)
+    visited: Set[str] = {anchor_id}
+    stack = [anchor_id]
+    while stack:
+        cur = stack.pop()
+        for nxt in adj[cur]:
+            if nxt not in visited:
+                visited.add(nxt)
+                stack.append(nxt)
+    return visited
+
+
 class EloLadder:
     """Persistent checkpoint ladder with Bradley-Terry ratings, opponent
     selection, hybrid strength-gated promotion, and crowded-middle pruning.
@@ -434,6 +461,7 @@ class EloLadder:
         periodic_promote_every: int = 0,
         prior_draws: float = 0.1,
         l2_reg: float = 1e-4,
+        save_checkpoints: bool = True,
     ) -> None:
         bots = [str(b).strip() for b in anchor_bots if str(b).strip()]
         if not bots:
@@ -448,6 +476,7 @@ class EloLadder:
         self.periodic_promote_every: int = max(0, int(periodic_promote_every))
         self.prior_draws: float = float(prior_draws)
         self.l2_reg: float = float(l2_reg)
+        self.save_checkpoints: bool = bool(save_checkpoints)
 
         self.players: Dict[str, PlayerEntry] = {}
         for idx, bot_type in enumerate(self.anchor_bot_types):
@@ -541,6 +570,125 @@ class EloLadder:
         if self.best_player_id is not None and self.best_player_id in self.estimates:
             self.best_elo = float(self.estimates[self.best_player_id].elo)
         return self.estimates
+
+    def fit_with_candidate(
+        self,
+        candidate_id: str,
+        matches: Sequence[MatchRecord],
+        *,
+        ignore_existing_matches: bool = True,
+    ) -> Dict[str, EloEstimate]:
+        """Fit joint Bradley-Terry ratings for all ladder players plus a transient candidate.
+
+        Does not mutate ``self.players``, ``self.matches``, or ``self.estimates``.
+        If ``candidate_id`` already exists on the ladder and ``ignore_existing_matches``
+        is True, the candidate is scored under a temporary node so stale games for that
+        ID are never blended with the new results (and existing connectivity stays intact).
+        """
+        use_temp = ignore_existing_matches and candidate_id in self.players
+        if use_temp:
+            temp_id = f'__transient__:{candidate_id}'
+            while temp_id in self.players:
+                temp_id = f'_{temp_id}'
+            remapped: List[MatchRecord] = []
+            for m in matches:
+                pa = temp_id if m.player_a == candidate_id else m.player_a
+                pb = temp_id if m.player_b == candidate_id else m.player_b
+                remapped.append(
+                    MatchRecord(
+                        player_a=pa,
+                        player_b=pb,
+                        wins_a=m.wins_a,
+                        draws=m.draws,
+                        losses_a=m.losses_a,
+                        timestamp=m.timestamp,
+                        metadata=m.metadata,
+                    )
+                )
+            est = fit_bradley_terry_elo(
+                player_ids=[*self.players.keys(), temp_id],
+                matches=[*self.matches, *remapped],
+                anchor_id=self.anchor_id,
+                anchor_elo=self.anchor_elo,
+                prior_draws=self.prior_draws,
+                l2_reg=self.l2_reg,
+            )
+            cand_est = est.pop(temp_id)
+            est[candidate_id] = EloEstimate(
+                player_id=candidate_id,
+                elo=cand_est.elo,
+                elo_std=cand_est.elo_std,
+                games=cand_est.games,
+                wins=cand_est.wins,
+                draws=cand_est.draws,
+                losses=cand_est.losses,
+            )
+            return est
+
+        player_ids = list(self.players.keys())
+        if candidate_id not in self.players:
+            player_ids.append(candidate_id)
+        return fit_bradley_terry_elo(
+            player_ids=player_ids,
+            matches=[*self.matches, *matches],
+            anchor_id=self.anchor_id,
+            anchor_elo=self.anchor_elo,
+            prior_draws=self.prior_draws,
+            l2_reg=self.l2_reg,
+        )
+
+    def estimate_candidate(
+        self,
+        candidate_id: str,
+        matches: Sequence[MatchRecord],
+        *,
+        update_last_candidate_elo: bool = False,
+        record_history: bool = False,
+        bot_type: Optional[str] = None,
+        ignore_existing_matches: bool = True,
+    ) -> EloEstimate:
+        """Estimate a candidate's Elo against the ladder without persisting the checkpoint.
+
+        Leaves ``self.players``, ``self.matches``, and ``self.estimates`` unchanged so
+        frequent training evaluations do not bloat the ladder JSON or solver Hessian.
+        Optionally updates ``self.last_candidate_elo`` (so ``select_opponents()`` tracks
+        the training bot's moving strength) and/or logs a scalar summary in ``eval_history``.
+        """
+        est_map = self.fit_with_candidate(
+            candidate_id=candidate_id,
+            matches=matches,
+            ignore_existing_matches=ignore_existing_matches,
+        )
+        cand_est = est_map[candidate_id]
+        if update_last_candidate_elo and math.isfinite(cand_est.elo):
+            self.last_candidate_elo = float(cand_est.elo)
+        if record_history:
+            opponents: List[str] = []
+            seen_opps: Set[str] = set()
+            games_added = 0
+            for m in matches:
+                games_added += m.total_games
+                opp = (
+                    m.player_b
+                    if m.player_a == candidate_id
+                    else (m.player_a if m.player_b == candidate_id else None)
+                )
+                if opp is not None and opp != candidate_id and opp not in seen_opps:
+                    opponents.append(opp)
+                    seen_opps.add(opp)
+            self.eval_history.append(
+                {
+                    'player_id': candidate_id,
+                    'bot_spec': bot_type if bot_type is not None else candidate_id,
+                    'elo': round(cand_est.elo, 2) if math.isfinite(cand_est.elo) else None,
+                    'elo_std': round(cand_est.elo_std, 2) if math.isfinite(cand_est.elo_std) else None,
+                    'opponents': opponents,
+                    'games_added': int(games_added),
+                    'saved_checkpoint': False,
+                    'timestamp': time.time(),
+                }
+            )
+        return cand_est
 
     def select_opponents(
         self,
@@ -722,10 +870,232 @@ class EloLadder:
             pruned.append(victim)
         return pruned
 
-    def leaderboard(self, active_only: bool = False) -> List[EloEstimate]:
+    def remove_players(
+        self,
+        player_ids: Iterable[str],
+        *,
+        preserve_connectivity: bool = True,
+        prune_eval_history: bool = False,
+        refit: bool = True,
+    ) -> List[PlayerEntry]:
+        """Hard-remove players and all of their match records from the ladder.
+
+        Never removes ``self.anchor_id`` or any player marked ``is_anchor=True``.
+        When ``preserve_connectivity`` is True (default), skips removing any player
+        needed to keep another retained player connected to ``self.anchor_id``.
+        Returns the list of ``PlayerEntry`` objects that were removed.
+        """
+        candidates: List[str] = []
+        seen: Set[str] = set()
+        for pid in player_ids:
+            if pid in seen or pid not in self.players:
+                continue
+            entry = self.players[pid]
+            if pid == self.anchor_id or entry.is_anchor:
+                continue
+            candidates.append(pid)
+            seen.add(pid)
+
+        if not candidates:
+            return []
+
+        removed_ids: List[str] = []
+        if preserve_connectivity:
+            initial_connected = _connected_to_anchor(
+                self.anchor_id, self.players.keys(), self.matches
+            )
+            kept_ids = set(self.players.keys()) - seen
+            required_connected = kept_ids & initial_connected
+            working_players = set(self.players.keys())
+            working_matches = list(self.matches)
+            for pid in candidates:
+                next_players = working_players - {pid}
+                next_matches = [
+                    m for m in working_matches if m.player_a != pid and m.player_b != pid
+                ]
+                after_connected = _connected_to_anchor(
+                    self.anchor_id, next_players, next_matches
+                )
+                if required_connected.issubset(after_connected):
+                    working_players = next_players
+                    working_matches = next_matches
+                    removed_ids.append(pid)
+                elif pid in initial_connected:
+                    required_connected.add(pid)
+        else:
+            removed_ids = candidates
+
+        if not removed_ids:
+            return []
+
+        removed_set = set(removed_ids)
+        removed_entries = [self.players.pop(pid) for pid in removed_ids]
+        self.matches = [
+            m
+            for m in self.matches
+            if m.player_a not in removed_set and m.player_b not in removed_set
+        ]
+        for pid in removed_ids:
+            self.estimates.pop(pid, None)
+        if prune_eval_history:
+            self.eval_history = [
+                item for item in self.eval_history if item.get('player_id') not in removed_set
+            ]
+
+        best_was_removed = self.best_player_id in removed_set
+        if best_was_removed:
+            self.best_player_id = None
+            self.best_elo = float('-inf')
+
+        if refit:
+            self.fit_ratings()
+            if best_was_removed:
+                rem_ckpts = self.active_checkpoint_rungs()
+                if not rem_ckpts:
+                    rem_ckpts = [
+                        p for p in self.players.values() if p.kind == 'checkpoint'
+                    ]
+                    rem_ckpts.sort(key=lambda p: self.get_elo(p.player_id))
+                if rem_ckpts:
+                    best_entry = rem_ckpts[-1]
+                    self.best_player_id = best_entry.player_id
+                    self.best_elo = self.get_elo(best_entry.player_id)
+
+        return removed_entries
+
+    def remove_player(
+        self,
+        player_id: str,
+        *,
+        preserve_connectivity: bool = True,
+        prune_eval_history: bool = False,
+        refit: bool = True,
+    ) -> Optional[PlayerEntry]:
+        """Hard-remove a single player and its matches. Raises ``ValueError`` for anchor."""
+        entry = self.players.get(player_id)
+        if entry is not None and (player_id == self.anchor_id or entry.is_anchor):
+            raise ValueError(f'Cannot remove anchor player {player_id!r}.')
+        removed = self.remove_players(
+            [player_id],
+            preserve_connectivity=preserve_connectivity,
+            prune_eval_history=prune_eval_history,
+            refit=refit,
+        )
+        return removed[0] if removed else None
+
+    def prune_bot_checkpoints(
+        self,
+        bot_type: Optional[str] = None,
+        *,
+        prefix: Optional[str] = None,
+        keep_latest: int = 1,
+        keep_best: int = 1,
+        keep_active: bool = True,
+        protected_ids: Optional[Set[str]] = None,
+        preserve_connectivity: bool = True,
+        prune_eval_history: bool = False,
+    ) -> List[PlayerEntry]:
+        """Hard-prune older checkpoints of the same bot (removing them and their matches).
+
+        Unlike :meth:`prune_if_needed` (which only marks active rungs ``active=False``
+        while retaining all matches), this deletes obsolete checkpoints and their
+        match records so long training runs keep ladder JSON size and Bradley-Terry
+        solver runtime bounded.
+
+        Arguments:
+            bot_type: Restrict pruning to checkpoints with ``entry.bot_type == bot_type``.
+                When both ``bot_type`` and ``prefix`` are ``None``, checkpoints are
+                grouped by ``entry.bot_type`` and pruned independently per bot family.
+            prefix: Optional ``player_id`` prefix filter (e.g., ``'ppo_run1_'``).
+            keep_latest: Number of most recent checkpoints to retain per matched group.
+            keep_best: Number of highest-Elo checkpoints to retain per matched group.
+            keep_active: If True (default), active ladder rungs (``entry.active``) are
+                protected from hard deletion.
+            protected_ids: Extra player IDs that must never be deleted.
+            preserve_connectivity: If True (default), never delete a checkpoint that is
+                needed to keep another retained player connected to ``anchor_id``.
+            prune_eval_history: If True, also drop removed player IDs from ``eval_history``.
+        """
+        n_latest = max(0, int(keep_latest))
+        n_best = max(0, int(keep_best))
+        protected = set(protected_ids) if protected_ids else set()
+
+        indexed_ckpts: List[Tuple[int, PlayerEntry]] = []
+        for idx, entry in enumerate(self.players.values()):
+            if entry.kind != 'checkpoint' or entry.is_anchor or entry.player_id == self.anchor_id:
+                continue
+            if bot_type is not None and entry.bot_type != bot_type:
+                continue
+            if prefix is not None and not entry.player_id.startswith(prefix):
+                continue
+            indexed_ckpts.append((idx, entry))
+
+        if not indexed_ckpts:
+            return []
+
+        groups: Dict[Optional[str], List[Tuple[int, PlayerEntry]]] = {}
+        if bot_type is None and prefix is None:
+            for item in indexed_ckpts:
+                groups.setdefault(item[1].bot_type, []).append(item)
+        else:
+            groups[bot_type] = indexed_ckpts
+
+        to_remove: List[str] = []
+        for group in groups.values():
+            all_have_iter = all(e.train_iter is not None for _, e in group)
+            all_have_step = all(e.envstep is not None for _, e in group)
+
+            def _recency_key(item: Tuple[int, PlayerEntry]) -> Tuple[Any, ...]:
+                ins_idx, e = item
+                if all_have_iter:
+                    return (int(e.train_iter), int(e.envstep or 0), float(e.created_at), ins_idx)
+                if all_have_step:
+                    return (int(e.envstep), float(e.created_at), ins_idx)
+                return (float(e.created_at), ins_idx)
+
+            ordered_oldest_first = sorted(group, key=_recency_key)
+            keep_ids: Set[str] = set()
+            if n_latest > 0:
+                for _, e in ordered_oldest_first[-n_latest:]:
+                    keep_ids.add(e.player_id)
+            if n_best > 0:
+                def _elo_key(item: Tuple[int, PlayerEntry]) -> Tuple[float, Tuple[Any, ...]]:
+                    elo_val = self.get_elo(item[1].player_id)
+                    return (
+                        elo_val if math.isfinite(elo_val) else float('-inf'),
+                        _recency_key(item),
+                    )
+
+                by_elo = sorted(group, key=_elo_key, reverse=True)
+                for _, e in by_elo[:n_best]:
+                    keep_ids.add(e.player_id)
+
+            for _, e in ordered_oldest_first:
+                if e.player_id in keep_ids or e.player_id in protected:
+                    continue
+                if keep_active and e.active:
+                    continue
+                to_remove.append(e.player_id)
+
+        if not to_remove:
+            return []
+
+        return self.remove_players(
+            to_remove,
+            preserve_connectivity=preserve_connectivity,
+            prune_eval_history=prune_eval_history,
+            refit=True,
+        )
+
+    def leaderboard(
+        self,
+        active_only: bool = False,
+        estimates: Optional[Dict[str, EloEstimate]] = None,
+    ) -> List[EloEstimate]:
         """Return ``EloEstimate`` entries sorted from highest to lowest Elo."""
+        est_map = self.estimates if estimates is None else estimates
         rows: List[EloEstimate] = []
-        for pid, est in self.estimates.items():
+        for pid, est in est_map.items():
             entry = self.players.get(pid)
             if active_only and entry is not None and not entry.active:
                 continue
@@ -733,9 +1103,13 @@ class EloLadder:
         rows.sort(key=lambda e: (-e.elo, e.player_id))
         return rows
 
-    def format_leaderboard(self, active_only: bool = False) -> str:
+    def format_leaderboard(
+        self,
+        active_only: bool = False,
+        estimates: Optional[Dict[str, EloEstimate]] = None,
+    ) -> str:
         """Render a clean ASCII leaderboard table for console/log output."""
-        rows = self.leaderboard(active_only=active_only)
+        rows = self.leaderboard(active_only=active_only, estimates=estimates)
         lines = [
             f"{'Rank':>4}  {'Player':<28}  {'Elo':>8}  {'±Std':>6}  {'Games':>5}  {'W-D-L':<13}  {'Score%':>6}  {'Status'}",
             '-' * 88,
@@ -743,7 +1117,7 @@ class EloLadder:
         for rank, est in enumerate(rows, start=1):
             entry = self.players.get(est.player_id)
             if entry is None:
-                status = ''
+                status = 'transient' if estimates is not None else ''
             elif entry.is_anchor:
                 status = 'anchor'
             elif entry.kind == 'bot':
@@ -760,7 +1134,50 @@ class EloLadder:
             )
         return '\n'.join(lines)
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self, include_checkpoints: Optional[bool] = None) -> Dict[str, Any]:
+        keep_ckpts = (
+            self.save_checkpoints if include_checkpoints is None else bool(include_checkpoints)
+        )
+        has_ckpts = any(
+            p.kind == 'checkpoint' and not p.is_anchor and pid != self.anchor_id
+            for pid, p in self.players.items()
+        )
+        if keep_ckpts or not has_ckpts:
+            players_out = {pid: p.to_dict() for pid, p in self.players.items()}
+            matches_out = [m.to_dict() for m in self.matches]
+            estimates_out = {pid: e.to_dict() for pid, e in self.estimates.items()}
+            best_pid = self.best_player_id
+            best_elo_out = float(self.best_elo) if math.isfinite(self.best_elo) else None
+        else:
+            keep_ids = {
+                pid
+                for pid, p in self.players.items()
+                if p.kind != 'checkpoint' or p.is_anchor or pid == self.anchor_id
+            }
+            players_out = {
+                pid: p.to_dict() for pid, p in self.players.items() if pid in keep_ids
+            }
+            kept_matches = [
+                m for m in self.matches if m.player_a in keep_ids and m.player_b in keep_ids
+            ]
+            matches_out = [m.to_dict() for m in kept_matches]
+            refit_est = fit_bradley_terry_elo(
+                player_ids=list(players_out.keys()),
+                matches=kept_matches,
+                anchor_id=self.anchor_id,
+                anchor_elo=self.anchor_elo,
+                prior_draws=self.prior_draws,
+                l2_reg=self.l2_reg,
+            )
+            estimates_out = {pid: e.to_dict() for pid, e in refit_est.items()}
+            if self.best_player_id is not None and self.best_player_id in keep_ids:
+                best_pid = self.best_player_id
+                best_elo_val = refit_est[best_pid].elo
+                best_elo_out = float(best_elo_val) if math.isfinite(best_elo_val) else None
+            else:
+                best_pid = None
+                best_elo_out = None
+
         return {
             'version': 1,
             'anchor_bot_types': list(self.anchor_bot_types),
@@ -773,17 +1190,18 @@ class EloLadder:
             'periodic_promote_every': int(self.periodic_promote_every),
             'prior_draws': float(self.prior_draws),
             'l2_reg': float(self.l2_reg),
+            'save_checkpoints': bool(self.save_checkpoints),
             'last_candidate_elo': (
                 float(self.last_candidate_elo)
                 if self.last_candidate_elo is not None and math.isfinite(self.last_candidate_elo)
                 else None
             ),
-            'best_elo': float(self.best_elo) if math.isfinite(self.best_elo) else None,
-            'best_player_id': self.best_player_id,
+            'best_elo': best_elo_out,
+            'best_player_id': best_pid,
             'evals_since_promotion': int(self.evals_since_promotion),
-            'players': {pid: p.to_dict() for pid, p in self.players.items()},
-            'matches': [m.to_dict() for m in self.matches],
-            'estimates': {pid: e.to_dict() for pid, e in self.estimates.items()},
+            'players': players_out,
+            'matches': matches_out,
+            'estimates': estimates_out,
             'eval_history': list(self.eval_history),
         }
 
@@ -799,6 +1217,7 @@ class EloLadder:
             periodic_promote_every=int(data.get('periodic_promote_every', 0)),
             prior_draws=float(data.get('prior_draws', 0.1)),
             l2_reg=float(data.get('l2_reg', 1e-4)),
+            save_checkpoints=bool(data.get('save_checkpoints', True)),
         )
         ladder.anchor_id = str(data.get('anchor_id', ladder.anchor_id))
         ladder.players = {

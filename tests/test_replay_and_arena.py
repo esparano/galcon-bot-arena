@@ -580,3 +580,237 @@ def test_cli_density_and_auto_size_args() -> None:
     )
     with pytest.raises(ValueError, match="Cannot specify explicit width/height"):
         _resolve_ladder_path(p.parse_args(["ladder", "show", "--width", "600", "--density", "tight"]))
+
+
+def test_cli_ladder_no_save_checkpoints_and_pruning(tmp_path, capsys) -> None:
+    import json
+    import pytest
+
+    # 1. Calibrate a normal ladder and evaluate 3 checkpoints of the same bot
+    ladder_file = tmp_path / "train_ladder.json"
+    assert (
+        cli_main(
+            [
+                "ladder",
+                "calibrate",
+                "--file",
+                str(ladder_file),
+                "--bots",
+                "random,pass,greedy",
+                "--seeds",
+                "10..11",
+                "--planets",
+                "8",
+                "--max-ticks",
+                "40",
+                "--workers",
+                "1",
+            ]
+        )
+        == 0
+    )
+
+    for label in ("arcade_v1", "arcade_v2"):
+        assert (
+            cli_main(
+                [
+                    "ladder",
+                    "eval",
+                    "arcade",
+                    "--as",
+                    label,
+                    "--file",
+                    str(ladder_file),
+                    "--opponents",
+                    "random,greedy",
+                    "--seeds",
+                    "20",
+                    "--workers",
+                    "1",
+                ]
+            )
+            == 0
+        )
+
+    # 2. --no-save-checkpoint logs eval_history & last_candidate_elo without persisting checkpoint or matches
+    d_before = json.loads(ladder_file.read_text(encoding="utf-8"))
+    matches_before = len(d_before["ladder"]["matches"])
+    assert (
+        cli_main(
+            [
+                "ladder",
+                "eval",
+                "arcade",
+                "--as",
+                "arcade_ephemeral",
+                "--file",
+                str(ladder_file),
+                "--opponents",
+                "random,greedy",
+                "--seeds",
+                "21",
+                "--workers",
+                "1",
+                "--no-save-checkpoint",
+            ]
+        )
+        == 0
+    )
+    d_eph = json.loads(ladder_file.read_text(encoding="utf-8"))
+    assert "arcade_ephemeral" not in d_eph["ladder"]["players"]
+    assert len(d_eph["ladder"]["matches"]) == matches_before
+    assert d_eph["ladder"]["eval_history"][-1]["player_id"] == "arcade_ephemeral"
+    assert d_eph["ladder"]["eval_history"][-1]["saved_checkpoint"] is False
+
+    # 3. --no-save (alias for --dry-run) does not touch JSON at all
+    hist_len = len(d_eph["ladder"]["eval_history"])
+    assert (
+        cli_main(
+            [
+                "ladder",
+                "eval",
+                "arcade",
+                "--as",
+                "arcade_nosave",
+                "--file",
+                str(ladder_file),
+                "--opponents",
+                "random,greedy",
+                "--seeds",
+                "22",
+                "--workers",
+                "1",
+                "--no-save",
+            ]
+        )
+        == 0
+    )
+    d_nosave = json.loads(ladder_file.read_text(encoding="utf-8"))
+    assert "arcade_nosave" not in d_nosave["ladder"]["players"]
+    assert len(d_nosave["ladder"]["eval_history"]) == hist_len
+
+    # 4. eval with --prune-keep-latest 1 --prune-keep-best 0 keeps only the newly saved checkpoint
+    assert (
+        cli_main(
+            [
+                "ladder",
+                "eval",
+                "arcade",
+                "--as",
+                "arcade_v3",
+                "--file",
+                str(ladder_file),
+                "--opponents",
+                "random,greedy",
+                "--seeds",
+                "23",
+                "--workers",
+                "1",
+                "--prune-keep-latest",
+                "1",
+                "--prune-keep-best",
+                "0",
+            ]
+        )
+        == 0
+    )
+    d_pruned = json.loads(ladder_file.read_text(encoding="utf-8"))
+    assert "arcade_v3" in d_pruned["ladder"]["players"]
+    assert "arcade_v1" not in d_pruned["ladder"]["players"]
+    assert "arcade_v2" not in d_pruned["ladder"]["players"]
+
+    # 5. Standalone `ladder prune` with --dry-run and real removal (--players / --bot)
+    assert (
+        cli_main(
+            [
+                "ladder",
+                "prune",
+                "--file",
+                str(ladder_file),
+                "--bot",
+                "arcade",
+                "--keep-latest",
+                "0",
+                "--keep-best",
+                "0",
+                "--dry-run",
+            ]
+        )
+        == 0
+    )
+    assert "arcade_v3" in json.loads(ladder_file.read_text(encoding="utf-8"))["ladder"]["players"]
+
+    with pytest.raises(ValueError, match="Cannot combine --players"):
+        cli_main(["ladder", "prune", "--file", str(ladder_file), "--players", "arcade_v3", "--bot", "arcade"])
+
+    assert (
+        cli_main(
+            [
+                "ladder",
+                "prune",
+                "--file",
+                str(ladder_file),
+                "--players",
+                "arcade_v3",
+            ]
+        )
+        == 0
+    )
+    d_after_prune = json.loads(ladder_file.read_text(encoding="utf-8"))
+    assert "arcade_v3" not in d_after_prune["ladder"]["players"]
+    assert len(d_after_prune["ladder"]["matches"]) == 3  # back to original calibration matches
+
+    # 6. Calibrate ladder with --no-save-checkpoints disables checkpoint persistence by default
+    ephemeral_ladder = tmp_path / "no_ckpt_ladder.json"
+    assert (
+        cli_main(
+            [
+                "ladder",
+                "calibrate",
+                "--file",
+                str(ephemeral_ladder),
+                "--bots",
+                "random,greedy",
+                "--seeds",
+                "10..11",
+                "--planets",
+                "8",
+                "--max-ticks",
+                "40",
+                "--workers",
+                "1",
+                "--no-save-checkpoints",
+            ]
+        )
+        == 0
+    )
+    assert (
+        cli_main(
+            [
+                "ladder",
+                "eval",
+                "arcade",
+                "--as",
+                "arcade_auto_transient",
+                "--file",
+                str(ephemeral_ladder),
+                "--opponents",
+                "random,greedy",
+                "--seeds",
+                "20",
+                "--workers",
+                "1",
+            ]
+        )
+        == 0
+    )
+    d_nc = json.loads(ephemeral_ladder.read_text(encoding="utf-8"))
+    assert d_nc["ladder"]["save_checkpoints"] is False
+    assert "arcade_auto_transient" not in d_nc["ladder"]["players"]
+    assert len(d_nc["ladder"]["matches"]) == 1
+    assert d_nc["ladder"]["eval_history"][-1]["saved_checkpoint"] is False
+
+    # `ladder show` prints [unsaved] tag cleanly
+    capsys.readouterr()
+    assert cli_main(["ladder", "show", "--file", str(ephemeral_ladder)]) == 0
+    assert "[unsaved]" in capsys.readouterr().out

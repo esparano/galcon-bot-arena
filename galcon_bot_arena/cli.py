@@ -19,6 +19,7 @@ import functools
 import http.server
 import itertools
 import json
+import math
 import sys
 import time
 from pathlib import Path
@@ -26,7 +27,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 from galcon_bot_arena.arena import BotSpec, SimArena
 from galcon_bot_arena.bots import CPP_BOT_KINDS, HAS_CPP_BOTS, list_bots, make_bot, make_bot_spec
-from galcon_bot_arena.elo import EloLadder, PlayerEntry
+from galcon_bot_arena.elo import EloLadder, MatchRecord, PlayerEntry
 from galcon_bot_arena.replay import record_sim_match_20hz, render_replay_html
 from galcon_bot_arena.sim import (
     DEFAULT_FLEET_SPEED,
@@ -670,11 +671,14 @@ def _cmd_ladder_calibrate(args: argparse.Namespace) -> int:
             pid = f"bot:{b}"
             if pid not in ladder.players:
                 ladder.register_player(PlayerEntry(player_id=pid, kind="bot", bot_type=b, active=True))
+        if getattr(args, "no_save_checkpoints", False):
+            ladder.save_checkpoints = False
     else:
         ladder = EloLadder(
             anchor_bots=bot_names,
             anchor_elo=float(args.anchor_elo),
             opponents_per_eval=5,
+            save_checkpoints=not bool(getattr(args, "no_save_checkpoints", False)),
         )
 
     specs = [_make_named_spec(f"bot:{b}", b) for b in bot_names]
@@ -716,18 +720,21 @@ def _cmd_ladder_eval(args: argparse.Namespace) -> int:
     bot_spec_name = str(args.bot).strip()
     candidate_id = str(args.label).strip() if args.label else bot_spec_name
     seeds = parse_seeds(args.seeds)
+    no_save_ckpt = bool(getattr(args, "no_save_checkpoint", False))
+    transient = bool(args.dry_run or no_save_ckpt or not ladder.save_checkpoints)
 
-    if candidate_id not in ladder.players:
-        ladder.register_player(
-            PlayerEntry(
-                player_id=candidate_id,
-                kind="checkpoint",
-                bot_type=bot_spec_name,
-                active=bool(args.activate),
+    if not transient:
+        if candidate_id not in ladder.players:
+            ladder.register_player(
+                PlayerEntry(
+                    player_id=candidate_id,
+                    kind="checkpoint",
+                    bot_type=bot_spec_name,
+                    active=bool(args.activate),
+                )
             )
-        )
-    elif args.activate:
-        ladder.players[candidate_id].active = True
+        elif args.activate:
+            ladder.players[candidate_id].active = True
 
     opp_entries = _resolve_opponent_entries(
         ladder,
@@ -755,41 +762,104 @@ def _cmd_ladder_eval(args: argparse.Namespace) -> int:
     elapsed = time.perf_counter() - t0
 
     meta = {"seeds": [seeds[0], seeds[-1]], "n_seeds": len(seeds), "kind": "eval", "bot_spec": bot_spec_name}
-    for o in outcomes:
-        ladder.record_match(o.player_a, o.player_b, o.wins_a, o.draws, o.losses_a, metadata=meta)
-    ladder.fit_ratings()
+    pruned_entries: List[PlayerEntry] = []
 
-    cand_est = ladder.estimates[candidate_id]
-    ladder.last_candidate_elo = float(cand_est.elo)
-    ladder.eval_history.append(
-        {
-            "player_id": candidate_id,
-            "bot_spec": bot_spec_name,
-            "elo": round(cand_est.elo, 2),
-            "elo_std": round(cand_est.elo_std, 2),
-            "opponents": [op.player_id for op in opp_entries],
-            "games_added": total_games,
-            "timestamp": time.time(),
-        }
-    )
+    if transient:
+        new_records = [
+            MatchRecord(
+                player_a=o.player_a,
+                player_b=o.player_b,
+                wins_a=o.wins_a,
+                draws=o.draws,
+                losses_a=o.losses_a,
+                metadata=meta,
+            )
+            for o in outcomes
+        ]
+        view_estimates = ladder.fit_with_candidate(
+            candidate_id,
+            new_records,
+            ignore_existing_matches=True,
+        )
+        cand_est = view_estimates[candidate_id]
+        if not args.dry_run:
+            if math.isfinite(cand_est.elo):
+                ladder.last_candidate_elo = float(cand_est.elo)
+            ladder.eval_history.append(
+                {
+                    "player_id": candidate_id,
+                    "bot_spec": bot_spec_name,
+                    "elo": round(cand_est.elo, 2) if math.isfinite(cand_est.elo) else None,
+                    "elo_std": round(cand_est.elo_std, 2) if math.isfinite(cand_est.elo_std) else None,
+                    "opponents": [op.player_id for op in opp_entries],
+                    "games_added": total_games,
+                    "saved_checkpoint": False,
+                    "timestamp": time.time(),
+                }
+            )
+    else:
+        for o in outcomes:
+            ladder.record_match(o.player_a, o.player_b, o.wins_a, o.draws, o.losses_a, metadata=meta)
+        ladder.fit_ratings()
+        prune_keep_latest = getattr(args, "prune_keep_latest", None)
+        if prune_keep_latest is not None:
+            pruned_entries = ladder.prune_bot_checkpoints(
+                bot_type=bot_spec_name,
+                keep_latest=int(prune_keep_latest),
+                keep_best=int(getattr(args, "prune_keep_best", 1)),
+                keep_active=not bool(getattr(args, "prune_include_active", False)),
+                protected_ids={candidate_id},
+                preserve_connectivity=True,
+                prune_eval_history=False,
+            )
+        view_estimates = ladder.estimates
+        cand_est = ladder.estimates[candidate_id]
+        if math.isfinite(cand_est.elo):
+            ladder.last_candidate_elo = float(cand_est.elo)
+        ladder.eval_history.append(
+            {
+                "player_id": candidate_id,
+                "bot_spec": bot_spec_name,
+                "elo": round(cand_est.elo, 2) if math.isfinite(cand_est.elo) else None,
+                "elo_std": round(cand_est.elo_std, 2) if math.isfinite(cand_est.elo_std) else None,
+                "opponents": [op.player_id for op in opp_entries],
+                "games_added": total_games,
+                "saved_checkpoint": True,
+                "timestamp": time.time(),
+            }
+        )
+
+    def _view_elo(pid: str) -> float:
+        est = view_estimates.get(pid)
+        return float(est.elo) if est is not None else ladder.get_elo(pid)
 
     print(f"\nEvaluation finished in {elapsed:.2f}s:")
     print(f"  {candidate_id}: {cand_est.elo:+.1f} +/- {cand_est.elo_std:.1f} Elo ({cand_est.wins}-{cand_est.draws}-{cand_est.losses})\n")
     print(f"  {'Opponent':22s} | {'Opp Elo':>8s} | {'W-D-L':11s} | {'Score %':>7s}")
     print("  " + "-" * 58)
-    for o in sorted(outcomes, key=lambda x: ladder.get_elo(x.player_b), reverse=True):
-        opp_elo = ladder.get_elo(o.player_b)
+    for o in sorted(outcomes, key=lambda x: _view_elo(x.player_b), reverse=True):
+        opp_elo = _view_elo(o.player_b)
         tot = max(1, o.wins_a + o.draws + o.losses_a)
         sc = (o.wins_a + 0.5 * o.draws) / tot * 100.0
         print(f"  {o.player_b:22s} | {opp_elo:+8.1f} | {o.wins_a:3d}-{o.draws:2d}-{o.losses_a:3d} | {sc:6.1f}%")
 
-    if not args.dry_run:
+    if pruned_entries:
+        pruned_ids = ", ".join(p.player_id for p in pruned_entries)
+        print(f"\nPruned {len(pruned_entries)} old checkpoint(s) of {bot_spec_name}: {pruned_ids}")
+
+    if args.dry_run:
+        print("\nDry run (--dry-run/--no-save): ladder file was NOT modified.")
+    elif transient:
+        _save_ladder_file(ladder_path, ladder, sim_cfg)
+        reason = "--no-save-checkpoint" if no_save_ckpt else "ladder save_checkpoints=False"
+        print(
+            f"\nCheckpoint not persisted ({reason}): updated eval_history & last_candidate_elo in {ladder_path}"
+        )
+    else:
         _save_ladder_file(ladder_path, ladder, sim_cfg)
         print(f"\nUpdated ladder saved to {ladder_path}")
-    else:
-        print("\nDry run (--dry-run): ladder file was NOT modified.")
 
-    print("\n" + ladder.format_leaderboard(active_only=False))
+    print("\n" + ladder.format_leaderboard(active_only=False, estimates=view_estimates if transient else None))
 
     if args.replays_out:
         replays = []
@@ -811,7 +881,7 @@ def _cmd_ladder_eval(args: argparse.Namespace) -> int:
                 **sim_kw,
                 category="Ladder Eval",
                 title=f"{candidate_id} vs {o.player_b} (seed {seed})",
-                subtitle=f"Elo {cand_est.elo:+.0f} vs {ladder.get_elo(o.player_b):+.0f} | Eval {o.wins_a}-{o.draws}-{o.losses_a}",
+                subtitle=f"Elo {cand_est.elo:+.0f} vs {_view_elo(o.player_b):+.0f} | Eval {o.wins_a}-{o.draws}-{o.losses_a}",
             )
             replays.append(rec)
         out_html = Path(args.replays_out)
@@ -819,6 +889,56 @@ def _cmd_ladder_eval(args: argparse.Namespace) -> int:
         out_html.write_text(render_replay_html(replays), encoding="utf-8")
         print(f"\nWrote {len(replays)} eval replays to {out_html}")
 
+    return 0
+
+
+def _cmd_ladder_prune(args: argparse.Namespace) -> int:
+    ladder_path = _resolve_ladder_path(args)
+    if not ladder_path.is_file():
+        raise FileNotFoundError(f"Ladder file not found: {ladder_path}")
+
+    explicit_players = [p.strip() for p in str(args.players).split(",") if p.strip()]
+    bot_filter = str(args.bot).strip() or None
+    prefix_filter = str(args.prefix).strip() or None
+    if explicit_players and (bot_filter is not None or prefix_filter is not None):
+        raise ValueError("Cannot combine --players with --bot or --prefix.")
+
+    ladder, sim_cfg = _load_ladder_file(ladder_path)
+    matches_before = len(ladder.matches)
+    if explicit_players:
+        removed = ladder.remove_players(
+            explicit_players,
+            preserve_connectivity=not bool(args.allow_disconnect),
+            prune_eval_history=bool(args.prune_history),
+            refit=True,
+        )
+    else:
+        removed = ladder.prune_bot_checkpoints(
+            bot_type=bot_filter,
+            prefix=prefix_filter,
+            keep_latest=int(args.keep_latest),
+            keep_best=int(args.keep_best),
+            keep_active=not bool(args.include_active),
+            preserve_connectivity=not bool(args.allow_disconnect),
+            prune_eval_history=bool(args.prune_history),
+        )
+
+    matches_dropped = matches_before - len(ladder.matches)
+    if not removed:
+        print(f"No checkpoints pruned from {ladder_path}.")
+        return 0
+
+    removed_ids = ", ".join(p.player_id for p in removed)
+    print(
+        f"Pruned {len(removed)} checkpoint(s) ({matches_dropped} match record(s) dropped): {removed_ids}"
+    )
+    if args.dry_run:
+        print("Dry run (--dry-run/--no-save): ladder file was NOT modified.")
+    else:
+        _save_ladder_file(ladder_path, ladder, sim_cfg)
+        print(f"Updated ladder saved to {ladder_path}")
+
+    print("\n" + ladder.format_leaderboard(active_only=False))
     return 0
 
 
@@ -834,9 +954,12 @@ def _cmd_ladder_show(args: argparse.Namespace) -> int:
     if ladder.eval_history and not args.no_history:
         print("\nRecent evaluations:")
         for item in ladder.eval_history[-10:]:
+            elo_s = f"{item['elo']:+7.1f}" if item.get("elo") is not None else "    n/a"
+            std_s = f"{item['elo_std']:4.1f}" if item.get("elo_std") is not None else " inf"
+            tag = " [unsaved]" if item.get("saved_checkpoint") is False else ""
             print(
                 f"  {item['player_id']:20s} ({item['bot_spec']}) -> "
-                f"{item['elo']:+7.1f} +/- {item['elo_std']:4.1f} Elo (+{item['games_added']} games)"
+                f"{elo_s} +/- {std_s} Elo (+{item['games_added']} games){tag}"
             )
     return 0
 
@@ -926,6 +1049,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_cal.add_argument("--anchor-elo", type=float, default=0.0, help="Anchor Elo value (default: 0.0).")
     _add_map_args(p_cal, no_redirect_help="Calibrate a no-redirect ladder (allow_redirect=False).")
     p_cal.add_argument("--workers", type=int, default=None, help="Max parallel worker processes.")
+    p_cal.add_argument(
+        "--no-save-checkpoints",
+        action="store_true",
+        help="Configure ladder to omit checkpoint players/matches when saving to JSON (anchor bots only).",
+    )
     p_cal.add_argument("--reset", action="store_true", help="Overwrite existing ladder file instead of appending.")
     p_cal.set_defaults(func=_cmd_ladder_calibrate)
 
@@ -943,11 +1071,70 @@ def build_parser() -> argparse.ArgumentParser:
     p_eval.add_argument("--estimate-elo", type=float, default=None, help="Optional Elo hint for targeted auto opponent selection.")
     p_eval.add_argument("--seeds", default="2000..2024", help="Seed list/range (default: 2000..2024 = 50 games/opp).")
     p_eval.add_argument("--workers", type=int, default=None, help="Max parallel worker processes.")
-    p_eval.add_argument("--dry-run", action="store_true", help="Score candidate in memory without modifying the ladder JSON.")
+    p_eval.add_argument(
+        "--dry-run",
+        "--no-save",
+        dest="dry_run",
+        action="store_true",
+        help="Score candidate in memory without modifying the ladder JSON.",
+    )
+    p_eval.add_argument(
+        "--no-save-checkpoint",
+        action="store_true",
+        help="Score candidate transiently without saving the checkpoint player or its matches to JSON (updates eval_history and last_candidate_elo).",
+    )
     p_eval.add_argument("--activate", action="store_true", help="Mark candidate as an active playable rung on the ladder.")
+    p_eval.add_argument(
+        "--prune-keep-latest",
+        type=int,
+        default=None,
+        help="After saving, hard-prune older checkpoints of the same bot, keeping the N most recent (plus --prune-keep-best).",
+    )
+    p_eval.add_argument(
+        "--prune-keep-best",
+        type=int,
+        default=1,
+        help="When --prune-keep-latest is set, also keep the top M highest-Elo checkpoints of the same bot (default: 1).",
+    )
+    p_eval.add_argument(
+        "--prune-include-active",
+        action="store_true",
+        help="When --prune-keep-latest is set, also allow pruning older active checkpoints of the same bot.",
+    )
     p_eval.add_argument("--replays-out", default="", help="Optional HTML file to record sample 20 Hz eval replays.")
     p_eval.add_argument("--num-replays", type=int, default=4, help="Max eval replays to record with --replays-out.")
     p_eval.set_defaults(func=_cmd_ladder_eval)
+
+    p_prune = lad_sub.add_parser(
+        "prune",
+        help="Hard-prune old checkpoints of a bot (or explicit player IDs) and their matches from a ladder JSON.",
+    )
+    p_prune.add_argument(
+        "--file",
+        default="",
+        help="Explicit ladder JSON path (default: auto-derived in ladders/ from map/rules flags).",
+    )
+    _add_map_args(p_prune, no_redirect_help="Select the no-redirect ladder when --file is omitted.")
+    p_prune.add_argument("--bot", default="", help="Bot type to prune checkpoints for (e.g. 'hivemind'); omit to prune per bot type.")
+    p_prune.add_argument("--prefix", default="", help="Optional player_id prefix filter (e.g. 'ppo_run1_').")
+    p_prune.add_argument("--players", default="", help="Comma-separated explicit player IDs to remove directly.")
+    p_prune.add_argument("--keep-latest", type=int, default=1, help="Most recent checkpoints to keep per bot (default: 1).")
+    p_prune.add_argument("--keep-best", type=int, default=1, help="Highest-Elo checkpoints to keep per bot (default: 1).")
+    p_prune.add_argument("--include-active", action="store_true", help="Also allow pruning active checkpoint rungs.")
+    p_prune.add_argument(
+        "--allow-disconnect",
+        action="store_true",
+        help="Allow deleting bridge checkpoints even if it disconnects other retained players from the anchor.",
+    )
+    p_prune.add_argument("--prune-history", action="store_true", help="Also remove pruned player IDs from eval_history.")
+    p_prune.add_argument(
+        "--dry-run",
+        "--no-save",
+        dest="dry_run",
+        action="store_true",
+        help="Show which checkpoints would be pruned without modifying the ladder JSON.",
+    )
+    p_prune.set_defaults(func=_cmd_ladder_prune)
 
     p_show = lad_sub.add_parser("show", help="Display the saved Elo ladder leaderboard and history.")
     p_show.add_argument(

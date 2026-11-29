@@ -342,3 +342,190 @@ def test_select_opponents_keeps_anchor_when_candidate_below_minus_600():
     opps = {p.player_id for p in ladder.select_opponents()}
     assert 'iter_0' in opps
     assert 'bot:random' in opps
+
+
+@pytest.mark.unittest
+def test_estimate_candidate_and_fit_with_candidate_are_non_mutating_and_isolated():
+    ladder = EloLadder(anchor_bots=('random', 'greedy'))
+    ladder.record_match('bot:greedy', 'bot:random', wins_a=18, draws=0, losses_a=2)
+    ladder.register_player(PlayerEntry(player_id='nn_bot', kind='checkpoint', bot_type='nn', active=False))
+    ladder.record_match('nn_bot', 'bot:random', wins_a=2, draws=0, losses_a=18)  # old weak version
+    ladder.fit_ratings()
+
+    old_nn_elo = ladder.get_elo('nn_bot')
+    assert old_nn_elo < -200.0
+    orig_players = set(ladder.players.keys())
+    orig_match_count = len(ladder.matches)
+
+    # 1. Brand-new transient candidate does not mutate players/matches/estimates
+    fresh_matches = [MatchRecord('nn_step_500', 'bot:greedy', wins_a=15, draws=0, losses_a=5)]
+    est = ladder.estimate_candidate(
+        'nn_step_500',
+        fresh_matches,
+        update_last_candidate_elo=True,
+        record_history=True,
+        bot_type='nn',
+    )
+    assert est.player_id == 'nn_step_500'
+    assert est.elo > ladder.get_elo('bot:greedy')
+    assert est.games == 20
+    assert set(ladder.players.keys()) == orig_players
+    assert len(ladder.matches) == orig_match_count
+    assert 'nn_step_500' not in ladder.estimates
+    assert ladder.last_candidate_elo == pytest.approx(est.elo, abs=1e-9)
+    assert len(ladder.eval_history) == 1
+    assert ladder.eval_history[0]['saved_checkpoint'] is False
+    assert ladder.eval_history[0]['player_id'] == 'nn_step_500'
+
+    # Projected leaderboard displays transient candidate cleanly
+    proj = ladder.fit_with_candidate('nn_step_500', fresh_matches)
+    table = ladder.format_leaderboard(estimates=proj)
+    assert 'nn_step_500' in table
+    assert 'transient' in table
+
+    # 2. Re-evaluating an existing ID with ignore_existing_matches=True isolates fresh strength
+    upgraded_matches = [MatchRecord('nn_bot', 'bot:greedy', wins_a=18, draws=0, losses_a=2)]
+    est_fresh = ladder.estimate_candidate('nn_bot', upgraded_matches, ignore_existing_matches=True)
+    est_blended = ladder.estimate_candidate('nn_bot', upgraded_matches, ignore_existing_matches=False)
+    assert est_fresh.elo > ladder.get_elo('bot:greedy')
+    assert est_fresh.elo > est_blended.elo + 150.0
+    assert est_fresh.games == 20
+    assert est_blended.games == 40
+    # Original persisted estimate remains untouched
+    assert ladder.get_elo('nn_bot') == pytest.approx(old_nn_elo, abs=1e-9)
+
+
+@pytest.mark.unittest
+def test_save_checkpoints_false_omits_checkpoints_from_json_and_roundtrips():
+    ladder = EloLadder(anchor_bots=('random', 'greedy'), save_checkpoints=False)
+    ladder.record_match('bot:greedy', 'bot:random', wins_a=16, draws=0, losses_a=4)
+    ladder.register_player(PlayerEntry(player_id='nn_1', kind='checkpoint', bot_type='nn', active=True))
+    ladder.record_match('nn_1', 'bot:greedy', wins_a=15, draws=0, losses_a=5)
+    ladder.fit_ratings()
+    ladder.best_player_id = 'nn_1'
+    ladder.best_elo = ladder.get_elo('nn_1')
+
+    # to_dict() omits checkpoints by default when save_checkpoints=False, without mutating memory
+    data = ladder.to_dict()
+    assert data['save_checkpoints'] is False
+    assert set(data['players'].keys()) == {'bot:random', 'bot:greedy'}
+    assert len(data['matches']) == 1
+    assert set(data['estimates'].keys()) == {'bot:random', 'bot:greedy'}
+    assert data['best_player_id'] is None
+    assert data['best_elo'] is None
+    json.dumps(data, allow_nan=False)
+
+    # In-memory ladder is still untouched
+    assert 'nn_1' in ladder.players
+    assert len(ladder.matches) == 2
+
+    # Explicit override include_checkpoints=True still serializes everything
+    full_data = ladder.to_dict(include_checkpoints=True)
+    assert 'nn_1' in full_data['players']
+    assert len(full_data['matches']) == 2
+
+    # Roundtrip preserves save_checkpoints=False and clean anchor ratings
+    restored = EloLadder.from_dict(data)
+    assert restored.save_checkpoints is False
+    assert set(restored.players.keys()) == {'bot:random', 'bot:greedy'}
+    assert restored.get_elo('bot:greedy') == pytest.approx(data['estimates']['bot:greedy']['elo'], abs=1e-5)
+
+    # Legacy JSON without save_checkpoints defaults to True
+    legacy = dict(full_data)
+    legacy.pop('save_checkpoints')
+    restored_legacy = EloLadder.from_dict(legacy)
+    assert restored_legacy.save_checkpoints is True
+    assert 'nn_1' in restored_legacy.players
+
+
+@pytest.mark.unittest
+def test_prune_bot_checkpoints_keeps_latest_best_active_and_other_bots():
+    ladder = EloLadder(anchor_bots=('random', 'greedy'))
+    ladder.record_match('bot:greedy', 'bot:random', wins_a=15, draws=0, losses_a=5)
+
+    # 5 checkpoints of bot 'ppo' with peak at iter 3000, regression at 4000, recovery at 5000
+    ppo_ckpts = [
+        ('ppo_1000', 1000, 4, 16, False),
+        ('ppo_2000', 2000, 10, 10, False),
+        ('ppo_3000', 3000, 18, 2, False),  # peak Elo
+        ('ppo_4000', 4000, 8, 12, False),  # regressed
+        ('ppo_5000', 5000, 14, 6, False),  # latest
+    ]
+    for pid, it, w, l, act in ppo_ckpts:
+        ladder.register_player(
+            PlayerEntry(player_id=pid, kind='checkpoint', bot_type='ppo', train_iter=it, active=act)
+        )
+        ladder.record_match(pid, 'bot:greedy', wins_a=w, draws=0, losses_a=l)
+
+    # Unrelated bot 'hivemind' checkpoints must be untouched when pruning bot_type='ppo'
+    for idx, pid in enumerate(('hm_v1', 'hm_v2', 'hm_v3')):
+        ladder.register_player(
+            PlayerEntry(
+                player_id=pid,
+                kind='checkpoint',
+                bot_type='hivemind',
+                active=False,
+                created_at=1000.0 + idx,
+            )
+        )
+        ladder.record_match(pid, 'bot:greedy', wins_a=10 + idx, draws=0, losses_a=10 - idx)
+
+    ladder.fit_ratings()
+    ladder.best_player_id = 'ppo_3000'
+    ladder.best_elo = ladder.get_elo('ppo_3000')
+    ladder.eval_history = [{'player_id': pid, 'elo': ladder.get_elo(pid)} for pid, *_ in ppo_ckpts]
+
+    removed = ladder.prune_bot_checkpoints(bot_type='ppo', keep_latest=1, keep_best=1)
+    assert [p.player_id for p in removed] == ['ppo_1000', 'ppo_2000', 'ppo_4000']
+    # Latest (ppo_5000) and best (ppo_3000) kept; hivemind checkpoints untouched
+    assert {'ppo_3000', 'ppo_5000', 'hm_v1', 'hm_v2', 'hm_v3'}.issubset(ladder.players.keys())
+    assert all(m.player_a not in {'ppo_1000', 'ppo_2000', 'ppo_4000'} for m in ladder.matches)
+    # eval_history retained by default
+    assert len(ladder.eval_history) == 5
+
+    # Now prune across all bots with bot_type=None (groups by bot_type)
+    removed_all = ladder.prune_bot_checkpoints(keep_latest=1, keep_best=0, prune_eval_history=True)
+    removed_all_ids = {p.player_id for p in removed_all}
+    assert removed_all_ids == {'ppo_3000', 'hm_v1', 'hm_v2'}
+    assert 'ppo_5000' in ladder.players and 'hm_v3' in ladder.players
+    # best_player_id was ppo_3000 -> must be recalculated to a surviving checkpoint
+    assert ladder.best_player_id in {'ppo_5000', 'hm_v3'}
+    assert math.isfinite(ladder.best_elo)
+    assert all(item['player_id'] != 'ppo_3000' for item in ladder.eval_history)
+
+
+@pytest.mark.unittest
+def test_prune_bot_checkpoints_preserves_connectivity_bridges_and_active_flag():
+    ladder = EloLadder(anchor_bots=('random',))
+    # Transitive chain: bot:random -- c1 -- c2 -- c3 (c3 only reaches anchor via c1 & c2)
+    for idx, (pid, prev) in enumerate([('c1', 'bot:random'), ('c2', 'c1'), ('c3', 'c2')], start=1):
+        ladder.register_player(
+            PlayerEntry(player_id=pid, kind='checkpoint', bot_type='nn', train_iter=idx * 100, active=False)
+        )
+        ladder.record_match(pid, prev, wins_a=15, draws=0, losses_a=5)
+    # Plus an alternative parallel bridge c1b between bot:random and c2
+    ladder.register_player(
+        PlayerEntry(player_id='c1b', kind='checkpoint', bot_type='nn', train_iter=150, active=False)
+    )
+    ladder.record_match('c1b', 'bot:random', wins_a=15, draws=0, losses_a=5)
+    ladder.record_match('c2', 'c1b', wins_a=15, draws=0, losses_a=5)
+    ladder.fit_ratings()
+
+    # Keep only latest (c3): c1 (oldest) can be removed since c1b still bridges to c2 -> c3,
+    # while c1b and c2 must be retained to preserve connectivity for c3!
+    removed = ladder.prune_bot_checkpoints(bot_type='nn', keep_latest=1, keep_best=0, preserve_connectivity=True)
+    assert [p.player_id for p in removed] == ['c1']
+    assert {'bot:random', 'c1b', 'c2', 'c3'} == set(ladder.players.keys())
+    assert ladder.get_elo('c3') > ladder.get_elo('c2') > ladder.get_elo('c1b') > 0.0
+
+    # Active protection: mark c1b active, allow disconnect -> keep_active=True still protects c1b
+    ladder.players['c1b'].active = True
+    removed_active_safe = ladder.prune_bot_checkpoints(
+        bot_type='nn', keep_latest=1, keep_best=0, keep_active=True, preserve_connectivity=False
+    )
+    assert [p.player_id for p in removed_active_safe] == ['c2']
+    assert 'c1b' in ladder.players
+
+    # Anchor cannot be removed via remove_player
+    with pytest.raises(ValueError, match='anchor'):
+        ladder.remove_player('bot:random')
