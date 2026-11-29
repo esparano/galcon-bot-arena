@@ -1011,8 +1011,9 @@ def test_snipe_mind_last_second_anti_snipe_leading_edge() -> None:
         units=[[370.0, 160.0]],
         unit_headings=[[-1.0, 0.0]],
     )
+    default_p = HiveMindParams()
     sim_far = GalconSim(planets, [my_far, en_far], allow_redirect=True, use_cpp=True)
-    orders_far = HiveMindBot().act(sim_far, player=1)
+    orders_far = HiveMindBot(params=default_p).act(sim_far, player=1)
     assert not any(isinstance(o, RedirOrder) and o.fleet_id == 970 for o in orders_far)
 
     # Case 2: Centroid is at 1.40s (outside default 1.05s trigger), BUT leading physical unit is at 0.45s!
@@ -1044,7 +1045,7 @@ def test_snipe_mind_last_second_anti_snipe_leading_edge() -> None:
         unit_headings=[[-1.0, 0.0]],
     )
     sim_close = GalconSim(planets, [my_lead, en_close], allow_redirect=True, use_cpp=True)
-    bot_close = HiveMindBot(record_trace=True)
+    bot_close = HiveMindBot(params=default_p, record_trace=True)
     orders_close = bot_close.act(sim_close, player=1)
     assert any(isinstance(o, RedirOrder) and o.fleet_id == 972 and o.dst_id == 3 for o in orders_close)
     assert bot_close.last_decision_trace is not None

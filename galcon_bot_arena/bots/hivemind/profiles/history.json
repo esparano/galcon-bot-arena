@@ -1,6 +1,6 @@
 {
-  "current_version": "1.0.2",
-  "redir_on_version": "1.0.2",
+  "current_version": "1.0.3",
+  "redir_on_version": "1.0.3",
   "redir_off_version": "1.0.3-nr",
   "releases": [
     {
@@ -516,6 +516,106 @@
         }
       },
       "notes": "12/12 Minds positive pure Stage-1 (mind_weights=1.0, ctx=0.0). +54.97 +/- 14.44 Elo [40.63, 69.51] over 2000 held-out games vs v1.0.2-nr (~+352 Elo cumulative over v1.0.0-nr); ALL-TIME RECORD 77.33% Top-5 anchors (76.7% waffleopt/waffle, 80.0% sparky, 65.0% sparkyn, 88.3% counter)."
+    },
+    {
+      "version": "1.0.3",
+      "mode": "redir_on",
+      "timestamp": "2026-11-29T15:01:03Z",
+      "profile": "v1.0.3.json",
+      "discovered_by": "Stage-1 TuRBO-1 CRN GP-UCB Bayesian Optimization (Worker 1)",
+      "gate_vs_incumbent": {
+        "pairs": 700,
+        "games": 1400,
+        "wins": 894,
+        "draws": 171,
+        "losses": 335,
+        "win_rate": 0.69964,
+        "mean_margin": 0.3964,
+        "elo_diff": 146.78,
+        "elo_low95": 127.54,
+        "elo_high95": 166.91,
+        "ci95_half_width": 19.69,
+        "se_paired": 0.01213,
+        "elapsed_sec": 2863.61
+      },
+      "anchors": {
+        "waffleopt": {
+          "pairs": 20,
+          "games": 40,
+          "wins": 18,
+          "draws": 7,
+          "losses": 15,
+          "win_rate": 0.5375,
+          "mean_margin": 0.0718,
+          "elo_diff": 25.47,
+          "elo_low95": -93.34,
+          "elo_high95": 150.81,
+          "ci95_half_width": 122.08,
+          "se_paired": 0.0856,
+          "elapsed_sec": 23.27
+        },
+        "waffle": {
+          "pairs": 20,
+          "games": 40,
+          "wins": 17,
+          "draws": 7,
+          "losses": 16,
+          "win_rate": 0.5125,
+          "mean_margin": 0.0557,
+          "elo_diff": 8.48,
+          "elo_low95": -112.39,
+          "elo_high95": 131.52,
+          "ci95_half_width": 121.96,
+          "se_paired": 0.08598,
+          "elapsed_sec": 21.65
+        },
+        "sparky": {
+          "pairs": 20,
+          "games": 40,
+          "wins": 18,
+          "draws": 12,
+          "losses": 10,
+          "win_rate": 0.6,
+          "mean_margin": 0.2,
+          "elo_diff": 68.67,
+          "elo_low95": -49.45,
+          "elo_high95": 205.82,
+          "ci95_half_width": 127.63,
+          "se_paired": 0.08584,
+          "elapsed_sec": 25.52
+        },
+        "sparkyn": {
+          "pairs": 20,
+          "games": 40,
+          "wins": 14,
+          "draws": 12,
+          "losses": 14,
+          "win_rate": 0.5,
+          "mean_margin": 0.0,
+          "elo_diff": 0.0,
+          "elo_low95": -114.43,
+          "elo_high95": 114.43,
+          "ci95_half_width": 114.43,
+          "se_paired": 0.08111,
+          "elapsed_sec": 25.48
+        },
+        "counter": {
+          "pairs": 20,
+          "games": 40,
+          "wins": 28,
+          "draws": 5,
+          "losses": 7,
+          "win_rate": 0.7625,
+          "mean_margin": 0.5073,
+          "elo_diff": 196.54,
+          "elo_low95": 89.19,
+          "elo_high95": 357.23,
+          "ci95_half_width": 134.02,
+          "se_paired": 0.06658,
+          "elapsed_sec": 24.44
+        }
+      },
+      "notes": "Non-evolutionary 244-D TuRBO-1 Mat\u00e9rn-5/2 GP-UCB (mind_weights=1.0, ctx=0.0). +146.78 Elo [127.54, 166.91] over 1400 held-out games vs v1.0.2 (>14 sigma, ~+422 Elo cumulative over v1.0.0); 58.25% Top-5 anchors (76.3% counter, >=50% vs all 5 C++ bots) and beats superblend_on_r2 (+27.3 Elo)."
     }
   ]
 }
