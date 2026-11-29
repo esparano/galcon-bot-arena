@@ -1138,6 +1138,219 @@ def test_asymmetric_and_fleet_size_aware_tunnels() -> None:
     assert det_100 > 5.0
 
 
+def test_planet_timeline_bell_flux_and_obstacle_eta() -> None:
+    p1 = Planet(1, 1, 50.0, 60.0, 160.0, 100.0, 24.0)
+    p2 = Planet(2, 2, 50.0, 380.0, 160.0, 100.0, 24.0)
+    p_obs = Planet(3, 0, 50.0, 200.0, 160.0, 80.0, 22.0)
+
+    fl_cloud = Fleet(
+        id=501,
+        owner=2,
+        ships=60.0,
+        x=300.0,
+        y=160.0,
+        source=2,
+        target=1,
+        radius=30.0,
+        num_units=31,
+    )
+    sim_clr = GalconSim([p1, p2], [fl_cloud], allow_redirect=True, use_cpp=True)
+    sim_blk = GalconSim([p1, p2, p_obs], [fl_cloud], allow_redirect=True, use_cpp=True)
+
+    tl_clr = build_planet_timelines(sim_clr, player=1)[1]
+    tl_blk = build_planet_timelines(sim_blk, player=1)[1]
+
+    # Multi-unit cloud splits into 5 bell-weighted arrival slices (peaked in the middle!)
+    assert len(tl_clr.arrivals) == 5
+    assert abs(sum(ev.ships for ev in tl_clr.arrivals) - 60.0) < 1e-6
+    assert tl_clr.arrivals[2].ships > tl_clr.arrivals[1].ships > tl_clr.arrivals[0].ships
+    assert tl_clr.arrivals[0].eta < tl_clr.arrivals[2].eta < tl_clr.arrivals[4].eta
+    assert len(tl_clr.hold_trace) == 5
+
+    # Blocking obstacle shifts median arrival later and stretches the tail asymmetrically!
+    assert tl_blk.arrivals[2].eta > tl_clr.arrivals[2].eta + 0.4
+    tail_clr = tl_clr.arrivals[4].eta - tl_clr.arrivals[2].eta
+    tail_blk = tl_blk.arrivals[4].eta - tl_blk.arrivals[2].eta
+    assert tail_blk > tail_clr + 0.5
+
+
+def test_defend_mind_barely_surviving_buffer_and_tapping_soft_cover() -> None:
+    from galcon_bot_arena.bots.hivemind import DefendMind
+    from galcon_bot_arena.bots.hivemind.core import HiveContext
+
+    # Case A: P1 (10 ships, prod=0) faces 9.5 enemy ships (max_deficit==0, min_friendly=0.5 < survival_buffer=1.5).
+    # Helper P2 (30 ships) has ships locked in RedirectDefenseMind soft cover due to nearby enemy fleet fl_feint.
+    # DefendMind MUST flag P1 as threatened AND tap P2's soft cluster cover to save P1!
+    planets = [
+        Planet(1, 1, 10.0, 140.0, 160.0, 0.0, 16.0),
+        Planet(2, 1, 20.0, 80.0, 160.0, 50.0, 16.0),
+        Planet(3, 2, 50.0, 420.0, 160.0, 100.0, 24.0),
+    ]
+    fl_bare = Fleet(
+        id=601,
+        owner=2,
+        ships=9.5,
+        x=218.0,  # ~1.40s ETA to P1; P2 -> P1 is ~0.55s (inside JIT window if no redirect, or immediate with allow_redirect=False)
+        y=160.0,
+        source=3,
+        target=1,
+        radius=1.0,
+        num_units=1,
+    )
+    fl_feint = Fleet(
+        id=602,
+        owner=2,
+        ships=40.0,
+        x=115.0,
+        y=220.0,
+        source=3,
+        target=3,  # Triggers RedirectDefenseMind soft cover on P2!
+        radius=1.0,
+        num_units=1,
+    )
+    sim = GalconSim(planets, [fl_bare, fl_feint], allow_redirect=True, use_cpp=True)
+    geom = StaticMapGeometry(planets)
+    params = HiveMindParams(defend_jit_window_sec=1.5, redir_def_max_reserve_frac=0.95, redir_def_coverage=1.2)
+    ctx = HiveContext(
+        sim=sim,
+        player=1,
+        opp=2,
+        tunnels=MapTunnels(geom, [1, 2, 3]),
+        timelines=build_planet_timelines(sim, 1),
+        params=params,
+        live_ships={1: 10.0, 2: 20.0, 3: 50.0},
+    )
+    dm = DefendMind()
+    rd = RedirectDefenseMind()
+    dm.prepare(ctx)
+    rd.prepare(ctx)
+
+    # Barely-surviving P1 (0.5 ships left < 1.5 buffer) MUST be flagged threatened
+    assert 1 in ctx.threatened_ids
+    # RedirectDefenseMind locked almost all of P2 in soft cover (hard available_ships is tiny!)
+    assert ctx.redir_def_reserved.get(2, 0.0) > 10.0
+    assert ctx.available_ships(2) < 2.0
+    assert ctx.available_ships_for_defense(2) > 15.0
+
+    # DefendMind taps P2's soft cover to reinforce barely-surviving P1!
+    acts = dm.suggest_actions(ctx)
+    def_sends = [a for a in acts if a.action_type == "send" and a.target_id == 1]
+    assert def_sends, "DefendMind must back up barely-surviving planet using soft cluster reserves"
+    assert any(lg.src_id == 2 and lg.tap_soft_reserves for lg in def_sends[0].send_legs)
+
+
+def test_defend_mind_multi_wave_pv_pricing_and_soft_payback() -> None:
+    from galcon_bot_arena.bots.hivemind import DefendMind
+    from galcon_bot_arena.bots.hivemind.core import HiveContext
+
+    # 1. Multi-wave defense: P1 (10 ships, prod=0) faces wave 1 (14s at ~1.5s) and wave 2 (20s at ~4.0s).
+    # Close helper P2 (10 ships, eta ~0.8s) covers wave 1; rear helper P3 (25 ships, eta ~2.8s > 1.5s, < 4.0s)
+    # covers wave 2 -> planet IS savable across waves!
+    planets = [
+        Planet(1, 1, 10.0, 220.0, 160.0, 0.0, 16.0),
+        Planet(2, 1, 10.0, 148.0, 160.0, 50.0, 16.0),  # ~0.7s to P1
+        Planet(3, 1, 25.0, 60.0, 160.0, 50.0, 16.0),   # ~2.9s to P1 (misses wave 1, beats wave 2!)
+        Planet(4, 2, 50.0, 440.0, 160.0, 100.0, 24.0),
+    ]
+    fl_w1 = Fleet(id=701, owner=2, ships=14.0, x=302.0, y=160.0, source=4, target=1, radius=1.0, num_units=1)  # 1.5s
+    fl_w2 = Fleet(id=702, owner=2, ships=20.0, x=402.0, y=160.0, source=4, target=1, radius=1.0, num_units=1)  # 4.0s
+    sim = GalconSim(planets, [fl_w1, fl_w2], allow_redirect=False, use_cpp=True)
+    geom = StaticMapGeometry(planets)
+    ctx = HiveContext(
+        sim=sim,
+        player=1,
+        opp=2,
+        tunnels=MapTunnels(geom, [1, 2, 3, 4]),
+        timelines=build_planet_timelines(sim, 1),
+        live_ships={1: 10.0, 2: 10.0, 3: 25.0, 4: 50.0},
+    )
+    dm = DefendMind()
+    dm.prepare(ctx)
+    acts = dm.suggest_actions(ctx)
+    def_sends = [a for a in acts if a.action_type == "send" and a.target_id == 1]
+    assert def_sends, "Multi-wave DefendMind must save P1 using close P2 (wave 1) + rear P3 (wave 2)"
+    src_ids = {lg.src_id for lg in def_sends[0].send_legs}
+    assert src_ids == {2, 3}
+    # Single-type actions only (never mixes send legs and fleet redirects)
+    for a in acts:
+        assert not (a.send_legs and a.fleet_ids)
+
+    # 2. Discounted future-production PV pricing: high-prod planet >> low-prod planet, and early >> end-of-round!
+    p_hi = Planet(1, 1, 5.0, 200.0, 100.0, 100.0, 24.0)
+    p_lo = Planet(2, 1, 5.0, 200.0, 220.0, 15.0, 12.0)
+    p_hp = Planet(3, 1, 60.0, 110.0, 160.0, 50.0, 16.0)
+    p_en = Planet(4, 2, 50.0, 420.0, 160.0, 100.0, 24.0)
+    f_hi = Fleet(id=711, owner=2, ships=20.0, x=320.0, y=100.0, source=4, target=1, radius=1.0, num_units=1)
+    f_lo = Fleet(id=712, owner=2, ships=20.0, x=320.0, y=220.0, source=4, target=2, radius=1.0, num_units=1)
+
+    sim_early = GalconSim([p_hi, p_lo, p_hp, p_en], [f_hi, f_lo], allow_redirect=False, use_cpp=True)
+    sim_early.tick = 10
+    ctx_e = HiveContext(
+        sim=sim_early, player=1, opp=2,
+        tunnels=MapTunnels(StaticMapGeometry([p_hi, p_lo, p_hp, p_en]), [1, 2, 3, 4]),
+        timelines=build_planet_timelines(sim_early, 1),
+        live_ships={1: 5.0, 2: 5.0, 3: 60.0, 4: 50.0},
+    )
+    dm_e = DefendMind()
+    dm_e.prepare(ctx_e)
+    acts_e = {a.target_id: a.initial_priority for a in dm_e.suggest_actions(ctx_e)}
+    assert acts_e[1] > acts_e[2] + 25.0  # prod=100 worth far more than prod=15!
+
+    # Grade reinforce bonus is also proportional to PV (not flat +10!)
+    op_hi = dm_e.grade_action(
+        Action.make_send(priority=10.0, mind="FeedFront", description="r", target_id=1, legs=[SendLeg(3, 15.0)]),
+        ctx_e,
+    )
+    op_lo = dm_e.grade_action(
+        Action.make_send(priority=10.0, mind="FeedFront", description="r", target_id=2, legs=[SendLeg(3, 15.0)]),
+        ctx_e,
+    )
+    assert op_hi is not None and op_lo is not None and op_hi.delta > op_lo.delta + 10.0
+
+    # Near round end (2s remaining), PV shrinks sharply so priority drops!
+    sim_late = GalconSim([p_hi, p_lo, p_hp, p_en], [f_hi, f_lo], allow_redirect=False, use_cpp=True)
+    sim_late.tick = sim_late.max_ticks - 8
+    ctx_l = HiveContext(
+        sim=sim_late, player=1, opp=2,
+        tunnels=MapTunnels(StaticMapGeometry([p_hi, p_lo, p_hp, p_en]), [1, 2, 3, 4]),
+        timelines=build_planet_timelines(sim_late, 1),
+        live_ships={1: 5.0, 2: 5.0, 3: 60.0, 4: 50.0},
+    )
+    dm_l = DefendMind()
+    dm_l.prepare(ctx_l)
+    acts_l = {a.target_id: a.initial_priority for a in dm_l.suggest_actions(ctx_l)}
+    assert acts_e[1] > acts_l[1] + 20.0
+
+    # 3. Soft-reserve payback exception in grade_action: expanding from threatened P1 to a cheap nearby high-prod
+    # neutral P5 that pays back net positive ships BEFORE the enemy arrives incurs less penalty than a bad drain!
+    p_src = Planet(1, 1, 30.0, 100.0, 160.0, 100.0, 24.0)
+    p_pay = Planet(5, 0, 2.0, 156.0, 160.0, 100.0, 20.0)   # 0.05s away, pays back >10 ships before enemy arrives in 7s!
+    p_bad = Planet(6, 0, 25.0, 300.0, 260.0, 15.0, 12.0)   # Far & expensive, zero payback before enemy arrives
+    p_en2 = Planet(4, 2, 50.0, 420.0, 160.0, 100.0, 24.0)
+    fl_far = Fleet(id=721, owner=2, ships=45.0, x=410.0, y=160.0, source=4, target=1, radius=1.0, num_units=1)  # ~7s ETA
+    sim_pb = GalconSim([p_src, p_pay, p_bad, p_en2], [fl_far], allow_redirect=False, use_cpp=True)
+    ctx_pb = HiveContext(
+        sim=sim_pb, player=1, opp=2,
+        tunnels=MapTunnels(StaticMapGeometry([p_src, p_pay, p_bad, p_en2]), [1, 4]),
+        timelines=build_planet_timelines(sim_pb, 1),
+        live_ships={1: 30.0, 4: 50.0},
+    )
+    dm_pb = DefendMind()
+    dm_pb.prepare(ctx_pb)
+    op_pay = dm_pb.grade_action(
+        Action.make_send(priority=15.0, mind="Expand", description="pb", target_id=5, legs=[SendLeg(1, 5.0)]),
+        ctx_pb,
+    )
+    op_bad = dm_pb.grade_action(
+        Action.make_send(priority=15.0, mind="Expand", description="no", target_id=6, legs=[SendLeg(1, 5.0)]),
+        ctx_pb,
+    )
+    pen_pay = op_pay.delta if op_pay is not None else 0.0
+    pen_bad = op_bad.delta if op_bad is not None else 0.0
+    assert pen_pay > pen_bad + 2.0  # Payback pickup is penalized strictly less (or zero)!
+
+
+
 
 
 

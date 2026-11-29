@@ -292,14 +292,38 @@ class HiveMindParams:
     pressure_harass_hold_horizon_sec: float = _p(4.0, 1.0, 12.0, "pressure", "Payback horizon when landing vs harassing")
 
     # ------------------------------------------------------------------
-    # 6. DefendMind Tactical Parameters
+    # 6. DefendMind Tactical & Economic Parameters
     # ------------------------------------------------------------------
     defend_jit_window_sec: float = _p(0.65, 0.10, 2.50, "defend", "JIT launch lead-time window (redirects ON)")
     defend_feint_taper_eta_sec: float = _p(1.80, 0.80, 4.00, "defend", "ETA above which non-deficit reserves taper")
     defend_feint_taper_min: float = _p(0.30, 0.05, 1.00, "defend", "Minimum reserve fraction on far-away feints")
     defend_fleet_lead_front_sec: float = _p(1.65, 0.30, 3.50, "defend", "Max lead time to pull fleets to front")
     defend_fleet_lead_rear_sec: float = _p(1.25, 0.30, 3.00, "defend", "Max lead time to pull fleets to rear")
-    defend_safety_margin_ships: float = _p(1.50, 0.50, 6.00, "defend", "Extra ship margin when defending")
+    defend_safety_margin_ships: float = _p(1.00, 0.00, 6.00, "defend", "Extra cushion ships sent above survival buffer")
+    defend_survival_buffer_ships: float = _p(1.50, 0.00, 6.00, "defend", "Min surviving garrison margin below which planet is threatened")
+    defend_danger_margin_ships: float = _p(8.00, 1.00, 25.00, "defend", "Projected surviving ships below which planet is flagged threatened")
+    defend_reserve_soft_frac: float = _p(0.20, 0.00, 1.00, "defend", "Soft fraction of explicit defense reserve overridable by high-value plays")
+    defend_planet_eta_margin_sec: float = _p(0.08, 0.00, 0.50, "defend", "Arrival lead buffer (s) required for planet defense helpers")
+    defend_fleet_eta_margin_sec: float = _p(0.10, 0.00, 0.50, "defend", "Arrival lead buffer (s) required for fleet defense helpers")
+    defend_prod_discount_tau_sec: float = _p(12.0, 2.0, 40.0, "defend", "Exponential discount time constant (s) for future planet production")
+    defend_prod_swing_mult: float = _p(2.00, 0.50, 4.00, "defend", "Ownership-swing multiplier on discounted future production")
+    defend_garrison_save_weight: float = _p(0.70, 0.00, 2.00, "defend", "Ship-value weight on saving endangered garrison from dying")
+    defend_base_bias: float = _p(12.0, -15.0, 50.0, "defend", "Baseline priority offset (ships) for planet-send defense")
+    defend_redir_base_bias: float = _p(15.0, -15.0, 50.0, "defend", "Baseline priority offset (ships) for fleet-redirect defense")
+    defend_value_scale: float = _p(1.00, 0.20, 3.00, "defend", "Scale on economic ship value (PV prod swing + garrison) for defense")
+    defend_cost_weight: float = _p(0.10, 0.00, 1.00, "defend", "Priority cost discount per backup ship sent from planets")
+    defend_redir_cost_weight: float = _p(0.05, 0.00, 1.00, "defend", "Priority cost discount per fleet ship diverted to defend")
+    defend_fleet_skip_prod_margin: float = _p(15.0, 0.0, 60.0, "defend", "Keep winning enemy-capture fleet if its target exceeds defended prod by this")
+    defend_recap_min_prod: float = _p(35.0, 0.0, 90.0, "defend", "Min planet production worth scheduling immediate post-loss recapture")
+    defend_recap_max_loss_eta_sec: float = _p(6.0, 1.5, 12.0, "defend", "Max loss ETA (s) to schedule immediate post-loss recapture")
+    defend_recap_window_sec: float = _p(3.0, 0.5, 8.0, "defend", "Max delay (s) after loss for recapture legs")
+    defend_recap_base_bias: float = _p(4.0, -15.0, 30.0, "defend", "Baseline priority offset (ships) for post-loss recapture")
+    defend_recap_value_scale: float = _p(0.85, 0.10, 2.50, "defend", "Scale on discounted production swing for recaptures")
+    defend_recap_cost_weight: float = _p(0.45, 0.00, 1.50, "defend", "Priority cost weight per enemy garrison ship on recapture")
+    defend_grade_reinforce_scale: float = _p(0.45, 0.00, 2.00, "defend", "Grade bonus scale on threatened planet PV when reinforced")
+    defend_grade_drain_scale: float = _p(0.55, 0.00, 2.50, "defend", "Grade penalty scale on threatened planet PV when draining explicit reserves")
+    defend_grade_front_empty_penalty: float = _p(3.5, 0.0, 15.0, "defend", "Penalty * rush_threat when emptying a front planet below floor (Redirects ON)")
+    defend_grade_front_min_ships: float = _p(5.0, 0.0, 15.0, "defend", "Front-planet garrison floor under rush threat (Redirects ON)")
 
     # ------------------------------------------------------------------
     # 6b. EvacuateMind Tactical Parameters (100% Doomed-Planet Evacuations)

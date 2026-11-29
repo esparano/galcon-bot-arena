@@ -40,6 +40,14 @@ SMALL_PEAK_DECAY: float = 4.17     # Exponential decay (in physical units) of de
 NOMINAL_COMBAT_SHIPS: float = 20.0 # Representative fleet size for static graph direct_dist[i][j]
 MAX_CORRIDOR_PAD: float = 36.0     # Pre-filter pad covering fleets up to ~100 physical units
 
+# Calibrated asymmetric 5-slice bell-flux landing spread for mid-flight fleets
+# (fitted on 586 mid-flight landings in G2-aligned GalconSim: q10 MAE 0.112s, q50 0.096s, q90 0.277s):
+FLEET_SPREAD_CENTER_SHIFT: float = 0.14  # Median shift in units of (fleet.radius / speed)
+FLEET_SPREAD_FRONT_R: float = 1.96       # Front half-spread slope vs (fleet.radius / speed)
+FLEET_SPREAD_FRONT_OBS: float = 0.87     # Front spread widening from obstacle detour (obs_dt)
+FLEET_SPREAD_TAIL_R: float = 2.01        # Tail half-spread slope vs (fleet.radius / speed)
+FLEET_SPREAD_TAIL_OBS: float = 1.98      # Right-skewed tail stretching from obstacle detour (obs_dt)
+
 # Backwards-compatible constants retained for external callers/tests
 CORRIDOR_SPREAD_PAD: float = 12.0
 OBSTACLE_DETOUR_COEF: float = ASYM_DETOUR_COEF
@@ -109,6 +117,80 @@ def fleet_front_distance(fleet: Fleet, target: Planet) -> float:
         min_c = min(math.hypot(tx - float(u[0]), ty - float(u[1])) for u in units)
         return max(0.0, min_c - target.radius - SHIP_RADIUS)
     return fleet_direct_distance(fleet, target)
+
+
+def fleet_obstruction_detour(
+    fleet: Fleet,
+    target: Planet,
+    planets: Iterable[Planet],
+) -> float:
+    """Calibrated obstacle detour distance along the remaining segment ``fleet -> target``."""
+    fx = float(fleet.x)
+    fy = float(fleet.y)
+    vx = float(target.x) - fx
+    vy = float(target.y) - fy
+    seg_len = math.hypot(vx, vy)
+    if seg_len <= 1e-6:
+        return 0.0
+
+    ux = vx / seg_len
+    uy = vy / seg_len
+    max_proj = seg_len - float(target.radius) * 0.5
+    if max_proj <= 0.0:
+        return 0.0
+
+    u_cnt = max(1, int(getattr(fleet, "num_units", 0) or effective_physical_units(fleet.ships)))
+    su = math.sqrt(float(u_cnt) - 1.0) if u_cnt > 1 else 0.0
+    pad = SIZE_PAD_SU * su
+    small_w = math.exp(-(float(u_cnt) - 1.0) / SMALL_PEAK_DECAY) if u_cnt <= 14 else 0.0
+
+    det = 0.0
+    t_id = target.id
+    for pk in planets:
+        if pk.id == t_id:
+            continue
+        wx = float(pk.x) - fx
+        wy = float(pk.y) - fy
+        proj = wx * ux + wy * uy
+        if proj <= 0.0 or proj >= max_proj:
+            continue
+        perp = abs(wx * uy - wy * ux)
+        r_phys = float(pk.radius) + SHIP_RADIUS
+        r_eff = r_phys + pad
+        if perp < r_eff:
+            t_frac = proj / seg_len
+            t_mult = max(0.2, 1.0 + ASYM_T_SLOPE * (t_frac - 0.5))
+            det += ASYM_DETOUR_COEF * r_phys * (1.0 - perp / r_eff) * t_mult
+        if small_w > 1e-3 and perp < r_phys:
+            pen0 = 1.0 - perp / r_phys
+            det += SMALL_PEAK_COEF * small_w * r_phys * (pen0 * pen0 * pen0)
+    return det
+
+
+def fleet_calibrated_eta_and_spread(
+    fleet: Fleet,
+    target: Planet,
+    sim: GalconSim,
+) -> Tuple[float, float, float, float]:
+    """Return ``(t_mid, h_front, h_tail, obs_dt)`` for a mid-flight fleet arriving at ``target``.
+
+    Uses obstacle-aware corridor detour plus asymmetric bell-flux spread calibrated against
+    G2-aligned ``GalconSim`` (front/median/tail MAEs 0.11s / 0.10s / 0.28s).
+    """
+    speed = max(1e-6, float(sim.fleet_speed))
+    raw_t = fleet_direct_distance(fleet, target) / speed
+    obs_dt = fleet_obstruction_detour(fleet, target, sim.planets.values()) / speed
+    r_t = max(0.0, float(getattr(fleet, "radius", 0.0))) / speed
+    t_mid = raw_t + obs_dt + FLEET_SPREAD_CENTER_SHIFT * r_t
+    h_front = min(t_mid, FLEET_SPREAD_FRONT_R * r_t + FLEET_SPREAD_FRONT_OBS * obs_dt)
+    h_tail = FLEET_SPREAD_TAIL_R * r_t + FLEET_SPREAD_TAIL_OBS * obs_dt
+    return t_mid, h_front, h_tail, obs_dt
+
+
+def fleet_calibrated_eta(fleet: Fleet, target: Planet, sim: GalconSim) -> float:
+    """Obstacle-aware calibrated median ETA (seconds) for ``fleet`` flying to ``target``."""
+    t_mid, _hf, _ht, _obs = fleet_calibrated_eta_and_spread(fleet, target, sim)
+    return t_mid
 
 
 class StaticMapGeometry:

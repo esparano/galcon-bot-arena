@@ -290,7 +290,12 @@ class HiveMindBot:
         launched = 0.0
         is_evac = action.has_tag("evacuate")
         for leg in action.send_legs:
-            avail = ctx.available_ships(leg.src_id) if leg.respect_reservations else ctx.live_ships.get(leg.src_id, 0.0)
+            if not leg.respect_reservations:
+                avail = ctx.live_ships.get(leg.src_id, 0.0)
+            elif leg.tap_soft_reserves:
+                avail = ctx.available_ships_for_defense(leg.src_id)
+            else:
+                avail = ctx.available_ships(leg.src_id)
             want = min(avail, leg.desired_ships)
             if want >= 1.0:
                 sent = ctx.issue_send(
@@ -299,6 +304,7 @@ class HiveMindBot:
                     want,
                     use_tunnel=leg.use_tunnel,
                     respect_reservations=leg.respect_reservations,
+                    tap_soft_reserves=leg.tap_soft_reserves,
                 )
                 launched += sent
                 if sent > 0.0 and is_evac:

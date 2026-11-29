@@ -14,7 +14,12 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from galcon_bot_arena.sim import Fleet, GalconSim, PRODUCTION_DIVISOR, Planet
 
-from .tunnels import MapTunnels, fleet_direct_distance
+from .tunnels import MapTunnels, fleet_calibrated_eta_and_spread, fleet_direct_distance
+
+# 5-slice Wigner semi-circle / bell flux density (peaked in the fleet center, tapering at
+# leading & trailing edges; offsets scaled by asymmetric h_front / h_tail in PlanetTimeline).
+_BELL_OFFSETS: Tuple[float, ...] = (-0.77, -0.39, 0.0, 0.39, 0.77)
+_BELL_WEIGHTS: Tuple[float, ...] = (0.104, 0.244, 0.304, 0.244, 0.104)
 
 
 @dataclass
@@ -44,12 +49,14 @@ class PlanetTimeline:
     inc_enemy: float = 0.0
     will_flip_to_enemy: bool = False
     will_flip_to_friendly: bool = False
+    # Chronological (eta, hold_ships) trace for currently-friendly planets assuming we keep ownership.
+    # Enables multi-wave defense and tunable survival-buffer checks without hardcoding a single cutoff.
+    hold_trace: List[Tuple[float, float]] = field(default_factory=list)
 
 
 def build_planet_timelines(sim: GalconSim, player: int) -> Dict[int, PlanetTimeline]:
-    """Simulate exact arrival-ordered fleet landings + production for every planet."""
+    """Simulate arrival-ordered gradual fleet landings (bell-flux + obstacle detour) + production."""
     opp = 2 if player == 1 else 1
-    speed = max(1e-6, float(sim.fleet_speed))
     prod_rate_scale = 1.0 / float(PRODUCTION_DIVISOR)
 
     by_target: Dict[int, List[FleetArrival]] = {pid: [] for pid in sim.planets}
@@ -57,8 +64,22 @@ def build_planet_timelines(sim: GalconSim, player: int) -> Dict[int, PlanetTimel
         tp = sim.planets.get(fl.target)
         if tp is None or fl.ships <= 0.0:
             continue
-        eta = fleet_direct_distance(fl, tp) / speed
-        by_target[tp.id].append(FleetArrival(eta=eta, owner=fl.owner, ships=float(fl.ships), fleet_id=fl.id))
+        t_mid, h_front, h_tail, obs_dt = fleet_calibrated_eta_and_spread(fl, tp, sim)
+        fl_ships = float(fl.ships)
+        fl_units = int(getattr(fl, "num_units", 1) or 1)
+        fl_rad = float(getattr(fl, "radius", 0.0))
+        # Multi-unit clouds arrive gradually with peak ship flux at the center and right-skewed
+        # tail stretching through obstacles; tiny/single-unit fleets remain a single arrival.
+        if fl_units >= 3 and fl_ships >= 3.0 and (fl_rad > 1.5 or obs_dt > 0.08):
+            for off, wt in zip(_BELL_OFFSETS, _BELL_WEIGHTS):
+                eta_k = max(0.0, t_mid + (off * h_front if off < 0.0 else off * h_tail))
+                by_target[tp.id].append(
+                    FleetArrival(eta=eta_k, owner=fl.owner, ships=fl_ships * wt, fleet_id=fl.id)
+                )
+        else:
+            by_target[tp.id].append(
+                FleetArrival(eta=max(0.0, t_mid), owner=fl.owner, ships=fl_ships, fleet_id=fl.id)
+            )
 
     timelines: Dict[int, PlanetTimeline] = {}
     for pid, p in sim.planets.items():
@@ -78,6 +99,7 @@ def build_planet_timelines(sim: GalconSim, player: int) -> Dict[int, PlanetTimel
         max_deficit = 0.0
         will_flip_enemy = False
         will_flip_friendly = False
+        hold_trace: List[Tuple[float, float]] = []
 
         # Track deficit assuming we want to hold a friendly planet (staying owned by `player`).
         hold_ships = ships
@@ -132,6 +154,7 @@ def build_planet_timelines(sim: GalconSim, player: int) -> Dict[int, PlanetTimel
                         deficit = -hold_ships
                         if deficit > max_deficit:
                             max_deficit = deficit
+                hold_trace.append((ev.eta, hold_ships))
 
         timelines[pid] = PlanetTimeline(
             planet_id=pid,
@@ -149,6 +172,7 @@ def build_planet_timelines(sim: GalconSim, player: int) -> Dict[int, PlanetTimel
             inc_enemy=inc_e,
             will_flip_to_enemy=will_flip_enemy,
             will_flip_to_friendly=will_flip_friendly,
+            hold_trace=hold_trace,
         )
     return timelines
 

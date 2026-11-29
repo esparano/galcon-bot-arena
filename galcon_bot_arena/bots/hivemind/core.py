@@ -23,7 +23,7 @@ from galcon_bot_arena.sim import Fleet, GalconSim, Order, RedirOrder, SendOrder
 
 from .future import FullAttackResult, PlanetTimeline, ShipReservations, simulate_full_attack
 from .params import GameFeatures, HiveMindParams, MindWeights
-from .tunnels import MapTunnels
+from .tunnels import MapTunnels, fleet_calibrated_eta
 
 ActionType = Literal["send", "redirect", "pass"]
 
@@ -83,6 +83,7 @@ class SendLeg:
     desired_ships: float
     use_tunnel: bool = True
     respect_reservations: bool = True
+    tap_soft_reserves: bool = False
 
 
 @dataclass
@@ -238,6 +239,10 @@ class HiveContext:
     jit_defended_ids: Set[int] = field(default_factory=set)
     defend_queued_ids: Set[int] = field(default_factory=set)
     threatened_ids: Set[int] = field(default_factory=set)
+    # Full ideal explicit defense reserve per planet (before soft-reserve discount), used by DefendMind grading
+    defend_desired_reserved: Dict[int, float] = field(default_factory=dict)
+    # Same-tick already-queued reinforcements with calibrated arrival ETAs: dst_id -> [(eta, ships), ...]
+    extra_defend_waves: Dict[int, List[Tuple[float, float]]] = field(default_factory=dict)
     # RedirectDefenseMind cluster-cover accounting (planet_id -> reserved / uncovered deficit)
     redir_def_reserved: Dict[int, float] = field(default_factory=dict)
     redir_def_deficit: Dict[int, float] = field(default_factory=dict)
@@ -272,6 +277,13 @@ class HiveContext:
         res = self.reservations.get(planet_id)
         return max(0.0, cur - res)
 
+    def available_ships_for_defense(self, planet_id: int) -> float:
+        """Ships available to defend a real threat, tapping speculative ``RedirectDefense`` soft cover."""
+        cur = self.live_ships.get(planet_id, 0.0)
+        soft = self.redir_def_reserved.get(planet_id, 0.0)
+        hard_res = max(0.0, self.reservations.get(planet_id) - soft)
+        return max(0.0, cur - hard_res)
+
     def issue_send(
         self,
         src_id: int,
@@ -280,12 +292,18 @@ class HiveContext:
         *,
         use_tunnel: bool = True,
         respect_reservations: bool = True,
+        tap_soft_reserves: bool = False,
     ) -> float:
         """Queue a ``SendOrder`` (optionally via owned tunnel alias) and update live ship accounting."""
         if src_id == dst_id:
             return 0.0
         cur_ships = self.live_ships.get(src_id, 0.0)
-        res = self.reservations.get(src_id) if respect_reservations else 0.0
+        if not respect_reservations:
+            res = 0.0
+        elif tap_soft_reserves:
+            res = max(0.0, self.reservations.get(src_id) - self.redir_def_reserved.get(src_id, 0.0))
+        else:
+            res = self.reservations.get(src_id)
         pct, sent = exact_send_percent(cur_ships, desired_ships, res)
         if pct <= 0 or sent < 1.0 - 1e-9:
             return 0.0
@@ -300,6 +318,12 @@ class HiveContext:
         self.extra_inc_my[actual_dst] = self.extra_inc_my.get(actual_dst, 0.0) + sent
         if actual_dst != dst_id:
             self.extra_inc_my[dst_id] = self.extra_inc_my.get(dst_id, 0.0) + sent
+        speed = max(1e-6, float(self.sim.fleet_speed))
+        eta_actual = self.tunnels.direct_dist_for_ships(src_id, actual_dst, sent) / speed
+        self.extra_defend_waves.setdefault(actual_dst, []).append((eta_actual, sent))
+        if actual_dst != dst_id:
+            eta_final = self.tunnels.dist_for_ships(src_id, dst_id, sent) / speed
+            self.extra_defend_waves.setdefault(dst_id, []).append((eta_final, sent))
         self.full_attack_cache.clear()
         return sent
 
@@ -309,13 +333,16 @@ class HiveContext:
             return False
         if fleet.id in self.redirected_fleets or fleet.owner != self.player or fleet.target == new_dst_id:
             return False
-        if new_dst_id not in self.sim.planets:
+        new_tp = self.sim.planets.get(new_dst_id)
+        if new_tp is None:
             return False
         self.orders.append(RedirOrder(fleet_id=fleet.id, dst_id=new_dst_id))
         self.redirected_fleets.add(fleet.id)
         self.fleet_redir_history[fleet.id] = (self.sim.tick, fleet.target)
         self.extra_inc_my[fleet.target] = self.extra_inc_my.get(fleet.target, 0.0) - fleet.ships
         self.extra_inc_my[new_dst_id] = self.extra_inc_my.get(new_dst_id, 0.0) + fleet.ships
+        eta_new = fleet_calibrated_eta(fleet, new_tp, self.sim)
+        self.extra_defend_waves.setdefault(new_dst_id, []).append((eta_new, float(fleet.ships)))
         self.full_attack_cache.clear()
         return True
 
