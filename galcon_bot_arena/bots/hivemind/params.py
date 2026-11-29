@@ -324,26 +324,28 @@ class HiveMindParams:
     )
 
     # ------------------------------------------------------------------
-    # 4. RedirectStabilityMind (Soft Decaying Anti-Oscillation Grader)
+    # 4. RedirectStabilityMind (Soft Decaying Anti-Oscillation Grader, in Seconds)
     # ------------------------------------------------------------------
     redir_stab_recent_penalty: float = _p(8.0, 0.0, 40.0, "redirect_stability", "Base penalty for immediate re-redirect")
-    redir_stab_recent_decay: float = _p(2.0, 0.4, 12.0, "redirect_stability", "Decay tau (ticks) for recent redirect")
+    redir_stab_recent_decay_sec: float = _p(0.50, 0.05, 4.0, "redirect_stability", "Decay tau (s) for recent redirect")
     redir_stab_backtrack_penalty: float = _p(14.0, 0.0, 60.0, "redirect_stability", "Extra penalty for bouncing to prev target")
-    redir_stab_backtrack_decay: float = _p(4.0, 0.5, 16.0, "redirect_stability", "Decay tau (ticks) for backtrack")
+    redir_stab_backtrack_decay_sec: float = _p(1.00, 0.10, 6.0, "redirect_stability", "Decay tau (s) for backtrack")
     redir_stab_ship_scale: float = _p(0.04, 0.0, 0.35, "redirect_stability", "Additional stability scale per fleet ship")
 
     # ------------------------------------------------------------------
     # 5. PressureMind & Symmetric Enemy Tie-Down / Harass Value
     # ------------------------------------------------------------------
-    pressure_enemy_front_bonus: float = _p(2.0, 0.0, 10.0, "pressure", "Bonus for pressuring enemy front planet")
-    pressure_multi_front_bonus: float = _p(2.0, 0.0, 10.0, "pressure", "Bonus when >=2 friendly fronts are nearby")
-    pressure_tiedown_range: float = _p(130.0, 40.0, 260.0, "pressure", "Enemy cluster tie-down radius")
-    pressure_tiedown_falloff_scale: float = _p(55.0, 15.0, 160.0, "pressure", "Enemy tie-down falloff scale")
+    pressure_enemy_front_bonus: float = _p(2.0, 0.0, 10.0, "pressure", "Bonus for pressuring enemy front planet (commitment-scaled)")
+    pressure_front_prod_weight: float = _p(1.0, 0.0, 6.0, "pressure", "Extra front-pressure bonus per target prod (ships/sec)")
+    pressure_multi_front_bonus: float = _p(2.0, 0.0, 10.0, "pressure", "Bonus per additional nearby friendly front (commitment-scaled)")
+    pressure_multi_front_tau_sec: float = _p(3.0, 0.5, 10.0, "pressure", "Smooth ETA decay (s) for counting nearby friendly fronts")
+    pressure_ship_scale: float = _p(12.0, 1.0, 40.0, "pressure", "Smooth ship commitment scale for front & multi-front bonuses")
+    pressure_tiedown_falloff_scale: float = _p(55.0, 15.0, 160.0, "pressure", "Enemy tie-down falloff scale (physical units)")
     pressure_tiedown_falloff_exp: float = _p(1.6, 0.3, 4.0, "pressure", "Enemy tie-down falloff exponent")
     pressure_tiedown_coverage: float = _p(0.80, 0.0, 1.5, "pressure", "Estimated enemy cover ratio")
     pressure_tiedown_prod_credit: float = _p(0.75, 0.0, 1.5, "pressure", "Estimated enemy prod credit over ETA")
     pressure_tiedown_value_per_ship: float = _p(0.12, 0.0, 0.80, "pressure", "Positional value per enemy ship tied down")
-    pressure_harass_hold_horizon_sec: float = _p(4.0, 1.0, 12.0, "pressure", "Payback horizon when landing vs harassing")
+    pressure_harass_hold_horizon_sec: float = _p(4.0, 1.0, 15.0, "pressure", "PV hold window (s) when landing vs keeping enemy pinned")
 
     # ------------------------------------------------------------------
     # 6. DefendMind Tactical & Economic Parameters
@@ -442,7 +444,7 @@ class HiveMindParams:
     # 6d. SurrenderMind Parameters (End Hopeless Games Cleanly Without Stalling)
     # ------------------------------------------------------------------
     surrender_enabled: float = _p(1.0, 0.0, 1.0, "surrender", "Enable SurrenderMind (>0.5 active)")
-    surrender_min_tick: float = _p(32.0, 8.0, 160.0, "surrender", "Earliest tick to surrender while still holding planets")
+    surrender_min_sec: float = _p(8.0, 2.0, 40.0, "surrender", "Earliest match time (s) to surrender while still holding planets")
     surrender_min_enemy_ships: float = _p(50.0, 15.0, 150.0, "surrender", "Min enemy ships before triggering surrender")
     surrender_ship_ratio: float = _p(0.18, 0.05, 0.45, "surrender", "Surrender when my_ships <= en_ships * ratio")
     surrender_prod_ratio: float = _p(0.30, 0.05, 0.65, "surrender", "Surrender when my_prod <= en_prod * ratio")
@@ -806,14 +808,16 @@ class HiveMindParams:
     # ------------------------------------------------------------------
     # 9. Spatial & Risk Grader Parameters
     # ------------------------------------------------------------------
-    # CenterControlMind: dual static + dynamic in-play median-centered closeness (ships per sec advantage)
-    center_static_scale: float = _p(1.6, 0.0, 12.0, "graders", "Static all-planet closeness scale (ships/sec)")
-    center_dynamic_scale: float = _p(1.6, 0.0, 12.0, "graders", "Dynamic in-play closeness scale (ships/sec)")
+    # CenterControlMind: dual static + dynamic in-play median-centered closeness (signed so optimizer can prefer center OR flanks!)
+    center_static_scale: float = _p(1.6, -6.0, 12.0, "graders", "Static all-planet closeness scale (ships/sec, signed)")
+    center_dynamic_scale: float = _p(1.6, -6.0, 12.0, "graders", "Dynamic in-play closeness scale (ships/sec, signed)")
     center_inplay_horizon_sec: float = _p(22.0, 5.0, 60.0, "graders", "Neutral payback horizon for dynamic in-play center")
-    center_bias: float = _p(0.6, -5.0, 5.0, "graders", "Baseline centrality offset")
-    center_feed_shift_scale: float = _p(0.40, 0.0, 2.0, "graders", "Scale for centrality shift on feed moves")
+    center_bias: float = _p(0.0, -5.0, 5.0, "graders", "Baseline centrality offset")
+    center_feed_shift_scale: float = _p(0.40, -2.0, 2.0, "graders", "Scale for centrality shift on feed moves")
+    center_ship_scale: float = _p(12.0, 1.0, 40.0, "graders", "Smooth ship commitment scale for non-capturing attacks & feeds")
+    center_prod_weight_exp: float = _p(0.65, 0.0, 1.5, "graders", "Target production exponent (prod/100)^exp scaling centrality")
 
-    # ClusterControlMind: horizon-T payback + smooth congestion-corrected distance falloff
+    # ClusterControlMind: horizon-T payback + smooth congestion-corrected distance falloff (unbounded)
     cluster_falloff_scale: float = _p(65.0, 20.0, 180.0, "graders", "Cluster distance falloff scale (physical units)")
     cluster_falloff_exp: float = _p(2.0, 0.5, 4.0, "graders", "Cluster distance falloff exponent")
     cluster_horizon_short_sec: float = _p(14.0, 4.0, 35.0, "graders", "Short tactical cluster payback horizon T1 (s)")
@@ -823,10 +827,21 @@ class HiveMindParams:
     cluster_synergy_scale: float = _p(70.0, 20.0, 200.0, "graders", "Friendly cluster synergy falloff scale (units)")
     cluster_synergy_exp: float = _p(2.0, 0.5, 4.0, "graders", "Friendly cluster synergy falloff exponent")
     cluster_synergy_weight: float = _p(1.1, 0.0, 6.0, "graders", "Ship-priority per friendly cluster ships/sec")
-    cluster_bias: float = _p(0.5, -5.0, 5.0, "graders", "Baseline cluster offset")
+    cluster_attack_synergy_mult: float = _p(0.50, 0.0, 2.0, "graders", "Synergy weight multiplier for non-expand offensive moves")
+    cluster_ship_scale: float = _p(12.0, 1.0, 40.0, "graders", "Smooth ship commitment scale for non-capturing attacks")
+    cluster_bias: float = _p(0.0, -5.0, 5.0, "graders", "Baseline cluster offset")
 
-    overcapture_excess_threshold: float = _p(4.0, 1.0, 15.0, "graders", "Neutral excess ship threshold")
-    overcapture_excess_penalty: float = _p(0.70, 0.1, 2.5, "graders", "Penalty per excess neutral ship")
+    # OvercaptureMind: tunnel-through & defense-aware smooth wasted-excess grading
+    overcapture_excess_threshold: float = _p(2.5, 0.0, 15.0, "graders", "Soft safety cushion (ships) before penalizing wasted excess")
+    overcapture_excess_penalty: float = _p(0.65, 0.0, 2.5, "graders", "Penalty per wasted excess ship on neutral sends")
+    overcapture_enemy_excess_penalty: float = _p(0.45, 0.0, 2.5, "graders", "Penalty per wasted excess ship on enemy sends")
+    overcapture_already_won_penalty: float = _p(0.85, 0.0, 3.0, "graders", "Penalty per wasted ship sent/redirected to already-won target")
+    overcapture_followon_horizon_sec: float = _p(22.0, 5.0, 60.0, "graders", "Neutral payback horizon (s) for desirable follow-on cluster planets")
+    overcapture_followon_tau_sec: float = _p(2.8, 0.5, 10.0, "graders", "Flight-time decay (s) for follow-on targets behind target")
+    overcapture_tunnel_detour_tau_sec: float = _p(1.5, 0.25, 6.0, "graders", "Detour decay (s) checking how directly target tunnels to follow-on targets")
+    overcapture_followon_credit: float = _p(0.85, 0.0, 2.0, "graders", "Credit on follow-on ship demand behind target (exempts gateway pushes)")
+    overcapture_defense_credit: float = _p(0.80, 0.0, 2.0, "graders", "Credit on nearby enemy counter-attack threat (exempts front holds)")
+    overcapture_defense_tau_sec: float = _p(2.5, 0.5, 10.0, "graders", "Flight-time decay (s) for nearby enemy counter-attack threat on target")
     # DefendRushMind: smooth empire-wide rush detection & anti-overexpansion grading
     defend_rush_float_baseline: float = _p(
         0.35, 0.05, 0.75, "graders", "Enemy float-ratio baseline above which floating rush threat ramps"

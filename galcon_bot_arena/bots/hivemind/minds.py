@@ -646,7 +646,7 @@ class SurrenderMind(Mind):
             return
 
         # Case 2: Crushing ship AND production deficit after early game
-        if sim.tick < int(par.surrender_min_tick):
+        if float(sim.tick) * float(sim.tick_dt) < float(par.surrender_min_sec):
             return
         if ctx.en_total_ships < par.surrender_min_enemy_ships:
             return
@@ -4596,7 +4596,7 @@ class PassMind(Mind):
 
 
 class RedirectStabilityMind(Mind):
-    """Grader-only Mind: soft, exponentially decaying penalty discouraging redirect flip-flopping.
+    """Grader-only Mind: soft, exponentially decaying penalty (in seconds) discouraging redirect flip-flopping.
 
     Replaces hard cooldown lockouts: marginal offensive tweaks get filtered out while
     high-priority responses (e.g., reacting when the enemy redirects!) still break through.
@@ -4609,6 +4609,9 @@ class RedirectStabilityMind(Mind):
             return None
         par = ctx.params
         sim = ctx.sim
+        tick_dt = max(1e-3, float(sim.tick_dt))
+        tau_rec = max(1e-3, float(par.redir_stab_recent_decay_sec))
+        tau_bt = max(1e-3, float(par.redir_stab_backtrack_decay_sec))
 
         total_pen = 0.0
         backtrack_hits = 0
@@ -4619,23 +4622,23 @@ class RedirectStabilityMind(Mind):
             if hist is None:
                 continue
             last_tick, prev_target = hist
-            dt = max(0, sim.tick - last_tick)
+            dt_sec = max(0.0, float(sim.tick - last_tick) * tick_dt)
 
             fl = sim.fleets.get(fid)
             ship_mult = 1.0 + par.redir_stab_ship_scale * (float(fl.ships) if fl is not None else 0.0)
 
-            r_pen = par.redir_stab_recent_penalty * math.exp(-float(dt) / max(0.1, par.redir_stab_recent_decay))
-            if r_pen > 0.25:
+            r_pen = par.redir_stab_recent_penalty * math.exp(-dt_sec / tau_rec)
+            if r_pen > 1e-4:
                 recent_hits += 1
             b_pen = 0.0
             if action.target_id == prev_target:
-                b_pen = par.redir_stab_backtrack_penalty * math.exp(-float(dt) / max(0.1, par.redir_stab_backtrack_decay))
-                if b_pen > 0.25:
+                b_pen = par.redir_stab_backtrack_penalty * math.exp(-dt_sec / tau_bt)
+                if b_pen > 1e-4:
                     backtrack_hits += 1
 
             total_pen += (r_pen + b_pen) * ship_mult
 
-        if total_pen > 0.25:
+        if total_pen > 1e-4:
             tag = "backtrack" if backtrack_hits > 0 else "recent-redir"
             return Opinion(delta=-total_pen, mind=self.name, reason=f"{tag}(n={max(recent_hits, backtrack_hits)})")
         return None
@@ -4719,21 +4722,39 @@ class CenterControlMind(Mind):
     def grade_action(self, action: Action, ctx: HiveContext) -> Optional[Opinion]:
         if action.action_type == "pass" or action.target_id is None:
             return None
-        if action.has_tag("defend"):
+        if (
+            action.has_tag("defend")
+            or action.has_tag("redir_defend")
+            or action.has_tag("float_retreat")
+            or action.has_tag("float_feint")
+        ):
             return None
 
         par = ctx.params
+        sim = ctx.sim
+        tp = sim.planets.get(action.target_id)
+        if tp is None:
+            return None
         t_score = self._planet_centrality_score(action.target_id, ctx)
+        ships = action.planned_ships(sim)
+        ship_scale = max(1.0, float(par.center_ship_scale))
 
         if (
             action.has_tag("expand")
             or action.has_tag("attack")
             or action.has_tag("redirect_attack")
+            or action.has_tag("exploit_empty")
             or action.has_tag("evacuate_harass")
             or action.has_tag("evacuate_neutral")
+            or action.has_tag("redirect_float")
         ):
-            delta = max(-3.5, min(6.5, t_score + par.center_bias))
-            if abs(delta) > 0.25:
+            prod_scale = (max(1.0, float(tp.production)) / 100.0) ** float(par.center_prod_weight_exp)
+            if tp.owner == 0 or action.has_tag("expand") or ships >= float(tp.ships) + 0.5:
+                commit_f = 1.0
+            else:
+                commit_f = ships / (ships + ship_scale)
+            delta = (t_score + par.center_bias) * prod_scale * commit_f
+            if abs(delta) > 1e-4:
                 s_adv = ctx.tunnels.geom.static_closeness_adv.get(action.target_id, 0.0)
                 d_adv = ctx.dynamic_closeness_adv.get(action.target_id, 0.0)
                 return Opinion(
@@ -4743,8 +4764,9 @@ class CenterControlMind(Mind):
                 )
         elif action.has_tag("feed") and action.send_legs:
             src_score = self._planet_centrality_score(action.send_legs[0].src_id, ctx)
-            delta = (t_score - src_score) * par.center_feed_shift_scale
-            if abs(delta) > 0.25:
+            commit_f = ships / (ships + ship_scale)
+            delta = (t_score - src_score) * par.center_feed_shift_scale * commit_f
+            if abs(delta) > 1e-4:
                 return Opinion(delta=delta, mind=self.name, reason=f"cent-shift={delta:+.1f}")
         return None
 
@@ -4833,24 +4855,39 @@ class ClusterControlMind(Mind):
     def grade_action(self, action: Action, ctx: HiveContext) -> Optional[Opinion]:
         if action.action_type == "pass" or action.target_id is None:
             return None
-        if action.has_tag("defend") or action.has_tag("feed"):
+        if not (
+            action.has_tag("expand")
+            or action.has_tag("attack")
+            or action.has_tag("redirect_attack")
+            or action.has_tag("exploit_empty")
+            or action.has_tag("evacuate_neutral")
+            or action.has_tag("redirect_float")
+        ):
             return None
 
         par = ctx.params
+        sim = ctx.sim
+        tp = sim.planets.get(action.target_id)
+        if tp is None:
+            return None
+
         short_adv, long_adv, friendly_syn = ctx.cluster_metrics.get(action.target_id, (0.0, 0.0, 0.0))
+        syn_mult = 1.0 if action.has_tag("expand") else float(par.cluster_attack_synergy_mult)
+        syn_bonus = par.cluster_synergy_weight * friendly_syn * syn_mult
 
-        syn_bonus = par.cluster_synergy_weight * friendly_syn
-        if not action.has_tag("expand"):
-            syn_bonus *= 0.5
+        ships = action.planned_ships(sim)
+        if tp.owner == ctx.opp and ships < float(tp.ships) + 0.5:
+            commit_f = ships / (ships + max(1.0, float(par.cluster_ship_scale)))
+        else:
+            commit_f = 1.0
 
-        raw_delta = (
+        delta = (
             par.cluster_short_weight * short_adv
             + par.cluster_long_weight * long_adv
             + syn_bonus
             + par.cluster_bias
-        )
-        delta = max(-3.5, min(7.5, raw_delta))
-        if abs(delta) > 0.3:
+        ) * commit_f
+        if abs(delta) > 1e-4:
             return Opinion(
                 delta=delta,
                 mind=self.name,
@@ -4860,51 +4897,154 @@ class ClusterControlMind(Mind):
 
 
 class OvercaptureMind(Mind):
-    """Grader-only Mind: penalizes sends/redirects that overkill already-captured targets."""
+    """Grader-only Mind: tunnel-through & defense-aware wasted-excess grading.
+
+    Excess ships above a target's capture cost are penalized ONLY to the extent they exceed
+    productive local capacity on ``tp``:
+    1. **Follow-on tunnel demand:** desirable neutrals (positive payback over
+       ``overcapture_followon_horizon_sec``) and enemy planets reachable through/behind ``tp``,
+       weighted by tunnel alignment (detour decay) and hop ETA.
+    2. **Post-capture defense demand:** nearby enemy planets and fleets threatening ``tp``
+       (so fortifying or reinforcing a contested front is not penalized as wasted overkill).
+    Non-splittable single-fleet redirects onto an unwon target are exempt; all remaining wasted
+    excess is penalized smoothly and unboundedly with tunable weights.
+    """
 
     name = "Overcapture"
 
     def grade_action(self, action: Action, ctx: HiveContext) -> Optional[Opinion]:
         if action.action_type == "pass" or action.target_id is None:
             return None
-        if action.has_tag("defend") or action.has_tag("feed") or action.has_tag("redirect_trick"):
+        if (
+            action.has_tag("defend")
+            or action.has_tag("redir_defend")
+            or action.has_tag("feed")
+            or action.has_tag("redirect_trick")
+            or action.has_tag("float_retreat")
+            or action.has_tag("float_feint")
+        ):
             return None
 
-        tp = ctx.sim.planets.get(action.target_id)
-        if tp is None:
-            return None
-
+        sim = ctx.sim
         par = ctx.params
-        proj_owner, proj_ships = _effective_target_state(ctx, tp.id)
-        ships = action.planned_ships(ctx.sim)
+        tp = sim.planets.get(action.target_id)
+        if tp is None or tp.owner == ctx.player:
+            return None
 
-        if tp.owner == 0:
-            if proj_owner == ctx.player and proj_ships >= 0.5:
-                return Opinion(
-                    delta=-max(35.0, action.initial_priority + 12.0),
-                    mind=self.name,
-                    reason="neutral already captured",
-                )
-            need = max(0.0, proj_ships + 1.0)
-            excess = ships - need
-            if (
-                excess > par.overcapture_excess_threshold
-                and not action.has_tag("snipe")
-                and not action.has_tag("redirect_float")
-            ):
-                return Opinion(
-                    delta=-min(22.0, excess * par.overcapture_excess_penalty),
-                    mind=self.name,
-                    reason=f"neutral overkill +{excess:.0f}",
-                )
-        elif tp.owner == ctx.opp:
-            if proj_owner == ctx.player and proj_ships > 6.0:
-                pen = (
-                    -max(35.0, action.initial_priority + 12.0)
-                    if proj_ships > 10.0
-                    else -min(35.0, 12.0 + (proj_ships - 6.0) * 1.5)
-                )
-                return Opinion(delta=pen, mind=self.name, reason=f"enemy already overkilled (+{proj_ships:.0f})")
+        ships = action.planned_ships(sim)
+        if ships <= 1e-4:
+            return None
+
+        speed = max(1e-6, float(sim.fleet_speed))
+        prod_rate = 1.0 / float(PRODUCTION_DIVISOR)
+        excl: Set[int] = set(action.fleet_ids) if action.action_type == "redirect" else set()
+        end_own, end_sh = _project_planet_end_excluding_fleets(ctx, tp, excl)
+        already_won = end_own == ctx.player
+
+        # Compute action's calibrated arrival ETA and representative origin for tunnel-alignment check
+        origin_pid: Optional[int] = None
+        origin_fl: Optional[Fleet] = None
+        eta_act = 0.0
+        if action.action_type == "send" and action.send_legs:
+            best_leg = max(action.send_legs, key=lambda lg: lg.desired_ships)
+            origin_pid = best_leg.src_id
+            eta_act = max(ctx.tunnels.dist(lg.src_id, tp.id) / speed for lg in action.send_legs)
+        elif action.action_type == "redirect" and action.fleet_ids:
+            fls = [sim.fleets[fid] for fid in action.fleet_ids if fid in sim.fleets]
+            if not fls:
+                return None
+            origin_fl = max(fls, key=lambda f: f.ships)
+            eta_act = max(fleet_calibrated_eta(f, tp, sim, include_turn=True) for f in fls)
+        else:
+            return None
+
+        if not already_won:
+            # Single-fleet mid-air redirects onto unwon planets cannot be split; snipes size to enemy leftover
+            if (action.action_type == "redirect" and len(action.fleet_ids) == 1) or action.has_tag("snipe"):
+                return None
+            proj_own, proj_sh = _project_planet_excluding_fleets(ctx, tp, eta_act, excl)
+            need = 0.0 if proj_own == ctx.player else max(0.0, proj_sh)
+            raw_excess = max(0.0, ships - need)
+            if raw_excess <= 1e-4:
+                return None
+        else:
+            raw_excess = ships
+
+        # 1. Desirable follow-on cluster demand reachable through/behind tp
+        tau_follow = max(0.25, float(par.overcapture_followon_tau_sec))
+        tau_detour = max(0.15, float(par.overcapture_tunnel_detour_tau_sec))
+        horizon = max(1.0, float(par.overcapture_followon_horizon_sec))
+        eta_src_tp = (
+            ctx.tunnels.dist(origin_pid, tp.id) / speed
+            if origin_pid is not None
+            else (fleet_calibrated_eta(origin_fl, tp, sim, include_turn=True) if origin_fl is not None else eta_act)
+        )
+        followon_demand = 0.0
+        if par.overcapture_followon_credit > 1e-6:
+            for q in sim.planets.values():
+                if q.id == tp.id or q.owner == ctx.player:
+                    continue
+                eta_tq = ctx.tunnels.direct_dist(tp.id, q.id) / speed
+                if q.owner == 0:
+                    net_pb = float(q.production) * prod_rate * max(0.0, horizon - eta_tq) - float(q.ships)
+                    if net_pb <= 0.0:
+                        continue
+                    demand_q = float(q.ships) * math.exp(-eta_tq / tau_follow)
+                else:
+                    demand_q = (float(q.ships) + float(q.production) * prod_rate * eta_tq) * math.exp(
+                        -eta_tq / tau_follow
+                    )
+                if origin_pid is not None:
+                    eta_src_q = ctx.tunnels.dist(origin_pid, q.id) / speed
+                elif origin_fl is not None:
+                    eta_src_q = fleet_calibrated_eta(origin_fl, q, sim, include_turn=True)
+                else:
+                    eta_src_q = eta_src_tp + eta_tq
+                detour_sec = max(0.0, (eta_src_tp + eta_tq) - eta_src_q)
+                align = math.exp(-detour_sec / tau_detour)
+                followon_demand += align * demand_q
+
+        # 2. Nearby enemy counter-attack threat on tp (front-holding defense credit)
+        en_threat = 0.0
+        if par.overcapture_defense_credit > 1e-6:
+            tau_def = max(0.25, float(par.overcapture_defense_tau_sec))
+            for ep in sim.planets.values():
+                if ep.owner == ctx.opp and ep.id != tp.id and ep.ships > 0.0:
+                    eta_et = ctx.tunnels.dist(ep.id, tp.id) / speed
+                    en_threat += float(ep.ships) * math.exp(-eta_et / tau_def)
+            for efl in sim.fleets.values():
+                if efl.owner == ctx.opp and efl.ships > 0.0:
+                    eta_ft = fleet_calibrated_eta(efl, tp, sim, include_turn=sim.allow_redirect)
+                    en_threat += float(efl.ships) * math.exp(-eta_ft / tau_def)
+
+        useful_cap = (
+            par.overcapture_followon_credit * followon_demand
+            + par.overcapture_defense_credit * en_threat
+        )
+
+        if already_won:
+            rem_useful = max(0.0, useful_cap - end_sh)
+            wasted = max(0.0, ships - rem_useful)
+            if wasted > 1e-4:
+                pen = -par.overcapture_already_won_penalty * wasted
+                if pen < -1e-4:
+                    return Opinion(
+                        delta=pen,
+                        mind=self.name,
+                        reason=f"already-won wasted +{wasted:.1f} (useful={rem_useful:.0f})",
+                    )
+        else:
+            wasted = max(0.0, raw_excess - useful_cap)
+            over_buf = max(0.0, wasted - par.overcapture_excess_threshold)
+            if over_buf > 1e-4:
+                rate = par.overcapture_excess_penalty if tp.owner == 0 else par.overcapture_enemy_excess_penalty
+                pen = -rate * over_buf
+                if pen < -1e-4:
+                    return Opinion(
+                        delta=pen,
+                        mind=self.name,
+                        reason=f"overcap wasted +{over_buf:.1f} (useful={useful_cap:.0f})",
+                    )
         return None
 
 
@@ -5061,63 +5201,90 @@ class PressureMind(Mind):
         if tp is None:
             return None
 
+        speed = max(1e-6, float(sim.fleet_speed))
+        prod_rate = 1.0 / float(PRODUCTION_DIVISOR)
+        ships = action.planned_ships(sim)
+        commit_f = ships / (ships + max(1.0, float(par.pressure_ship_scale)))
+
         bonus = 0.0
         reasons: List[str] = []
 
-        # 1. Classic front pressure & multi-front leverage on enemy targets
+        # 1. Commitment-scaled front pressure & smooth multi-front leverage on enemy targets
         if (action.has_tag("attack") or action.has_tag("redirect_attack")) and tp.owner == ctx.opp:
             if tp.id in ctx.enemy_front_ids:
-                bonus += par.pressure_enemy_front_bonus + tp.production * 0.02
-                reasons.append("enemy front")
+                front_b = commit_f * (
+                    par.pressure_enemy_front_bonus + par.pressure_front_prod_weight * float(tp.production) * prod_rate
+                )
+                if front_b > 1e-4:
+                    bonus += front_b
+                    reasons.append("enemy front")
             my_fronts = [
                 sim.planets[pid]
                 for pid in ctx.front_ids
                 if pid in sim.planets and sim.planets[pid].owner == ctx.player
             ]
             if len(my_fronts) >= 2:
-                near_cnt = sum(1 for fp in my_fronts if ctx.tunnels.dist(fp.id, tp.id) < 150.0)
-                if near_cnt >= 2:
-                    bonus += par.pressure_multi_front_bonus
-                    reasons.append("multi-front")
+                tau_mf = max(0.25, float(par.pressure_multi_front_tau_sec))
+                eff_fronts = sum(
+                    math.exp(-(ctx.tunnels.dist(fp.id, tp.id) / speed) / tau_mf) for fp in my_fronts
+                )
+                extra_fronts = max(0.0, eff_fronts - 1.0)
+                mf_b = commit_f * par.pressure_multi_front_bonus * extra_fronts
+                if mf_b > 1e-4:
+                    bonus += mf_b
+                    reasons.append(f"multi-front({eff_fronts:.1f})")
 
-        # 2. Symmetric enemy tie-down & harass-vs-land value (Redirects-ON)
+        # 2. Symmetric enemy tie-down & PV harass-vs-land trade-off (Redirects-ON, unbounded & smooth)
         if sim.allow_redirect and par.pressure_tiedown_value_per_ship > 1e-6:
             if tp.owner == ctx.opp and (
-                action.has_tag("attack") or action.has_tag("redirect_attack") or action.has_tag("evacuate_harass")
+                action.has_tag("attack")
+                or action.has_tag("redirect_attack")
+                or action.has_tag("evacuate_harass")
+                or action.has_tag("float_feint")
             ):
-                # Estimate enemy cluster tie-down around `tp`: more nearby enemy planets/ships = higher leverage!
-                ships = action.planned_ships(sim)
-                scale = max(1.0, par.pressure_tiedown_falloff_scale)
+                scale = max(1.0, float(par.pressure_tiedown_falloff_scale))
+                exp = float(par.pressure_tiedown_falloff_exp)
                 en_near_ships = 0.0
                 for ep in sim.planets.values():
                     if ep.owner == ctx.opp:
                         d = ctx.tunnels.raw_dist(tp.id, ep.id)
-                        if d <= par.pressure_tiedown_range:
-                            w = (1.0 + d / scale) ** (-par.pressure_tiedown_falloff_exp)
-                            en_near_ships += float(ep.ships) * w
+                        en_near_ships += float(ep.ships) * ((1.0 + d / scale) ** (-exp))
                 est_tiedown = min(ships * par.pressure_tiedown_coverage, en_near_ships)
-                td_bonus = min(6.0, est_tiedown * par.pressure_tiedown_value_per_ship)
-                if td_bonus > 0.35:
+                td_bonus = est_tiedown * par.pressure_tiedown_value_per_ship
+                if td_bonus > 1e-4:
                     bonus += td_bonus
                     reasons.append(f"ties-down~{est_tiedown:.0f}s")
 
-            # If redirecting a currently harassing fleet off enemy territory (not for urgent defense),
-            # account for the opportunity cost of releasing pinned enemy ships!
-            if action.action_type == "redirect" and not action.has_tag("defend") and not action.has_tag("redirect_trick"):
+            # Opportunity cost of pulling a currently pinning fleet off enemy territory
+            if (
+                action.action_type == "redirect"
+                and not action.has_tag("defend")
+                and not action.has_tag("redir_defend")
+                and not action.has_tag("redirect_trick")
+            ):
                 cur_tied = sum(ctx.fleet_enemy_tiedown.get(fid, 0.0) for fid in action.fleet_ids)
-                if cur_tied > 4.0 and tp.owner != ctx.opp:
+                if cur_tied > 1e-4 and tp.owner != ctx.opp:
                     harass_val = cur_tied * par.pressure_tiedown_value_per_ship
                     if tp.owner == 0:
-                        # Compare neutral capture payback over hold horizon vs harass value
-                        prod_rate = 1.0 / float(PRODUCTION_DIVISOR)
-                        payback = tp.production * prod_rate * par.pressure_harass_hold_horizon_sec - tp.ships
+                        etas = [
+                            fleet_calibrated_eta(sim.fleets[fid], tp, sim, include_turn=True)
+                            for fid in action.fleet_ids
+                            if fid in sim.fleets
+                        ]
+                        eta_tp = max(etas) if etas else 0.0
+                        tau_pv = max(0.5, float(par.attack_prod_discount_tau_sec))
+                        hold_h = max(0.1, float(par.pressure_harass_hold_horizon_sec))
+                        pv_win = discounted_future_prod(ctx, tp.production, tau_pv, delay_sec=eta_tp) - discounted_future_prod(
+                            ctx, tp.production, tau_pv, delay_sec=eta_tp + hold_h
+                        )
+                        payback = pv_win - float(tp.ships)
                         if payback < harass_val:
-                            bonus -= min(10.0, harass_val - max(0.0, payback))
+                            bonus -= harass_val - max(0.0, payback)
                             reasons.append(f"gives-up harass({cur_tied:.0f}s)")
                     else:
-                        bonus -= min(8.0, harass_val)
+                        bonus -= harass_val
                         reasons.append(f"releases pinned({cur_tied:.0f}s)")
 
-        if abs(bonus) > 0.35:
+        if abs(bonus) > 1e-4:
             return Opinion(delta=bonus, mind=self.name, reason=", ".join(reasons))
         return None

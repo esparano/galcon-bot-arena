@@ -1982,6 +1982,132 @@ def test_float_mind_overkill_bounce_dive_retreat_and_focus_fire() -> None:
     assert ff_acts[0].initial_priority > 8.0, "Coordinated 2-fleet focus-fire on well-held P3 should score strong PV!"
 
 
+def test_five_grader_minds_seconds_signed_commitment_and_tunnel_overcapture() -> None:
+    from galcon_bot_arena.bots.hivemind.core import HiveContext
+
+    # 1. RedirectStabilityMind: seconds-based decay is invariant to tick_dt (0.25s vs 0.05s)!
+    ps_rs = [
+        Planet(1, 1, 30.0, 80.0, 160.0, 100.0, 22.0),
+        Planet(2, 2, 30.0, 340.0, 160.0, 100.0, 22.0),
+        Planet(3, 2, 30.0, 340.0, 260.0, 100.0, 22.0),
+    ]
+    fl_rs = Fleet(
+        id=901, owner=1, ships=15.0, x=200.0, y=160.0, source=1, target=2,
+        radius=5.0, num_units=1, units=[[200.0, 160.0]], unit_headings=[[1.0, 0.0]],
+    )
+    sim_4hz = GalconSim(ps_rs, [fl_rs], allow_redirect=True, use_cpp=False, tick_dt=0.25)
+    sim_4hz.tick = 12  # 2 ticks * 0.25s = 0.50s since last_tick=10
+    sim_20hz = GalconSim(ps_rs, [fl_rs], allow_redirect=True, use_cpp=False, tick_dt=0.05)
+    sim_20hz.tick = 20  # 10 ticks * 0.05s = 0.50s since last_tick=10
+    ctx_4hz = HiveContext(
+        sim=sim_4hz, player=1, opp=2, tunnels=MapTunnels(StaticMapGeometry(ps_rs), [1, 2, 3]),
+        timelines=build_planet_timelines(sim_4hz, 1), fleet_redir_history={901: (10, 3)},
+    )
+    ctx_20hz = HiveContext(
+        sim=sim_20hz, player=1, opp=2, tunnels=MapTunnels(StaticMapGeometry(ps_rs), [1, 2, 3]),
+        timelines=build_planet_timelines(sim_20hz, 1), fleet_redir_history={901: (10, 3)},
+    )
+    stab = RedirectStabilityMind()
+    act_bt = Action.make_redirect(priority=10.0, mind="Float", description="bt", target_id=3, fleet_ids=[901], tags=("redirect_attack",))
+    op_4 = stab.grade_action(act_bt, ctx_4hz)
+    op_20 = stab.grade_action(act_bt, ctx_20hz)
+    assert op_4 is not None and op_20 is not None
+    assert abs(op_4.delta - op_20.delta) < 1e-6, "RedirectStability decay must be invariant in seconds!"
+
+    # 2. CenterControlMind: signed scales (negative prefers flank), commitment scaling (no 1-ship flat bonus!), unbounded
+    ps_cc = [
+        Planet(1, 1, 60.0, 100.0, 160.0, 100.0, 22.0),
+        Planet(2, 2, 50.0, 220.0, 160.0, 100.0, 22.0),  # Central enemy fortress
+        Planet(3, 0, 5.0, 220.0, 40.0, 80.0, 18.0),
+        Planet(4, 0, 5.0, 220.0, 280.0, 80.0, 18.0),
+        Planet(5, 2, 50.0, 360.0, 160.0, 100.0, 22.0),  # Flank enemy planet
+    ]
+    sim_cc = GalconSim(ps_cc, [], allow_redirect=True, use_cpp=True)
+    ctx_cc_pos = HiveContext(
+        sim=sim_cc, player=1, opp=2, tunnels=MapTunnels(StaticMapGeometry(ps_cc), [1, 2, 5]),
+        timelines=build_planet_timelines(sim_cc, 1),
+        params=HiveMindParams(center_static_scale=8.0, center_dynamic_scale=8.0),
+    )
+    ctx_cc_neg = HiveContext(
+        sim=sim_cc, player=1, opp=2, tunnels=MapTunnels(StaticMapGeometry(ps_cc), [1, 2, 5]),
+        timelines=build_planet_timelines(sim_cc, 1),
+        params=HiveMindParams(center_static_scale=-2.0, center_dynamic_scale=-2.0),
+    )
+    cc = CenterControlMind()
+    cc.prepare(ctx_cc_pos)
+    cc.prepare(ctx_cc_neg)
+    act_1sh = Action.make_send(priority=5.0, mind="Attack", description="1s poke", target_id=2, legs=[SendLeg(1, 1.0)], tags=("attack",))
+    act_full = Action.make_send(priority=5.0, mind="Attack", description="full cap", target_id=2, legs=[SendLeg(1, 55.0)], tags=("attack",))
+    op_1 = cc.grade_action(act_1sh, ctx_cc_pos)
+    op_full = cc.grade_action(act_full, ctx_cc_pos)
+    assert op_1 is not None and op_full is not None
+    assert op_full.delta > 6.5, "CenterControl must be unbounded (no 6.5 cap)!"
+    assert op_1.delta < op_full.delta * 0.20, "1-ship poke must NOT receive flat center bonus!"
+    op_neg_c = cc.grade_action(act_full, ctx_cc_neg)
+    act_flank = Action.make_send(priority=5.0, mind="Attack", description="flank", target_id=5, legs=[SendLeg(1, 55.0)], tags=("attack",))
+    op_neg_f = cc.grade_action(act_flank, ctx_cc_neg)
+    assert (op_neg_f.delta if op_neg_f else 0.0) > (op_neg_c.delta if op_neg_c else 0.0), "Negative center scale should prefer flank!"
+
+    # 3. ClusterControlMind: ignores float_retreat & scales unboundedly
+    cl = ClusterControlMind()
+    cl.prepare(ctx_cc_pos)
+    act_ret = Action.make_redirect(priority=5.0, mind="Float", description="ret", target_id=1, fleet_ids=[901], tags=("float_retreat",))
+    assert cl.grade_action(act_ret, ctx_cc_pos) is None, "ClusterControl must skip float_retreat!"
+
+    # 4. OvercaptureMind: gateway neutral tunneling into desirable cluster vs dead-end corner neutral!
+    ps_oc = [
+        Planet(1, 1, 100.0, 60.0, 160.0, 100.0, 22.0),   # My home
+        Planet(2, 0, 10.0, 160.0, 160.0, 80.0, 18.0),    # Gateway neutral directly in front of juicy cluster!
+        Planet(3, 0, 30.0, 230.0, 130.0, 100.0, 22.0),   # Desirable follow-on neutral behind P2
+        Planet(4, 2, 45.0, 240.0, 190.0, 100.0, 22.0),   # Enemy planet behind P2 (also front threat!)
+        Planet(5, 0, 10.0, 60.0, 320.0, 80.0, 18.0),     # Dead-end corner neutral with nothing behind it!
+    ]
+    sim_oc = GalconSim(ps_oc, [], allow_redirect=True, use_cpp=True)
+    ctx_oc = HiveContext(
+        sim=sim_oc, player=1, opp=2, tunnels=MapTunnels(StaticMapGeometry(ps_oc), [1, 4]),
+        timelines=build_planet_timelines(sim_oc, 1), live_ships={1: 100.0},
+    )
+    oc = OvercaptureMind()
+    act_gw = Action.make_send(priority=10.0, mind="Expand", description="gw 80s", target_id=2, legs=[SendLeg(1, 80.0)], tags=("expand",))
+    act_de = Action.make_send(priority=10.0, mind="Expand", description="dead 80s", target_id=5, legs=[SendLeg(1, 80.0)], tags=("expand",))
+    op_gw = oc.grade_action(act_gw, ctx_oc)
+    op_de = oc.grade_action(act_de, ctx_oc)
+    pen_gw = op_gw.delta if op_gw is not None else 0.0
+    pen_de = op_de.delta if op_de is not None else 0.0
+    assert pen_de < -25.0, f"Stranding 70 excess ships in a dead-end corner should draw strong penalty, got {pen_de}"
+    assert pen_gw > pen_de + 20.0, f"Tunneling 80s through gateway P2 into rich cluster should be heavily exempted: gw={pen_gw}, de={pen_de}"
+
+    # 5. PressureMind: commitment-scaled (1-ship poke << 25-ship push) AND rewards float_feint tie-down leverage!
+    ps_pr = [
+        Planet(1, 1, 40.0, 80.0, 100.0, 100.0, 22.0),
+        Planet(2, 1, 40.0, 80.0, 220.0, 100.0, 22.0),
+        Planet(3, 2, 45.0, 220.0, 160.0, 100.0, 22.0),
+        Planet(4, 2, 35.0, 270.0, 160.0, 100.0, 22.0),
+    ]
+    fl_feint = Fleet(
+        id=950, owner=1, ships=20.0, x=150.0, y=160.0, source=1, target=4,
+        radius=5.0, num_units=1, units=[[150.0, 160.0]], unit_headings=[[1.0, 0.0]],
+    )
+    sim_pr = GalconSim(ps_pr, [fl_feint], allow_redirect=True, use_cpp=True)
+    ctx_pr = HiveContext(
+        sim=sim_pr, player=1, opp=2, tunnels=MapTunnels(StaticMapGeometry(ps_pr), [1, 2, 3, 4]),
+        timelines=build_planet_timelines(sim_pr, 1), front_ids={1, 2}, enemy_front_ids={3},
+    )
+    pr = PressureMind()
+    pr.prepare(ctx_pr)
+    act_p1 = Action.make_send(priority=5.0, mind="Attack", description="1s", target_id=3, legs=[SendLeg(1, 1.0)], tags=("attack",))
+    act_p25 = Action.make_send(priority=5.0, mind="Attack", description="25s", target_id=3, legs=[SendLeg(1, 25.0)], tags=("attack",))
+    act_fn = Action.make_redirect(priority=5.0, mind="Float", description="feint", target_id=3, fleet_ids=[950], tags=("float_feint",))
+    op_p1 = pr.grade_action(act_p1, ctx_pr)
+    op_p25 = pr.grade_action(act_p25, ctx_pr)
+    op_fn = pr.grade_action(act_fn, ctx_pr)
+    assert op_p1 is not None and op_p25 is not None and op_fn is not None
+    assert op_p1.delta < 0.75, f"1-ship poke must NOT receive flat +6 pressure bonus, got {op_p1.delta}"
+    assert op_p25.delta > op_p1.delta * 4.0, "25-ship push must strongly outscore 1-ship poke!"
+    assert op_fn.delta > 1.0, "float_feint targeting dense enemy cluster should earn tie-down leverage credit!"
+
+
+
 
 
 
