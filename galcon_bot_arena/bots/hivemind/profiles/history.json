@@ -1,6 +1,6 @@
 {
-  "current_version": "1.0.1",
-  "redir_on_version": "1.0.1",
+  "current_version": "1.0.2",
+  "redir_on_version": "1.0.2",
   "redir_off_version": "1.0.2-nr",
   "releases": [
     {
@@ -316,6 +316,106 @@
         }
       },
       "notes": "Stage-1 18-D Float/RedirectStability/AttackHarass calibration (mind_weights=1.0, ctx=0.0, other Minds still at v1.0.0). +184.20 Elo [161.08, 208.93] over 1000 held-out games vs v1.0.0 (>14 sigma); doubled Top-5 anchors 21.8%->43.5% (counter 13.8%->70.0%) and cut game time 2x-4x."
+    },
+    {
+      "version": "1.0.2",
+      "mode": "redir_on",
+      "timestamp": "2026-11-29T13:55:18Z",
+      "profile": "v1.0.2.json",
+      "discovered_by": "Stage-1 Global 244-D Anchor-Ladder Sep-CMA-ES R2 (Worker 3)",
+      "gate_vs_incumbent": {
+        "pairs": 700,
+        "games": 1400,
+        "wins": 865,
+        "draws": 27,
+        "losses": 508,
+        "win_rate": 0.6275,
+        "mean_margin": 0.2507,
+        "elo_diff": 90.53,
+        "elo_low95": 69.93,
+        "elo_high95": 111.77,
+        "ci95_half_width": 20.92,
+        "se_paired": 0.01434,
+        "elapsed_sec": 3051.28
+      },
+      "anchors": {
+        "waffleopt": {
+          "pairs": 20,
+          "games": 40,
+          "wins": 22,
+          "draws": 2,
+          "losses": 16,
+          "win_rate": 0.575,
+          "mean_margin": 0.0578,
+          "elo_diff": 51.21,
+          "elo_low95": -66.06,
+          "elo_high95": 181.96,
+          "ci95_half_width": 124.01,
+          "se_paired": 0.08526,
+          "elapsed_sec": 25.09
+        },
+        "waffle": {
+          "pairs": 20,
+          "games": 40,
+          "wins": 17,
+          "draws": 7,
+          "losses": 16,
+          "win_rate": 0.5125,
+          "mean_margin": 0.0264,
+          "elo_diff": 8.48,
+          "elo_low95": -112.39,
+          "elo_high95": 131.52,
+          "ci95_half_width": 121.96,
+          "se_paired": 0.08598,
+          "elapsed_sec": 22.2
+        },
+        "sparky": {
+          "pairs": 20,
+          "games": 40,
+          "wins": 20,
+          "draws": 6,
+          "losses": 14,
+          "win_rate": 0.575,
+          "mean_margin": 0.0994,
+          "elo_diff": 51.21,
+          "elo_low95": -71.41,
+          "elo_high95": 188.71,
+          "ci95_half_width": 130.06,
+          "se_paired": 0.08904,
+          "elapsed_sec": 32.56
+        },
+        "sparkyn": {
+          "pairs": 20,
+          "games": 40,
+          "wins": 21,
+          "draws": 7,
+          "losses": 12,
+          "win_rate": 0.6125,
+          "mean_margin": 0.1051,
+          "elo_diff": 77.53,
+          "elo_low95": -20.93,
+          "elo_high95": 190.48,
+          "ci95_half_width": 105.7,
+          "se_paired": 0.07135,
+          "elapsed_sec": 28.78
+        },
+        "counter": {
+          "pairs": 20,
+          "games": 40,
+          "wins": 21,
+          "draws": 4,
+          "losses": 15,
+          "win_rate": 0.575,
+          "mean_margin": 0.15,
+          "elo_diff": 51.21,
+          "elo_low95": -84.01,
+          "elo_high95": 204.97,
+          "ci95_half_width": 144.49,
+          "se_paired": 0.09784,
+          "elapsed_sec": 20.38
+        }
+      },
+      "notes": "Stage-1 internal calibration (mind_weights=1.0, ctx=0.0, all floors enforced). +90.53 Elo [69.93, 111.77] over 1400 held-out games vs v1.0.1 (8.9 sigma, 1.9% draws); FIRST Redir-ON version beating ALL 5 top C++ bots >50% (57.0% Top-5, 57.5% vs waffleopt)."
     }
   ]
 }

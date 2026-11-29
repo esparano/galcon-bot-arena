@@ -889,7 +889,7 @@ def test_snipe_mind_split_second_planet_and_fleet_snipe() -> None:
         unit_headings=[[-1.0, 0.0]],
     )
     sim = GalconSim(planets, [en_cap], allow_redirect=True, use_cpp=True)
-    bot = HiveMindBot(record_trace=True)
+    bot = HiveMindBot(params=HiveMindParams(), record_trace=True)
     orders = bot.act(sim, player=1)
     snipe_sends = [o for o in orders if isinstance(o, SendOrder) and o.src_id == 1 and o.dst_id == 2]
     assert len(snipe_sends) == 1
@@ -919,7 +919,7 @@ def test_snipe_mind_split_second_planet_and_fleet_snipe() -> None:
         unit_headings=[[1.0, 0.0]],
     )
     sim_fl = GalconSim(planets_fl, [en_cap, my_fl], allow_redirect=True, use_cpp=True)
-    bot_fl = HiveMindBot(record_trace=True)
+    bot_fl = HiveMindBot(params=HiveMindParams(), record_trace=True)
     orders_fl = bot_fl.act(sim_fl, player=1)
     assert any(isinstance(o, RedirOrder) and o.fleet_id == 961 and o.dst_id == 2 for o in orders_fl)
 
