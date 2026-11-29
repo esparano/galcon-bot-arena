@@ -1,6 +1,14 @@
 """HiveMind Galcon bot package (parameterized Propose + Grade multi-mind architecture)."""
 
-from .bot import HIVEMIND_VERSION, PROFILES_DIR, HiveMindBot, default_minds, load_default_params
+from .bot import (
+    HIVEMIND_VERSION,
+    HIVEMIND_VERSION_OFF,
+    HIVEMIND_VERSION_ON,
+    PROFILES_DIR,
+    HiveMindBot,
+    default_minds,
+    load_default_params,
+)
 from .core import Action, DecisionTrace, HiveContext, Mind, Opinion, Plan, SendLeg
 from .minds import (
     AttackMind,
@@ -35,6 +43,8 @@ from .params import (
 
 __all__ = [
     "HIVEMIND_VERSION",
+    "HIVEMIND_VERSION_ON",
+    "HIVEMIND_VERSION_OFF",
     "PROFILES_DIR",
     "HiveMindBot",
     "default_minds",

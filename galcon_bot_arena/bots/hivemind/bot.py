@@ -89,6 +89,8 @@ def default_minds() -> List[Mind]:
 
 
 HIVEMIND_VERSION = "1.0.0"
+HIVEMIND_VERSION_ON = "1.0.0"
+HIVEMIND_VERSION_OFF = "1.0.0-nr"
 PROFILES_DIR = Path(__file__).resolve().parent / "profiles"
 _PROFILE_CACHE: Dict[Tuple[str, float], HiveMindParams] = {}
 

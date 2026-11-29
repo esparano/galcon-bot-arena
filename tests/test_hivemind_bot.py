@@ -2108,11 +2108,17 @@ def test_five_grader_minds_seconds_signed_commitment_and_tunnel_overcapture() ->
 
 
 def test_v1_dual_profiles_and_version() -> None:
-    from galcon_bot_arena.bots.hivemind import HIVEMIND_VERSION, PROFILES_DIR, load_default_params
+    from galcon_bot_arena.bots.hivemind import (
+        HIVEMIND_VERSION_OFF,
+        HIVEMIND_VERSION_ON,
+        PROFILES_DIR,
+        load_default_params,
+    )
 
-    assert HIVEMIND_VERSION.startswith("1.0.")
-    assert (PROFILES_DIR / "v1.0.0_redir_on.json").is_file()
-    assert (PROFILES_DIR / "v1.0.0_redir_off.json").is_file()
+    assert HIVEMIND_VERSION_ON.startswith("1.0.")
+    assert HIVEMIND_VERSION_OFF.startswith("1.0.") and HIVEMIND_VERSION_OFF.endswith("-nr")
+    assert (PROFILES_DIR / "v1.0.0.json").is_file()
+    assert (PROFILES_DIR / "v1.0.0-nr.json").is_file()
     p_on = HiveMindParams(expand_base_bias=3.25)
     p_off = HiveMindParams(expand_base_bias=-1.75)
     bot = HiveMindBot(params_redir_on=p_on, params_redir_off=p_off)

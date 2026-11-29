@@ -1,15 +1,21 @@
 {
   "current_version": "1.0.0",
   "redir_on_version": "1.0.0",
-  "redir_off_version": "1.0.0",
+  "redir_off_version": "1.0.0-nr",
   "releases": [
     {
       "version": "1.0.0",
-      "mode": "both",
-      "timestamp": "2026-11-29T09:18:52Z",
-      "profile_on": "v1.0.0_redir_on.json",
-      "profile_off": "v1.0.0_redir_off.json",
-      "notes": "Initial v1.0.0 baseline after complete 17-Mind ship-PV, soft-reserve, threshold-free architecture redesign"
+      "mode": "redir_on",
+      "timestamp": "2026-11-29T09:23:30Z",
+      "profile": "v1.0.0.json",
+      "notes": "Initial v1.0.0 Redirects-ON baseline"
+    },
+    {
+      "version": "1.0.0-nr",
+      "mode": "redir_off",
+      "timestamp": "2026-11-29T09:23:30Z",
+      "profile": "v1.0.0-nr.json",
+      "notes": "Initial v1.0.0-nr Redirects-OFF baseline"
     }
   ]
 }
