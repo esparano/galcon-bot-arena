@@ -88,9 +88,9 @@ def default_minds() -> List[Mind]:
     ]
 
 
-HIVEMIND_VERSION = "1.0.5"
-HIVEMIND_VERSION_ON = "1.0.5"
-HIVEMIND_VERSION_OFF = "1.0.4-nr"
+HIVEMIND_VERSION = "1.0.6"
+HIVEMIND_VERSION_ON = "1.0.6"
+HIVEMIND_VERSION_OFF = "1.0.5-nr"
 PROFILES_DIR = Path(__file__).resolve().parent / "profiles"
 _PROFILE_CACHE: Dict[Tuple[str, float], HiveMindParams] = {}
 
@@ -159,6 +159,10 @@ class HiveMindBot:
         self._geom_sig = None
         self._fleet_redir_history.clear()
         self.last_decision_trace = None
+        for mind in self.minds:
+            reset_fn = getattr(mind, "reset", None)
+            if callable(reset_fn):
+                reset_fn()
 
     def _get_geometry(self, sim: GalconSim) -> StaticMapGeometry:
         sig = tuple(

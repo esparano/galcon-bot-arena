@@ -182,7 +182,7 @@ def test_propose_and_grade_architecture_and_grader_only_minds() -> None:
         Planet(6, 0, 40.0, 240.0, 100.0, 80.0, 20.0),    # High-prod central cluster neighbor
     ]
     sim = GalconSim(planets, [], allow_redirect=True, use_cpp=True)
-    bot = HiveMindBot(record_trace=True)
+    bot = HiveMindBot(params=HiveMindParams(), record_trace=True)
     orders = bot.act(sim, player=1)
     trace = bot.last_decision_trace
     assert trace is not None
@@ -306,7 +306,7 @@ def test_exploit_empty_strikes_emptied_enemy_home() -> None:
         Planet(2, 2, 2.0, 300.0, 160.0, 100.0, 24.0),  # Enemy emptied its home!
     ]
     sim = GalconSim(planets, [], allow_redirect=True, use_cpp=True)
-    bot = HiveMindBot(record_trace=True)
+    bot = HiveMindBot(params=HiveMindParams(), record_trace=True)
     orders = bot.act(sim, player=1)
     assert any(isinstance(o, SendOrder) and o.src_id == 1 and o.dst_id == 2 for o in orders)
     assert bot.last_decision_trace is not None
@@ -1101,6 +1101,122 @@ def test_surrender_mind_passes_all_planets_disables_evac_and_crashes_fleets_into
     assert any(isinstance(o, RedirOrder) and o.fleet_id == 980 and o.dst_id == 6 for o in orders)
     assert bot.last_decision_trace is not None
     assert any(a.mind_name == "Surrender" for a in bot.last_decision_trace.chosen)
+
+
+def test_surrender_mind_prefers_nearest_absorbing_enemy_over_distant_neutral() -> None:
+    # Enemy planet P3 (50 ships) is right next to our 8-ship fleet, while the only absorbing
+    # neutral P6 (40 ships) is across the map — SurrenderMind must crash into P3, not stall!
+    planets = [
+        Planet(1, 1, 5.0, 40.0, 160.0, 20.0, 14.0),
+        Planet(3, 2, 50.0, 175.0, 160.0, 100.0, 20.0),   # Nearest absorbing (enemy, 35u away)
+        Planet(4, 2, 80.0, 300.0, 100.0, 100.0, 22.0),
+        Planet(5, 2, 4.0, 130.0, 130.0, 40.0, 14.0),     # Weak enemy (would flip if hit by 8s!)
+        Planet(6, 0, 40.0, 440.0, 160.0, 90.0, 20.0),    # Distant neutral (300u away)
+    ]
+    my_fl = Fleet(
+        id=982,
+        owner=1,
+        ships=8.0,
+        x=120.0,
+        y=160.0,
+        source=1,
+        target=1,
+        radius=4.0,
+        num_units=1,
+        units=[[120.0, 160.0]],
+        unit_headings=[[1.0, 0.0]],
+    )
+    sim = GalconSim(planets, [my_fl], allow_redirect=True, use_cpp=True)
+    sim.tick = 50
+    bot = HiveMindBot(record_trace=True)
+    orders = bot.act(sim, player=1)
+
+    assert not any(isinstance(o, SendOrder) for o in orders)
+    assert any(isinstance(o, RedirOrder) and o.fleet_id == 982 and o.dst_id == 3 for o in orders)
+
+
+def test_surrender_mind_splits_multi_fleet_crash_across_enemy_planets_without_flipping() -> None:
+    # Zero neutrals left: enemy owns P3 (8s, nearest) and P4 (40s, farther).
+    # Two 6-ship friendly fleets must split across P3 and P4 instead of both hitting P3 and flipping it.
+    planets = [
+        Planet(3, 2, 8.0, 170.0, 160.0, 20.0, 16.0),
+        Planet(4, 2, 40.0, 260.0, 160.0, 100.0, 22.0),
+        Planet(5, 2, 100.0, 400.0, 160.0, 100.0, 24.0),
+    ]
+    fl1 = Fleet(
+        id=985,
+        owner=1,
+        ships=6.0,
+        x=100.0,
+        y=150.0,
+        source=3,
+        target=5,
+        radius=4.0,
+        num_units=1,
+        units=[[100.0, 150.0]],
+        unit_headings=[[1.0, 0.0]],
+    )
+    fl2 = Fleet(
+        id=986,
+        owner=1,
+        ships=6.0,
+        x=100.0,
+        y=170.0,
+        source=3,
+        target=5,
+        radius=4.0,
+        num_units=1,
+        units=[[100.0, 170.0]],
+        unit_headings=[[1.0, 0.0]],
+    )
+    sim = GalconSim(planets, [fl1, fl2], allow_redirect=True, use_cpp=True)
+    sim.tick = 60
+    bot = HiveMindBot(record_trace=True)
+    orders = bot.act(sim, player=1)
+
+    redirs = {o.fleet_id: o.dst_id for o in orders if isinstance(o, RedirOrder)}
+    assert set(redirs.keys()) == {985, 986}
+    assert set(redirs.values()) == {3, 4}
+
+
+def test_surrender_mind_caps_redirects_without_infinite_loop_when_enemy_drains_targets() -> None:
+    # Enemy owns all planets and adversarially drains whichever planet fl#990 targets down to 2 ships
+    # while refilling the other enemy planets to 25 ships. SurrenderMind must cap redirects and finish!
+    planets = [
+        Planet(2, 2, 25.0, 120.0, 80.0, 50.0, 18.0),
+        Planet(3, 2, 25.0, 360.0, 80.0, 50.0, 18.0),
+        Planet(4, 2, 25.0, 240.0, 260.0, 50.0, 18.0),
+    ]
+    fl = Fleet(
+        id=990,
+        owner=1,
+        ships=6.0,
+        x=240.0,
+        y=160.0,
+        source=2,
+        target=2,
+        radius=4.0,
+        num_units=1,
+        units=[[240.0, 160.0]],
+        unit_headings=[[0.0, -1.0]],
+    )
+    sim = GalconSim(planets, [fl], allow_redirect=True, use_cpp=True)
+    sim.tick = 40
+    bot = HiveMindBot(record_trace=False)
+
+    total_redirs = 0
+    for _ in range(25):
+        if sim.done or 990 not in sim.fleets:
+            break
+        cur_tgt = sim.fleets[990].target
+        for pid, p in sim.planets.items():
+            p.ships = 2.0 if pid == cur_tgt else 25.0
+        orders = bot.act(sim, player=1)
+        total_redirs += sum(1 for o in orders if isinstance(o, RedirOrder) and o.fleet_id == 990)
+        sim.step({1: orders, 2: []})
+
+    assert total_redirs <= SurrenderMind._MAX_CRASH_REDIRECTS_PER_FLEET
+    assert 990 not in sim.fleets
 
 
 def test_asymmetric_and_fleet_size_aware_tunnels() -> None:
