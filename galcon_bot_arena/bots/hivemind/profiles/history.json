@@ -1,7 +1,7 @@
 {
   "current_version": "1.0.5",
   "redir_on_version": "1.0.5",
-  "redir_off_version": "1.0.3-nr",
+  "redir_off_version": "1.0.4-nr",
   "releases": [
     {
       "version": "1.0.0",
@@ -816,6 +816,106 @@
         }
       },
       "notes": "PURE Stage-2 LinearWeightPolicy lift (all 244 Stage-1 internals frozen at v1.0.4, weight_floor=0.0, 0/22 Minds crushed). +66.07 +/- 14.78 Elo [51.40, 80.97] over 2000 held-out games vs v1.0.4 (literal CI < 15.0, 2.5% draws, ~+509 Elo cumulative over v1.0.0); ALL-TIME Redir-ON RECORD 72.00% Top-5 anchors (4.0% draws, 62.5-85.0% vs all 5 C++ bots)."
+    },
+    {
+      "version": "1.0.4-nr",
+      "mode": "redir_off",
+      "timestamp": "2026-11-29T17:12:44Z",
+      "profile": "v1.0.4-nr.json",
+      "discovered_by": "201-D Joint Stage-1 + Stage-2 Exact-CRN DE/current-to-pbest/1 (Worker 2)",
+      "gate_vs_incumbent": {
+        "pairs": 1150,
+        "games": 2300,
+        "wins": 1114,
+        "draws": 517,
+        "losses": 669,
+        "win_rate": 0.59674,
+        "mean_margin": 0.1564,
+        "elo_diff": 68.05,
+        "elo_low95": 53.85,
+        "elo_high95": 82.47,
+        "ci95_half_width": 14.31,
+        "se_paired": 0.01011,
+        "elapsed_sec": 2456.93
+      },
+      "anchors": {
+        "waffleopt": {
+          "pairs": 30,
+          "games": 60,
+          "wins": 40,
+          "draws": 3,
+          "losses": 17,
+          "win_rate": 0.69167,
+          "mean_margin": 0.3566,
+          "elo_diff": 137.8,
+          "elo_low95": 25.65,
+          "elo_high95": 288.33,
+          "ci95_half_width": 131.34,
+          "se_paired": 0.07739,
+          "elapsed_sec": 27.98
+        },
+        "waffle": {
+          "pairs": 30,
+          "games": 60,
+          "wins": 49,
+          "draws": 0,
+          "losses": 11,
+          "win_rate": 0.81667,
+          "mean_margin": 0.5369,
+          "elo_diff": 253.56,
+          "elo_low95": 140.49,
+          "elo_high95": 452.36,
+          "ci95_half_width": 155.93,
+          "se_paired": 0.06104,
+          "elapsed_sec": 26.14
+        },
+        "sparky": {
+          "pairs": 30,
+          "games": 60,
+          "wins": 49,
+          "draws": 6,
+          "losses": 5,
+          "win_rate": 0.86667,
+          "mean_margin": 0.7135,
+          "elo_diff": 316.3,
+          "elo_low95": 210.37,
+          "elo_high95": 514.58,
+          "ci95_half_width": 152.1,
+          "se_paired": 0.04601,
+          "elapsed_sec": 20.73
+        },
+        "sparkyn": {
+          "pairs": 30,
+          "games": 60,
+          "wins": 39,
+          "draws": 6,
+          "losses": 15,
+          "win_rate": 0.7,
+          "mean_margin": 0.4311,
+          "elo_diff": 144.49,
+          "elo_low95": 37.0,
+          "elo_high95": 288.58,
+          "ci95_half_width": 125.79,
+          "se_paired": 0.0733,
+          "elapsed_sec": 19.16
+        },
+        "counter": {
+          "pairs": 30,
+          "games": 60,
+          "wins": 53,
+          "draws": 0,
+          "losses": 7,
+          "win_rate": 0.88333,
+          "mean_margin": 0.713,
+          "elo_diff": 341.32,
+          "elo_low95": 215.21,
+          "elo_high95": 665.2,
+          "ci95_half_width": 224.99,
+          "se_paired": 0.05188,
+          "elapsed_sec": 34.15
+        }
+      },
+      "notes": "Unfloored 201-D Joint Stage-1+Stage-2 DE (weight_floor=0.0, 0/18 Minds crushed, w_* in [0.67, 2.16]). +68.05 +/- 14.31 Elo [53.85, 82.47] over 2300 held-out games vs v1.0.3-nr (literal CI < 14.5, ~+420 Elo cumulative over v1.0.0-nr); ALL-TIME WORLD RECORD 79.17% Top-5 & 88.24% All-9 C++ pool (statistically positive 95% CI vs ALL 9 bots!)."
     }
   ]
 }
