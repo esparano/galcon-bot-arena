@@ -37,12 +37,11 @@ from .minds import (
     ExpandMind,
     ExploitEmptyMind,
     FeedFrontMind,
+    FloatDefenseMind,
     FloatMind,
     OvercaptureMind,
     PassMind,
     PressureMind,
-    RedirectDefenseMind,
-    RedirectMind,
     RedirectStabilityMind,
     SnipeMind,
     SurrenderMind,
@@ -63,10 +62,10 @@ def default_minds() -> List[Mind]:
     return [
         # Preparation & core hybrid minds
         # (Surrender prepares first so Evacuate/Float immediately yield when surrendering;
-        #  Defend prepares explicit threats next; RedirectDefense adds cluster-falloff cover)
+        #  Defend prepares explicit threats next; FloatDefense adds cluster-falloff cover)
         SurrenderMind(),
         DefendMind(),
-        RedirectDefenseMind(),
+        FloatDefenseMind(),
         EvacuateMind(),
         SnipeMind(),
         DefendRushMind(),
@@ -76,7 +75,6 @@ def default_minds() -> List[Mind]:
         AttackMind(),
         # Proposer-only minds
         FloatMind(),
-        RedirectMind(),
         PassMind(),
         # Grader-only minds
         RedirectStabilityMind(),

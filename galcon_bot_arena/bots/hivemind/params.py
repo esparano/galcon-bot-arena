@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 MIND_NAMES: Tuple[str, ...] = (
     "Surrender",
     "Defend",
-    "RedirectDefense",
+    "FloatDefense",
     "Evacuate",
     "Snipe",
     "DefendRush",
@@ -37,7 +37,6 @@ MIND_NAMES: Tuple[str, ...] = (
     "ExploitEmpty",
     "Attack",
     "Float",
-    "Redirect",
     "Pass",
     "CenterControl",
     "ClusterControl",
@@ -49,14 +48,14 @@ MIND_NAMES: Tuple[str, ...] = (
 # Subset of minds exposed to position-conditioned linear context modulation by default.
 CONTEXT_MODULATED_MINDS: Tuple[str, ...] = (
     "Defend",
-    "RedirectDefense",
+    "FloatDefense",
     "Evacuate",
     "Snipe",
     "Expand",
     "Attack",
     "ExploitEmpty",
     "FeedFront",
-    "Redirect",
+    "Float",
     "CenterControl",
     "ClusterControl",
     "Pressure",
@@ -190,9 +189,9 @@ class HiveMindParams:
     b_defend_propose: float = _p(0.0, -25.0, 25.0, "mind_weights", "DefendMind proposal bias")
     w_defend_grade: float = _p(1.0, 0.0, 3.0, "mind_weights", "DefendMind opinion multiplier")
 
-    w_redir_def_propose: float = _p(1.0, 0.0, 3.0, "mind_weights", "RedirectDefenseMind proposal multiplier")
-    b_redir_def_propose: float = _p(0.0, -20.0, 20.0, "mind_weights", "RedirectDefenseMind proposal bias")
-    w_redir_def_grade: float = _p(1.0, 0.0, 3.0, "mind_weights", "RedirectDefenseMind opinion multiplier")
+    w_redir_def_propose: float = _p(1.0, 0.0, 3.0, "mind_weights", "FloatDefenseMind proposal multiplier")
+    b_redir_def_propose: float = _p(0.0, -20.0, 20.0, "mind_weights", "FloatDefenseMind proposal bias")
+    w_redir_def_grade: float = _p(1.0, 0.0, 3.0, "mind_weights", "FloatDefenseMind opinion multiplier")
 
     w_evacuate_propose: float = _p(1.0, 0.0, 3.0, "mind_weights", "EvacuateMind proposal multiplier")
     b_evacuate_propose: float = _p(0.0, -15.0, 15.0, "mind_weights", "EvacuateMind proposal bias")
@@ -218,8 +217,7 @@ class HiveMindParams:
     w_feed_grade: float = _p(1.0, 0.0, 3.0, "mind_weights", "FeedFrontMind opinion multiplier")
 
     w_float_propose: float = _p(1.0, 0.0, 3.0, "mind_weights", "FloatMind proposal multiplier")
-    w_redirect_propose: float = _p(1.0, 0.0, 3.0, "mind_weights", "RedirectMind proposal multiplier")
-    b_redirect_propose: float = _p(0.0, -15.0, 15.0, "mind_weights", "RedirectMind proposal bias")
+    b_float_propose: float = _p(0.0, -15.0, 15.0, "mind_weights", "FloatMind proposal bias")
 
     w_pass_bias: float = _p(0.0, -10.0, 15.0, "mind_weights", "PassMind threshold (0.0 = break-even ships)")
 
@@ -249,8 +247,8 @@ class HiveMindParams:
     ctx_defend_prod_adv: float = _p(0.0, -1.5, 2.5, "context_weights", "Boost Defend when ahead on prod")
     ctx_defend_threat: float = _p(0.0, -1.0, 2.5, "context_weights", "Boost Defend under heavy threat")
 
-    ctx_redir_def_float: float = _p(0.0, -1.0, 2.5, "context_weights", "Boost RedirectDefense vs floating army")
-    ctx_redir_def_prod_adv: float = _p(0.0, -1.5, 2.0, "context_weights", "Boost RedirectDefense when ahead on prod")
+    ctx_redir_def_float: float = _p(0.0, -1.0, 2.5, "context_weights", "Boost FloatDefense vs floating army")
+    ctx_redir_def_prod_adv: float = _p(0.0, -1.5, 2.0, "context_weights", "Boost FloatDefense when ahead on prod")
 
     ctx_pressure_ship_adv: float = _p(0.0, -1.5, 2.0, "context_weights", "Modulate Pressure by ship advantage")
     ctx_pressure_early: float = _p(0.0, -1.5, 1.5, "context_weights", "Modulate Pressure early game")
@@ -259,7 +257,7 @@ class HiveMindParams:
     ctx_cluster_early: float = _p(0.0, -1.0, 2.0, "context_weights", "Modulate ClusterControl early game")
 
     # ------------------------------------------------------------------
-    # 3. RedirectDefenseMind (Physics-Based Soft Cluster Cover, Repositioning & Grading)
+    # 3. FloatDefenseMind (Physics-Based Soft Cluster Cover, Repositioning & Grading)
     # ------------------------------------------------------------------
     redir_def_cluster_budget_mult: float = _p(
         1.15, 0.0, 3.0, "redirect_defense", "Max cluster reserve budget per threat component / enemy fleet ships"
@@ -741,10 +739,69 @@ class HiveMindParams:
         2.5, 0.4, 8.0, "feed", "Smooth ETA decay (s) for extending our main front onto neutrals"
     )
 
-    redirect_overkill_threshold: float = _p(7.0, 2.0, 25.0, "redirect", "Surplus above which excess fleet redirects")
-    redirect_hopeless_margin: float = _p(10.0, 2.0, 30.0, "redirect", "Score gain needed to retarget hopeless fleet")
-    redirect_pivot_margin: float = _p(12.0, 2.0, 35.0, "redirect", "Score gain needed to pivot losing fleet")
-    redirect_finish_max_dist: float = _p(155.0, 60.0, 260.0, "redirect", "Max distance for focus-fire finisher redirect")
+    # ------------------------------------------------------------------
+    # 8c. FloatMind Parameters (Offensive Fleet Steering, Bouncing, Retreat & Focus-Fire)
+    # ------------------------------------------------------------------
+    float_redirect_bias: float = _p(
+        0.5, -15.0, 15.0, "float", "Baseline ship-value offset for FloatMind fleet redirects"
+    )
+    float_bounce_eta_tau_sec: float = _p(
+        0.85, 0.2, 4.0, "float", "Leading-edge ETA decay (s) ramping imminent-splat urgency for bouncing/feinting"
+    )
+    float_splat_loss_per_ship: float = _p(
+        1.0, 0.1, 2.5, "float", "Ship-value cost per ship of splatting into a defended enemy planet"
+    )
+    float_tiedown_loss_weight: float = _p(
+        0.30, 0.0, 1.5, "float", "Extra value per pinned enemy ship lost if a floating harasser splats"
+    )
+    float_attrition_credit: float = _p(
+        0.50, 0.0, 1.5, "float", "Attrition credit when ahead on ships for letting a fleet trade on an enemy planet"
+    )
+    float_overkill_stay_weight: float = _p(
+        0.20, 0.0, 1.0, "float", "Residual garrison value per ship when staying on an already-won target"
+    )
+    float_safety_margin_ships: float = _p(
+        2.0, 0.5, 6.0, "float", "Safety buffer above projected garrison for clean captures and excess detection"
+    )
+    float_capture_cost_weight: float = _p(
+        0.15, 0.0, 2.0, "float", "Net trade-friction cost per enemy garrison ship fought (1:1 trades lose ~0 net ships)"
+    )
+    float_neutral_cost_weight: float = _p(
+        0.85, 0.0, 2.0, "float", "Ship-value cost per neutral garrison ship on 0-planet neutral re-entry"
+    )
+    float_cluster_weight: float = _p(
+        0.25, 0.0, 1.5, "float", "Weight on neighboring empty enemy cluster PV when diving onto an enemy planet"
+    )
+    float_contested_finish_bonus: float = _p(
+        2.0, 0.0, 12.0, "float", "Extra ship value for finishing an already-contested enemy planet"
+    )
+    float_transit_cost_per_ship_sec: float = _p(
+        0.05, 0.0, 0.5, "float", "Opportunity cost per ship-second of flight time"
+    )
+    float_turn_penalty_per_ship_sec: float = _p(
+        0.18, 0.0, 1.5, "float", "Turn-delay cost per ship-second of circular redirect arc"
+    )
+    float_feint_eta_tau_sec: float = _p(
+        3.0, 0.5, 10.0, "float", "Proximity decay (s) for enemy tie-down leverage when picking a feint target"
+    )
+    float_feint_tiedown_weight: float = _p(
+        0.32, 0.0, 1.5, "float", "Ship-value per estimated pinned enemy ship when bouncing/feinting"
+    )
+    float_feint_enemy_mass_penalty: float = _p(
+        1.8, 0.0, 10.0, "float", "Penalty for floating directly into heavy local enemy ship concentration"
+    )
+    float_retreat_ship_value: float = _p(
+        0.65, 0.0, 1.5, "float", "Ship value per ship of retreating a losing/excess fleet safely home"
+    )
+    float_retreat_eta_tau_sec: float = _p(
+        4.0, 0.5, 12.0, "float", "Transit-time decay (s) for retreating home to a friendly planet"
+    )
+    float_retreat_front_boost: float = _p(
+        0.35, 0.0, 1.5, "float", "Extra multiplier for retreating onto a high-weight active front"
+    )
+    float_force_response_bonus: float = _p(
+        1.5, 0.0, 10.0, "float", "Ship value of forcing enemy APM to defend/recapture on a fleet dive"
+    )
 
     # ------------------------------------------------------------------
     # 9. Spatial & Risk Grader Parameters
@@ -909,7 +966,7 @@ class LinearWeightPolicy:
                     p.w_defend_grade + 0.5 * (p.ctx_defend_prod_adv * pa + p.ctx_defend_threat * th)
                 ),
             ),
-            "RedirectDefense": MindWeights(
+            "FloatDefense": MindWeights(
                 propose_weight=_pos(
                     p.w_redir_def_propose + p.ctx_redir_def_float * ef + p.ctx_redir_def_prod_adv * pa
                 ),
@@ -959,10 +1016,9 @@ class LinearWeightPolicy:
                 propose_bias=p.b_feed_propose,
                 grade_weight=_pos(p.w_feed_grade),
             ),
-            "Float": MindWeights(propose_weight=_pos(p.w_float_propose)),
-            "Redirect": MindWeights(
-                propose_weight=_pos(p.w_redirect_propose),
-                propose_bias=p.b_redirect_propose,
+            "Float": MindWeights(
+                propose_weight=_pos(p.w_float_propose),
+                propose_bias=p.b_float_propose,
             ),
             "Pass": MindWeights(propose_weight=1.0, propose_bias=p.w_pass_bias),
             "CenterControl": MindWeights(

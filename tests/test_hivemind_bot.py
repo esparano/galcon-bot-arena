@@ -17,7 +17,7 @@ from galcon_bot_arena.bots.hivemind import (
     Opinion,
     OvercaptureMind,
     PressureMind,
-    RedirectDefenseMind,
+    FloatDefenseMind,
     RedirectStabilityMind,
     SendLeg,
     SnipeMind,
@@ -195,7 +195,7 @@ def test_propose_and_grade_architecture_and_grader_only_minds() -> None:
         "Overcapture",
         "DefendRush",
         "Pressure",
-        "RedirectDefense",
+        "FloatDefense",
         "RedirectStability",
     }
     for cand in trace.candidates:
@@ -446,7 +446,7 @@ def test_redirect_defense_cluster_falloff_and_symmetric_enemy_tiedown() -> None:
     assert r1 > r2 > r3 > 0.0
     assert (r1 + r2 + r3) <= 40.0 + 0.25
 
-    # Verify RedirectDefenseMind uses soft reserves (never hard-blocks available_ships when soft_frac=1.0)
+    # Verify FloatDefenseMind uses soft reserves (never hard-blocks available_ships when soft_frac=1.0)
     # and penalizes draining the covered cluster in PV ship units!
     from galcon_bot_arena.bots.hivemind.core import HiveContext
 
@@ -459,7 +459,7 @@ def test_redirect_defense_cluster_falloff_and_symmetric_enemy_tiedown() -> None:
         params=par,
         live_ships={1: 50.0, 2: 50.0, 3: 50.0},
     )
-    rd_mind = RedirectDefenseMind()
+    rd_mind = FloatDefenseMind()
     rd_mind.prepare(ctx)
     assert ctx.redir_def_reserved[1] > ctx.redir_def_reserved[2] > 0.0
     assert ctx.reservations.get(1) == 0.0  # 100% soft reserve by default!
@@ -1182,7 +1182,7 @@ def test_defend_mind_barely_surviving_buffer_and_tapping_soft_cover() -> None:
     from galcon_bot_arena.bots.hivemind.core import HiveContext
 
     # Case A: P1 (10 ships, prod=0) faces 9.5 enemy ships (max_deficit==0, min_friendly=0.5 < survival_buffer=1.5).
-    # Helper P2 (30 ships) has ships locked in RedirectDefenseMind soft cover due to nearby enemy fleet fl_feint.
+    # Helper P2 (30 ships) has ships locked in FloatDefenseMind soft cover due to nearby enemy fleet fl_feint.
     # DefendMind MUST flag P1 as threatened AND tap P2's soft cluster cover to save P1!
     planets = [
         Planet(1, 1, 10.0, 140.0, 160.0, 0.0, 16.0),
@@ -1207,7 +1207,7 @@ def test_defend_mind_barely_surviving_buffer_and_tapping_soft_cover() -> None:
         x=115.0,
         y=220.0,
         source=3,
-        target=3,  # Triggers RedirectDefenseMind soft cover on P2!
+        target=3,  # Triggers FloatDefenseMind soft cover on P2!
         radius=1.0,
         num_units=1,
     )
@@ -1225,13 +1225,13 @@ def test_defend_mind_barely_surviving_buffer_and_tapping_soft_cover() -> None:
         live_ships={1: 10.0, 2: 20.0, 3: 50.0},
     )
     dm = DefendMind()
-    rd = RedirectDefenseMind()
+    rd = FloatDefenseMind()
     dm.prepare(ctx)
     rd.prepare(ctx)
 
     # Barely-surviving P1 (0.5 ships left < 1.5 buffer) MUST be flagged threatened
     assert 1 in ctx.threatened_ids
-    # RedirectDefenseMind reserved almost all of P2
+    # FloatDefenseMind reserved almost all of P2
     assert ctx.redir_def_reserved.get(2, 0.0) > 10.0
     assert ctx.available_ships(2) < 5.0
     assert ctx.available_ships_for_defense(2) > 15.0
@@ -1355,7 +1355,7 @@ def test_defend_mind_multi_wave_pv_pricing_and_soft_payback() -> None:
 
 
 def test_redirect_defense_mind_multi_fleet_budget_turn_friendly_fleets_and_reposition() -> None:
-    from galcon_bot_arena.bots.hivemind import DefendMind, RedirectDefenseMind
+    from galcon_bot_arena.bots.hivemind import DefendMind, FloatDefenseMind
     from galcon_bot_arena.bots.hivemind.core import HiveContext
     from galcon_bot_arena.bots.hivemind.tunnels import fleet_redirect_turn_time
 
@@ -1424,7 +1424,7 @@ def test_redirect_defense_mind_multi_fleet_budget_turn_friendly_fleets_and_repos
     g_idle = cov_idle.target_garrison_by_planet.get(1, 0.0)
     assert g_none > g_busy > g_idle >= 0.0
 
-    # 3b. Unbounded PV grading + pre-arrival neutral payback credit in RedirectDefenseMind.grade_action
+    # 3b. Unbounded PV grading + pre-arrival neutral payback credit in FloatDefenseMind.grade_action
     p_pay_src = Planet(1, 1, 30.0, 120.0, 160.0, 100.0, 24.0)
     p_pay_neu = Planet(2, 0, 1.0, 120.0, 212.0, 100.0, 20.0)   # Right next door (0.2s RT) -> fast payback before enemy arrives!
     p_bad_neu = Planet(3, 0, 25.0, 320.0, 260.0, 15.0, 12.0)   # Far & expensive -> zero payback
@@ -1442,7 +1442,7 @@ def test_redirect_defense_mind_multi_fleet_budget_turn_friendly_fleets_and_repos
         timelines=build_planet_timelines(sim_rd_pb, 1),
         live_ships={1: 30.0, 4: 50.0},
     )
-    rd_pb = RedirectDefenseMind()
+    rd_pb = FloatDefenseMind()
     rd_pb.prepare(ctx_rd_pb)
     assert ctx_rd_pb.redir_def_target.get(1, 0.0) > 15.0
     op_rd_pay = rd_pb.grade_action(
@@ -1471,7 +1471,7 @@ def test_redirect_defense_mind_multi_fleet_budget_turn_friendly_fleets_and_repos
         timelines=build_planet_timelines(sim_rep, 1),
         live_ships={1: 0.0, 2: 55.0, 3: 40.0},
     )
-    rd = RedirectDefenseMind()
+    rd = FloatDefenseMind()
     rd.prepare(ctx_rep)
     assert ctx_rep.redir_def_deficit.get(1, 0.0) > 20.0
     rep_acts = rd.suggest_actions(ctx_rep)
@@ -1870,6 +1870,117 @@ def test_defend_distant_prod_credit_exploit_recapture_and_attack_upgrades() -> N
     splat = next((a for a in atk_acts if a.has_tag("pressure_attack") and a.target_id == 2), None)
     assert harass is not None and splat is not None
     assert harass.initial_priority > splat.initial_priority, "Back-planet harasser must beat fruitless front splat when behind!"
+
+
+def test_float_mind_overkill_bounce_dive_retreat_and_focus_fire() -> None:
+    from galcon_bot_arena.bots.hivemind import FloatMind
+    from galcon_bot_arena.bots.hivemind.core import HiveContext
+
+    # 1. Anti-overkill: NO -1e9 -> 250M explosion, and multi-round redirects keep the capturing fleet on target!
+    p_ok = [
+        Planet(1, 1, 40.0, 80.0, 160.0, 100.0, 22.0),
+        Planet(2, 2, 4.0, 260.0, 160.0, 80.0, 20.0),    # Weak enemy target already covered by fl1 alone
+        Planet(3, 2, 6.0, 260.0, 250.0, 100.0, 22.0),   # Juicy nearby alternative enemy planet!
+    ]
+    fl1 = Fleet(
+        id=101, owner=1, ships=18.0, x=210.0, y=160.0, source=1, target=2,
+        radius=5.0, num_units=1, units=[[210.0, 160.0]], unit_headings=[[1.0, 0.0]],
+    )
+    fl2 = Fleet(
+        id=102, owner=1, ships=16.0, x=200.0, y=190.0, source=1, target=2,
+        radius=5.0, num_units=1, units=[[200.0, 190.0]], unit_headings=[[1.0, -0.4]],
+    )
+    sim_ok = GalconSim(p_ok, [fl1, fl2], allow_redirect=True, use_cpp=True)
+    ctx_ok = HiveContext(
+        sim=sim_ok, player=1, opp=2, tunnels=MapTunnels(StaticMapGeometry(p_ok), [1, 2, 3]),
+        timelines=build_planet_timelines(sim_ok, 1), live_ships={1: 40.0},
+    )
+    fm = FloatMind()
+    acts_ok = fm.suggest_actions(ctx_ok)
+    dives_p3 = [a for a in acts_ok if a.target_id == 3 and a.action_type == "redirect"]
+    assert dives_p3, "Overkill fleet should redirect onto nearby capturable P3!"
+    assert all(a.initial_priority < 250.0 for a in acts_ok), "Priority must be calibrated ship units, NEVER ~250M!"
+    # Execute top redirect (one excess fleet leaves P2 -> P3), then verify the remaining fleet stays on P2!
+    bot_ok = HiveMindBot(record_trace=True)
+    orders_ok = bot_ok.act(sim_ok, player=1)
+    redir_off_p2 = [o for o in orders_ok if isinstance(o, RedirOrder) and o.fleet_id in (101, 102)]
+    assert len(redir_off_p2) == 1, f"Exactly 1 excess fleet should divert off P2, got {redir_off_p2}"
+    assert redir_off_p2[0].dst_id == 3
+
+    # 2. Imminent-splat harasser bounce vs steady distant glide:
+    #    Approaching fortified P2 (0.35s to impact) urgently bounces to vulnerable flank P3;
+    #    far-away harasser (3.5s away) has much lower redirect urgency (no jitter!).
+    p_bn = [
+        Planet(1, 1, 30.0, 60.0, 160.0, 100.0, 22.0),
+        Planet(2, 2, 70.0, 260.0, 160.0, 90.0, 20.0),   # Heavily fortified enemy planet
+        Planet(3, 2, 24.0, 320.0, 290.0, 100.0, 22.0),  # Lighter vulnerable flank planet
+    ]
+    fl_near = Fleet(
+        id=201, owner=1, ships=18.0, x=226.0, y=160.0, source=1, target=2,
+        radius=5.0, num_units=1, units=[[226.0, 160.0]], unit_headings=[[1.0, 0.0]],
+    )
+    fl_far = Fleet(
+        id=202, owner=1, ships=18.0, x=100.0, y=160.0, source=1, target=2,
+        radius=5.0, num_units=1, units=[[100.0, 160.0]], unit_headings=[[1.0, 0.0]],
+    )
+    sim_near = GalconSim(p_bn, [fl_near], allow_redirect=True, use_cpp=True)
+    sim_far = GalconSim(p_bn, [fl_far], allow_redirect=True, use_cpp=True)
+    ctx_near = HiveContext(
+        sim=sim_near, player=1, opp=2, tunnels=MapTunnels(StaticMapGeometry(p_bn), [1, 2, 3]),
+        timelines=build_planet_timelines(sim_near, 1), live_ships={1: 30.0},
+    )
+    ctx_far = HiveContext(
+        sim=sim_far, player=1, opp=2, tunnels=MapTunnels(StaticMapGeometry(p_bn), [1, 2, 3]),
+        timelines=build_planet_timelines(sim_far, 1), live_ships={1: 30.0},
+    )
+    act_near = max((a for a in fm.suggest_actions(ctx_near) if a.fleet_ids == (201,)), key=lambda a: a.initial_priority)
+    far_cands = [a for a in fm.suggest_actions(ctx_far) if a.fleet_ids == (202,)]
+    far_max = max((a.initial_priority for a in far_cands), default=-99.0)
+    assert act_near.target_id == 3 and act_near.has_tag("float_feint"), "Imminent splat should prefer bouncing to vulnerable flank P3!"
+    assert act_near.initial_priority > far_max + 8.0, "Imminent splat must urgently bounce/retreat vs steady far glide!"
+
+    # 3. Retreat home: losing fleet about to splat into lone enemy fortress retreats cleanly to friendly P1
+    p_ret = [
+        Planet(1, 1, 20.0, 140.0, 160.0, 100.0, 22.0),
+        Planet(2, 2, 90.0, 260.0, 160.0, 100.0, 22.0),  # Only enemy planet is a 90-ship fortress
+    ]
+    fl_ret = Fleet(
+        id=301, owner=1, ships=20.0, x=224.0, y=160.0, source=1, target=2,
+        radius=5.0, num_units=1, units=[[224.0, 160.0]], unit_headings=[[1.0, 0.0]],
+    )
+    sim_ret = GalconSim(p_ret, [fl_ret], allow_redirect=True, use_cpp=True)
+    ctx_ret = HiveContext(
+        sim=sim_ret, player=1, opp=2, tunnels=MapTunnels(StaticMapGeometry(p_ret), [1, 2]),
+        timelines=build_planet_timelines(sim_ret, 1), live_ships={1: 20.0}, front_weights={1: 10.0},
+    )
+    ret_acts = [a for a in fm.suggest_actions(ctx_ret) if a.target_id == 1 and a.has_tag("float_retreat")]
+    assert ret_acts and ret_acts[0].initial_priority > 15.0, "Losing fleet about to splat should retreat home!"
+
+    # 4. Coordinated multi-fleet focus-fire redirect: two 14-ship losing fleets (neither captures P3 alone)
+    #    combine as ONE multi-fleet redirect (fleet_ids={401, 402}) to flip P3 (18 ships, 100p),
+    #    and priority scales properly with enemy recapture hold time!
+    p_ff = [
+        Planet(1, 1, 20.0, 60.0, 160.0, 100.0, 22.0),
+        Planet(2, 2, 80.0, 440.0, 40.0, 80.0, 20.0),    # Distant enemy fortress (long hold time on P3!)
+        Planet(3, 2, 18.0, 260.0, 180.0, 100.0, 22.0),  # Juicy target needing ~22s (beats 14s, loses to 28s!)
+    ]
+    fl_a = Fleet(
+        id=401, owner=1, ships=14.0, x=210.0, y=140.0, source=1, target=2,
+        radius=5.0, num_units=1, units=[[210.0, 140.0]], unit_headings=[[0.8, -0.6]],
+    )
+    fl_b = Fleet(
+        id=402, owner=1, ships=14.0, x=205.0, y=210.0, source=1, target=2,
+        radius=5.0, num_units=1, units=[[205.0, 210.0]], unit_headings=[[0.8, -0.6]],
+    )
+    sim_ff = GalconSim(p_ff, [fl_a, fl_b], allow_redirect=True, use_cpp=True)
+    ctx_ff = HiveContext(
+        sim=sim_ff, player=1, opp=2, tunnels=MapTunnels(StaticMapGeometry(p_ff), [1, 2, 3]),
+        timelines=build_planet_timelines(sim_ff, 1), live_ships={1: 20.0},
+    )
+    ff_acts = [a for a in fm.suggest_actions(ctx_ff) if a.target_id == 3 and len(a.fleet_ids) == 2]
+    assert ff_acts and set(ff_acts[0].fleet_ids) == {401, 402}
+    assert ff_acts[0].initial_priority > 8.0, "Coordinated 2-fleet focus-fire on well-held P3 should score strong PV!"
+
 
 
 

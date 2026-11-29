@@ -243,7 +243,7 @@ class HiveContext:
     defend_desired_reserved: Dict[int, float] = field(default_factory=dict)
     # Same-tick already-queued reinforcements with calibrated arrival ETAs: dst_id -> [(eta, ships), ...]
     extra_defend_waves: Dict[int, List[Tuple[float, float]]] = field(default_factory=dict)
-    # RedirectDefenseMind cluster-cover accounting (planet_id -> reserved / uncovered deficit / target / eta)
+    # FloatDefenseMind cluster-cover accounting (planet_id -> reserved / uncovered deficit / target / eta)
     redir_def_reserved: Dict[int, float] = field(default_factory=dict)
     redir_def_deficit: Dict[int, float] = field(default_factory=dict)
     redir_def_target: Dict[int, float] = field(default_factory=dict)
@@ -300,7 +300,7 @@ class HiveContext:
         return max(0.0, cur - self.soft_reserved(planet_id))
 
     def available_ships_for_defense(self, planet_id: int) -> float:
-        """Ships available to defend a real threat, tapping speculative ``RedirectDefense`` soft cover."""
+        """Ships available to defend a real threat, tapping speculative ``FloatDefense`` soft cover."""
         cur = self.live_ships.get(planet_id, 0.0)
         soft = self.redir_def_reserved.get(planet_id, 0.0)
         hard_res = max(0.0, self.reservations.get(planet_id) - soft)

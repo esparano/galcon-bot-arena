@@ -14,8 +14,8 @@ Mind roster:
     absorbing high-value neutral without capturing it so lost games end cleanly.
   - ``DefendMind``: explicit incoming-threat reserves, Joint Planet + Fleet defense,
     immediate recaptures, and exposure grading.
-  - ``RedirectDefenseMind``: spatial distance-falloff cluster reservations against
-    nearby redirectable enemy fleets, plus cover-drain / cover-reinforce grading.
+  - ``FloatDefenseMind``: physics-based soft cluster reservations & proactive cover against
+    nearby redirectable / floating enemy fleets, plus cover-drain / cover-reinforce grading.
   - ``SnipeMind``: split-second neutral sniping (planet launches, JIT ambush reserves,
     and fleet-redirect snipes right after enemy pays neutral cost), last-second
     leading-edge anti-snipe redirects, and anti-self-snipe grading.
@@ -26,9 +26,9 @@ Mind roster:
 - **Proposer-Only Minds**:
   - ``EvacuateMind``: fires a 100% fleet out of doomed planets about to be overwhelmed with
     no possibility of backup, converting doomed garrisons into high-value harassers or rallies.
-  - ``FloatMind``: zero-planet survival floating.
-  - ``RedirectMind``: RedirectTrick neutral-trap escapes, anti-overkill, losing-target
-    pivots, and focus-fire finishers (all proposed freely without hard cooldown lockouts!).
+  - ``FloatMind``: unified offensive fleet steering & floating (anti-overkill, imminent-splat
+    bouncing/feinting away from enemy mass, opportunistic dives onto emptied planets, retreats
+    home, coordinated multi-fleet focus-fire, and 0-planet floating-army re-entry).
   - ``PassMind``: baseline threshold action (``0.0`` + tunable bias).
 - **Grader-Only Minds** (never propose actions; purely contribute ``Opinion`` deltas):
   - ``RedirectStabilityMind``: soft, exponentially decaying penalty on rapid re-redirects
@@ -68,7 +68,7 @@ __all__ = [
     "compute_cluster_tie_down",
     "SurrenderMind",
     "DefendMind",
-    "RedirectDefenseMind",
+    "FloatDefenseMind",
     "EvacuateMind",
     "SnipeMind",
     "ExpandMind",
@@ -76,7 +76,6 @@ __all__ = [
     "ExploitEmptyMind",
     "FeedFrontMind",
     "FloatMind",
-    "RedirectMind",
     "PassMind",
     "CenterControlMind",
     "ClusterControlMind",
@@ -480,22 +479,100 @@ def _effective_target_state(ctx: HiveContext, pid: int) -> Tuple[int, float]:
     return ctx.player, -s
 
 
+def _project_planet_excluding_fleets(
+    ctx: HiveContext,
+    planet: Planet,
+    eval_eta: float,
+    exclude_fids: Set[int],
+) -> Tuple[int, float]:
+    """Exact projected ``(owner, ships)`` on ``planet`` at ``eval_eta``, ignoring ``exclude_fids``.
+
+    Skips fleets already redirected away earlier this tick (``ctx.redirected_fleets``) and
+    merges same-tick queued sends / redirected-in fleets (``ctx.extra_defend_waves``) at their
+    calibrated arrival ETAs — zero phantom ships and zero double-counted production.
+    """
+    tl = ctx.timelines[planet.id]
+    owner = int(planet.owner)
+    ships = float(planet.ships)
+    prod_rate = float(planet.production) / float(PRODUCTION_DIVISOR)
+
+    events: List[Tuple[float, int, float]] = [
+        (ev.eta, ev.owner, ev.ships)
+        for ev in tl.arrivals
+        if ev.fleet_id not in exclude_fids
+        and ev.fleet_id not in ctx.redirected_fleets
+        and ev.eta <= eval_eta + 1e-6
+    ]
+    extra_waves = ctx.extra_defend_waves.get(planet.id)
+    if extra_waves:
+        for w_eta, w_sh in extra_waves:
+            if w_eta <= eval_eta + 1e-6 and w_sh > 1e-6:
+                events.append((w_eta, ctx.player, w_sh))
+        events.sort(key=lambda item: item[0])
+
+    t_cur = 0.0
+    for ev_eta, ev_owner, ev_ships in events:
+        dt = max(0.0, ev_eta - t_cur)
+        if owner != 0:
+            ships += prod_rate * dt
+        t_cur = ev_eta
+        if ev_owner == owner:
+            ships += ev_ships
+        else:
+            ships -= ev_ships
+            if ships < 0.0:
+                owner = ev_owner
+                ships = -ships
+
+    if eval_eta > t_cur + 1e-6 and owner != 0:
+        ships += prod_rate * (eval_eta - t_cur)
+
+    return owner, ships
+
+
+def _project_planet_end_excluding_fleets(
+    ctx: HiveContext,
+    planet: Planet,
+    exclude_fids: Set[int],
+) -> Tuple[int, float]:
+    """Exact projected ``(owner, ships)`` after all remaining arrivals excluding ``exclude_fids``."""
+    tl = ctx.timelines[planet.id]
+    last_eta = 0.0
+    for ev in tl.arrivals:
+        if ev.fleet_id not in exclude_fids and ev.fleet_id not in ctx.redirected_fleets and ev.eta > last_eta:
+            last_eta = ev.eta
+    for w_eta, _w_sh in ctx.extra_defend_waves.get(planet.id, ()):
+        if w_eta > last_eta:
+            last_eta = w_eta
+    return _project_planet_excluding_fleets(ctx, planet, last_eta, exclude_fids)
+
+
 def _score_offensive_target(ctx: HiveContext, fleet: Fleet, p: Planet) -> float:
-    speed = max(1e-6, float(ctx.sim.fleet_speed))
-    prod_rate = 1.0 / float(PRODUCTION_DIVISOR)
-    d = fleet_direct_distance(fleet, p)
-    eta = d / speed
-    proj_owner, proj_ships = _effective_target_state(ctx, p.id)
-    if proj_owner == ctx.player and proj_ships > 5.0:
-        return -1e9
-    if proj_owner == ctx.opp:
-        def_ships = proj_ships + p.production * prod_rate * eta
-    else:
-        def_ships = -proj_ships
-    score = p.production * 0.28 - 1.9 * max(0.0, def_ships) - 0.11 * d
-    if fleet.ships > def_ships + 1.0:
-        score += 20.0 + p.production * 0.18
-    return score
+    """Calibrated PV ship-value score for redirecting ``fleet`` onto enemy planet ``p``."""
+    sim = ctx.sim
+    par = ctx.params
+    eta = fleet_calibrated_eta(fleet, p, sim, include_turn=(fleet.target != p.id))
+    proj_owner, proj_ships = _project_planet_excluding_fleets(ctx, p, eta, {fleet.id})
+    end_owner, _end_ships = _project_planet_end_excluding_fleets(ctx, p, {fleet.id})
+    tau_pv = max(0.5, float(par.attack_prod_discount_tau_sec))
+    pv = par.defend_prod_swing_mult * _discounted_prod_raw(sim, p.production, tau_pv, delay_sec=eta)
+
+    if proj_owner == ctx.player or end_owner == ctx.player:
+        # Already captured without this fleet: small finite transit-discounted residual (never -1e9!)
+        return -par.float_transit_cost_per_ship_sec * float(fleet.ships) * eta - 1.0
+
+    def_ships = max(0.0, proj_ships)
+    post_gar = float(fleet.ships) - def_ships
+    if post_gar > 0.0:
+        margin_f = post_gar / (post_gar + max(0.25, par.float_safety_margin_ships * 0.5))
+        return (
+            margin_f * pv
+            - par.float_capture_cost_weight * def_ships
+            - par.float_transit_cost_per_ship_sec * float(fleet.ships) * eta
+        )
+    # Defended target: prefer vulnerable high-PV targets closer to fleet
+    vuln = math.exp(-max(0.0, def_ships - float(fleet.ships)) / max(5.0, float(fleet.ships)))
+    return 0.25 * pv * vuln - 0.35 * max(0.0, def_ships - float(fleet.ships)) - par.float_transit_cost_per_ship_sec * float(fleet.ships) * eta
 
 
 def _best_offensive_target_scored(
@@ -762,7 +839,7 @@ class DefendMind(Mind):
         p_margin = par.defend_planet_eta_margin_sec
         f_margin = par.defend_fleet_eta_margin_sec
 
-        # Planet helpers: tap RedirectDefenseMind's speculative soft cover to save a real explicit threat!
+        # Planet helpers: tap FloatDefenseMind's speculative soft cover to save a real explicit threat!
         # Entries: (best_eta, use_tun, planet, avail_for_def, taps_soft)
         planet_helpers: List[Tuple[float, bool, Planet, float, bool]] = []
         for s in sim.planets.values():
@@ -975,7 +1052,7 @@ class DefendMind(Mind):
         self._threatened.sort(key=lambda item: (item[0], -item[2]))
 
         # Pure-proposal JIT pre-reservation in prepare() (keeps suggest_actions() side-effect free
-        # and makes ctx.jit_defended_ids visible to EvacuateMind & RedirectDefenseMind from round 0).
+        # and makes ctx.jit_defended_ids visible to EvacuateMind & FloatDefenseMind from round 0).
         if sim.allow_redirect and self._threatened:
             avail_fleets = [
                 fl for fl in sim.fleets.values() if fl.owner == ctx.player and fl.ships >= 1.0
@@ -1250,13 +1327,14 @@ class DefendMind(Mind):
         return None
 
 
-class RedirectDefenseMind(Mind):
-    """Physics-based Redirect-Defense Mind: soft cluster cover, repositioning proposals & PV grading.
+class FloatDefenseMind(Mind):
+    """Physics-based Float-Defense Mind: soft cluster cover, repositioning proposals & PV grading.
 
-    When ``allow_redirect=True``, jointly evaluates ALL enemy fleets (no minimum-ship cutoff and
-    no hard distance wall) with obstacle- and turn-radius-calibrated leading-edge + main-body ETAs,
-    neighbor reactive backup, friendly redirectable fleet credits, and connected-component budget
-    caps (``redir_def_cluster_budget_mult``).
+    Defends against nearby floating / redirectable enemy fleets when ``allow_redirect=True``:
+    jointly evaluates ALL enemy fleets (no minimum-ship cutoff and no hard distance wall) with
+    obstacle- and turn-radius-calibrated leading-edge + main-body ETAs, neighbor reactive backup,
+    friendly redirectable fleet credits, and connected-component budget caps
+    (``redir_def_cluster_budget_mult``).
     - ``prepare()``: records soft cluster reserves/deficits/ETAs (never hard-blocking when ``soft_frac=1.0``).
     - ``suggest_actions()``: proactively proposes single-type cluster-repositioning sends or idle
       fleet redirects to fortify exposed/surrounded planets with deficit.
@@ -1264,7 +1342,7 @@ class RedirectDefenseMind(Mind):
       and non-overlapping partition against ``DefendMind`` explicit reserves.
     """
 
-    name = "RedirectDefense"
+    name = "FloatDefense"
 
     @staticmethod
     def _busy_friendly_fleet_ids(ctx: HiveContext) -> Set[int]:
@@ -2692,7 +2770,7 @@ class ExpandMind(Mind):
       replacing ad-hoc ROI heuristics, artificial priority floors, and hard boolean safety cutoffs.
     - Pulls surplus ships first (respecting soft defense/snipe reserves) and optionally also
       evaluates a soft-reserve borrow candidate when faster, letting ``DefendMind`` /
-      ``RedirectDefenseMind`` weigh payback credit vs. drain risk.
+      ``FloatDefenseMind`` weigh payback credit vs. drain risk.
     - Soft tunable ``FullAttack`` front-territory safety + tunable enemy-neutral-response minimax
       check + single-type fleet-redirect neutral capture proposals (with retreat-time cost).
     """
@@ -3059,7 +3137,7 @@ class ExpandMind(Mind):
                 )
 
             # Pass B: Soft-reserve borrow plan when tapping soft reserves captures noticeably faster
-            # (DefendMind / RedirectDefenseMind grade this cleanly with pre-arrival payback credit!)
+            # (DefendMind / FloatDefenseMind grade this cleanly with pre-arrival payback credit!)
             if has_soft_diff:
                 plan_b = solve_vacuum_capture(
                     ctx,
@@ -3206,14 +3284,14 @@ class ExpandMind(Mind):
 class AttackMind(Mind):
     """Coordinated enemy captures, base-trade swaps, attrition push & back-planet harass launches.
 
-    - Planet sends only (offensive fleet redirects are owned by ``RedirectMind``).
+    - Planet sends only (offensive fleet redirects are owned by ``FloatMind``).
     - Evaluates ALL enemy planets in exact discounted future-ship PV swing (2 * PV) plus
       nearby lightly-defended enemy-cluster richness, using surplus-first Pass A plus an optional
       soft-borrow Pass B so huge enemy-cluster swaps / base-trades naturally beat weak-planet reserves.
     - Strong fronts with local ship dominance or tunneling reinforcements push hard for attrition
       (10-0 > 110-100); when behind or on a single front without breakthrough, penalizes fruitless
       splatting into fortified fronts and (on Redirects ON) proposes back-planet harasser launches
-      that hand off cleanly to ``RedirectMind``.
+      that hand off cleanly to ``FloatMind``.
     """
 
     name = "Attack"
@@ -3489,7 +3567,7 @@ class AttackMind(Mind):
                     )
 
             # 2b. Redirects-ON back-planet harasser launch: send toward an enemy back planet with good
-            #     hang-time so RedirectMind steers it dynamically instead of splatting into a fortified front!
+            #     hang-time so FloatMind steers it dynamically instead of splatting into a fortified front!
             if sim.allow_redirect and len(en_planets) >= 2:
                 best_harass: Optional[Tuple[float, Planet, float]] = None
                 tau_td = max(0.25, float(par.redir_def_threat_tau_sec))
@@ -3562,7 +3640,7 @@ class ExploitEmptyMind(Mind):
     - If enemy neighbors can recapture immediately (tiny ``T_hold``): avoids throwing away a strike
       for a quarter-second of prod denial, while still crediting the tunable APM/action-tax value of
       forcing the enemy onto defense when profitable.
-    - Planet strikes only (offensive fleet redirects are owned by ``RedirectMind``).
+    - Planet strikes only (offensive fleet redirects are owned by ``FloatMind``).
     """
 
     name = "ExploitEmpty"
@@ -4001,7 +4079,7 @@ class FeedFrontMind(Mind):
                     )
 
         # 3. Forward-tunnel redirects (smooth ship-seconds saved with calibrated ETAs;
-        #    replaces crude 8% & 160u cutoffs with RedirectDefense cover state!)
+        #    replaces crude 8% & 160u cutoffs with FloatDefense cover state!)
         if sim.allow_redirect and ctx.forward_targets:
             for fl in sim.fleets.values():
                 if fl.owner != ctx.player or fl.ships < 1.0 or fl.id in ctx.redirected_fleets:
@@ -4012,7 +4090,7 @@ class FeedFrontMind(Mind):
                 tl = ctx.timelines[tp.id]
                 if tl.inc_enemy > 0.0:
                     continue
-                # Respect RedirectDefense cluster cover on tp (replaces hard 160u anti-feint cutoff!)
+                # Respect FloatDefense cluster cover on tp (replaces hard 160u anti-feint cutoff!)
                 rd_goal = ctx.redir_def_target.get(tp.id, 0.0)
                 if rd_goal > 1e-4:
                     rem_cover = ctx.live_ships.get(tp.id, 0.0) + max(0.0, tl.inc_friendly - float(fl.ships))
@@ -4080,67 +4158,35 @@ class FeedFrontMind(Mind):
 
 
 class FloatMind(Mind):
-    """Redirects-ON zero-planet survival floating (ported from ``mod_hivemind_float.lua``)."""
+    """Unified offensive fleet steering & floating Mind (Redirects-ON).
+
+    Owns all offensive / floating fleet redirects with calibrated obstacle- and turn-radius-aware
+    ETAs, exact marginal without-fleet projections (zero double-counted production, zero ``-1e9``
+    priority explosions), and pure ship-value (PV) marginal gain pricing ``alt_val - cur_val``:
+    1. **Anti-overkill:** diverts strictly excess fleets off already-won targets while leaving the
+       decisive capturing fleet(s) intact.
+    2. **Opportunistic dives:** steers roaming, losing, or safe rear-feeding fleets onto newly
+       emptied or capturable enemy planets priced with ``ExploitEmptyMind``'s recapture hold-time PV.
+    3. **Imminent-splat bouncing / feinting:** lets distant harassers glide smoothly without jitter,
+       then smoothly ramps urgency as the leading edge approaches a defended planet to bounce toward
+       vulnerable high-tie-down enemy flanks (away from heavy enemy ship concentration).
+    4. **Retreat / regroup home:** saves losing or excess offensive fleets back onto friendly fronts
+       when enemy space is fortified, letting ``PressureMind`` & ``FeedFrontMind`` weigh the trade-off.
+    5. **Coordinated multi-fleet focus-fire:** redirects 2+ nearby fleets together as one single-type
+       action when combined ships flip a contested or high-PV enemy planet.
+    6. **0-planet floating-army re-entry:** never bails out if ``my_planets`` is empty (when
+       ``SurrenderMind`` is inactive), steering floating armies onto capturable neutrals/enemies or
+       dodging lethal impacts.
+    """
 
     name = "Float"
 
     def suggest_actions(self, ctx: HiveContext) -> List[Action]:
         sim = ctx.sim
+        par = ctx.params
         if ctx.surrender_active or not sim.allow_redirect:
             return []
-        speed = max(1e-6, float(sim.fleet_speed))
-        prod_rate = 1.0 / float(PRODUCTION_DIVISOR)
 
-        my_planets = [p for p in sim.planets.values() if p.owner == ctx.player]
-        if my_planets:
-            return []
-
-        actions: List[Action] = []
-        for fl in sim.fleets.values():
-            if fl.owner != ctx.player or fl.ships < 1.0 or fl.id in ctx.redirected_fleets:
-                continue
-            tp = sim.planets.get(fl.target)
-            best_id: Optional[int] = None
-            best_sc = -1e18
-            for p in sim.planets.values():
-                d = fleet_direct_distance(fl, p)
-                eta = d / speed
-                est = p.ships + (p.production * prod_rate * eta if p.owner != 0 else 0.0)
-                sc = (40.0 if fl.ships > est + 1.0 else -20.0) + p.production * 0.25 - est * 1.5 - d * 0.08
-                if sc > best_sc:
-                    best_sc = sc
-                    best_id = p.id
-            if best_id is not None and (tp is None or best_id != tp.id):
-                actions.append(
-                    Action.make_redirect(
-                        priority=30.0,
-                        mind=self.name,
-                        description=f"survival-float fl#{fl.id} -> P{best_id}",
-                        target_id=best_id,
-                        fleet_ids=[fl.id],
-                        tags=("redirect_float",),
-                    )
-                )
-        return actions
-
-
-class RedirectMind(Mind):
-    """Proposes anti-overkill, losing-target pivots, and focus-fire finishers.
-
-    Neutral anti-snipe / RedirectTrick escapes are owned by ``SnipeMind``; all redirects
-    are proposed freely without hard cooldown lockouts while ``RedirectStabilityMind``
-    grades flip-flop and backtrack cost via tunable decaying ``Opinion`` penalties.
-    """
-
-    name = "Redirect"
-
-    def suggest_actions(self, ctx: HiveContext) -> List[Action]:
-        sim = ctx.sim
-        par = ctx.params
-        if not sim.allow_redirect:
-            return []
-        speed = max(1e-6, float(sim.fleet_speed))
-        prod_rate = 1.0 / float(PRODUCTION_DIVISOR)
         my_fleets = [
             fl
             for fl in sim.fleets.values()
@@ -4151,93 +4197,386 @@ class RedirectMind(Mind):
 
         enemy_planets = [p for p in sim.planets.values() if p.owner == ctx.opp]
         my_planets = [p for p in sim.planets.values() if p.owner == ctx.player]
-        if not my_planets or not enemy_planets:
+        neutral_planets = [p for p in sim.planets.values() if p.owner == 0]
+        if not enemy_planets and not (not my_planets and neutral_planets):
             return []
 
-        actions: List[Action] = []
+        speed = max(1e-6, float(sim.fleet_speed))
+        tau_pv = max(0.5, float(par.attack_prod_discount_tau_sec))
+        tau_bounce = max(0.15, float(par.float_bounce_eta_tau_sec))
+        tau_feint = max(0.5, float(par.float_feint_eta_tau_sec))
+        tau_ret = max(0.5, float(par.float_retreat_eta_tau_sec))
+        safety_buf = max(0.25, float(par.float_safety_margin_ships))
+        max_fw = max(ctx.front_weights.values(), default=1.0)
+        ship_adv = ctx.features.ship_advantage if ctx.features is not None else 0.0
 
-        for fl in my_fleets:
-            tp = sim.planets.get(fl.target)
-            if tp is None or tp.owner != ctx.opp:
-                continue
-            cur_d = fleet_direct_distance(fl, tp)
-
-            # 1. Offensive anti-overkill / immediate losing-target pivot / hopeless trickle retargeting
-            proj_owner, proj_ships = _effective_target_state(ctx, tp.id)
-            overkilled = proj_owner == ctx.player and (proj_ships - fl.ships) > par.redirect_overkill_threshold
-            losing_target = proj_owner == ctx.opp and proj_ships >= 4.0
-            hopeless = losing_target and proj_ships > 14.0 and fl.ships < proj_ships * 0.45 and cur_d > 25.0
-            can_pivot = losing_target and fl.ships >= 8.0 and cur_d > 15.0
-
-            if overkilled or hopeless or can_pivot:
-                max_d = min(240.0, cur_d + 90.0)
-                cur_score = _score_offensive_target(ctx, fl, tp)
-                best_alt, alt_score = _best_offensive_target_scored(
-                    ctx, fl, exclude_id=tp.id, max_dist=max_d
-                )
-                if best_alt is not None:
-                    alt_p = sim.planets[best_alt]
-                    alt_d = fleet_direct_distance(fl, alt_p)
-                    alt_owner, alt_ships = _effective_target_state(ctx, best_alt)
-                    alt_def = (
-                        (alt_ships + alt_p.production * prod_rate * (alt_d / speed))
-                        if alt_owner == ctx.opp
-                        else 0.0
-                    )
-                    alt_capturable = fl.ships > alt_def + 2.0 and alt_d < 190.0
-                    should_redir = (
-                        overkilled
-                        or (hopeless and alt_score > cur_score + par.redirect_hopeless_margin)
-                        or (can_pivot and alt_capturable and alt_score > cur_score + par.redirect_pivot_margin)
-                    )
-                    if should_redir:
-                        prio = 17.0 + fl.ships * 0.32 + max(0.0, (alt_score - cur_score) * 0.25)
-                        actions.append(
-                            Action.make_redirect(
-                                priority=prio,
-                                mind=self.name,
-                                description=f"redir-offense fl#{fl.id} P{tp.id}->P{best_alt} ({'overkill' if overkilled else 'steer'})",
-                                target_id=best_alt,
-                                fleet_ids=[fl.id],
-                                tags=("redirect_attack",),
-                            )
-                        )
-
-        # 3. Focus-fire finisher: redirect a nearby losing offensive fleet onto a contested enemy planet
+        # Precompute nearby enemy ship pool around each enemy planet for feint tie-down leverage
+        td_scale = max(1.0, float(par.pressure_tiedown_falloff_scale))
+        td_exp = float(par.pressure_tiedown_falloff_exp)
+        en_near_ships: Dict[int, float] = {}
         for ep in enemy_planets:
-            proj_owner, proj_ships = _effective_target_state(ctx, ep.id)
-            tl = ctx.timelines[ep.id]
-            if proj_owner != ctx.opp or (tl.inc_friendly + ctx.extra_inc_my.get(ep.id, 0.0)) < 5.0:
-                continue
-            if proj_ships <= 0.0 or proj_ships > 30.0:
-                continue
-            for fl in my_fleets:
-                if fl.target == ep.id or fl.ships < 5.0:
+            acc = 0.0
+            for oep in enemy_planets:
+                d_eo = ctx.tunnels.raw_dist(ep.id, oep.id)
+                acc += float(oep.ships) * ((1.0 + d_eo / td_scale) ** (-td_exp))
+            en_near_ships[ep.id] = acc
+
+        def _eval_enemy_capture(
+            ep: Planet,
+            ships: float,
+            eta_mid: float,
+            def_ships: float,
+            contested: bool,
+        ) -> float:
+            post_gar = ships - def_ships
+            margin_f = post_gar / (post_gar + max(0.25, safety_buf * 0.5))
+            hold_sec, empty_cl_pv, forces_move = ExploitEmptyMind._estimate_hold_and_cluster(
+                ctx, ep, strike_eta=eta_mid, post_cap_garrison=post_gar
+            )
+            held_pv = ExploitEmptyMind._held_pv_swing(ctx, ep, eta_mid, hold_sec)
+            apm_bonus = par.float_force_response_bonus if forces_move else 0.0
+            cont_bonus = par.float_contested_finish_bonus if contested else 0.0
+            return (
+                margin_f * (held_pv + par.float_cluster_weight * empty_cl_pv + apm_bonus + cont_bonus)
+                - par.float_capture_cost_weight * max(0.0, def_ships)
+                - par.float_transit_cost_per_ship_sec * ships * eta_mid
+            )
+
+        actions: List[Action] = []
+        eligible_fleets: List[Fleet] = []
+        fleet_cur_val: Dict[int, float] = {}
+        fleet_role: Dict[int, str] = {}
+
+        # ------------------------------------------------------------------
+        # Pass 1: Single-fleet steering (anti-overkill, dives, bounces, retreats, 0-planet re-entry)
+        # ------------------------------------------------------------------
+        for fl in my_fleets:
+            cur_tp = sim.planets.get(fl.target)
+            if cur_tp is None:
+                cur_val = -float(fl.ships)
+                role = "losing"
+            elif cur_tp.owner == ctx.player:
+                tl_c = ctx.timelines[cur_tp.id]
+                # Never hijack fleets defending a direct incoming attack or essential FloatDefense cover
+                if tl_c.inc_enemy > 0.0:
                     continue
-                cur_tp = sim.planets.get(fl.target)
-                if cur_tp is None or cur_tp.owner != ctx.opp:
+                rd_goal = ctx.redir_def_target.get(cur_tp.id, 0.0)
+                if rd_goal > 1e-4:
+                    rem_cov = ctx.live_ships.get(cur_tp.id, 0.0) + max(
+                        0.0, tl_c.inc_friendly + ctx.extra_inc_my.get(cur_tp.id, 0.0) - float(fl.ships)
+                    )
+                    if rem_cov < rd_goal:
+                        continue
+                cur_eta_mid = fleet_calibrated_eta(fl, cur_tp, sim, include_turn=False)
+                rel_fw = (ctx.front_weights.get(cur_tp.id, 0.0) / max(1e-6, max_fw)) if ctx.front_weights else 0.0
+                # Baseline 0.0 = ships remain alive: friendly transit pays flight time, earns front value
+                cur_val = (
+                    par.float_retreat_ship_value * par.float_retreat_front_boost * float(fl.ships) * rel_fw * math.exp(-cur_eta_mid / tau_ret)
+                    - par.float_transit_cost_per_ship_sec * float(fl.ships) * cur_eta_mid
+                )
+                role = "friendly"
+            elif cur_tp.owner == 0:
+                end_own_wo, end_sh_wo = _project_planet_end_excluding_fleets(ctx, cur_tp, {fl.id})
+                is_neu_overkill = end_own_wo == ctx.player and end_sh_wo > 0.5
+                if my_planets and not is_neu_overkill:
+                    # Leave active ExpandMind / SnipeMind neutral launches untouched
                     continue
-                cur_owner, _cur_ships = _effective_target_state(ctx, cur_tp.id)
-                if cur_owner == ctx.player:
+                cur_eta_mid, cur_h_front, _ht, _obs = fleet_calibrated_eta_and_spread(
+                    fl, cur_tp, sim, include_turn=False
+                )
+                cur_eta_edge = max(0.0, cur_eta_mid - cur_h_front)
+                if is_neu_overkill:
+                    cur_val = (
+                        par.float_overkill_stay_weight * min(float(fl.ships), max(0.0, safety_buf - end_sh_wo))
+                        - par.float_transit_cost_per_ship_sec * float(fl.ships) * cur_eta_mid
+                    )
+                    role = "overkill"
+                else:
+                    # 0-planet floating army headed toward a neutral
+                    cur_own_wo, cur_sh_wo = _project_planet_excluding_fleets(ctx, cur_tp, cur_eta_mid, {fl.id})
+                    if cur_own_wo == 0 and float(fl.ships) > cur_sh_wo:
+                        neu_pv = discounted_future_prod(ctx, cur_tp.production, tau_pv, delay_sec=cur_eta_mid)
+                        cur_val = (
+                            neu_pv
+                            - par.float_neutral_cost_weight * cur_sh_wo
+                            - par.float_transit_cost_per_ship_sec * float(fl.ships) * cur_eta_mid
+                        )
+                        role = "capture"
+                    else:
+                        imminence = math.exp(-cur_eta_edge / tau_bounce)
+                        cur_val = -max(0.35, imminence) * par.float_splat_loss_per_ship * float(fl.ships)
+                        role = "losing"
+            else:
+                # Currently targeting an enemy planet
+                cur_eta_mid, cur_h_front, _ht, _obs = fleet_calibrated_eta_and_spread(
+                    fl, cur_tp, sim, include_turn=False
+                )
+                cur_eta_edge = max(0.0, cur_eta_mid - cur_h_front)
+                cur_own_wo, cur_sh_wo = _project_planet_excluding_fleets(ctx, cur_tp, cur_eta_mid, {fl.id})
+                end_own_wo, end_sh_wo = _project_planet_end_excluding_fleets(ctx, cur_tp, {fl.id})
+
+                if end_own_wo == ctx.player or cur_own_wo == ctx.player:
+                    rem_gar = end_sh_wo if end_own_wo == ctx.player else cur_sh_wo
+                    cur_val = (
+                        par.float_overkill_stay_weight * min(float(fl.ships), max(0.0, safety_buf - rem_gar))
+                        - par.float_transit_cost_per_ship_sec * float(fl.ships) * cur_eta_mid
+                    )
+                    role = "overkill"
+                elif float(fl.ships) > cur_sh_wo:
+                    tl_c = ctx.timelines[cur_tp.id]
+                    contested_cur = (tl_c.inc_friendly - float(fl.ships) + ctx.extra_inc_my.get(cur_tp.id, 0.0)) > 0.5
+                    cur_val = _eval_enemy_capture(cur_tp, float(fl.ships), cur_eta_mid, cur_sh_wo, contested_cur)
+                    role = "capture"
+                else:
+                    imminence = math.exp(-cur_eta_edge / tau_bounce)
+                    if not my_planets:
+                        imminence = max(0.35, imminence)
+                    cur_td = ctx.fleet_enemy_tiedown.get(fl.id, 0.0)
+                    attr_cred = par.float_attrition_credit * max(0.0, ship_adv) * float(fl.ships)
+                    splat_cost = max(
+                        0.0,
+                        par.float_splat_loss_per_ship * float(fl.ships)
+                        + par.float_tiedown_loss_weight * cur_td
+                        - attr_cred,
+                    )
+                    # While far away (imminence -> 0), fleet stays alive & threatens enemy cluster!
+                    hang_cur = 1.0 - imminence
+                    cur_val = (
+                        hang_cur * par.float_feint_tiedown_weight * cur_td
+                        - imminence * splat_cost
+                    )
+                    role = "losing"
+
+            eligible_fleets.append(fl)
+            fleet_cur_val[fl.id] = cur_val
+            fleet_role[fl.id] = role
+
+            cur_tid = cur_tp.id if cur_tp is not None else -1
+
+            # Option A: Best enemy target (dive/capture OR bounce/feint away from enemy mass)
+            best_en: Optional[Tuple[float, int, str]] = None  # (alt_val, dst_id, mode)
+            for ep in enemy_planets:
+                if ep.id == cur_tid:
                     continue
-                d_ep = fleet_direct_distance(fl, ep)
-                if d_ep > par.redirect_finish_max_dist:
-                    continue
-                eta = d_ep / speed
-                need = proj_ships + ep.production * prod_rate * eta + 1.5
-                if fl.ships >= need and fl.ships <= need * 2.5:
-                    prio = 19.0 + ep.production * 0.25 - d_ep * 0.05
+                alt_eta_mid, alt_h_front, _ht, _obs = fleet_calibrated_eta_and_spread(
+                    fl, ep, sim, include_turn=True
+                )
+                alt_eta_edge = max(0.0, alt_eta_mid - alt_h_front)
+                turn_sec = fleet_redirect_turn_time(fl, ep, sim)
+                turn_cost = par.float_turn_penalty_per_ship_sec * turn_sec * float(fl.ships)
+
+                alt_own, alt_sh = _project_planet_excluding_fleets(ctx, ep, alt_eta_mid, {fl.id})
+                alt_end_own, _alt_end_sh = _project_planet_end_excluding_fleets(ctx, ep, {fl.id})
+                if alt_own == ctx.player or alt_end_own == ctx.player:
+                    continue  # Never redirect onto an already-won enemy planet
+
+                if float(fl.ships) > alt_sh:
+                    tl_e = ctx.timelines[ep.id]
+                    contested_alt = (tl_e.inc_friendly + ctx.extra_inc_my.get(ep.id, 0.0)) > 0.5
+                    alt_val = _eval_enemy_capture(ep, float(fl.ships), alt_eta_mid, alt_sh, contested_alt) - turn_cost
+                    mode = "overkill-dive" if role == "overkill" else "dive"
+                else:
+                    # Floating / feinting toward vulnerable high-tie-down enemy cluster (away from ship mass)
+                    hang_ok = 1.0 - math.exp(-alt_eta_edge / tau_bounce)
+                    threat_prox = math.exp(-alt_eta_mid / tau_feint)
+                    vuln = math.exp(-max(0.0, alt_sh - float(fl.ships)) / max(5.0, float(fl.ships)))
+                    est_td = min(float(fl.ships) * par.pressure_tiedown_coverage, en_near_ships.get(ep.id, 0.0))
+                    mass_pen = par.float_feint_enemy_mass_penalty * (alt_sh / max(1.0, alt_sh + float(fl.ships)))
+                    alt_val = (
+                        hang_ok
+                        * (par.float_feint_tiedown_weight * est_td * threat_prox * (0.35 + 0.65 * vuln) - mass_pen)
+                        - turn_cost
+                    )
+                    mode = "bounce"
+
+                if best_en is None or alt_val > best_en[0]:
+                    best_en = (alt_val, ep.id, mode)
+
+            if best_en is not None:
+                alt_val, dst_id, mode = best_en
+                gain = alt_val - cur_val
+                if gain > 0.0:
+                    prio = gain + par.float_redirect_bias
+                    tags = ("redirect_attack", "attack") if "dive" in mode else ("float_feint",)
                     actions.append(
                         Action.make_redirect(
                             priority=prio,
                             mind=self.name,
-                            description=f"redir-finish fl#{fl.id} ({fl.ships:.0f}s) -> P{ep.id} (need={need:.1f})",
-                            target_id=ep.id,
+                            description=f"float-{mode} fl#{fl.id} ({fl.ships:.0f}s) P{cur_tid}->P{dst_id} (+{gain:.1f})",
+                            target_id=dst_id,
                             fleet_ids=[fl.id],
-                            tags=("redirect_attack", "attack"),
+                            tags=tags,
+                            meta={"role": role, "mode": mode, "gain": gain},
                         )
                     )
-                    break
+
+            # Option B: Best friendly retreat/regroup target (for offensive/overkill fleets only;
+            #           same 0.0 = alive-ships baseline so far-away attacks don't immediately self-abort!)
+            if my_planets and (cur_tp is None or cur_tp.owner != ctx.player):
+                best_ret: Optional[Tuple[float, int]] = None
+                for fp in my_planets:
+                    if fp.id == cur_tid:
+                        continue
+                    alt_eta_mid = fleet_calibrated_eta(fl, fp, sim, include_turn=True)
+                    turn_sec = fleet_redirect_turn_time(fl, fp, sim)
+                    turn_cost = par.float_turn_penalty_per_ship_sec * turn_sec * float(fl.ships)
+                    rel_fw = (ctx.front_weights.get(fp.id, 0.0) / max(1e-6, max_fw)) if ctx.front_weights else 0.0
+                    # Preserves ships (0 splat loss), pays return transit + turn arc, earns front-positioning credit
+                    alt_val = (
+                        par.float_retreat_ship_value * par.float_retreat_front_boost * float(fl.ships) * rel_fw * math.exp(-alt_eta_mid / tau_ret)
+                        - par.float_transit_cost_per_ship_sec * float(fl.ships) * alt_eta_mid
+                        - turn_cost
+                    )
+                    if best_ret is None or alt_val > best_ret[0]:
+                        best_ret = (alt_val, fp.id)
+                if best_ret is not None:
+                    alt_val, dst_id = best_ret
+                    gain = alt_val - cur_val
+                    if gain > 0.0:
+                        actions.append(
+                            Action.make_redirect(
+                                priority=gain + par.float_redirect_bias,
+                                mind=self.name,
+                                description=f"float-retreat fl#{fl.id} ({fl.ships:.0f}s) P{cur_tid}->P{dst_id} (+{gain:.1f})",
+                                target_id=dst_id,
+                                fleet_ids=[fl.id],
+                                tags=("float_retreat",),
+                                meta={"role": role, "mode": "retreat", "gain": gain},
+                            )
+                        )
+
+            # Option C: 0-planet floating-army neutral re-entry / survival dodge
+            if not my_planets and neutral_planets:
+                best_neu: Optional[Tuple[float, int, str]] = None
+                for np_p in neutral_planets:
+                    if np_p.id == cur_tid:
+                        continue
+                    alt_eta_mid, alt_h_front, _ht, _obs = fleet_calibrated_eta_and_spread(
+                        fl, np_p, sim, include_turn=True
+                    )
+                    alt_eta_edge = max(0.0, alt_eta_mid - alt_h_front)
+                    turn_sec = fleet_redirect_turn_time(fl, np_p, sim)
+                    turn_cost = par.float_turn_penalty_per_ship_sec * turn_sec * float(fl.ships)
+                    alt_own, alt_sh = _project_planet_excluding_fleets(ctx, np_p, alt_eta_mid, {fl.id})
+                    if alt_own == 0 and float(fl.ships) > alt_sh:
+                        neu_pv = discounted_future_prod(ctx, np_p.production, tau_pv, delay_sec=alt_eta_mid)
+                        post_gar = float(fl.ships) - alt_sh
+                        margin_f = post_gar / (post_gar + max(0.25, safety_buf * 0.5))
+                        alt_val = (
+                            margin_f * (neu_pv + par.float_retreat_ship_value * post_gar)
+                            - par.float_neutral_cost_weight * alt_sh
+                            - par.float_transit_cost_per_ship_sec * float(fl.ships) * alt_eta_mid
+                            - turn_cost
+                        )
+                        mode = "reenter"
+                    else:
+                        hang_ok = 1.0 - math.exp(-alt_eta_edge / tau_bounce)
+                        alt_val = -0.5 * (1.0 - hang_ok) * float(fl.ships) - turn_cost
+                        mode = "dodge"
+                    if best_neu is None or alt_val > best_neu[0]:
+                        best_neu = (alt_val, np_p.id, mode)
+                if best_neu is not None:
+                    alt_val, dst_id, mode = best_neu
+                    gain = alt_val - cur_val
+                    if gain > 0.0:
+                        actions.append(
+                            Action.make_redirect(
+                                priority=gain + par.float_redirect_bias,
+                                mind=self.name,
+                                description=f"float-{mode} fl#{fl.id} ({fl.ships:.0f}s) P{cur_tid}->P{dst_id} (+{gain:.1f})",
+                                target_id=dst_id,
+                                fleet_ids=[fl.id],
+                                tags=("redirect_float",),
+                                meta={"role": role, "mode": mode, "gain": gain},
+                            )
+                        )
+
+        # ------------------------------------------------------------------
+        # Pass 2: Coordinated multi-fleet focus-fire redirects (2+ fleets when 1 fleet isn't enough)
+        # ------------------------------------------------------------------
+        if len(eligible_fleets) >= 2 and enemy_planets:
+            for ep in enemy_planets:
+                end_own, _end_sh = _project_planet_end_excluding_fleets(ctx, ep, set())
+                if end_own == ctx.player:
+                    continue
+                tl_e = ctx.timelines[ep.id]
+                contested_ep = (tl_e.inc_friendly + ctx.extra_inc_my.get(ep.id, 0.0)) > 0.5
+
+                cands: List[Tuple[float, float, Fleet]] = []
+                single_captures = False
+                for fl in eligible_fleets:
+                    if fl.target == ep.id:
+                        continue
+                    eta_f = fleet_calibrated_eta(fl, ep, sim, include_turn=True)
+                    alt_own_1, alt_sh_1 = _project_planet_excluding_fleets(ctx, ep, eta_f, {fl.id})
+                    if alt_own_1 != ctx.player and float(fl.ships) > alt_sh_1 + safety_buf * 0.25:
+                        single_captures = True
+                        break
+                    turn_f = fleet_redirect_turn_time(fl, ep, sim)
+                    cands.append((eta_f, turn_f, fl))
+                # Pass 1 already emits lean single-fleet captures; Pass 2 is strictly for 2+ fleet teamwork!
+                if single_captures or len(cands) < 2:
+                    continue
+                cands.sort(key=lambda item: (item[0], -item[2].ships))
+
+                grp_fls: List[Fleet] = []
+                grp_fids: List[int] = []
+                grp_ships = 0.0
+                grp_turn_cost = 0.0
+                max_eta = 0.0
+                for eta_f, turn_f, fl in cands:
+                    grp_fls.append(fl)
+                    grp_fids.append(fl.id)
+                    grp_ships += float(fl.ships)
+                    grp_turn_cost += par.float_turn_penalty_per_ship_sec * turn_f * float(fl.ships)
+                    if eta_f > max_eta:
+                        max_eta = eta_f
+                    if len(grp_fids) < 2:
+                        continue
+                    alt_own, alt_sh = _project_planet_excluding_fleets(ctx, ep, max_eta, set(grp_fids))
+                    if alt_own == ctx.player:
+                        break
+                    if grp_ships > alt_sh + safety_buf * 0.25:
+                        # Compute joint opportunity cost without double-counting overkill on shared cur_tp
+                        by_cur: Dict[int, List[Fleet]] = {}
+                        for gf in grp_fls:
+                            by_cur.setdefault(gf.target, []).append(gf)
+                        grp_cur_val = 0.0
+                        for ctid, cfls in by_cur.items():
+                            if len(cfls) == 1:
+                                grp_cur_val += fleet_cur_val[cfls[0].id]
+                            else:
+                                ctp = sim.planets.get(ctid)
+                                if ctp is not None and ctp.owner == ctx.opp:
+                                    cf_ids = {f.id for f in cfls}
+                                    c_ships = sum(float(f.ships) for f in cfls)
+                                    c_eta = max(fleet_calibrated_eta(f, ctp, sim, include_turn=False) for f in cfls)
+                                    co_wo, cs_wo = _project_planet_excluding_fleets(ctx, ctp, c_eta, cf_ids)
+                                    eo_wo, _es_wo = _project_planet_end_excluding_fleets(ctx, ctp, cf_ids)
+                                    if co_wo != ctx.player and eo_wo != ctx.player and c_ships > cs_wo:
+                                        grp_cur_val += _eval_enemy_capture(ctp, c_ships, c_eta, cs_wo, False)
+                                    else:
+                                        grp_cur_val += sum(fleet_cur_val[f.id] for f in cfls)
+                                else:
+                                    grp_cur_val += sum(fleet_cur_val[f.id] for f in cfls)
+
+                        grp_alt_val = (
+                            _eval_enemy_capture(ep, grp_ships, max_eta, alt_sh, contested_ep) - grp_turn_cost
+                        )
+                        gain = grp_alt_val - grp_cur_val
+                        if gain > 0.0:
+                            actions.append(
+                                Action.make_redirect(
+                                    priority=gain + par.float_redirect_bias,
+                                    mind=self.name,
+                                    description=f"float-focus ({len(grp_fids)}fl, {grp_ships:.0f}s) -> P{ep.id} (+{gain:.1f})",
+                                    target_id=ep.id,
+                                    fleet_ids=list(grp_fids),
+                                    tags=("redirect_attack", "attack"),
+                                    meta={"mode": "focus", "gain": gain},
+                                )
+                            )
+                        break
 
         return actions
 
@@ -4548,7 +4887,11 @@ class OvercaptureMind(Mind):
                 )
             need = max(0.0, proj_ships + 1.0)
             excess = ships - need
-            if excess > par.overcapture_excess_threshold and not action.has_tag("snipe"):
+            if (
+                excess > par.overcapture_excess_threshold
+                and not action.has_tag("snipe")
+                and not action.has_tag("redirect_float")
+            ):
                 return Opinion(
                     delta=-min(22.0, excess * par.overcapture_excess_penalty),
                     mind=self.name,
@@ -4670,7 +5013,7 @@ class DefendRushMind(Mind):
 class PressureMind(Mind):
     """Grader-only Mind: front pressure + symmetric enemy tie-down / harass-vs-land grading.
 
-    Runs the same spatial cluster-falloff algorithm as ``RedirectDefenseMind`` from the
+    Runs the same spatial cluster-falloff algorithm as ``FloatDefenseMind`` from the
     enemy's perspective to estimate how many enemy ships each of our fleets ties down:
     - Rewards attacks/redirects threatening dense enemy clusters (high tie-down leverage).
     - Penalizes landing a high-tie-down harassing fleet onto a weak/non-threatening target
