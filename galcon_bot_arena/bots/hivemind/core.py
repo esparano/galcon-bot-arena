@@ -243,9 +243,11 @@ class HiveContext:
     defend_desired_reserved: Dict[int, float] = field(default_factory=dict)
     # Same-tick already-queued reinforcements with calibrated arrival ETAs: dst_id -> [(eta, ships), ...]
     extra_defend_waves: Dict[int, List[Tuple[float, float]]] = field(default_factory=dict)
-    # RedirectDefenseMind cluster-cover accounting (planet_id -> reserved / uncovered deficit)
+    # RedirectDefenseMind cluster-cover accounting (planet_id -> reserved / uncovered deficit / target / eta)
     redir_def_reserved: Dict[int, float] = field(default_factory=dict)
     redir_def_deficit: Dict[int, float] = field(default_factory=dict)
+    redir_def_target: Dict[int, float] = field(default_factory=dict)
+    redir_def_eta: Dict[int, float] = field(default_factory=dict)
     # SnipeMind ambush accounting: neutral_id -> (enemy_cap_eta, enemy_leftover); planet_id -> ships reserved
     snipe_targets: Dict[int, Tuple[float, float]] = field(default_factory=dict)
     snipe_reserved: Dict[int, float] = field(default_factory=dict)
@@ -276,6 +278,19 @@ class HiveContext:
         cur = self.live_ships.get(planet_id, 0.0)
         res = self.reservations.get(planet_id)
         return max(0.0, cur - res)
+
+    def soft_reserved(self, planet_id: int) -> float:
+        """Total advisory soft+hard reservation desired on ``planet_id`` across defense Minds."""
+        return max(
+            self.reservations.get(planet_id),
+            self.defend_desired_reserved.get(planet_id, 0.0),
+            self.redir_def_reserved.get(planet_id, 0.0),
+        )
+
+    def surplus_ships(self, planet_id: int) -> float:
+        """Zero-risk surplus ships above both hard and advisory soft defense reserves."""
+        cur = self.live_ships.get(planet_id, 0.0)
+        return max(0.0, cur - self.soft_reserved(planet_id))
 
     def available_ships_for_defense(self, planet_id: int) -> float:
         """Ships available to defend a real threat, tapping speculative ``RedirectDefense`` soft cover."""
@@ -341,7 +356,7 @@ class HiveContext:
         self.fleet_redir_history[fleet.id] = (self.sim.tick, fleet.target)
         self.extra_inc_my[fleet.target] = self.extra_inc_my.get(fleet.target, 0.0) - fleet.ships
         self.extra_inc_my[new_dst_id] = self.extra_inc_my.get(new_dst_id, 0.0) + fleet.ships
-        eta_new = fleet_calibrated_eta(fleet, new_tp, self.sim)
+        eta_new = fleet_calibrated_eta(fleet, new_tp, self.sim, include_turn=True)
         self.extra_defend_waves.setdefault(new_dst_id, []).append((eta_new, float(fleet.ships)))
         self.full_attack_cache.clear()
         return True

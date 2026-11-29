@@ -45,13 +45,19 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from statistics import median
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from galcon_bot_arena.sim import DEFAULT_FLEET_SPEED, Fleet, GalconSim, PRODUCTION_DIVISOR, Planet
 
 from .core import Action, HiveContext, Mind, Opinion, Plan, SendLeg, exact_send_percent
 from .future import PlanetTimeline, simulate_full_attack
-from .tunnels import fleet_calibrated_eta, fleet_direct_distance, fleet_front_distance
+from .tunnels import (
+    MapTunnels,
+    fleet_calibrated_eta,
+    fleet_calibrated_eta_and_spread,
+    fleet_direct_distance,
+    fleet_front_distance,
+)
 
 __all__ = [
     "exact_send_percent",
@@ -81,12 +87,25 @@ __all__ = [
 
 @dataclass(frozen=True)
 class ClusterCoverResult:
-    """Symmetric spatial cluster reservation / enemy tie-down calculation."""
+    """Symmetric physics-based cluster reservation / enemy tie-down calculation."""
 
-    reserved_by_planet: Dict[int, float]  # defender planet_id -> ships reserved/tied down
-    deficit_by_planet: Dict[int, float]   # defender planet_id -> uncovered threat attributed
-    tied_down_by_fleet: Dict[int, float]  # attacker fleet_id -> defender ships tied down
+    reserved_by_planet: Dict[int, float]        # defender planet_id -> soft ships reserved/tied down
+    deficit_by_planet: Dict[int, float]         # defender planet_id -> uncovered shortfall needing reposition
+    tied_down_by_fleet: Dict[int, float]        # attacker fleet_id -> defender ships tied down
     total_tied_down: float
+    target_garrison_by_planet: Dict[int, float]  # defender planet_id -> full budgeted local garrison target
+    threat_eta_by_planet: Dict[int, float]       # defender planet_id -> earliest peak threat ETA (s)
+
+
+def _discounted_prod_raw(sim: GalconSim, production: float, tau_sec: float, delay_sec: float = 0.0) -> float:
+    """Discounted future ship production from ``delay_sec`` until round end (works without ``HiveContext``)."""
+    rem_ticks = max(0, int(sim.max_ticks) - int(sim.tick))
+    rem_sec = max(0.0, rem_ticks * float(sim.tick_dt) - max(0.0, float(delay_sec)))
+    if rem_sec <= 1e-6 or production <= 0.0:
+        return 0.0
+    rate = float(production) / float(PRODUCTION_DIVISOR)
+    tau = max(0.5, float(tau_sec))
+    return rate * tau * (1.0 - math.exp(-rem_sec / tau))
 
 
 def compute_cluster_tie_down(
@@ -94,124 +113,343 @@ def compute_cluster_tie_down(
     *,
     defender_owner: int,
     attacker_fleets: Sequence[Fleet],
-    attack_range: float,
-    falloff_scale: float,
-    falloff_exp: float,
-    coverage_ratio: float,
-    prod_credit: float,
-    max_reserve_frac: float,
-    min_fleet_ships: float,
+    budget_mult: float = 1.15,
+    threat_tau_sec: float = 3.5,
+    reaction_sec: float = 0.40,
+    edge_frac: float = 0.25,
+    edge_buffer_ships: float = 2.0,
+    prod_credit: float = 0.85,
+    neighbor_credit: float = 0.75,
+    idle_fleet_credit: float = 0.75,
+    busy_fleet_credit: float = 0.25,
+    direct_target_mult: float = 1.50,
+    urgency_tau_sec: float = 2.20,
+    prod_discount_tau_sec: float = 12.0,
+    tunnels: Optional[MapTunnels] = None,
     planet_ships_map: Optional[Dict[int, float]] = None,
-    already_reserved: Optional[Dict[int, float]] = None,
-    skip_direct_target: bool = True,
+    defender_fleets: Optional[Sequence[Fleet]] = None,
+    busy_defender_fleet_ids: Optional[Set[int]] = None,
 ) -> ClusterCoverResult:
-    """Distribute cluster defense cover with tunable distance falloff for nearby fleets.
+    """Physics-based, threshold-free cluster cover & symmetric enemy tie-down solver.
 
-    Used symmetrically by:
-    - ``RedirectDefenseMind`` (defender = us, attacker = enemy fleets): reserves ships
-      across nearby friendly planets using falloff ``(1 + d / scale)^(-exp)`` plus
-      production credit over fleet ETA until cumulative cover >= ``coverage_ratio * ships``.
-    - ``PressureMind`` (defender = enemy, attacker = our fleets): estimates how many
-      enemy ships each of our harassing fleets ties down across enemy clusters.
+    Evaluates ALL attacking fleets jointly (no minimum-fleet-ship filter and no hard distance cutoff):
+    1. Models each attacking fleet with obstacle- and turn-radius-calibrated leading-edge + main-body
+       arrivals ``(eta_edge, eta_center)`` attenuated smoothly by ``exp(-eta / threat_tau_sec)``.
+    2. Credits each defender planet's own production, already-incoming friendly fleets, closer neighbor
+       planets' reactive backup & pre-launch production (after ``reaction_sec``), and nearby redirectable
+       friendly fleets (discounted separately for idle vs. busy winning-capture fleets).
+    3. Solves both strictly local un-reinforceable needs (e.g. surrounded planets & leading-edge guard)
+       and shared cluster-pool survival requirements (eliminating mutual-backup deadlock).
+    4. Caps total reserves per connected threat component at ``budget_mult * sum(component_enemy_ships)``
+       via PV- and urgency-weighted water-filling so a single fleet cannot over-tie-down a whole cluster.
     """
-    if coverage_ratio <= 1e-6 or attack_range <= 1e-6 or not attacker_fleets:
-        return ClusterCoverResult({}, {}, {}, 0.0)
-
-    speed = max(1e-6, float(sim.fleet_speed))
-    prod_rate = 1.0 / float(PRODUCTION_DIVISOR)
-    scale = max(1.0, float(falloff_scale))
-    exp = max(0.0, float(falloff_exp))
-    max_frac = max(0.0, min(1.0, float(max_reserve_frac)))
+    active_attackers = [fl for fl in attacker_fleets if fl.ships > 0.0]
+    if budget_mult <= 1e-6 or not active_attackers:
+        return ClusterCoverResult({}, {}, {}, 0.0, {}, {})
 
     def_planets = [p for p in sim.planets.values() if p.owner == defender_owner]
     if not def_planets:
-        return ClusterCoverResult({}, {}, {}, 0.0)
+        return ClusterCoverResult({}, {}, {}, 0.0, {}, {})
 
-    # Track per-planet remaining capacity for cluster reservations
-    cap_left: Dict[int, float] = {}
+    speed = max(1e-6, float(sim.fleet_speed))
+    prod_rate = 1.0 / float(PRODUCTION_DIVISOR)
+    tau_threat = max(0.25, float(threat_tau_sec))
+    tau_u = max(0.25, float(urgency_tau_sec))
+    react_span = max(0.05, float(reaction_sec))
+    ef_frac = max(0.0, min(0.9, float(edge_frac)))
+    edge_buf_max = max(0.0, float(edge_buffer_ships))
+    nbr_cred = max(0.0, float(neighbor_credit))
+    p_cred = max(0.0, float(prod_credit))
+    idle_cred = max(0.0, min(1.0, float(idle_fleet_credit)))
+    busy_cred = max(0.0, min(1.0, float(busy_fleet_credit)))
+    dt_mult = max(0.1, float(direct_target_mult))
+
+    ships_of: Dict[int, float] = {
+        p.id: (
+            float(planet_ships_map[p.id])
+            if (planet_ships_map is not None and p.id in planet_ships_map)
+            else float(p.ships)
+        )
+        for p in def_planets
+    }
+
+    # Pairwise defender planet travel ETAs
+    pair_eta: Dict[int, Dict[int, float]] = {}
+    for q in def_planets:
+        row: Dict[int, float] = {}
+        for p in def_planets:
+            if q.id == p.id:
+                row[p.id] = 0.0
+            elif tunnels is not None and q.id in tunnels.geom.id_to_idx and p.id in tunnels.geom.id_to_idx:
+                row[p.id] = tunnels.dist(q.id, p.id) / speed
+            else:
+                d_qp = max(0.0, math.hypot(q.x - p.x, q.y - p.y) - q.radius - p.radius)
+                row[p.id] = d_qp / speed
+        pair_eta[q.id] = row
+
+    # Defender incoming fleets & redirectable defending fleets
+    if defender_fleets is None:
+        all_def_fleets = [fl for fl in sim.fleets.values() if fl.owner == defender_owner and fl.ships > 0.0]
+    else:
+        all_def_fleets = [fl for fl in defender_fleets if fl.ships > 0.0]
+
+    busy_ids = busy_defender_fleet_ids or set()
+    inc_def_events: Dict[int, List[Tuple[float, float]]] = {p.id: [] for p in def_planets}
+    redir_def_fleets: List[Tuple[Fleet, float]] = []
+    for df in all_def_fleets:
+        if df.target in ships_of:
+            eta_inc = fleet_calibrated_eta(df, sim.planets[df.target], sim, include_turn=False)
+            inc_def_events[df.target].append((eta_inc, float(df.ships)))
+        if sim.allow_redirect:
+            cred = busy_cred if df.id in busy_ids else idle_cred
+            if cred > 1e-6:
+                redir_def_fleets.append((df, cred))
+
+    df_eta_to_p: Dict[int, Dict[int, float]] = {}
+    for df, _cred in redir_def_fleets:
+        row_df: Dict[int, float] = {}
+        for p in def_planets:
+            if df.target != p.id:
+                row_df[p.id] = fleet_calibrated_eta(df, p, sim, include_turn=True)
+        df_eta_to_p[df.id] = row_df
+
+    att_direct_targets = {fl.target for fl in active_attackers}
+    fl_by_id: Dict[int, Fleet] = {fl.id: fl for fl in active_attackers}
+
+    # 1. Per-planet joint multi-fleet arrival timelines -> local un-reinforceable need + cluster-pool need
+    local_need: Dict[int, float] = {p.id: 0.0 for p in def_planets}
+    local_peak_eta: Dict[int, float] = {p.id: 999.0 for p in def_planets}
+    local_peak_fids: Dict[int, Set[int]] = {p.id: set() for p in def_planets}
+
+    peak_cluster_req: Dict[int, float] = {p.id: 0.0 for p in def_planets}
+    peak_cluster_eta: Dict[int, float] = {p.id: 999.0 for p in def_planets}
+    peak_cluster_reach: Dict[int, Dict[int, float]] = {p.id: {} for p in def_planets}
+    peak_cluster_fids: Dict[int, Set[int]] = {p.id: set() for p in def_planets}
+
     for p in def_planets:
-        ships = float(planet_ships_map[p.id]) if (planet_ships_map is not None and p.id in planet_ships_map) else float(p.ships)
-        prior = float(already_reserved.get(p.id, 0.0)) if already_reserved is not None else 0.0
-        free_ships = max(0.0, ships - prior)
-        cap_left[p.id] = free_ships * max_frac
+        events: List[Tuple[float, float, int]] = []
+        for fl in active_attackers:
+            t_mid, h_front, _h_tail, _obs = fleet_calibrated_eta_and_spread(fl, p, sim, include_turn=True)
+            t_edge = max(0.0, t_mid - h_front)
+            if ef_frac > 1e-6:
+                edge_sh = float(fl.ships) * ef_frac * math.exp(-t_edge / tau_threat)
+                if edge_sh > 1e-4:
+                    events.append((t_edge, edge_sh, fl.id))
+            body_sh = float(fl.ships) * (1.0 - ef_frac) * math.exp(-t_mid / tau_threat)
+            if body_sh > 1e-4:
+                events.append((t_mid, body_sh, fl.id))
 
+        if not events:
+            continue
+        events.sort(key=lambda item: item[0])
+
+        cum_e = 0.0
+        seen_fids: Set[int] = set()
+        n_ev = len(events)
+        idx = 0
+        while idx < n_ev:
+            t = events[idx][0]
+            while idx < n_ev and events[idx][0] <= t + 1e-4:
+                cum_e += events[idx][1]
+                seen_fids.add(events[idx][2])
+                idx += 1
+
+            p_prod = p_cred * float(p.production) * prod_rate * t
+            p_inc = sum(sh for et, sh in inc_def_events[p.id] if et <= t + 1e-4)
+
+            fleet_bak = 0.0
+            for df, cred in redir_def_fleets:
+                if df.target == p.id:
+                    continue
+                r_df = max(0.0, min(1.0, (t - df_eta_to_p[df.id][p.id]) / react_span))
+                if r_df > 0.0:
+                    fleet_bak += float(df.ships) * cred * r_df
+
+            nbr_pre_prod = 0.0
+            max_nbr_ships = 0.0
+            reach_map: Dict[int, float] = {}
+            for q in def_planets:
+                if q.id == p.id:
+                    continue
+                d_qp = pair_eta[q.id][p.id]
+                r_q = max(0.0, min(1.0, (t - d_qp) / react_span))
+                if r_q > 0.0:
+                    reach_map[q.id] = r_q
+                    max_nbr_ships += nbr_cred * r_q * ships_of[q.id]
+                    t_launch = max(0.0, t - d_qp - react_span)
+                    if t_launch > 0.0:
+                        nbr_pre_prod += p_cred * float(q.production) * prod_rate * t_launch
+
+            buf = (edge_buf_max * cum_e / (cum_e + edge_buf_max)) if edge_buf_max > 1e-6 else 0.0
+            cl_req = max(0.0, cum_e + buf - p_prod - p_inc - fleet_bak - nbr_pre_prod)
+            loc_req = max(0.0, cl_req - max_nbr_ships)
+
+            if loc_req > local_need[p.id] + 1e-6:
+                local_need[p.id] = loc_req
+                local_peak_eta[p.id] = t
+                local_peak_fids[p.id] = set(seen_fids)
+
+            if cl_req > peak_cluster_req[p.id] + 1e-6:
+                peak_cluster_req[p.id] = cl_req
+                peak_cluster_eta[p.id] = t
+                peak_cluster_reach[p.id] = reach_map
+                peak_cluster_fids[p.id] = set(seen_fids)
+
+    # Earliest peak threat ETA per planet
+    threat_eta: Dict[int, float] = {}
+    for p in def_planets:
+        etas = []
+        if local_need[p.id] > 1e-4:
+            etas.append(local_peak_eta[p.id])
+        if peak_cluster_req[p.id] > 1e-4:
+            etas.append(peak_cluster_eta[p.id])
+        threat_eta[p.id] = min(etas) if etas else 999.0
+
+    # 2. Satisfy local un-reinforceable needs first, then enforce shared cluster-pool constraints
+    raw_garrison: Dict[int, float] = {p.id: local_need[p.id] for p in def_planets}
+    for p in sorted(def_planets, key=lambda pl: -peak_cluster_req[pl.id]):
+        req = peak_cluster_req[p.id]
+        if req <= 1e-4:
+            continue
+        reach_map = peak_cluster_reach[p.id]
+        covered = raw_garrison[p.id] + sum(
+            r_q * nbr_cred * raw_garrison[q_id] for q_id, r_q in reach_map.items()
+        )
+        shortfall = req - covered
+        if shortfall <= 1e-4:
+            continue
+
+        # Distribute shortfall across {p} U reachable neighbors (solving sum(eff_q * dx_q) = shortfall)
+        pool: List[Tuple[int, float, float]] = []  # (pid, eff, weight)
+        w_p = math.exp(-threat_eta[p.id] / tau_u) * (1.0 + ships_of[p.id] / 25.0)
+        pool.append((p.id, 1.0, max(1e-6, w_p)))
+        for q_id, r_q in reach_map.items():
+            eff_q = r_q * nbr_cred
+            if eff_q > 1e-4:
+                w_q = eff_q * math.exp(-min(threat_eta[q_id], peak_cluster_eta[p.id] + 1.0) / tau_u) * (
+                    1.0 + ships_of[q_id] / 25.0
+                )
+                pool.append((q_id, eff_q, max(1e-6, w_q)))
+        denom = sum(eff_q * w_q for _qid, eff_q, w_q in pool)
+        if denom > 1e-9:
+            alpha = shortfall / denom
+            for q_id, _eff_q, w_q in pool:
+                raw_garrison[q_id] += alpha * w_q
+                # Record contributing fleets if a neighbor picked up cluster cover for p
+                if not local_peak_fids[q_id] and not peak_cluster_fids[q_id]:
+                    peak_cluster_fids[q_id] = set(peak_cluster_fids[p.id])
+                    threat_eta[q_id] = min(threat_eta[q_id], peak_cluster_eta[p.id])
+
+    # 3. Connected-component budget cap: sum(target_garrison in comp) <= budget_mult * sum(enemy_ships in comp)
+    active_pids = [p.id for p in def_planets if raw_garrison[p.id] > 1e-4]
+    if not active_pids:
+        return ClusterCoverResult({}, {}, {}, 0.0, {}, {})
+
+    p_to_fids: Dict[int, Set[int]] = {}
+    fid_to_pids: Dict[int, List[int]] = {}
+    for pid in active_pids:
+        fset = local_peak_fids[pid] | peak_cluster_fids[pid]
+        if not fset:
+            fset = {fl.id for fl in active_attackers}
+        p_to_fids[pid] = fset
+        for fid in fset:
+            fid_to_pids.setdefault(fid, []).append(pid)
+
+    visited_p: Set[int] = set()
     reserved_by_planet: Dict[int, float] = {}
     deficit_by_planet: Dict[int, float] = {}
+    target_garrison_by_planet: Dict[int, float] = {}
+    threat_eta_by_planet: Dict[int, float] = {}
     tied_down_by_fleet: Dict[int, float] = {}
     total_tied = 0.0
 
-    # Process largest nearby fleets first so primary threats claim cluster cover first.
-    ordered_fleets = sorted(
-        (fl for fl in attacker_fleets if fl.ships >= min_fleet_ships),
-        key=lambda fl: -fl.ships,
-    )
-
-    for fl in ordered_fleets:
-        # Gather in-range defender planets sorted nearest-first with distance falloff weights.
-        near: List[Tuple[float, float, Planet]] = []
-        for p in def_planets:
-            if skip_direct_target and fl.target == p.id:
-                continue
-            d = fleet_direct_distance(fl, p)
-            if d <= attack_range:
-                w = (1.0 + d / scale) ** (-exp)
-                near.append((d, w, p))
-        if not near:
+    for start_pid in active_pids:
+        if start_pid in visited_p:
             continue
-        near.sort(key=lambda item: item[0])
+        comp_pids: List[int] = []
+        comp_fids: Set[int] = set()
+        queue = [start_pid]
+        visited_p.add(start_pid)
+        while queue:
+            cur_pid = queue.pop()
+            comp_pids.append(cur_pid)
+            for fid in p_to_fids[cur_pid]:
+                if fid not in comp_fids:
+                    comp_fids.add(fid)
+                    for nb_pid in fid_to_pids.get(fid, ()):
+                        if nb_pid not in visited_p:
+                            visited_p.add(nb_pid)
+                            queue.append(nb_pid)
 
-        rem_need = float(fl.ships) * float(coverage_ratio)
-        w_sum = sum(w for _d, w, _p in near)
-        if w_sum <= 1e-9 or rem_need <= 1e-6:
-            continue
+        comp_enemy_ships = sum(fl_by_id[fid].ships for fid in comp_fids if fid in fl_by_id)
+        budget = float(budget_mult) * comp_enemy_ships
+        total_raw = sum(raw_garrison[pid] for pid in comp_pids)
 
-        fleet_tied = 0.0
+        if total_raw <= budget + 1e-6:
+            alloc = {pid: raw_garrison[pid] for pid in comp_pids}
+        else:
+            alloc_w: Dict[int, float] = {}
+            for pid in comp_pids:
+                pl = sim.planets[pid]
+                eta_p = threat_eta[pid]
+                pv_p = max(1.0, _discounted_prod_raw(sim, pl.production, prod_discount_tau_sec, eta_p))
+                u_p = math.exp(-eta_p / tau_u)
+                d_boost = dt_mult if pid in att_direct_targets else 1.0
+                alloc_w[pid] = max(1e-6, pv_p * u_p * d_boost)
 
-        # Pass 1: allocate falloff-weighted shares (nearest gets largest share, falling off with distance),
-        # crediting each planet's production arriving over the fleet's ETA!
-        for d, w, p in near:
-            if rem_need <= 1e-4:
-                break
-            eta = d / speed
-            p_prod_cover = prod_credit * float(p.production) * prod_rate * eta
-            target_share = min(rem_need, (w / w_sum) * (float(fl.ships) * float(coverage_ratio)))
-
-            prod_used = min(target_share, p_prod_cover)
-            rem_need -= prod_used
-            ship_need = max(0.0, target_share - prod_used)
-
-            take = min(ship_need, rem_need, cap_left[p.id])
-            if take > 1e-4:
-                cap_left[p.id] -= take
-                reserved_by_planet[p.id] = reserved_by_planet.get(p.id, 0.0) + take
-                fleet_tied += take
-                rem_need -= take
-
-        # Pass 2: spillover nearest-first if nearest planet(s) hit their reserve cap before cover was met.
-        if rem_need > 0.25:
-            for d, _w, p in near:
-                if rem_need <= 0.25:
+            alloc = {pid: 0.0 for pid in comp_pids}
+            rem_budget = budget
+            open_pids = list(comp_pids)
+            while rem_budget > 1e-6 and open_pids:
+                w_sum = sum(alloc_w[pid] for pid in open_pids)
+                if w_sum <= 1e-9:
                     break
-                take = min(rem_need, cap_left[p.id])
-                if take > 1e-4:
-                    cap_left[p.id] -= take
-                    reserved_by_planet[p.id] = reserved_by_planet.get(p.id, 0.0) + take
-                    fleet_tied += take
-                    rem_need -= take
+                next_open: List[int] = []
+                spent = 0.0
+                for pid in open_pids:
+                    want = rem_budget * (alloc_w[pid] / w_sum)
+                    room = raw_garrison[pid] - alloc[pid]
+                    if want >= room - 1e-6:
+                        alloc[pid] += room
+                        spent += room
+                    else:
+                        alloc[pid] += want
+                        spent += want
+                        next_open.append(pid)
+                rem_budget -= spent
+                if len(next_open) == len(open_pids):
+                    break
+                open_pids = next_open
 
-        if fleet_tied > 1e-4:
-            tied_down_by_fleet[fl.id] = fleet_tied
-            total_tied += fleet_tied
-        if rem_need > 0.5:
-            # Attribute uncovered deficit to the nearest exposed planet in the cluster
-            nearest_pid = near[0][2].id
-            deficit_by_planet[nearest_pid] = deficit_by_planet.get(nearest_pid, 0.0) + rem_need
+        comp_tied = 0.0
+        for pid in comp_pids:
+            tg = alloc[pid]
+            if tg <= 1e-4:
+                continue
+            target_garrison_by_planet[pid] = tg
+            threat_eta_by_planet[pid] = threat_eta[pid]
+            res_p = min(ships_of[pid], tg)
+            def_p = max(0.0, tg - ships_of[pid])
+            if res_p > 1e-4:
+                reserved_by_planet[pid] = res_p
+                comp_tied += res_p
+            if def_p > 1e-4:
+                deficit_by_planet[pid] = def_p
+
+        if comp_tied > 1e-4 and comp_enemy_ships > 1e-6:
+            for fid in comp_fids:
+                if fid in fl_by_id:
+                    share = comp_tied * (float(fl_by_id[fid].ships) / comp_enemy_ships)
+                    tied_down_by_fleet[fid] = tied_down_by_fleet.get(fid, 0.0) + share
+            total_tied += comp_tied
 
     return ClusterCoverResult(
         reserved_by_planet=reserved_by_planet,
         deficit_by_planet=deficit_by_planet,
         tied_down_by_fleet=tied_down_by_fleet,
         total_tied_down=total_tied,
+        target_garrison_by_planet=target_garrison_by_planet,
+        threat_eta_by_planet=threat_eta_by_planet,
     )
 
 
@@ -550,14 +788,14 @@ class DefendMind(Mind):
                 planet_helpers.append((best_eta, use_tun, s, avail, taps_soft))
         planet_helpers.sort(key=lambda h: h[0])
 
-        # Fleet helpers (Redirects ON): calibrated obstacle-aware ETAs matching PlanetTimeline!
+        # Fleet helpers (Redirects ON): calibrated obstacle- + turn-aware ETAs matching PlanetTimeline!
         # Entries: (tier, eta, fleet)
         fleet_helpers: List[Tuple[int, float, Fleet]] = []
         if sim.allow_redirect and avail_def_fleets:
+            front_blend = 1.0 if target.id in ctx.front_ids else max(0.0, min(1.0, float(target.production) / 100.0))
             max_lead = (
-                par.defend_fleet_lead_front_sec
-                if (target.id in ctx.front_ids or target.production >= 60.0)
-                else par.defend_fleet_lead_rear_sec
+                par.defend_fleet_lead_rear_sec
+                + front_blend * (par.defend_fleet_lead_front_sec - par.defend_fleet_lead_rear_sec)
             )
             for fl in avail_def_fleets:
                 if fl.id in used_def_fids or fl.target == target.id:
@@ -579,30 +817,28 @@ class DefendMind(Mind):
                     and cur_tp.production > target.production + par.defend_fleet_skip_prod_margin
                 ):
                     continue
-                eta = fleet_calibrated_eta(fl, target, sim)
+                eta = fleet_calibrated_eta(fl, target, sim, include_turn=True)
                 if eta <= last_wave_eta - f_margin and (last_wave_eta - eta) <= max_lead:
                     tier = 1 if is_winning_cap else 0
                     fleet_helpers.append((tier, eta, fl))
             fleet_helpers.sort(key=lambda item: (item[0], item[1]))
 
         # Multi-wave feasibility check: EVERY wave deadline must be covered by helpers arriving in time!
-        planets_only_ok = True
         for w_eta, cum_need in waves:
             p_reach = sum(h[3] for h in planet_helpers if h[0] <= w_eta - p_margin)
             if p_reach < cum_need - 1e-4:
-                planets_only_ok = False
                 f_reach = sum(fl.ships for _tier, f_eta, fl in fleet_helpers if f_eta <= w_eta - f_margin)
                 if p_reach + f_reach < cum_need - 1e-4:
                     return False, [], [], [], 0.0, max_need
 
-        # Wave-by-wave greedy allocation:
-        # - Prefer planets alone when planets can satisfy every wave cleanly (avoids needlessly pulling attackers).
-        # - Otherwise pull fleet helpers first for waves that need them, then fill remaining need from planets.
+        # Wave-by-wave minimum-ship allocation:
+        # 1. Fill from planet helpers first (exact continuous ship counts -> zero overshoot!).
+        # 2. For any remaining wave shortfall planets cannot reach in time, pick minimum-overshoot
+        #    fleet helper(s) from the lowest available tier (smallest fleet >= need_w first).
         p_rem_avail = [h[3] for h in planet_helpers]
         f_used = [False] * len(fleet_helpers)
         chosen_fids: List[int] = []
         fleet_ships_used = 0.0
-        # Track planet allocations per helper index: (total_immediate_ships, total_jit_ships)
         p_imm = [0.0] * len(planet_helpers)
         p_jit = [0.0] * len(planet_helpers)
         committed_so_far = 0.0
@@ -611,18 +847,6 @@ class DefendMind(Mind):
             need_w = cum_need - committed_so_far
             if need_w <= 0.5:
                 continue
-
-            if not planets_only_ok and fleet_helpers:
-                for fi_idx, (_tier, f_eta, fl) in enumerate(fleet_helpers):
-                    if need_w <= 0.5:
-                        break
-                    if f_used[fi_idx] or f_eta > w_eta - f_margin:
-                        continue
-                    f_used[fi_idx] = True
-                    chosen_fids.append(fl.id)
-                    fleet_ships_used += fl.ships
-                    committed_so_far += fl.ships
-                    need_w -= fl.ships
 
             for pi_idx, (h_eta, _use_tun, _s, _avail, _taps) in enumerate(planet_helpers):
                 if need_w <= 0.5:
@@ -640,17 +864,34 @@ class DefendMind(Mind):
                 else:
                     p_imm[pi_idx] += want
 
-            if need_w > 0.5 and fleet_helpers:
-                for fi_idx, (_tier, f_eta, fl) in enumerate(fleet_helpers):
-                    if need_w <= 0.5:
-                        break
-                    if f_used[fi_idx] or f_eta > w_eta - f_margin:
+            while need_w > 0.5 and fleet_helpers:
+                picked_idx = -1
+                for tier_want in (0, 1):
+                    cands = [
+                        (fi_idx, f_eta, fl)
+                        for fi_idx, (t_i, f_eta, fl) in enumerate(fleet_helpers)
+                        if not f_used[fi_idx] and t_i == tier_want and f_eta <= w_eta - f_margin
+                    ]
+                    if not cands:
                         continue
-                    f_used[fi_idx] = True
-                    chosen_fids.append(fl.id)
-                    fleet_ships_used += fl.ships
-                    committed_so_far += fl.ships
-                    need_w -= fl.ships
+                    covering = [c for c in cands if c[2].ships >= need_w - 1e-4]
+                    if covering:
+                        # Smallest fleet that covers need_w (minimum overshoot!), tie-broken by earliest ETA
+                        covering.sort(key=lambda c: (c[2].ships, c[1]))
+                        picked_idx = covering[0][0]
+                    else:
+                        # No single fleet covers need_w -> take largest fleet in this tier to minimize count
+                        cands.sort(key=lambda c: (-c[2].ships, c[1]))
+                        picked_idx = cands[0][0]
+                    break
+                if picked_idx < 0:
+                    break
+                f_used[picked_idx] = True
+                fl = fleet_helpers[picked_idx][2]
+                chosen_fids.append(fl.id)
+                fleet_ships_used += fl.ships
+                committed_so_far += fl.ships
+                need_w -= fl.ships
 
         legs: List[SendLeg] = []
         jit_reserves: List[Tuple[int, float]] = []
@@ -949,7 +1190,7 @@ class DefendMind(Mind):
                 free_ideal = max(0.0, live_now - desired_res)
                 excess_drain = max(0.0, leg.desired_ships - free_ideal)
 
-                if desired_res > 0.5 and (excess_drain > 0.5 or leg.src_id in ctx.threatened_ids):
+                if desired_res > 1e-4 and excess_drain > 1e-4:
                     tl_src = ctx.timelines[leg.src_id]
                     threat_eta = tl_src.first_loss_eta if math.isfinite(tl_src.first_loss_eta) else (
                         tl_src.first_enemy_eta if math.isfinite(tl_src.first_enemy_eta) else 0.0
@@ -957,7 +1198,7 @@ class DefendMind(Mind):
                     # Payback exception: if expanding to a nearby neutral that returns net-positive ships
                     # BEFORE the enemy reaches src_p, credit that payback against the drain!
                     payback_credit = 0.0
-                    if tp_dst is not None and tp_dst.owner == 0 and threat_eta > 0.5:
+                    if tp_dst is not None and tp_dst.owner == 0 and threat_eta > 0.0:
                         d_out = ctx.tunnels.dist_for_ships(leg.src_id, tp_dst.id, leg.desired_ships)
                         d_back = ctx.tunnels.dist_for_ships(tp_dst.id, leg.src_id, max(1.0, leg.desired_ships))
                         prod_window = threat_eta - (d_out + d_back) / speed
@@ -966,102 +1207,333 @@ class DefendMind(Mind):
                                 0.0,
                                 tp_dst.production * prod_rate * prod_window - float(tp_dst.ships),
                             )
-                    eff_drain = max(0.0, max(excess_drain, leg.desired_ships * 0.25 if leg.src_id in ctx.threatened_ids else 0.0) - payback_credit)
-                    if eff_drain > 0.25:
+                    eff_drain = max(0.0, excess_drain - payback_credit)
+                    if eff_drain > 1e-4:
                         src_val = _planet_defense_value(
                             ctx, src_p, delay_sec=threat_eta, saved_garrison=live_now
                         )
                         drain_frac = min(1.0, eff_drain / max(1.0, desired_res))
                         penalty -= par.defend_grade_drain_scale * src_val * drain_frac
-                elif leg.src_id in ctx.front_ids and sim.allow_redirect and ctx.rush_threat_level > 0.45:
+                elif (
+                    leg.src_id in ctx.front_ids
+                    and sim.allow_redirect
+                    and ctx.rush_threat_level > 1e-4
+                    and par.defend_grade_front_min_ships > 1e-4
+                ):
                     rem_after = live_now - leg.desired_ships
                     if rem_after < par.defend_grade_front_min_ships:
-                        penalty -= par.defend_grade_front_empty_penalty * ctx.rush_threat_level
-            if penalty < -0.25:
+                        short_frac = min(1.0, (par.defend_grade_front_min_ships - rem_after) / par.defend_grade_front_min_ships)
+                        penalty -= par.defend_grade_front_empty_penalty * ctx.rush_threat_level * short_frac
+            if penalty < -1e-4:
                 return Opinion(delta=penalty, mind=self.name, reason="drains threatened reserve (PV)")
         return None
 
 
 class RedirectDefenseMind(Mind):
-    """Standalone Redirect-Defense Mind: cluster-falloff reservations + cover grading.
+    """Physics-based Redirect-Defense Mind: soft cluster cover, repositioning proposals & PV grading.
 
-    When ``allow_redirect=True`` and an enemy fleet is within ``redir_def_range`` of our
-    planets, distributes ship reservations across the nearby cluster using distance
-    falloff ``(1 + d / scale)^(-exp)`` (crediting production over ETA) until the cluster
-    cannot be overrun, and grades actions that drain or reinforce that cover.
+    When ``allow_redirect=True``, jointly evaluates ALL enemy fleets (no minimum-ship cutoff and
+    no hard distance wall) with obstacle- and turn-radius-calibrated leading-edge + main-body ETAs,
+    neighbor reactive backup, friendly redirectable fleet credits, and connected-component budget
+    caps (``redir_def_cluster_budget_mult``).
+    - ``prepare()``: records soft cluster reserves/deficits/ETAs (never hard-blocking when ``soft_frac=1.0``).
+    - ``suggest_actions()``: proactively proposes single-type cluster-repositioning sends or idle
+      fleet redirects to fortify exposed/surrounded planets with deficit.
+    - ``grade_action()``: unbounded discounted-PV grading with pre-arrival neutral payback credit
+      and non-overlapping partition against ``DefendMind`` explicit reserves.
     """
 
     name = "RedirectDefense"
 
+    @staticmethod
+    def _busy_friendly_fleet_ids(ctx: HiveContext) -> Set[int]:
+        """Identify friendly fleets committed to winning neutral/enemy captures."""
+        sim = ctx.sim
+        busy: Set[int] = set()
+        for fl in sim.fleets.values():
+            if fl.owner != ctx.player or fl.ships <= 0.0:
+                continue
+            tp = sim.planets.get(fl.target)
+            tl = ctx.timelines.get(fl.target)
+            if tp is None or tl is None:
+                continue
+            if tl.final_owner == ctx.player and (
+                tp.owner == ctx.opp or (tp.owner == 0 and tl.inc_enemy <= 0.0)
+            ):
+                busy.add(fl.id)
+        return busy
+
     def prepare(self, ctx: HiveContext) -> None:
         ctx.redir_def_reserved.clear()
         ctx.redir_def_deficit.clear()
+        ctx.redir_def_target.clear()
+        ctx.redir_def_eta.clear()
         sim = ctx.sim
         par = ctx.params
-        if not sim.allow_redirect or par.redir_def_coverage <= 1e-6:
+        if not sim.allow_redirect or par.redir_def_cluster_budget_mult <= 1e-6:
             return
 
-        en_fleets = [fl for fl in sim.fleets.values() if fl.owner == ctx.opp and fl.ships >= par.redir_def_min_fleet_ships]
+        en_fleets = [fl for fl in sim.fleets.values() if fl.owner == ctx.opp and fl.ships > 0.0]
         if not en_fleets:
             return
 
-        prior_res = {pid: ctx.reservations.get(pid) for pid in ctx.live_ships}
+        my_fleets = [fl for fl in sim.fleets.values() if fl.owner == ctx.player and fl.ships > 0.0]
+        busy_ids = self._busy_friendly_fleet_ids(ctx)
+
         cover = compute_cluster_tie_down(
             sim,
             defender_owner=ctx.player,
             attacker_fleets=en_fleets,
-            attack_range=par.redir_def_range,
-            falloff_scale=par.redir_def_falloff_scale,
-            falloff_exp=par.redir_def_falloff_exp,
-            coverage_ratio=par.redir_def_coverage,
+            budget_mult=par.redir_def_cluster_budget_mult,
+            threat_tau_sec=par.redir_def_threat_tau_sec,
+            reaction_sec=par.redir_def_reaction_sec,
+            edge_frac=par.redir_def_edge_frac,
+            edge_buffer_ships=par.redir_def_edge_buffer_ships,
             prod_credit=par.redir_def_prod_credit,
-            max_reserve_frac=par.redir_def_max_reserve_frac,
-            min_fleet_ships=par.redir_def_min_fleet_ships,
+            neighbor_credit=par.redir_def_neighbor_credit,
+            idle_fleet_credit=par.redir_def_idle_fleet_credit,
+            busy_fleet_credit=par.redir_def_busy_fleet_credit,
+            direct_target_mult=par.redir_def_direct_target_mult,
+            urgency_tau_sec=par.redir_def_urgency_tau_sec,
+            prod_discount_tau_sec=par.defend_prod_discount_tau_sec,
+            tunnels=ctx.tunnels,
             planet_ships_map=ctx.live_ships,
-            already_reserved=prior_res,
-            skip_direct_target=True,
+            defender_fleets=my_fleets,
+            busy_defender_fleet_ids=busy_ids,
         )
 
+        soft_frac = max(0.0, min(1.0, float(par.redir_def_soft_frac)))
+        hard_frac = 1.0 - soft_frac
         for pid, amt in cover.reserved_by_planet.items():
-            if amt > 0.25 and pid in ctx.live_ships:
-                added = ctx.reservations.reserve(pid, amt, max_ships=ctx.live_ships[pid])
-                if added > 1e-4:
-                    ctx.redir_def_reserved[pid] = added
+            if amt > 1e-4 and pid in ctx.live_ships:
+                ctx.redir_def_reserved[pid] = min(ctx.live_ships[pid], amt)
+                if hard_frac > 1e-6:
+                    ctx.reservations.reserve(pid, amt * hard_frac, max_ships=ctx.live_ships[pid])
         ctx.redir_def_deficit.update(cover.deficit_by_planet)
+        ctx.redir_def_target.update(cover.target_garrison_by_planet)
+        ctx.redir_def_eta.update(cover.threat_eta_by_planet)
+
+    def suggest_actions(self, ctx: HiveContext) -> List[Action]:
+        sim = ctx.sim
+        par = ctx.params
+        if ctx.surrender_active or not sim.allow_redirect or not ctx.redir_def_deficit:
+            return []
+
+        speed = max(1e-6, float(sim.fleet_speed))
+        tau_u = max(0.25, float(par.redir_def_urgency_tau_sec))
+        tau_eta = max(0.25, float(par.redir_def_propose_eta_tau_sec))
+        busy_ids = self._busy_friendly_fleet_ids(ctx)
+        idle_fleets = [
+            fl
+            for fl in sim.fleets.values()
+            if fl.owner == ctx.player
+            and fl.ships >= 1.0
+            and fl.id not in ctx.redirected_fleets
+            and fl.id not in busy_ids
+        ]
+
+        actions: List[Action] = []
+        # Process highest-deficit / most urgent exposed planets first
+        ordered_deficits = sorted(
+            ctx.redir_def_deficit.items(),
+            key=lambda kv: (-kv[1], ctx.redir_def_eta.get(kv[0], 999.0)),
+        )
+        for target_id, raw_def in ordered_deficits:
+            if target_id in ctx.defend_queued_ids or target_id in ctx.defended_need_remaining:
+                continue
+            target = sim.planets.get(target_id)
+            if target is None or target.owner != ctx.player:
+                continue
+            need = raw_def - ctx.extra_inc_my.get(target_id, 0.0)
+            if need < 1.0:
+                continue
+
+            threat_eta = ctx.redir_def_eta.get(target_id, 0.0)
+            target_goal = max(need, ctx.redir_def_target.get(target_id, need))
+            live_now = ctx.live_ships.get(target_id, 0.0)
+            pv = _planet_defense_value(ctx, target, delay_sec=threat_eta, saved_garrison=live_now)
+            urgency = math.exp(-threat_eta / tau_u)
+
+            # 1. Single-type planet-to-planet cluster repositioning from surplus neighbors
+            helpers: List[Tuple[float, bool, Planet, float]] = []
+            for s in sim.planets.values():
+                if s.owner != ctx.player or s.id == target_id:
+                    continue
+                surplus = ctx.surplus_ships(s.id)
+                if surplus < 1.0:
+                    continue
+                want_est = min(need, surplus)
+                d_tun = ctx.tunnels.dist_for_ships(s.id, target_id, want_est)
+                d_dir = ctx.tunnels.direct_dist_for_ships(s.id, target_id, want_est)
+                use_tun = d_tun < d_dir - 1e-3
+                eta = (d_tun if use_tun else d_dir) / speed
+                helpers.append((eta, use_tun, s, surplus))
+            helpers.sort(key=lambda h: h[0])
+
+            if helpers:
+                legs: List[SendLeg] = []
+                rem = need
+                weighted_eta = 0.0
+                sent_total = 0.0
+                for h_eta, use_tun, s, surplus in helpers:
+                    if rem < 1.0:
+                        break
+                    want = min(rem, surplus)
+                    if want < 1.0:
+                        continue
+                    legs.append(SendLeg(src_id=s.id, desired_ships=want, use_tunnel=use_tun))
+                    weighted_eta += want * h_eta
+                    sent_total += want
+                    rem -= want
+                if legs and sent_total >= 1.0:
+                    avg_eta = weighted_eta / sent_total
+                    cov_frac = min(1.0, sent_total / max(1.0, target_goal))
+                    transit_disc = math.exp(-avg_eta / tau_eta)
+                    prio = (
+                        par.redir_def_propose_bias
+                        + par.redir_def_propose_pv_scale * pv * cov_frac * urgency * transit_disc
+                        - par.redir_def_propose_cost_weight * sent_total
+                    )
+                    actions.append(
+                        Action.make_send(
+                            priority=prio,
+                            mind=self.name,
+                            description=f"cluster-cover P{target_id} (+{sent_total:.0f}s, eta={avg_eta:.1f}s)",
+                            target_id=target_id,
+                            legs=legs,
+                            tags=("redir_defend",),
+                            meta={"deficit": need, "threat_eta": threat_eta, "pv": pv},
+                        )
+                    )
+
+            # 2. Separate single-type idle-fleet repositioning (minimum-overshoot nearby fleet)
+            if idle_fleets:
+                f_cands: List[Tuple[float, Fleet]] = []
+                for fl in idle_fleets:
+                    if fl.target == target_id:
+                        continue
+                    cur_tl = ctx.timelines.get(fl.target)
+                    if cur_tl is not None and cur_tl.start_owner == ctx.player and cur_tl.inc_enemy > 0.0:
+                        continue
+                    f_eta = fleet_calibrated_eta(fl, target, sim, include_turn=True)
+                    f_cands.append((f_eta, fl))
+                if f_cands:
+                    # Prefer smallest fleet covering need (min overshoot), else nearest fast fleet
+                    covering = [(fl.ships, f_eta, fl) for f_eta, fl in f_cands if fl.ships >= need - 1e-4]
+                    if covering:
+                        covering.sort(key=lambda item: (item[0] * (1.0 + item[1] / tau_eta), item[1]))
+                        f_eta, pick_fl = covering[0][1], covering[0][2]
+                    else:
+                        f_cands.sort(key=lambda item: (item[0] / max(1.0, item[1].ships ** 0.35), item[0]))
+                        f_eta, pick_fl = f_cands[0]
+                    cov_frac = min(1.0, float(pick_fl.ships) / max(1.0, target_goal))
+                    transit_disc = math.exp(-f_eta / tau_eta)
+                    prio_r = (
+                        par.redir_def_redir_bias
+                        + par.redir_def_propose_pv_scale * pv * cov_frac * urgency * transit_disc
+                        - par.redir_def_redir_cost_weight * float(pick_fl.ships)
+                    )
+                    actions.append(
+                        Action.make_redirect(
+                            priority=prio_r,
+                            mind=self.name,
+                            description=f"redir-cover P{target_id} (fl#{pick_fl.id} {pick_fl.ships:.0f}s)",
+                            target_id=target_id,
+                            fleet_ids=[pick_fl.id],
+                            tags=("redir_defend", "redirect_defend"),
+                            meta={"deficit": need, "threat_eta": threat_eta, "pv": pv},
+                        )
+                    )
+
+        return actions
 
     def grade_action(self, action: Action, ctx: HiveContext) -> Optional[Opinion]:
         if action.action_type == "pass" or not ctx.sim.allow_redirect:
             return None
         par = ctx.params
+        sim = ctx.sim
         if not ctx.redir_def_reserved and not ctx.redir_def_deficit:
             return None
 
+        speed = max(1e-6, float(sim.fleet_speed))
+        prod_rate = 1.0 / float(PRODUCTION_DIVISOR)
+        tau_u = max(0.25, float(par.redir_def_urgency_tau_sec))
         delta = 0.0
         reasons: List[str] = []
 
-        # Reward moves reinforcing an under-covered cluster planet
-        if action.target_id is not None and action.target_id in ctx.redir_def_deficit:
-            deficit = ctx.redir_def_deficit[action.target_id]
-            ships = action.planned_ships(ctx.sim)
-            boost = par.redir_def_grade_reinforce_scale * min(deficit, ships)
-            if boost > 0.25:
-                delta += min(16.0, boost)
-                reasons.append(f"covers P{action.target_id}")
+        # 1. Unbounded PV-scaled reward for reinforcing an under-covered cluster planet
+        if (
+            action.target_id is not None
+            and action.target_id in ctx.redir_def_deficit
+            and not action.has_tag("redir_defend")
+        ):
+            tp = sim.planets.get(action.target_id)
+            if tp is not None and tp.owner == ctx.player:
+                deficit = ctx.redir_def_deficit[tp.id]
+                target_goal = max(deficit, ctx.redir_def_target.get(tp.id, deficit))
+                threat_eta = ctx.redir_def_eta.get(tp.id, 0.0)
+                ships = action.planned_ships(sim)
+                pv = _planet_defense_value(ctx, tp, delay_sec=threat_eta, saved_garrison=ctx.live_ships.get(tp.id, 0.0))
+                cov_frac = min(1.0, min(deficit, ships) / max(1.0, target_goal))
+                urgency = math.exp(-threat_eta / tau_u)
+                boost = par.redir_def_grade_reinforce_scale * pv * cov_frac * urgency
+                if boost > 1e-4:
+                    delta += boost
+                    reasons.append(f"covers P{tp.id} (PV)")
 
-        # Penalize non-defense sends draining ships from an actively covered/under-covered cluster
-        if action.action_type == "send" and not action.has_tag("defend") and not action.has_tag("evacuate"):
+        # 2. Unbounded PV-scaled penalty for draining soft cluster cover (non-overlapping with DefendMind
+        #    explicit reserves, and crediting pre-arrival neutral payback!)
+        if (
+            action.action_type == "send"
+            and not action.has_tag("defend")
+            and not action.has_tag("evacuate")
+            and not action.has_tag("redir_defend")
+        ):
             drain_pen = 0.0
+            tp_dst = sim.planets.get(action.target_id) if action.target_id is not None else None
             for leg in action.send_legs:
-                if leg.src_id in ctx.redir_def_deficit:
-                    drain_pen += par.redir_def_grade_drain_scale * min(leg.desired_ships, ctx.redir_def_deficit[leg.src_id])
-                elif leg.src_id in ctx.redir_def_reserved:
-                    # Mild extra caution when sending out of a planet right next to a redirectable enemy fleet
-                    drain_pen += 0.35 * par.redir_def_grade_drain_scale * min(leg.desired_ships, ctx.redir_def_reserved[leg.src_id])
-            if drain_pen > 0.25:
-                delta -= min(18.0, drain_pen)
-                reasons.append("drains cluster cover")
+                src_p = sim.planets.get(leg.src_id)
+                if src_p is None:
+                    continue
+                target_goal = ctx.redir_def_target.get(leg.src_id, 0.0)
+                if target_goal <= 1e-4:
+                    continue
+                live_now = ctx.live_ships.get(leg.src_id, 0.0)
+                # Partition cleanly against DefendMind explicit reserve so no ship is double-penalized
+                free_rd = max(0.0, live_now - target_goal)
+                excess_rd = max(0.0, leg.desired_ships - free_rd)
+                def_explicit = ctx.defend_desired_reserved.get(leg.src_id, 0.0)
+                excess_def = max(0.0, leg.desired_ships - max(0.0, live_now - def_explicit))
+                rd_drain = max(0.0, excess_rd - excess_def)
+                if rd_drain <= 1e-4:
+                    continue
 
-        if abs(delta) > 0.25:
+                threat_eta = ctx.redir_def_eta.get(leg.src_id, 0.0)
+                payback_credit = 0.0
+                if tp_dst is not None and tp_dst.owner == 0 and threat_eta > 0.0:
+                    d_out = ctx.tunnels.dist_for_ships(leg.src_id, tp_dst.id, leg.desired_ships)
+                    d_back = ctx.tunnels.dist_for_ships(tp_dst.id, leg.src_id, max(1.0, leg.desired_ships))
+                    prod_window = threat_eta - (d_out + d_back) / speed
+                    if prod_window > 0.0:
+                        payback_credit = max(
+                            0.0,
+                            tp_dst.production * prod_rate * prod_window - float(tp_dst.ships),
+                        )
+                eff_drain = max(0.0, rd_drain - payback_credit)
+                if eff_drain <= 1e-4:
+                    continue
+
+                src_pv = _planet_defense_value(ctx, src_p, delay_sec=threat_eta, saved_garrison=live_now)
+                drain_frac = min(1.0, eff_drain / max(1.0, target_goal))
+                urgency = math.exp(-threat_eta / tau_u)
+                def_rd = ctx.redir_def_deficit.get(leg.src_id, 0.0)
+                deficit_boost = 1.0 + par.redir_def_deficit_drain_mult * (def_rd / max(1.0, target_goal))
+                drain_pen += par.redir_def_grade_drain_scale * src_pv * drain_frac * urgency * deficit_boost
+            if drain_pen > 1e-4:
+                delta -= drain_pen
+                reasons.append("drains cluster cover (PV)")
+
+        if abs(delta) > 1e-4:
             return Opinion(delta=delta, mind=self.name, reason=", ".join(reasons))
         return None
 
@@ -2324,11 +2796,11 @@ class FeedFrontMind(Mind):
         par = ctx.params
         actions: List[Action] = []
 
-        # 1. Rear-to-front tunnel feeds
+        # 1. Rear-to-front tunnel feeds (shuttle surplus ships above soft defense reserves)
         for p in sim.planets.values():
             if p.owner != ctx.player or p.id in ctx.front_ids:
                 continue
-            avail = ctx.available_ships(p.id)
+            avail = ctx.surplus_ships(p.id)
             if avail < 2.0:
                 continue
             target_id = ctx.forward_targets.get(p.id)
@@ -2969,21 +3441,26 @@ class PressureMind(Mind):
         par = ctx.params
         if not sim.allow_redirect or par.pressure_tiedown_value_per_ship <= 1e-6:
             return
-        my_fleets = [fl for fl in sim.fleets.values() if fl.owner == ctx.player and fl.ships >= 6.0]
+        my_fleets = [fl for fl in sim.fleets.values() if fl.owner == ctx.player and fl.ships > 0.0]
         if not my_fleets:
             return
         en_cover = compute_cluster_tie_down(
             sim,
             defender_owner=ctx.opp,
             attacker_fleets=my_fleets,
-            attack_range=par.pressure_tiedown_range,
-            falloff_scale=par.pressure_tiedown_falloff_scale,
-            falloff_exp=par.pressure_tiedown_falloff_exp,
-            coverage_ratio=par.pressure_tiedown_coverage,
+            budget_mult=par.pressure_tiedown_coverage,
+            threat_tau_sec=par.redir_def_threat_tau_sec,
+            reaction_sec=par.redir_def_reaction_sec,
+            edge_frac=par.redir_def_edge_frac,
+            edge_buffer_ships=par.redir_def_edge_buffer_ships,
             prod_credit=par.pressure_tiedown_prod_credit,
-            max_reserve_frac=0.80,
-            min_fleet_ships=6.0,
-            skip_direct_target=False,
+            neighbor_credit=par.redir_def_neighbor_credit,
+            idle_fleet_credit=par.redir_def_idle_fleet_credit,
+            busy_fleet_credit=par.redir_def_busy_fleet_credit,
+            direct_target_mult=par.redir_def_direct_target_mult,
+            urgency_tau_sec=par.redir_def_urgency_tau_sec,
+            prod_discount_tau_sec=par.defend_prod_discount_tau_sec,
+            tunnels=ctx.tunnels,
         )
         ctx.fleet_enemy_tiedown.update(en_cover.tied_down_by_fleet)
 

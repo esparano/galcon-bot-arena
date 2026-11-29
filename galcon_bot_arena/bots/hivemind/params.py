@@ -190,6 +190,8 @@ class HiveMindParams:
     b_defend_propose: float = _p(0.0, -25.0, 25.0, "mind_weights", "DefendMind proposal bias")
     w_defend_grade: float = _p(1.0, 0.0, 3.0, "mind_weights", "DefendMind opinion multiplier")
 
+    w_redir_def_propose: float = _p(1.0, 0.0, 3.0, "mind_weights", "RedirectDefenseMind proposal multiplier")
+    b_redir_def_propose: float = _p(0.0, -20.0, 20.0, "mind_weights", "RedirectDefenseMind proposal bias")
     w_redir_def_grade: float = _p(1.0, 0.0, 3.0, "mind_weights", "RedirectDefenseMind opinion multiplier")
 
     w_evacuate_propose: float = _p(1.0, 0.0, 3.0, "mind_weights", "EvacuateMind proposal multiplier")
@@ -257,17 +259,71 @@ class HiveMindParams:
     ctx_cluster_early: float = _p(0.0, -1.0, 2.0, "context_weights", "Modulate ClusterControl early game")
 
     # ------------------------------------------------------------------
-    # 3. RedirectDefenseMind (Cluster-Falloff Fleet Reservations & Grading)
+    # 3. RedirectDefenseMind (Physics-Based Soft Cluster Cover, Repositioning & Grading)
     # ------------------------------------------------------------------
-    redir_def_range: float = _p(130.0, 40.0, 260.0, "redirect_defense", "Cluster alert radius around enemy fleet")
-    redir_def_falloff_scale: float = _p(55.0, 15.0, 160.0, "redirect_defense", "Distance scale in falloff kernel")
-    redir_def_falloff_exp: float = _p(1.6, 0.3, 4.0, "redirect_defense", "Falloff steepness exponent")
-    redir_def_coverage: float = _p(0.55, 0.0, 1.5, "redirect_defense", "Target fraction of enemy fleet to cover")
-    redir_def_prod_credit: float = _p(0.85, 0.0, 1.5, "redirect_defense", "Credit for planet prod over fleet ETA")
-    redir_def_max_reserve_frac: float = _p(0.45, 0.0, 1.0, "redirect_defense", "Max fraction of one planet reserved")
-    redir_def_min_fleet_ships: float = _p(14.0, 3.0, 40.0, "redirect_defense", "Ignore enemy fleets smaller than this")
-    redir_def_grade_drain_scale: float = _p(0.30, 0.0, 2.0, "redirect_defense", "Ship-value penalty per cover ship drained")
-    redir_def_grade_reinforce_scale: float = _p(0.25, 0.0, 2.0, "redirect_defense", "Ship-value bonus per cover ship added")
+    redir_def_cluster_budget_mult: float = _p(
+        1.15, 0.0, 3.0, "redirect_defense", "Max cluster reserve budget per threat component / enemy fleet ships"
+    )
+    redir_def_threat_tau_sec: float = _p(
+        3.50, 0.50, 12.0, "redirect_defense", "Smooth exponential ETA decay constant (s) for redirect threat"
+    )
+    redir_def_reaction_sec: float = _p(
+        0.40, 0.05, 2.00, "redirect_defense", "Reaction & commit delay (s) before reactive backup launches"
+    )
+    redir_def_edge_frac: float = _p(
+        0.25, 0.0, 0.75, "redirect_defense", "Fraction of enemy fleet modeled at leading cloud edge"
+    )
+    redir_def_edge_buffer_ships: float = _p(
+        2.0, 0.0, 10.0, "redirect_defense", "Smooth anti-cloud-edge insta-capture garrison buffer (ships)"
+    )
+    redir_def_prod_credit: float = _p(
+        0.85, 0.0, 1.5, "redirect_defense", "Credit for planet & neighbor pre-launch production over ETA"
+    )
+    redir_def_neighbor_credit: float = _p(
+        0.75, 0.0, 1.2, "redirect_defense", "Reactive backup credit fraction for closer friendly neighbors"
+    )
+    redir_def_idle_fleet_credit: float = _p(
+        0.75, 0.0, 1.0, "redirect_defense", "Reactive defense credit for nearby non-committed friendly fleets"
+    )
+    redir_def_busy_fleet_credit: float = _p(
+        0.25, 0.0, 1.0, "redirect_defense", "Reactive defense credit for friendly fleets on winning captures"
+    )
+    redir_def_direct_target_mult: float = _p(
+        1.50, 0.50, 4.0, "redirect_defense", "Budget allocation weight multiplier for enemy fleet's direct target"
+    )
+    redir_def_urgency_tau_sec: float = _p(
+        2.20, 0.40, 10.0, "redirect_defense", "Urgency decay constant (s) for allocation, proposals, and grading"
+    )
+    redir_def_soft_frac: float = _p(
+        1.00, 0.0, 1.0, "redirect_defense", "Soft fraction of redirect-defense reserves (1.0 = fully soft)"
+    )
+    redir_def_propose_bias: float = _p(
+        2.0, -15.0, 25.0, "redirect_defense", "Baseline priority offset (ships) for cluster-repositioning sends"
+    )
+    redir_def_redir_bias: float = _p(
+        1.0, -15.0, 25.0, "redirect_defense", "Baseline priority offset (ships) for cluster-repositioning redirects"
+    )
+    redir_def_propose_pv_scale: float = _p(
+        0.45, 0.0, 2.0, "redirect_defense", "Discounted PV multiplier for proactive cluster-repositioning proposals"
+    )
+    redir_def_propose_eta_tau_sec: float = _p(
+        2.00, 0.40, 8.0, "redirect_defense", "Helper transit-time decay constant (s) for repositioning proposals"
+    )
+    redir_def_propose_cost_weight: float = _p(
+        0.12, 0.0, 1.0, "redirect_defense", "Priority cost discount per ship sent in repositioning"
+    )
+    redir_def_redir_cost_weight: float = _p(
+        0.18, 0.0, 1.0, "redirect_defense", "Priority cost discount per fleet ship diverted to repositioning"
+    )
+    redir_def_grade_reinforce_scale: float = _p(
+        0.40, 0.0, 2.0, "redirect_defense", "PV-scaled grade bonus for reinforcing under-covered cluster planets"
+    )
+    redir_def_grade_drain_scale: float = _p(
+        0.45, 0.0, 2.0, "redirect_defense", "PV-scaled grade penalty for draining soft cluster cover"
+    )
+    redir_def_deficit_drain_mult: float = _p(
+        0.80, 0.0, 3.0, "redirect_defense", "Continuous extra drain slope when planet is already in deficit"
+    )
 
     # ------------------------------------------------------------------
     # 4. RedirectStabilityMind (Soft Decaying Anti-Oscillation Grader)
@@ -302,7 +358,7 @@ class HiveMindParams:
     defend_safety_margin_ships: float = _p(1.00, 0.00, 6.00, "defend", "Extra cushion ships sent above survival buffer")
     defend_survival_buffer_ships: float = _p(1.50, 0.00, 6.00, "defend", "Min surviving garrison margin below which planet is threatened")
     defend_danger_margin_ships: float = _p(8.00, 1.00, 25.00, "defend", "Projected surviving ships below which planet is flagged threatened")
-    defend_reserve_soft_frac: float = _p(0.20, 0.00, 1.00, "defend", "Soft fraction of explicit defense reserve overridable by high-value plays")
+    defend_reserve_soft_frac: float = _p(1.00, 0.00, 1.00, "defend", "Soft fraction of explicit defense reserve (1.0 = always soft)")
     defend_planet_eta_margin_sec: float = _p(0.08, 0.00, 0.50, "defend", "Arrival lead buffer (s) required for planet defense helpers")
     defend_fleet_eta_margin_sec: float = _p(0.10, 0.00, 0.50, "defend", "Arrival lead buffer (s) required for fleet defense helpers")
     defend_prod_discount_tau_sec: float = _p(12.0, 2.0, 40.0, "defend", "Exponential discount time constant (s) for future planet production")
@@ -536,6 +592,10 @@ class LinearWeightPolicy:
                 ),
             ),
             "RedirectDefense": MindWeights(
+                propose_weight=_pos(
+                    p.w_redir_def_propose + p.ctx_redir_def_float * ef + p.ctx_redir_def_prod_adv * pa
+                ),
+                propose_bias=p.b_redir_def_propose,
                 grade_weight=_pos(
                     p.w_redir_def_grade + p.ctx_redir_def_float * ef + p.ctx_redir_def_prod_adv * pa
                 ),

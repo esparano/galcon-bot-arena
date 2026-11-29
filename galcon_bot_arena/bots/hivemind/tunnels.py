@@ -26,6 +26,7 @@ from statistics import median
 from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from galcon_bot_arena.sim import DEFAULT_FLEET_SPEED, Fleet, GalconSim, Planet, SHIP_RADIUS
+from galcon_bot_arena.sim.sim import SHIP_TURN_RATE
 
 # Empirically calibrated against 20 Hz GalconSim (G2 sys_loop parity) multi-unit flights across
 # 1..100 ships, varying planet radii (14..30) and impact parameters / longitudinal placements (t in 0.2..0.8):
@@ -167,29 +168,84 @@ def fleet_obstruction_detour(
     return det
 
 
+def fleet_redirect_turn_time(fleet: Fleet, target: Planet, sim: GalconSim) -> float:
+    """Extra travel time (seconds) caused by turning ``fleet`` from its current heading toward ``target``.
+
+    Under Galcon 2's constant-speed circular turn (radius ``R = v / omega``):
+    turning through angle ``theta`` takes ``theta / omega`` seconds while advancing
+    ``R * sin(theta)`` along the target axis, so the net time penalty is ``(theta - sin(theta)) / omega``
+    (0.0s at 0 deg, ~0.15s at 90 deg, ~0.80s for a 180 deg U-turn).
+    """
+    dx = target.x - fleet.x
+    dy = target.y - fleet.y
+    dist = math.hypot(dx, dy)
+    if dist <= 1e-6:
+        return 0.0
+
+    hx = 0.0
+    hy = 0.0
+    headings = getattr(fleet, "unit_headings", None)
+    if headings:
+        # O(1) mean heading across up to 4 evenly spaced units
+        n_h = len(headings)
+        step = max(1, n_h // 4)
+        for i in range(0, n_h, step):
+            h = headings[i]
+            hx += float(h[0])
+            hy += float(h[1])
+    elif fleet.target == target.id:
+        return 0.0
+    else:
+        cur_tp = sim.planets.get(fleet.target)
+        if cur_tp is None:
+            return 0.0
+        hx = cur_tp.x - fleet.x
+        hy = cur_tp.y - fleet.y
+
+    h_len = math.hypot(hx, hy)
+    if h_len <= 1e-6:
+        return 0.0
+    dot = max(-1.0, min(1.0, (hx * dx + hy * dy) / (h_len * dist)))
+    theta = math.acos(dot)
+    if theta <= 1e-4:
+        return 0.0
+    return (theta - math.sin(theta)) / SHIP_TURN_RATE
+
+
 def fleet_calibrated_eta_and_spread(
     fleet: Fleet,
     target: Planet,
     sim: GalconSim,
+    *,
+    include_turn: bool = False,
 ) -> Tuple[float, float, float, float]:
     """Return ``(t_mid, h_front, h_tail, obs_dt)`` for a mid-flight fleet arriving at ``target``.
 
     Uses obstacle-aware corridor detour plus asymmetric bell-flux spread calibrated against
     G2-aligned ``GalconSim`` (front/median/tail MAEs 0.11s / 0.10s / 0.28s).
+    When ``include_turn=True``, adds the exact circular turn-radius delay for redirecting
+    from the fleet's current heading toward ``target``.
     """
     speed = max(1e-6, float(sim.fleet_speed))
     raw_t = fleet_direct_distance(fleet, target) / speed
     obs_dt = fleet_obstruction_detour(fleet, target, sim.planets.values()) / speed
+    turn_dt = fleet_redirect_turn_time(fleet, target, sim) if include_turn else 0.0
     r_t = max(0.0, float(getattr(fleet, "radius", 0.0))) / speed
-    t_mid = raw_t + obs_dt + FLEET_SPREAD_CENTER_SHIFT * r_t
+    t_mid = raw_t + obs_dt + turn_dt + FLEET_SPREAD_CENTER_SHIFT * r_t
     h_front = min(t_mid, FLEET_SPREAD_FRONT_R * r_t + FLEET_SPREAD_FRONT_OBS * obs_dt)
     h_tail = FLEET_SPREAD_TAIL_R * r_t + FLEET_SPREAD_TAIL_OBS * obs_dt
     return t_mid, h_front, h_tail, obs_dt
 
 
-def fleet_calibrated_eta(fleet: Fleet, target: Planet, sim: GalconSim) -> float:
+def fleet_calibrated_eta(
+    fleet: Fleet,
+    target: Planet,
+    sim: GalconSim,
+    *,
+    include_turn: bool = False,
+) -> float:
     """Obstacle-aware calibrated median ETA (seconds) for ``fleet`` flying to ``target``."""
-    t_mid, _hf, _ht, _obs = fleet_calibrated_eta_and_spread(fleet, target, sim)
+    t_mid, _hf, _ht, _obs = fleet_calibrated_eta_and_spread(fleet, target, sim, include_turn=include_turn)
     return t_mid
 
 

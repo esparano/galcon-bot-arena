@@ -397,77 +397,80 @@ def test_hivemind_params_vector_json_and_linear_weight_policy(tmp_path) -> None:
 
 
 def test_redirect_defense_cluster_falloff_and_symmetric_enemy_tiedown() -> None:
-    # Friendly cluster P1 (nearest, d~30), P2 (mid, d~70), P3 (far, d~110) near an enemy 50-ship fleet
+    # Friendly cluster P1 (nearest), P2 (mid), P3 (far) near an enemy 50-ship fleet
     planets = [
         Planet(1, 1, 50.0, 160.0, 160.0, 50.0, 18.0),
-        Planet(2, 1, 50.0, 120.0, 160.0, 50.0, 18.0),
-        Planet(3, 1, 50.0, 80.0, 160.0, 50.0, 18.0),
+        Planet(2, 1, 50.0, 110.0, 160.0, 50.0, 18.0),
+        Planet(3, 1, 50.0, 60.0, 160.0, 50.0, 18.0),
         Planet(4, 2, 50.0, 420.0, 160.0, 100.0, 24.0),
     ]
     en_fl = Fleet(
         id=801,
         owner=2,
         ships=50.0,
-        x=210.0,
+        x=205.0,
         y=160.0,
         source=4,
-        target=4,  # Not explicitly aimed at P1..P3 -> RedirectDefenseMind handles cluster cover!
-        radius=5.0,
-        num_units=1,
-        units=[[210.0, 160.0]],
-        unit_headings=[[-1.0, 0.0]],
+        target=4,
+        radius=12.0,
+        num_units=10,
+        units=[[205.0, 160.0]] * 10,
+        unit_headings=[[-1.0, 0.0]] * 10,
     )
     sim = GalconSim(planets, [en_fl], allow_redirect=True, use_cpp=True)
     par = HiveMindParams(
-        redir_def_range=160.0,
-        redir_def_falloff_scale=50.0,
-        redir_def_falloff_exp=1.8,
-        redir_def_coverage=0.80,
+        redir_def_cluster_budget_mult=0.80,
         redir_def_prod_credit=0.0,
-        redir_def_max_reserve_frac=0.80,
+        redir_def_neighbor_credit=0.0,
     )
+    geom = StaticMapGeometry(planets)
+    tunnels = MapTunnels(geom, [1, 2, 3, 4])
     cover = compute_cluster_tie_down(
         sim,
         defender_owner=1,
         attacker_fleets=[en_fl],
-        attack_range=par.redir_def_range,
-        falloff_scale=par.redir_def_falloff_scale,
-        falloff_exp=par.redir_def_falloff_exp,
-        coverage_ratio=par.redir_def_coverage,
+        budget_mult=par.redir_def_cluster_budget_mult,
+        threat_tau_sec=par.redir_def_threat_tau_sec,
+        reaction_sec=par.redir_def_reaction_sec,
+        edge_frac=par.redir_def_edge_frac,
+        edge_buffer_ships=par.redir_def_edge_buffer_ships,
         prod_credit=par.redir_def_prod_credit,
-        max_reserve_frac=par.redir_def_max_reserve_frac,
-        min_fleet_ships=par.redir_def_min_fleet_ships,
+        neighbor_credit=par.redir_def_neighbor_credit,
+        tunnels=tunnels,
     )
     # Nearest planet reserves strictly more than next-nearest, which reserves more than farthest,
-    # and total reserved stops cleanly at coverage * fleet_ships (40.0).
+    # and total reserved never exceeds budget_mult * fleet_ships (40.0).
     r1 = cover.reserved_by_planet[1]
     r2 = cover.reserved_by_planet[2]
     r3 = cover.reserved_by_planet[3]
     assert r1 > r2 > r3 > 0.0
-    assert abs((r1 + r2 + r3) - 40.0) < 0.5
+    assert (r1 + r2 + r3) <= 40.0 + 0.25
 
-    # Verify RedirectDefenseMind applies reservations and penalizes draining the covered cluster
-    geom = StaticMapGeometry(planets)
+    # Verify RedirectDefenseMind uses soft reserves (never hard-blocks available_ships when soft_frac=1.0)
+    # and penalizes draining the covered cluster in PV ship units!
     from galcon_bot_arena.bots.hivemind.core import HiveContext
 
     ctx = HiveContext(
         sim=sim,
         player=1,
         opp=2,
-        tunnels=MapTunnels(geom, [1, 2, 3, 4]),
+        tunnels=tunnels,
         timelines=build_planet_timelines(sim, 1),
         params=par,
         live_ships={1: 50.0, 2: 50.0, 3: 50.0},
     )
     rd_mind = RedirectDefenseMind()
     rd_mind.prepare(ctx)
-    assert ctx.reservations.get(1) > ctx.reservations.get(2) > 0.0
+    assert ctx.redir_def_reserved[1] > ctx.redir_def_reserved[2] > 0.0
+    assert ctx.reservations.get(1) == 0.0  # 100% soft reserve by default!
+    assert ctx.available_ships(1) == 50.0
+    assert ctx.surplus_ships(1) < 50.0
     drain_action = Action.make_send(
         priority=10.0,
         mind="Attack",
         description="drain P1",
         target_id=4,
-        legs=[SendLeg(src_id=1, desired_ships=20.0)],
+        legs=[SendLeg(src_id=1, desired_ships=45.0)],
         tags=("attack",),
     )
     op = rd_mind.grade_action(drain_action, ctx)
@@ -1210,7 +1213,8 @@ def test_defend_mind_barely_surviving_buffer_and_tapping_soft_cover() -> None:
     )
     sim = GalconSim(planets, [fl_bare, fl_feint], allow_redirect=True, use_cpp=True)
     geom = StaticMapGeometry(planets)
-    params = HiveMindParams(defend_jit_window_sec=1.5, redir_def_max_reserve_frac=0.95, redir_def_coverage=1.2)
+    # Test tapping soft cluster cover even when a partial hard fraction is configured
+    params = HiveMindParams(defend_jit_window_sec=1.5, redir_def_cluster_budget_mult=1.2, redir_def_soft_frac=0.05)
     ctx = HiveContext(
         sim=sim,
         player=1,
@@ -1227,9 +1231,9 @@ def test_defend_mind_barely_surviving_buffer_and_tapping_soft_cover() -> None:
 
     # Barely-surviving P1 (0.5 ships left < 1.5 buffer) MUST be flagged threatened
     assert 1 in ctx.threatened_ids
-    # RedirectDefenseMind locked almost all of P2 in soft cover (hard available_ships is tiny!)
+    # RedirectDefenseMind reserved almost all of P2
     assert ctx.redir_def_reserved.get(2, 0.0) > 10.0
-    assert ctx.available_ships(2) < 2.0
+    assert ctx.available_ships(2) < 5.0
     assert ctx.available_ships_for_defense(2) > 15.0
 
     # DefendMind taps P2's soft cover to reinforce barely-surviving P1!
@@ -1348,6 +1352,154 @@ def test_defend_mind_multi_wave_pv_pricing_and_soft_payback() -> None:
     pen_pay = op_pay.delta if op_pay is not None else 0.0
     pen_bad = op_bad.delta if op_bad is not None else 0.0
     assert pen_pay > pen_bad + 2.0  # Payback pickup is penalized strictly less (or zero)!
+
+
+def test_redirect_defense_mind_multi_fleet_budget_turn_friendly_fleets_and_reposition() -> None:
+    from galcon_bot_arena.bots.hivemind import DefendMind, RedirectDefenseMind
+    from galcon_bot_arena.bots.hivemind.core import HiveContext
+    from galcon_bot_arena.bots.hivemind.tunnels import fleet_redirect_turn_time
+
+    # 1. Multi-small-fleet aggregation (4 x 8-ship enemy fleets = 32 ships, NO 14-ship blind spot!)
+    #    + Connected-component budget cap (never exceeds budget_mult * 32 across 3 equidistant planets!)
+    planets = [
+        Planet(1, 1, 40.0, 150.0, 110.0, 100.0, 22.0),
+        Planet(2, 1, 40.0, 150.0, 210.0, 20.0, 14.0),
+        Planet(3, 1, 40.0, 250.0, 160.0, 20.0, 14.0),
+        Planet(4, 2, 50.0, 440.0, 160.0, 100.0, 24.0),
+    ]
+    small_fleets = [
+        Fleet(id=810 + i, owner=2, ships=8.0, x=195.0, y=155.0 + i * 3.0, source=4, target=4, radius=4.0, num_units=2)
+        for i in range(4)
+    ]
+    sim_sm = GalconSim(planets, small_fleets, allow_redirect=True, use_cpp=True)
+    tunnels_sm = MapTunnels(StaticMapGeometry(planets), [1, 2, 3, 4])
+    cover_sm = compute_cluster_tie_down(
+        sim_sm,
+        defender_owner=1,
+        attacker_fleets=small_fleets,
+        budget_mult=1.10,
+        prod_credit=0.0,
+        neighbor_credit=0.0,
+        tunnels=tunnels_sm,
+    )
+    tot_target = sum(cover_sm.target_garrison_by_planet.values())
+    assert tot_target > 20.0, "Multiple small enemy fleets (<14 each) must aggregate cleanly!"
+    assert tot_target <= 1.10 * 32.0 + 0.25, "Connected-component budget cap must hold!"
+    # Higher-PV P1 (prod=100) gets strictly higher allocation than lower-PV P2 (prod=20)
+    assert cover_sm.target_garrison_by_planet[1] > cover_sm.target_garrison_by_planet[2]
+
+    # 2. Fleet turn-radius kinematics: approaching (0 deg) vs fleeing (180 deg)
+    p_tgt = Planet(1, 1, 40.0, 140.0, 160.0, 60.0, 18.0)
+    p_en = Planet(2, 2, 40.0, 420.0, 160.0, 100.0, 24.0)
+    fl_toward = Fleet(
+        id=821, owner=2, ships=35.0, x=210.0, y=160.0, source=2, target=1, radius=6.0, num_units=4,
+        units=[[210.0, 160.0]] * 4, unit_headings=[[-1.0, 0.0]] * 4,
+    )
+    fl_away = Fleet(
+        id=822, owner=2, ships=35.0, x=210.0, y=160.0, source=2, target=2, radius=6.0, num_units=4,
+        units=[[210.0, 160.0]] * 4, unit_headings=[[1.0, 0.0]] * 4,
+    )
+    sim_t = GalconSim([p_tgt, p_en], [fl_toward], allow_redirect=True, use_cpp=True)
+    sim_a = GalconSim([p_tgt, p_en], [fl_away], allow_redirect=True, use_cpp=True)
+    assert fleet_redirect_turn_time(fl_toward, p_tgt, sim_t) < 0.02
+    assert 0.70 < fleet_redirect_turn_time(fl_away, p_tgt, sim_a) < 0.90
+    cov_t = compute_cluster_tie_down(sim_t, defender_owner=1, attacker_fleets=[fl_toward])
+    cov_a = compute_cluster_tie_down(sim_a, defender_owner=1, attacker_fleets=[fl_away])
+    assert cov_t.target_garrison_by_planet[1] > cov_a.target_garrison_by_planet[1] + 2.0
+
+    # 3. Friendly redirectable fleet defense credit: idle fleet covers more than busy winning-capture fleet!
+    p_neu = Planet(3, 0, 5.0, 260.0, 80.0, 50.0, 16.0)
+    en_hover = Fleet(id=831, owner=2, ships=35.0, x=220.0, y=160.0, source=2, target=2, radius=6.0, num_units=4)
+    my_help = Fleet(id=832, owner=1, ships=25.0, x=170.0, y=140.0, source=1, target=3, radius=5.0, num_units=4)
+    sim_f = GalconSim([p_tgt, p_en, p_neu], [en_hover, my_help], allow_redirect=True, use_cpp=True)
+    cov_none = compute_cluster_tie_down(sim_f, defender_owner=1, attacker_fleets=[en_hover], defender_fleets=[])
+    cov_busy = compute_cluster_tie_down(
+        sim_f, defender_owner=1, attacker_fleets=[en_hover], defender_fleets=[my_help], busy_defender_fleet_ids={832}
+    )
+    cov_idle = compute_cluster_tie_down(
+        sim_f, defender_owner=1, attacker_fleets=[en_hover], defender_fleets=[my_help], busy_defender_fleet_ids=set()
+    )
+    g_none = cov_none.target_garrison_by_planet.get(1, 0.0)
+    g_busy = cov_busy.target_garrison_by_planet.get(1, 0.0)
+    g_idle = cov_idle.target_garrison_by_planet.get(1, 0.0)
+    assert g_none > g_busy > g_idle >= 0.0
+
+    # 3b. Unbounded PV grading + pre-arrival neutral payback credit in RedirectDefenseMind.grade_action
+    p_pay_src = Planet(1, 1, 30.0, 120.0, 160.0, 100.0, 24.0)
+    p_pay_neu = Planet(2, 0, 1.0, 120.0, 212.0, 100.0, 20.0)   # Right next door (0.2s RT) -> fast payback before enemy arrives!
+    p_bad_neu = Planet(3, 0, 25.0, 320.0, 260.0, 15.0, 12.0)   # Far & expensive -> zero payback
+    p_en_pb = Planet(4, 2, 50.0, 420.0, 160.0, 100.0, 24.0)
+    fl_pb = Fleet(
+        id=835, owner=2, ships=65.0, x=240.0, y=160.0, source=4, target=4, radius=6.0, num_units=6,
+        units=[[240.0, 160.0]] * 6, unit_headings=[[-1.0, 0.0]] * 6,
+    )
+    sim_rd_pb = GalconSim([p_pay_src, p_pay_neu, p_bad_neu, p_en_pb], [fl_pb], allow_redirect=True, use_cpp=True)
+    ctx_rd_pb = HiveContext(
+        sim=sim_rd_pb,
+        player=1,
+        opp=2,
+        tunnels=MapTunnels(StaticMapGeometry([p_pay_src, p_pay_neu, p_bad_neu, p_en_pb]), [1, 4]),
+        timelines=build_planet_timelines(sim_rd_pb, 1),
+        live_ships={1: 30.0, 4: 50.0},
+    )
+    rd_pb = RedirectDefenseMind()
+    rd_pb.prepare(ctx_rd_pb)
+    assert ctx_rd_pb.redir_def_target.get(1, 0.0) > 15.0
+    op_rd_pay = rd_pb.grade_action(
+        Action.make_send(priority=15.0, mind="Expand", description="payback", target_id=2, legs=[SendLeg(1, 20.0)]),
+        ctx_rd_pb,
+    )
+    op_rd_bad = rd_pb.grade_action(
+        Action.make_send(priority=15.0, mind="Expand", description="bad", target_id=3, legs=[SendLeg(1, 20.0)]),
+        ctx_rd_pb,
+    )
+    pen_rd_pay = op_rd_pay.delta if op_rd_pay is not None else 0.0
+    pen_rd_bad = op_rd_bad.delta if op_rd_bad is not None else 0.0
+    assert pen_rd_pay > pen_rd_bad + 1.0, "Pre-arrival neutral payback must reduce RedirectDefense drain penalty"
+
+    # 4. Surrounded 0-ship planet triggers proactive single-type cluster repositioning from surplus neighbor!
+    p_exposed = Planet(1, 1, 0.0, 200.0, 160.0, 90.0, 22.0)   # 0 ships right next to enemy fleet!
+    p_backup = Planet(2, 1, 55.0, 110.0, 160.0, 60.0, 18.0)   # Safe surplus neighbor
+    p_e2 = Planet(3, 2, 40.0, 420.0, 160.0, 100.0, 24.0)
+    fl_surround = Fleet(id=841, owner=2, ships=38.0, x=225.0, y=160.0, source=3, target=3, radius=20.0, num_units=12)
+    sim_rep = GalconSim([p_exposed, p_backup, p_e2], [fl_surround], allow_redirect=True, use_cpp=True)
+    ctx_rep = HiveContext(
+        sim=sim_rep,
+        player=1,
+        opp=2,
+        tunnels=MapTunnels(StaticMapGeometry([p_exposed, p_backup, p_e2]), [1, 2, 3]),
+        timelines=build_planet_timelines(sim_rep, 1),
+        live_ships={1: 0.0, 2: 55.0, 3: 40.0},
+    )
+    rd = RedirectDefenseMind()
+    rd.prepare(ctx_rep)
+    assert ctx_rep.redir_def_deficit.get(1, 0.0) > 20.0
+    rep_acts = rd.suggest_actions(ctx_rep)
+    rep_sends = [a for a in rep_acts if a.action_type == "send" and a.target_id == 1]
+    assert rep_sends and rep_sends[0].initial_priority > 0.0
+    assert rep_sends[0].send_legs[0].src_id == 2
+    for a in rep_acts:
+        assert not (a.send_legs and a.fleet_ids)  # strictly single-type actions
+
+    # 5. DefendMind minimum-overshoot fleet selection: picks 10-ship fleet over 45-ship fleet for an 8-ship deficit!
+    p_d1 = Planet(1, 1, 10.0, 180.0, 160.0, 80.0, 20.0)
+    p_de = Planet(2, 2, 50.0, 420.0, 160.0, 100.0, 24.0)
+    fl_att = Fleet(id=851, owner=2, ships=17.0, x=280.0, y=160.0, source=2, target=1, radius=1.0, num_units=1)
+    fl_big = Fleet(id=852, owner=1, ships=45.0, x=210.0, y=130.0, source=1, target=2, radius=1.0, num_units=1)
+    fl_sml = Fleet(id=853, owner=1, ships=10.0, x=215.0, y=195.0, source=1, target=2, radius=1.0, num_units=1)
+    sim_min = GalconSim([p_d1, p_de], [fl_att, fl_big, fl_sml], allow_redirect=True, use_cpp=True)
+    ctx_min = HiveContext(
+        sim=sim_min,
+        player=1,
+        opp=2,
+        tunnels=MapTunnels(StaticMapGeometry([p_d1, p_de]), [1, 2]),
+        timelines=build_planet_timelines(sim_min, 1),
+        live_ships={1: 10.0, 2: 50.0},
+    )
+    dm_min = DefendMind()
+    dm_min.prepare(ctx_min)
+    min_acts = [a for a in dm_min.suggest_actions(ctx_min) if a.action_type == "redirect" and a.target_id == 1]
+    assert min_acts and min_acts[0].fleet_ids == (853,), f"Expected smallest covering fleet 853, got {min_acts}"
 
 
 
