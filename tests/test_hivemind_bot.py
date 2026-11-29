@@ -868,9 +868,9 @@ def test_evacuate_mind_fires_100pct_harasser_only_when_doomed_and_imminent() -> 
 
 def test_snipe_mind_split_second_planet_and_fleet_snipe() -> None:
     # Enemy 32-ship fleet lands on 28-ship neutral P2 in 1.00s (leaving ~4 enemy ships).
-    # Our planet P1 is 1.25s away (+0.25s post-capture) -> SnipeMind sends ~7 ships to steal P2!
+    # Our planet P1's *leading edge* lands at ~1.30s (+0.30s post-capture) -> SnipeMind sends ~7 ships to steal P2!
     planets = [
-        Planet(1, 1, 50.0, 140.0, 160.0, 100.0, 22.0),  # edge dist to P2: 100 - 22 - 20 - 8 = 50u -> 1.25s!
+        Planet(1, 1, 50.0, 114.0, 160.0, 100.0, 22.0),  # Leading edge of 7-ship launch arrives at ~1.30s (> 1.12s)!
         Planet(2, 0, 28.0, 240.0, 160.0, 90.0, 20.0),   # High-cost neutral
         Planet(3, 2, 40.0, 420.0, 160.0, 100.0, 22.0),
     ]
@@ -908,7 +908,7 @@ def test_snipe_mind_split_second_planet_and_fleet_snipe() -> None:
         id=961,
         owner=1,
         ships=10.0,
-        x=164.0,  # dist to P2 surface = 76 - 20 - 4 = 52u -> 1.30s ETA (+0.30s after enemy!)
+        x=158.0,  # leading-edge ETA ~1.27s (+0.25s after enemy flip!)
         y=160.0,
         source=1,
         target=3,
@@ -1575,7 +1575,7 @@ def test_evacuate_leading_edge_and_snipe_soft_range_lookahead() -> None:
 
     # 3. Short/mid-range snipe with presence >> cross-map snipe into reinforced enemy territory
     p_short = [
-        Planet(1, 1, 50.0, 140.0, 160.0, 100.0, 22.0),  # Close to neutral P2 (~1.45s, lands +0.45s after enemy!)
+        Planet(1, 1, 50.0, 114.0, 160.0, 100.0, 22.0),  # Leading edge arrives ~1.30s (+0.30s after enemy flip!)
         Planet(2, 0, 28.0, 240.0, 160.0, 90.0, 20.0),
         Planet(3, 2, 40.0, 440.0, 160.0, 100.0, 22.0),
     ]
@@ -1636,6 +1636,91 @@ def test_evacuate_leading_edge_and_snipe_soft_range_lookahead() -> None:
     busy_anti = [a for a in sm.suggest_actions(ctx_busy) if a.has_tag("anti_snipe")]
     assert busy_anti, "Competing urgent planet deadline must pad anti-snipe trigger earlier!"
     assert busy_anti[0].meta["competing"] >= 1
+
+
+def test_snipe_front_edge_defend_rush_and_feed_front_upgrades() -> None:
+    from galcon_bot_arena.bots.hivemind import DefendRushMind, FeedFrontMind, SnipeMind
+    from galcon_bot_arena.bots.hivemind.core import HiveContext
+    from galcon_bot_arena.bots.hivemind.tunnels import planet_launch_front_eta
+
+    # 1. SnipeMind leading-edge timing: P1 at x=140 has median ETA ~1.22s (> 1.00s),
+    #    BUT its 7-ship launch leading edge arrives at ~0.75s (< 1.00s!) -> MUST hold JIT wait
+    #    instead of firing early and helping the enemy pay the neutral cost!
+    p_early = [
+        Planet(1, 1, 50.0, 140.0, 160.0, 100.0, 22.0),
+        Planet(2, 0, 28.0, 240.0, 160.0, 90.0, 20.0),
+        Planet(3, 2, 40.0, 420.0, 160.0, 100.0, 22.0),
+    ]
+    en_fl = Fleet(id=990, owner=2, ships=32.0, x=304.0, y=160.0, source=3, target=2, radius=5.0, num_units=1)
+    sim_e = GalconSim(p_early, [en_fl], allow_redirect=True, use_cpp=True)
+    tun_e = MapTunnels(StaticMapGeometry(p_early), [1, 3])
+    t_mid, t_front = planet_launch_front_eta(tun_e, 1, 2, 7.0)
+    assert t_mid > 1.12 and t_front < 1.00, f"Expected t_mid={t_mid:.2f}>1.12 and t_front={t_front:.2f}<1.00"
+    ctx_e = HiveContext(
+        sim=sim_e, player=1, opp=2, tunnels=tun_e, timelines=build_planet_timelines(sim_e, 1), live_ships={1: 50.0}
+    )
+    sm = SnipeMind()
+    sm.prepare(ctx_e)
+    assert ctx_e.snipe_reserved.get(1, 0.0) > 4.0, "Must hold soft JIT ambush instead of launching early!"
+    assert not any(a.has_tag("snipe") and a.action_type == "send" for a in sm.suggest_actions(ctx_e))
+
+    # 2. DefendRushMind: detects multi-fleet rush (4 x 20-ship fleets, no >=24 single-fleet blind spot!)
+    #    and relieves penalty on cheap high-prod contested mid planets vs expensive slow neutrals!
+    p_rush = [
+        Planet(1, 1, 100.0, 80.0, 160.0, 100.0, 24.0),
+        Planet(2, 0, 8.0, 240.0, 120.0, 95.0, 22.0),   # Cheap huge contested mid planet (enemy catch-up threat!)
+        Planet(3, 0, 35.0, 110.0, 260.0, 25.0, 14.0),  # Expensive slow corner planet
+        Planet(4, 2, 20.0, 400.0, 160.0, 100.0, 24.0),
+    ]
+    multi_rush = [
+        Fleet(id=991 + i, owner=2, ships=20.0, x=310.0, y=140.0 + i * 10.0, source=4, target=1, radius=4.0, num_units=2)
+        for i in range(4)
+    ]
+    sim_r = GalconSim(p_rush, multi_rush, allow_redirect=True, use_cpp=True)
+    ctx_r = HiveContext(
+        sim=sim_r, player=1, opp=2, tunnels=MapTunnels(StaticMapGeometry(p_rush), [1, 4]),
+        timelines=build_planet_timelines(sim_r, 1), live_ships={1: 100.0},
+        my_total_ships=100.0, en_total_ships=100.0, my_total_prod=100.0, en_total_prod=100.0,
+    )
+    dr = DefendRushMind()
+    dr.prepare(ctx_r)
+    assert ctx_r.rush_threat_level > 0.5, "Must detect multi-fleet rush (4x20s) without single-fleet cutoff!"
+    op_mid = dr.grade_action(
+        Action.make_send(priority=15.0, mind="Expand", description="mid", target_id=2, legs=[SendLeg(1, 9.0)], tags=("expand",), meta={"neutral_cost": 9.0}),
+        ctx_r,
+    )
+    op_slow = dr.grade_action(
+        Action.make_send(priority=15.0, mind="Expand", description="slow", target_id=3, legs=[SendLeg(1, 36.0)], tags=("expand",), meta={"neutral_cost": 36.0}),
+        ctx_r,
+    )
+    pen_mid = op_mid.delta if op_mid is not None else 0.0
+    pen_slow = op_slow.delta if op_slow is not None else 0.0
+    assert pen_mid > pen_slow + 12.0, "Cheap high-prod mid neutral must be penalized far less than slow expensive neutral!"
+
+    # 3. FeedFrontMind: allows 1.5-ship trickle sends (no trickle cutoff!), proposes strong->weak front
+    #    rebalancing, and proposes calibrated ship-seconds-saved forward redirects!
+    p_ff = [
+        Planet(1, 1, 1.5, 40.0, 160.0, 50.0, 16.0),     # Rear planet with 1.5-ship trickle
+        Planet(2, 1, 60.0, 160.0, 60.0, 60.0, 18.0),    # Strong quiet top front
+        Planet(3, 1, 10.0, 180.0, 260.0, 90.0, 22.0),   # Weak pressured bottom front!
+        Planet(4, 2, 70.0, 320.0, 260.0, 100.0, 24.0),  # Strong enemy right next to P3!
+    ]
+    # Fleet heading to rear P1 from off-axis -> forward redirect saves flight time!
+    fl_rear = Fleet(id=998, owner=1, ships=15.0, x=80.0, y=220.0, source=2, target=1, radius=4.0, num_units=2)
+    sim_ff = GalconSim(p_ff, [fl_rear], allow_redirect=True, use_cpp=True)
+    ctx_ff = HiveContext(
+        sim=sim_ff, player=1, opp=2, tunnels=MapTunnels(StaticMapGeometry(p_ff), [1, 2, 3, 4]),
+        timelines=build_planet_timelines(sim_ff, 1), live_ships={1: 1.5, 2: 60.0, 3: 10.0},
+    )
+    ff = FeedFrontMind()
+    ff.prepare(ctx_ff)
+    ff_acts = ff.suggest_actions(ctx_ff)
+    # 1.5-ship trickle send from rear P1 is proposed (not blocked by a >=2.0 cutoff!)
+    assert any(a.action_type == "send" and a.send_legs[0].src_id == 1 for a in ff_acts)
+    # Strong front P2 proposes rebalancing toward weaker pressured front P3!
+    assert any(a.has_tag("feed_rebalance") and a.send_legs[0].src_id == 2 and a.target_id == 3 for a in ff_acts)
+    # Forward-tunnel redirect proposed smoothly for rear-bound fleet!
+    assert any(a.has_tag("redirect_forward") and a.fleet_ids == (998,) for a in ff_acts)
 
 
 

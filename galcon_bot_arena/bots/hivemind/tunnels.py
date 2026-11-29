@@ -25,7 +25,14 @@ import math
 from statistics import median
 from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
-from galcon_bot_arena.sim import DEFAULT_FLEET_SPEED, Fleet, GalconSim, Planet, SHIP_RADIUS
+from galcon_bot_arena.sim import (
+    DEFAULT_FLEET_SPEED,
+    Fleet,
+    GalconSim,
+    Planet,
+    SHIP_RADIUS,
+    SPAWN_AREA_RADIUS,
+)
 from galcon_bot_arena.sim.sim import SHIP_TURN_RATE
 
 # Empirically calibrated against 20 Hz GalconSim (G2 sys_loop parity) multi-unit flights across
@@ -247,6 +254,43 @@ def fleet_calibrated_eta(
     """Obstacle-aware calibrated median ETA (seconds) for ``fleet`` flying to ``target``."""
     t_mid, _hf, _ht, _obs = fleet_calibrated_eta_and_spread(fleet, target, sim, include_turn=include_turn)
     return t_mid
+
+
+def planet_launch_front_eta(
+    tunnels: "MapTunnels",
+    src_id: int,
+    dst_id: int,
+    ships: float,
+    speed: float = DEFAULT_FLEET_SPEED,
+) -> Tuple[float, float]:
+    """Return ``(t_mid, t_front)`` (seconds) for a freshly launched planet fleet of ``ships`` units.
+
+    Accounts for the G2 Vogel spawn-disc radius (``SPAWN_AREA_RADIUS * sqrt(u - 1)``) and directed
+    corridor obstacle stretching so timed neutral snipes land their *leading edge* right after the
+    enemy finishes capturing the neutral rather than arriving early and helping them capture it.
+    """
+    spd = max(1e-6, float(speed))
+    d_med = tunnels.direct_dist_for_ships(src_id, dst_id, ships)
+    t_mid = d_med / spd
+    u = effective_physical_units(max(1.0, float(ships)))
+    if u <= 1:
+        return t_mid, t_mid
+    idx_map = tunnels.geom.id_to_idx
+    if src_id in idx_map and dst_id in idx_map:
+        i = idx_map[src_id]
+        j = idx_map[dst_id]
+        d_raw = tunnels.geom.raw_dist[i][j]
+        r_src = tunnels.geom.radii[i]
+        d_clear = _eval_directed_flight_dist(d_raw, r_src, (), ships)
+        obs_dt = max(0.0, (d_med - d_clear) / spd)
+    else:
+        obs_dt = 0.0
+    spawn_r = SPAWN_AREA_RADIUS * math.sqrt(max(0.0, float(u) - 1.0))
+    # Calibrated against 20 Hz G2-aligned GalconSim across 5..60 ships (MAE ~0.04s):
+    # front row starts at +spawn_r ahead of centroid plus ~0.30*spawn_r initial separation pushout.
+    h_front = min(t_mid, (1.30 * spawn_r) / spd + FLEET_SPREAD_FRONT_OBS * obs_dt)
+    t_front = max(0.0, t_mid - h_front)
+    return t_mid, t_front
 
 
 class StaticMapGeometry:

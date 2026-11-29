@@ -57,6 +57,8 @@ from .tunnels import (
     fleet_calibrated_eta_and_spread,
     fleet_direct_distance,
     fleet_front_distance,
+    fleet_redirect_turn_time,
+    planet_launch_front_eta,
 )
 
 __all__ = [
@@ -1833,10 +1835,14 @@ def _enemy_neutral_capture_point(
     tl: PlanetTimeline,
     opp: int,
 ) -> Optional[Tuple[float, float]]:
-    """Return ``(enemy_cap_eta, enemy_leftover_ships)`` for a neutral projected to flip to ``opp``.
+    """Return ``(first_flip_eta, leftover_at_flip)`` for a neutral projected to flip to ``opp``.
 
-    Replays ``tl.arrivals`` exactly and merges any immediately trailing enemy waves arriving
-    within 0.6s of the initial flip so snipers land after the full enemy investment.
+    Replays ``tl.arrivals`` (5-slice calibrated bell-flux clouds) against ``tl.start_ships`` so
+    ``first_flip_eta`` accounts for BOTH the neutral's garrison size AND the shape/size of the
+    incoming enemy fleet blob. Timing our sniping fleet's *leading edge* right after
+    ``first_flip_eta`` ensures we never arrive early to help the enemy capture while giving them
+    near-zero extra production (trailing enemy slices arriving after ``first_flip_eta`` are
+    summed directly into the snipe's required ship count).
     """
     if tl.start_owner != 0 or tl.inc_enemy <= 0.0 or tl.final_owner != opp:
         return None
@@ -1845,10 +1851,6 @@ def _enemy_neutral_capture_point(
     owner = 0
     ships = float(tl.start_ships)
     cur_t = 0.0
-    first_flip_eta: Optional[float] = None
-    cap_fids: set[int] = set()
-    cap_eta = 0.0
-    leftover = 0.0
 
     for ev in tl.arrivals:
         dt = max(0.0, ev.eta - cur_t)
@@ -1862,22 +1864,10 @@ def _enemy_neutral_capture_point(
             if ships < 0.0:
                 owner = ev.owner
                 ships = -ships
-                if owner == opp and first_flip_eta is None:
-                    first_flip_eta = ev.eta
-                    cap_fids.add(ev.fleet_id)
-                    cap_eta = ev.eta
-                    leftover = ships
-                    continue
-        if first_flip_eta is not None and owner == opp and ev.owner == opp and (
-            ev.eta <= first_flip_eta + 0.6 or ev.fleet_id in cap_fids
-        ):
-            cap_fids.add(ev.fleet_id)
-            cap_eta = ev.eta
-            leftover = ships
+                if owner == opp:
+                    return ev.eta, ships
 
-    if first_flip_eta is None:
-        return None
-    return cap_eta, leftover
+    return None
 
 
 class SnipeMind(Mind):
@@ -2019,12 +2009,16 @@ class SnipeMind(Mind):
             cap_eta, leftover = cap_info
             ctx.snipe_targets[n.id] = (cap_eta, leftover)
 
-            # Soft JIT ambush reserve when a closer planet would arrive too early: hold only if
-            # the expected snipe at launch time is positive-EV!
+            # Soft JIT ambush reserve when a closer planet's *leading edge* would arrive too early
+            # (before the enemy finishes flipping the neutral): hold only if positive-EV at launch!
             if par.snipe_wait_horizon_sec <= 0.05:
                 continue
+            trail_en = sum(
+                ev.ships for ev in tl.arrivals if ev.owner == ctx.opp and cap_eta < ev.eta <= cap_eta + 1.5
+            )
             need_min = (
                 leftover
+                + trail_en
                 + float(n.production) * prod_rate * (par.snipe_min_lag_sec + 0.25)
                 + par.snipe_safety_margin_ships
             )
@@ -2037,15 +2031,15 @@ class SnipeMind(Mind):
                     avail = ctx.available_ships(s.id)
                 if avail < need_min:
                     continue
-                eta_s = ctx.tunnels.direct_dist_for_ships(s.id, n.id, max(2.0, need_min)) / speed
-                wait_dt = (cap_eta + par.snipe_min_lag_sec) - eta_s
+                eta_mid, eta_front = planet_launch_front_eta(ctx.tunnels, s.id, n.id, max(2.0, need_min), speed)
+                wait_dt = (cap_eta + par.snipe_min_lag_sec) - eta_front
                 if 0.0 < wait_dt <= par.snipe_wait_horizon_sec:
-                    cap_eta_at_launch = max(0.0, eta_s - par.snipe_min_lag_sec)
+                    cap_eta_at_launch = max(0.0, eta_front - par.snipe_min_lag_sec)
                     exp_val, _ps = self._snipe_priority(
                         ctx,
                         n,
                         need=need_min,
-                        eta_snipe=eta_s,
+                        eta_snipe=eta_mid,
                         cap_eta=cap_eta_at_launch,
                         lag=par.snipe_min_lag_sec,
                         my_planets=my_planets,
@@ -2102,21 +2096,28 @@ class SnipeMind(Mind):
             min_eta = cap_eta + par.snipe_min_lag_sec
             max_eta = cap_eta + par.snipe_max_lag_sec
 
-            # 1a. Timed planet launch(es) inside the post-capture snipe window (greedy N-planet support)
-            in_window: List[Tuple[float, float, float, Planet, float]] = []  # (lag, eta_s, need, planet, avail)
+            # 1a. Timed planet launch(es): leading edge arrives right after enemy flips the neutral!
+            trail_est = sum(
+                ev.ships for ev in tl.arrivals if ev.owner == ctx.opp and cap_eta < ev.eta <= cap_eta + 1.5
+            )
+            est_snipe = max(2.0, leftover + trail_est + par.snipe_safety_margin_ships)
+            in_window: List[Tuple[float, float, float, Planet, float]] = []  # (front_lag, eta_mid, need, planet, avail)
             for s in my_planets:
                 avail = ctx.available_ships(s.id)
                 if avail < 1.0:
                     continue
-                est_snipe = max(2.0, leftover + par.snipe_safety_margin_ships)
-                eta_s = ctx.tunnels.direct_dist_for_ships(s.id, nid, est_snipe) / speed
-                if min_eta <= eta_s <= max_eta:
-                    lag = eta_s - cap_eta
+                eta_mid, eta_front = planet_launch_front_eta(ctx.tunnels, s.id, nid, est_snipe, speed)
+                if min_eta <= eta_front <= max_eta:
+                    front_lag = eta_front - cap_eta
+                    mid_lag = max(front_lag, eta_mid - cap_eta)
                     extra_en = sum(
-                        ev.ships for ev in tl.arrivals if ev.owner == ctx.opp and cap_eta < ev.eta <= eta_s + 0.35
+                        ev.ships for ev in tl.arrivals if ev.owner == ctx.opp and cap_eta < ev.eta <= eta_mid + 0.50
                     )
-                    need = leftover + extra_en + float(n.production) * prod_rate * lag + par.snipe_safety_margin_ships
-                    in_window.append((lag, eta_s, need, s, avail))
+                    need = leftover + extra_en + float(n.production) * prod_rate * mid_lag + par.snipe_safety_margin_ships
+                    # Re-check front edge with the refined snipe size so large snipe clouds never arrive early
+                    eta_mid2, eta_front2 = planet_launch_front_eta(ctx.tunnels, s.id, nid, max(1.0, need), speed)
+                    if eta_front2 >= min_eta:
+                        in_window.append((eta_front2 - cap_eta, eta_mid2, need, s, avail))
             in_window.sort(key=lambda item: (item[0], item[2]))
 
             snipe_legs: Optional[List[SendLeg]] = None
@@ -2213,28 +2214,36 @@ class SnipeMind(Mind):
                         continue
                     if cur_tp.owner == 0 and cur_tl.final_owner == ctx.player and cur_tl.inc_enemy == 0.0:
                         continue
-                    eta_fl = fleet_calibrated_eta(fl, n, sim, include_turn=True)
-                    if min_eta <= eta_fl <= max_eta:
-                        lag = eta_fl - cap_eta
+                    t_mid_fl, h_front_fl, _h_tail_fl, _obs_fl = fleet_calibrated_eta_and_spread(
+                        fl, n, sim, include_turn=True
+                    )
+                    turn_dt_fl = fleet_redirect_turn_time(fl, n, sim)
+                    eta_front_fl = min(
+                        fleet_front_distance(fl, n) / speed + turn_dt_fl,
+                        max(0.0, t_mid_fl - h_front_fl),
+                    )
+                    if min_eta <= eta_front_fl <= max_eta:
+                        front_lag = eta_front_fl - cap_eta
+                        mid_lag = max(front_lag, t_mid_fl - cap_eta)
                         extra_en = sum(
-                            ev.ships for ev in tl.arrivals if ev.owner == ctx.opp and cap_eta < ev.eta <= eta_fl + 0.35
+                            ev.ships for ev in tl.arrivals if ev.owner == ctx.opp and cap_eta < ev.eta <= t_mid_fl + 0.50
                         )
-                        need = leftover + extra_en + float(n.production) * prod_rate * lag + par.snipe_safety_margin_ships
+                        need = leftover + extra_en + float(n.production) * prod_rate * mid_lag + par.snipe_safety_margin_ships
                         if fl.ships >= need:
                             prio_fl, _ps = self._snipe_priority(
                                 ctx,
                                 n,
                                 need=need,
-                                eta_snipe=eta_fl,
+                                eta_snipe=t_mid_fl,
                                 cap_eta=cap_eta,
-                                lag=lag,
+                                lag=front_lag,
                                 my_planets=my_planets,
                                 enemy_planets=enemy_planets,
                                 is_redirect=True,
                                 fleet_ships=float(fl.ships),
                             )
                             if best_fl_snipe is None or prio_fl > best_fl_snipe[0]:
-                                best_fl_snipe = (prio_fl, lag, need, eta_fl, fl)
+                                best_fl_snipe = (prio_fl, front_lag, need, t_mid_fl, fl)
 
                 if best_fl_snipe is not None:
                     prio_fl, lag, need, _eta_fl, fl = best_fl_snipe
@@ -2978,15 +2987,28 @@ class ExploitEmptyMind(Mind):
 
 
 class FeedFrontMind(Mind):
-    """Shuttles excess ships from rear planets to weighted front planets along tunnels."""
+    """Shuttles rear surplus to weighted fronts, rebalances fronts, and forward-redirects fleets.
+
+    All front weights, feed priorities, front-to-front rebalancing, forward-tunnel redirects, and
+    grades use smooth, threshold-free tunable functions (no trickle cutoffs, no 8%/160u hard walls,
+    and calibrated obstacle- + turn-aware fleet ETAs).
+    """
 
     name = "FeedFront"
+
+    def __init__(self) -> None:
+        self._front_net_ships: Dict[int, float] = {}
+        self._rear_dest_front: Dict[int, int] = {}
 
     def prepare(self, ctx: HiveContext) -> None:
         self.refresh_fronts(ctx)
 
     def refresh_fronts(self, ctx: HiveContext) -> None:
         sim = ctx.sim
+        par = ctx.params
+        speed = max(1e-6, float(sim.fleet_speed))
+        prod_rate = 1.0 / float(PRODUCTION_DIVISOR)
+
         friendly_planned = set(ctx.planned_captures.keys())
         for p in sim.planets.values():
             if p.owner == 0 and p.id not in friendly_planned:
@@ -3005,36 +3027,49 @@ class FeedFrontMind(Mind):
 
         ctx.front_weights.clear()
         ctx.forward_targets.clear()
+        self._front_net_ships.clear()
+        self._rear_dest_front.clear()
         if not front_planets:
             return
 
         enemy_planets = [p for p in sim.planets.values() if p.owner == ctx.opp]
         enemy_fleets = [fl for fl in sim.fleets.values() if fl.owner == ctx.opp and fl.ships > 0.0]
+        tau_e = max(0.25, float(par.feed_fw_enemy_eta_tau_sec))
 
+        raw_weights: Dict[int, float] = {}
         for fp in front_planets:
-            w = 0.5 + fp.production / 50.0
             fa = ctx.get_full_attack(fp.id)
-            if not fa.owns_at_end:
-                w += 3.0 + max(0.0, -fa.net_ships) * 0.08
-            else:
-                w += max(0.0, 20.0 - fa.net_ships) * 0.04
-
+            self._front_net_ships[fp.id] = float(fa.net_ships)
+            w = (
+                par.feed_fw_prod_weight * (float(fp.production) * prod_rate)
+                + par.feed_fw_deficit_weight * max(0.0, -fa.net_ships)
+                - par.feed_fw_surplus_weight * max(0.0, fa.net_ships)
+            )
             for ep in enemy_planets:
-                d = max(15.0, t_view.dist(ep.id, fp.id))
-                w += (ep.ships * 0.35 + ep.production * 0.25) / (d * 0.12)
+                eta_ep = t_view.dist(ep.id, fp.id) / speed
+                w += (
+                    par.feed_fw_enemy_ship_weight * float(ep.ships)
+                    + par.feed_fw_enemy_prod_weight * (float(ep.production) * prod_rate)
+                ) * math.exp(-eta_ep / tau_e)
             for fl in enemy_fleets:
-                d = max(15.0, fleet_direct_distance(fl, fp))
-                w += (fl.ships * 0.5) / (d * 0.10)
-            ctx.front_weights[fp.id] = max(0.1, w)
+                eta_fl = fleet_calibrated_eta(fl, fp, sim, include_turn=True)
+                w += par.feed_fw_enemy_fleet_weight * float(fl.ships) * math.exp(-eta_fl / tau_e)
+            raw_weights[fp.id] = w
 
+        min_w = min(raw_weights.values(), default=0.0)
+        shift = (1.0 - min_w) if min_w < 1.0 else 0.0
+        for pid, w in raw_weights.items():
+            ctx.front_weights[pid] = w + shift
+
+        eta_exp = max(0.1, float(par.feed_target_eta_exp))
         for p in sim.planets.values():
             if p.owner != ctx.player or p.id in ctx.front_ids:
                 continue
             best_fp: Optional[Planet] = None
             best_val = -1e18
             for fp in front_planets:
-                d = max(10.0, t_view.dist(p.id, fp.id))
-                val = ctx.front_weights[fp.id] / (d ** 1.15)
+                eta_pf = max(0.15, t_view.dist(p.id, fp.id) / speed)
+                val = ctx.front_weights[fp.id] / (eta_pf ** eta_exp)
                 if val > best_val:
                     best_val = val
                     best_fp = fp
@@ -3044,18 +3079,23 @@ class FeedFrontMind(Mind):
                 if alias_p is None or (alias_p.owner != ctx.player and alias != best_fp.id):
                     alias = best_fp.id
                 ctx.forward_targets[p.id] = alias
+                self._rear_dest_front[p.id] = best_fp.id
 
     def suggest_actions(self, ctx: HiveContext) -> List[Action]:
+        if ctx.surrender_active:
+            return []
         sim = ctx.sim
         par = ctx.params
+        speed = max(1e-6, float(sim.fleet_speed))
+        max_fw = max(ctx.front_weights.values(), default=1.0)
         actions: List[Action] = []
 
-        # 1. Rear-to-front tunnel feeds (shuttle surplus ships above soft defense reserves)
+        # 1. Rear-to-front tunnel feeds (no trickle cutoff: any >=1 surplus ship weighed cleanly)
         for p in sim.planets.values():
             if p.owner != ctx.player or p.id in ctx.front_ids:
                 continue
             avail = ctx.surplus_ships(p.id)
-            if avail < 2.0:
+            if avail < 1.0:
                 continue
             target_id = ctx.forward_targets.get(p.id)
             if target_id is None or target_id == p.id:
@@ -3068,9 +3108,18 @@ class FeedFrontMind(Mind):
                     ctx.live_ships.get(p.id, 0.0) * par.feed_neutral_home_keep_frac,
                 )
                 send_amt = max(0.0, avail - keep)
-                if send_amt < 4.0:
+                if send_amt < 1.0:
                     continue
-            prio = 3.0 + min(6.0, send_amt * 0.08)
+            dest_fp = self._rear_dest_front.get(p.id, target_id)
+            rel_need = ctx.front_weights.get(dest_fp, max_fw) / max(1e-6, max_fw)
+            hop_eta = ctx.tunnels.direct_dist_for_ships(p.id, target_id, send_amt) / speed
+            prio = (
+                par.feed_base_bias
+                + par.feed_ship_weight
+                * (send_amt ** par.feed_ship_exp)
+                * (1.0 + par.feed_front_need_weight * rel_need)
+                - par.feed_eta_penalty * hop_eta
+            )
             actions.append(
                 Action.make_send(
                     priority=prio,
@@ -3082,9 +3131,57 @@ class FeedFrontMind(Mind):
                 )
             )
 
-        # 2. Forward-tunnel redirects for fleets heading to safe rear planets
+        # 2. Tunable front-to-front rebalancing (strong/safe front -> weaker/higher-need front)
+        if par.feed_rebalance_weight > 1e-6 and len(ctx.front_ids) >= 2:
+            tau_reb = max(0.25, float(par.feed_rebalance_eta_tau_sec))
+            owned_fronts = [
+                sim.planets[pid]
+                for pid in ctx.front_ids
+                if pid in sim.planets and sim.planets[pid].owner == ctx.player
+            ]
+            for p in owned_fronts:
+                surplus = ctx.surplus_ships(p.id)
+                rebal_amt = surplus * max(0.0, min(1.0, par.feed_rebalance_send_frac))
+                if rebal_amt < 1.0:
+                    continue
+                w_p = ctx.front_weights.get(p.id, 1.0)
+                net_p = self._front_net_ships.get(p.id, 0.0)
+                best_reb: Optional[Tuple[float, int, Planet]] = None
+                for weak_fp in owned_fronts:
+                    if weak_fp.id == p.id:
+                        continue
+                    w_wk = ctx.front_weights.get(weak_fp.id, 1.0)
+                    net_wk = self._front_net_ships.get(weak_fp.id, 0.0)
+                    if w_wk <= w_p + 1e-4 or net_p <= net_wk + 1e-4:
+                        continue
+                    need_gap = (w_wk - w_p) / max(1e-6, max_fw)
+                    rebal_eta = ctx.tunnels.dist_for_ships(p.id, weak_fp.id, rebal_amt) / speed
+                    prio_r = (
+                        par.feed_rebalance_bias
+                        + par.feed_rebalance_weight * rebal_amt * need_gap * math.exp(-rebal_eta / tau_reb)
+                    )
+                    if best_reb is None or prio_r > best_reb[0]:
+                        alias = ctx.tunnels.alias_id(p.id, weak_fp.id)
+                        alias_p = sim.planets.get(alias)
+                        if alias == p.id or alias_p is None or alias_p.owner != ctx.player:
+                            alias = weak_fp.id
+                        best_reb = (prio_r, alias, weak_fp)
+                if best_reb is not None:
+                    prio_r, alias, weak_fp = best_reb
+                    actions.append(
+                        Action.make_send(
+                            priority=prio_r,
+                            mind=self.name,
+                            description=f"rebal-front P{p.id}->P{alias} (for P{weak_fp.id}, {rebal_amt:.0f}s)",
+                            target_id=alias,
+                            legs=[SendLeg(src_id=p.id, desired_ships=rebal_amt, use_tunnel=False)],
+                            tags=("feed", "feed_rebalance"),
+                        )
+                    )
+
+        # 3. Forward-tunnel redirects (smooth ship-seconds saved with calibrated ETAs;
+        #    replaces crude 8% & 160u cutoffs with RedirectDefense cover state!)
         if sim.allow_redirect and ctx.forward_targets:
-            enemy_fleets = [fl for fl in sim.fleets.values() if fl.owner == ctx.opp and fl.ships >= 5.0]
             for fl in sim.fleets.values():
                 if fl.owner != ctx.player or fl.ships < 1.0 or fl.id in ctx.redirected_fleets:
                     continue
@@ -3094,22 +3191,37 @@ class FeedFrontMind(Mind):
                 tl = ctx.timelines[tp.id]
                 if tl.inc_enemy > 0.0:
                     continue
-                if any(fleet_direct_distance(efl, tp) < par.feed_anti_feint_guard_dist for efl in enemy_fleets):
-                    continue
+                # Respect RedirectDefense cluster cover on tp (replaces hard 160u anti-feint cutoff!)
+                rd_goal = ctx.redir_def_target.get(tp.id, 0.0)
+                if rd_goal > 1e-4:
+                    rem_cover = ctx.live_ships.get(tp.id, 0.0) + max(0.0, tl.inc_friendly - float(fl.ships))
+                    if rem_cover < rd_goal:
+                        continue
                 fw_id = ctx.forward_targets.get(tp.id)
                 if fw_id is None or fw_id == tp.id:
                     continue
-                fw_p = sim.planets[fw_id]
-                cur_d = fleet_direct_distance(fl, tp)
-                d_tp_fw = ctx.tunnels.raw_dist(tp.id, fw_id)
-                d_direct = fleet_direct_distance(fl, fw_p)
-                if d_direct < (cur_d + d_tp_fw) * par.feed_forward_redir_savings and cur_d > 14.0:
-                    prio = 12.0 + min(10.0, fl.ships * 0.22)
+                fw_p = sim.planets.get(fw_id)
+                if fw_p is None:
+                    continue
+                cur_eta = fleet_calibrated_eta(fl, tp, sim, include_turn=False)
+                hop_eta = ctx.tunnels.direct_dist_for_ships(tp.id, fw_id, float(fl.ships)) / speed
+                direct_eta = fleet_calibrated_eta(fl, fw_p, sim, include_turn=True)
+                time_saved = (cur_eta + hop_eta) - direct_eta
+                if time_saved > 1e-3:
+                    dest_fp = self._rear_dest_front.get(tp.id, fw_id)
+                    rel_need = ctx.front_weights.get(dest_fp, max_fw) / max(1e-6, max_fw)
+                    prio = (
+                        par.feed_fwd_redir_bias
+                        + par.feed_fwd_redir_ship_sec_weight
+                        * float(fl.ships)
+                        * time_saved
+                        * (1.0 + par.feed_front_need_weight * rel_need)
+                    )
                     actions.append(
                         Action.make_redirect(
                             priority=prio,
                             mind=self.name,
-                            description=f"fwd-redir fl#{fl.id} ({fl.ships:.0f}s) -> P{fw_id}",
+                            description=f"fwd-redir fl#{fl.id} ({fl.ships:.0f}s, -{time_saved:.2f}s) -> P{fw_id}",
                             target_id=fw_id,
                             fleet_ids=[fl.id],
                             tags=("feed", "redirect_forward"),
@@ -3123,16 +3235,20 @@ class FeedFrontMind(Mind):
             return None
         if action.has_tag("defend"):
             return None
+        par = ctx.params
+        speed = max(1e-6, float(ctx.sim.fleet_speed))
         max_w = max(ctx.front_weights.values(), default=1.0)
         if action.target_id in ctx.front_weights:
-            rel = ctx.front_weights[action.target_id] / max(0.1, max_w)
-            return Opinion(delta=0.8 + 1.8 * rel, mind=self.name, reason="strengthens active front")
+            rel = ctx.front_weights[action.target_id] / max(1e-6, max_w)
+            bonus = par.feed_grade_front_scale * rel
+            if bonus > 1e-4:
+                return Opinion(delta=bonus, mind=self.name, reason="strengthens active front")
         tp = ctx.sim.planets.get(action.target_id)
         if tp is not None and tp.owner == 0 and ctx.front_ids:
             best_f = max(ctx.front_weights.items(), key=lambda kv: kv[1])[0]
-            d_f = ctx.tunnels.raw_dist(tp.id, best_f)
-            if d_f < 120.0:
-                bonus = (1.0 - d_f / 120.0) * 2.0
+            eta_f = ctx.tunnels.raw_dist(tp.id, best_f) / speed
+            bonus = par.feed_grade_extend_scale * math.exp(-eta_f / max(0.25, par.feed_grade_extend_tau_sec))
+            if bonus > 1e-4:
                 return Opinion(delta=bonus, mind=self.name, reason="extends main front")
         return None
 
@@ -3629,49 +3745,103 @@ class OvercaptureMind(Mind):
 
 
 class DefendRushMind(Mind):
-    """Grader-only Mind: detects enemy rushes / floating deathballs and curbs unsafe over-expansion."""
+    """Grader-only Mind: smooth empire-wide rush detection & anti-overexpansion grading.
+
+    Evaluates enemy all-in commitment across ALL enemy fleets (no minimum-fleet-ship blind spot)
+    and grades non-snipe expansions by their unrecovered net ship drain over the rush horizon,
+    amplified when expanding puts our total ships behind the enemy or when we already lead in
+    production, while relieving the penalty on cheap/large contested middle planets that the
+    rushing enemy could otherwise grab to catch up!
+    """
 
     name = "DefendRush"
 
     def prepare(self, ctx: HiveContext) -> None:
         sim = ctx.sim
+        par = ctx.params
         en_fleets = [fl for fl in sim.fleets.values() if fl.owner == ctx.opp and fl.ships > 0.0]
-        en_float = sum(fl.ships for fl in en_fleets)
+        en_float = sum(float(fl.ships) for fl in en_fleets)
         ctx.enemy_floating_ships = en_float
         en_total = max(1.0, ctx.en_total_ships)
         ctx.enemy_float_ratio = en_float / en_total
 
-        max_en_fleet = max((fl.ships for fl in en_fleets), default=0.0)
+        scale_sh = max(1.0, float(par.defend_rush_fleet_scale_ships))
+        float_threat = 0.0
+        if sim.allow_redirect and en_float > 0.0:
+            base = max(0.0, min(0.95, float(par.defend_rush_float_baseline)))
+            excess = max(0.0, ctx.enemy_float_ratio - base)
+            float_threat = min(1.0, (excess / max(0.05, 1.0 - base)) * (en_float / (en_float + scale_sh)))
 
-        threat = 0.0
-        if sim.allow_redirect and max_en_fleet >= 24.0 and ctx.enemy_float_ratio >= 0.48:
-            threat = max(threat, min(1.0, (ctx.enemy_float_ratio - 0.35) * 1.5))
         inc_on_me = sum(
             ctx.timelines[p.id].inc_enemy for p in sim.planets.values() if p.owner == ctx.player
         )
-        if inc_on_me >= 20.0:
-            threat = max(threat, min(1.0, inc_on_me / max(30.0, ctx.my_total_ships * 0.65)))
+        inc_denom = max(1.0, ctx.my_total_ships * max(0.1, float(par.defend_rush_inc_ratio_scale)))
+        inc_threat = min(1.0, (inc_on_me / inc_denom) * (inc_on_me / (inc_on_me + scale_sh)))
 
-        ctx.rush_threat_level = max(0.0, min(1.0, threat))
+        ctx.rush_threat_level = max(0.0, min(1.0, max(float_threat, inc_threat)))
 
     def grade_action(self, action: Action, ctx: HiveContext) -> Optional[Opinion]:
         par = ctx.params
-        if action.action_type == "pass" or ctx.rush_threat_level < par.defend_rush_min_threat:
-            return None
+        sim = ctx.sim
         t = ctx.rush_threat_level
+        if action.action_type == "pass" or t <= 1e-4:
+            return None
 
+        prod_rate = 1.0 / float(PRODUCTION_DIVISOR)
+        speed = max(1e-6, float(sim.fleet_speed))
+
+        # 1. Smooth anti-overexpansion penalty (in ship units) with contested mid catch-up relief
         if action.has_tag("expand") and not action.has_tag("snipe") and not action.has_tag("expand_stalemate"):
-            cost = float(action.meta.get("neutral_cost", action.planned_ships(ctx.sim)))
-            if cost > 12.0 and (ctx.my_total_ships - cost) < ctx.en_total_ships - 4.0:
-                pen = -t * (cost - 10.0) * par.defend_rush_cost_penalty
-                if pen < -0.5:
-                    return Opinion(delta=max(-26.0, pen), mind=self.name, reason=f"rush-threat={t:.2f},cost={cost:.0f}")
+            cost = float(action.meta.get("neutral_cost", action.planned_ships(sim)))
+            tp = sim.planets.get(action.target_id) if action.target_id is not None else None
+            tp_prod = float(tp.production) if tp is not None else 0.0
+            rush_drain = max(0.0, cost - tp_prod * prod_rate * max(0.0, par.defend_rush_payback_horizon_sec))
+            if rush_drain > 1e-4:
+                post_deficit = max(0.0, ctx.en_total_ships - (ctx.my_total_ships - cost))
+                ship_exposure = post_deficit / max(10.0, ctx.en_total_ships)
 
-        if action.has_tag("exploit_empty") and ctx.enemy_float_ratio >= 0.50:
-            return Opinion(delta=5.0 * t, mind=self.name, reason="punishes floating deathball")
+                prod_adv = (ctx.my_total_prod - ctx.en_total_prod) / max(1.0, ctx.my_total_prod + ctx.en_total_prod)
+                prod_mult = max(0.25, 1.0 + par.defend_rush_prod_lead_slope * prod_adv)
 
-        if action.has_tag("defend") or action.has_tag("redirect_trick"):
-            return Opinion(delta=4.0 * t, mind=self.name, reason="anti-rush defense")
+                # Exception: do NOT hand cheap/large contested middle planets to a rushing enemy
+                # so they can't expand and catch up on production while we defend!
+                contest_discount = 1.0
+                if tp is not None and tp.owner == 0 and par.defend_rush_mid_contest_relief > 1e-6:
+                    my_ps = [p for p in sim.planets.values() if p.owner == ctx.player]
+                    en_ps = [p for p in sim.planets.values() if p.owner == ctx.opp]
+                    if my_ps and en_ps:
+                        d_my = min(ctx.tunnels.direct_dist(p.id, tp.id) for p in my_ps)
+                        d_en = min(ctx.tunnels.direct_dist(ep.id, tp.id) for ep in en_ps)
+                        en_access = math.exp(
+                            -max(0.0, d_en - d_my) / max(10.0, speed * max(0.25, par.defend_rush_contest_tau_sec))
+                        )
+                        eff_ratio = (tp_prod * prod_rate) / max(1.0, float(tp.ships))
+                        contest_discount = 1.0 / (
+                            1.0 + par.defend_rush_mid_contest_relief * en_access * eff_ratio * 10.0
+                        )
+
+                pen = (
+                    -t
+                    * rush_drain
+                    * (par.defend_rush_cost_penalty + par.defend_rush_deficit_scale * ship_exposure)
+                    * prod_mult
+                    * contest_discount
+                )
+                if pen < -1e-4:
+                    return Opinion(delta=pen, mind=self.name, reason=f"rush={t:.2f},drain={rush_drain:.1f}")
+
+        # 2. Tunable PV-scaled urgency boost for defending our planets under an enemy rush
+        if (
+            (action.has_tag("defend") or action.has_tag("redir_defend"))
+            and action.target_id is not None
+            and par.defend_rush_defend_pv_scale > 1e-6
+        ):
+            tp = sim.planets.get(action.target_id)
+            if tp is not None and tp.owner == ctx.player:
+                pv = _planet_defense_value(ctx, tp, delay_sec=0.0, saved_garrison=ctx.live_ships.get(tp.id, 0.0))
+                bonus = par.defend_rush_defend_pv_scale * t * pv
+                if bonus > 1e-4:
+                    return Opinion(delta=bonus, mind=self.name, reason=f"anti-rush defense (t={t:.2f})")
 
         return None
 

@@ -541,10 +541,73 @@ class HiveMindParams:
     exploit_max_enemy_ships: float = _p(9.0, 2.0, 25.0, "exploit", "Max ships for enemy planet to count as empty")
     exploit_min_enemy_prod: float = _p(40.0, 15.0, 90.0, "exploit", "Min prod for enemy planet to exploit")
 
-    feed_neutral_home_keep_frac: float = _p(0.10, 0.0, 0.45, "feed", "Home fraction kept while staging to neutral (redir ON)")
-    feed_neutral_home_keep_min: float = _p(8.0, 0.0, 30.0, "feed", "Min home ships kept while staging to neutral (redir ON)")
-    feed_forward_redir_savings: float = _p(0.92, 0.70, 0.99, "feed", "Distance ratio needed for forward-tunnel redirect")
-    feed_anti_feint_guard_dist: float = _p(160.0, 50.0, 280.0, "feed", "Hold rear-bound fleet if enemy fleet within dist")
+    # ------------------------------------------------------------------
+    # 8b. FeedFrontMind Parameters (Smooth Front Weights, Feeds, Rebalance & Fwd Redirects)
+    # ------------------------------------------------------------------
+    feed_fw_prod_weight: float = _p(
+        1.0, 0.0, 4.0, "feed", "Front-weight scale on planet production (ships/sec)"
+    )
+    feed_fw_deficit_weight: float = _p(
+        0.12, 0.0, 1.0, "feed", "Front-weight increase per FullAttack deficit ship"
+    )
+    feed_fw_surplus_weight: float = _p(
+        0.04, 0.0, 0.5, "feed", "Front-weight decrease per FullAttack surplus ship"
+    )
+    feed_fw_enemy_ship_weight: float = _p(
+        0.15, 0.0, 1.0, "feed", "Front-weight per nearby enemy planet ship"
+    )
+    feed_fw_enemy_prod_weight: float = _p(
+        1.20, 0.0, 6.0, "feed", "Front-weight per nearby enemy planet prod (ships/sec)"
+    )
+    feed_fw_enemy_fleet_weight: float = _p(
+        0.25, 0.0, 1.5, "feed", "Front-weight per nearby enemy fleet ship"
+    )
+    feed_fw_enemy_eta_tau_sec: float = _p(
+        3.0, 0.5, 10.0, "feed", "Smooth exponential ETA decay (s) for enemy pressure on fronts"
+    )
+    feed_target_eta_exp: float = _p(
+        1.15, 0.2, 3.0, "feed", "ETA exponent when routing rear planets to weighted fronts"
+    )
+    feed_base_bias: float = _p(1.5, -10.0, 15.0, "feed", "Baseline priority offset (ships) for rear->front feeds")
+    feed_ship_weight: float = _p(0.22, 0.0, 2.0, "feed", "Ship-value scale on sent ships for rear->front feeds")
+    feed_ship_exp: float = _p(0.75, 0.2, 1.5, "feed", "Sublinear exponent on sent ships for rear->front feeds")
+    feed_front_need_weight: float = _p(
+        0.85, 0.0, 3.0, "feed", "Multiplier boost for higher-need destination front"
+    )
+    feed_eta_penalty: float = _p(0.25, 0.0, 3.0, "feed", "Priority penalty per second of hop transit time")
+    feed_neutral_home_keep_frac: float = _p(
+        0.10, 0.0, 0.45, "feed", "Home fraction kept while staging to neutral (redir ON)"
+    )
+    feed_neutral_home_keep_min: float = _p(
+        8.0, 0.0, 30.0, "feed", "Min home ships kept while staging to neutral (redir ON)"
+    )
+    feed_rebalance_bias: float = _p(
+        -1.0, -15.0, 15.0, "feed", "Baseline priority offset (ships) for front-to-front rebalancing"
+    )
+    feed_rebalance_weight: float = _p(
+        0.18, 0.0, 2.0, "feed", "Ship-value scale on rebalancing surplus from strong to weaker front"
+    )
+    feed_rebalance_send_frac: float = _p(
+        0.45, 0.1, 1.0, "feed", "Fraction of strong front surplus considered for rebalancing"
+    )
+    feed_rebalance_eta_tau_sec: float = _p(
+        2.5, 0.4, 8.0, "feed", "Transit-time decay (s) for front-to-front rebalancing"
+    )
+    feed_fwd_redir_bias: float = _p(
+        1.0, -10.0, 20.0, "feed", "Baseline priority offset (ships) for forward-tunnel fleet redirects"
+    )
+    feed_fwd_redir_ship_sec_weight: float = _p(
+        0.18, 0.0, 2.0, "feed", "Ship-value per ship-second saved by forward-tunnel redirect"
+    )
+    feed_grade_front_scale: float = _p(
+        2.5, 0.0, 12.0, "feed", "Grader bonus scale * relative front weight for reinforcing a front"
+    )
+    feed_grade_extend_scale: float = _p(
+        2.0, 0.0, 12.0, "feed", "Grader bonus scale for expanding neutrals near our hottest front"
+    )
+    feed_grade_extend_tau_sec: float = _p(
+        2.5, 0.4, 8.0, "feed", "Smooth ETA decay (s) for extending our main front onto neutrals"
+    )
 
     redirect_overkill_threshold: float = _p(7.0, 2.0, 25.0, "redirect", "Surplus above which excess fleet redirects")
     redirect_hopeless_margin: float = _p(10.0, 2.0, 30.0, "redirect", "Score gain needed to retarget hopeless fleet")
@@ -575,8 +638,37 @@ class HiveMindParams:
 
     overcapture_excess_threshold: float = _p(4.0, 1.0, 15.0, "graders", "Neutral excess ship threshold")
     overcapture_excess_penalty: float = _p(0.70, 0.1, 2.5, "graders", "Penalty per excess neutral ship")
-    defend_rush_min_threat: float = _p(0.25, 0.05, 0.80, "graders", "Min rush threat to curb expansion")
-    defend_rush_cost_penalty: float = _p(0.95, 0.0, 3.0, "graders", "Penalty slope on expensive neutral under rush")
+    # DefendRushMind: smooth empire-wide rush detection & anti-overexpansion grading
+    defend_rush_float_baseline: float = _p(
+        0.35, 0.05, 0.75, "graders", "Enemy float-ratio baseline above which floating rush threat ramps"
+    )
+    defend_rush_fleet_scale_ships: float = _p(
+        20.0, 5.0, 80.0, "graders", "Smooth ship-count scale for enemy rush commitment (no hard min cutoff)"
+    )
+    defend_rush_inc_ratio_scale: float = _p(
+        0.65, 0.15, 1.50, "graders", "Incoming-wave fraction of our ships corresponding to max rush threat"
+    )
+    defend_rush_payback_horizon_sec: float = _p(
+        4.0, 0.0, 15.0, "graders", "Rush survival horizon (s) for crediting fast neutral payback"
+    )
+    defend_rush_cost_penalty: float = _p(
+        0.65, 0.0, 3.0, "graders", "Base penalty per unrecovered drain ship on expands under rush"
+    )
+    defend_rush_deficit_scale: float = _p(
+        1.20, 0.0, 5.0, "graders", "Extra penalty scale when expanding drops us below enemy total ships"
+    )
+    defend_rush_prod_lead_slope: float = _p(
+        0.80, -1.0, 3.0, "graders", "Extra expand-caution slope when we already lead in production"
+    )
+    defend_rush_contest_tau_sec: float = _p(
+        2.0, 0.4, 8.0, "graders", "ETA decay (s) for enemy accessibility to mid catch-up neutrals"
+    )
+    defend_rush_mid_contest_relief: float = _p(
+        1.50, 0.0, 6.0, "graders", "Penalty relief on cheap high-prod mid neutrals enemy could grab to catch up"
+    )
+    defend_rush_defend_pv_scale: float = _p(
+        0.10, 0.0, 1.0, "graders", "PV-scaled urgency boost for defending our planets under an enemy rush"
+    )
 
     # ------------------------------------------------------------------
     # Serialization & Optimizer Vector Interface
