@@ -21,6 +21,7 @@ from .minds import (
     RedirectMind,
     RedirectStabilityMind,
     SnipeMind,
+    SurrenderMind,
     compute_cluster_tie_down,
 )
 from .params import (
@@ -52,6 +53,7 @@ __all__ = [
     "extract_game_features",
     "ClusterCoverResult",
     "compute_cluster_tie_down",
+    "SurrenderMind",
     "DefendMind",
     "RedirectDefenseMind",
     "EvacuateMind",

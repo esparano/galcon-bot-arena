@@ -21,6 +21,7 @@ from galcon_bot_arena.bots.hivemind import (
     RedirectStabilityMind,
     SendLeg,
     SnipeMind,
+    SurrenderMind,
     compute_cluster_tie_down,
     extract_game_features,
 )
@@ -789,7 +790,7 @@ def test_evacuate_mind_fires_100pct_harasser_only_when_doomed_and_imminent() -> 
     assert evac_nr[0].percent == 100
     assert evac_nr[0].dst_id == 1
 
-    # Scenario 5: Last planet alive is about to be overwhelmed -> fires 100% into enemy harasser (transitions to Float!)
+    # Scenario 5: Very last planet alive must NOT evacuate (avoid stalling out lost games!)
     planets_last = [
         Planet(2, 1, 22.0, 180.0, 160.0, 80.0, 20.0),
         Planet(3, 2, 35.0, 360.0, 160.0, 90.0, 22.0),
@@ -804,12 +805,36 @@ def test_evacuate_mind_fires_100pct_harasser_only_when_doomed_and_imminent() -> 
         target=2,
         radius=5.0,
         num_units=1,
-        units=[[224.0, 160.0]],
+        units=[[218.0, 160.0]],
         unit_headings=[[-1.0, 0.0]],
     )
     sim_last = GalconSim(planets_last, [en_last], allow_redirect=True, use_cpp=True)
     orders_last = HiveMindBot().act(sim_last, player=1)
-    assert any(isinstance(o, SendOrder) and o.src_id == 2 and o.dst_id == 3 and o.percent == 100 for o in orders_last)
+    assert not any(isinstance(o, SendOrder) and o.src_id == 2 and o.percent == 100 for o in orders_last)
+
+    # Scenario 7: Doomed planet embedded inside OUR OWN cluster (closer to friendly P1 than enemy P3)
+    # must NOT evacuate by default, avoiding handing an undamaged fortress inside our core cluster!
+    planets_own_cluster = [
+        Planet(1, 1, 10.0, 80.0, 160.0, 100.0, 22.0),   # Friendly neighbor 50u away (too few ships to save P2)
+        Planet(2, 1, 20.0, 170.0, 160.0, 80.0, 18.0),   # Doomed planet inside our cluster (d_my=50 << d_en=210)
+        Planet(3, 2, 40.0, 420.0, 160.0, 100.0, 22.0),  # Enemy planet far away
+    ]
+    en_own = Fleet(
+        id=955,
+        owner=2,
+        ships=50.0,
+        x=206.0,  # 0.35s ETA on P2
+        y=160.0,
+        source=3,
+        target=2,
+        radius=5.0,
+        num_units=1,
+        units=[[206.0, 160.0]],
+        unit_headings=[[-1.0, 0.0]],
+    )
+    sim_own = GalconSim(planets_own_cluster, [en_own], allow_redirect=True, use_cpp=True)
+    orders_own = HiveMindBot().act(sim_own, player=1)
+    assert not any(isinstance(o, SendOrder) and o.src_id == 2 and o.percent == 100 for o in orders_own)
 
     # Scenario 6: JIT-defended planet (DefendMind reserves nearby P1 for JIT launch) must NEVER be evacuated!
     planets_jit = [
@@ -1020,6 +1045,58 @@ def test_snipe_mind_last_second_anti_snipe_leading_edge() -> None:
     assert any(isinstance(o, RedirOrder) and o.fleet_id == 972 and o.dst_id == 3 for o in orders_close)
     assert bot_close.last_decision_trace is not None
     assert any(a.mind_name == "Snipe" and a.has_tag("anti_snipe") for a in bot_close.last_decision_trace.chosen)
+
+
+def test_surrender_mind_passes_all_planets_disables_evac_and_crashes_fleets_into_neutral() -> None:
+    # Hopeless blowout at tick 50: we have 2 weak planets (15 ships total, 60 prod) + 12-ship fleet
+    # vs enemy 200 ships & 300 prod. Neutral P5 (8 ships) would flip if hit; Neutral P6 (35 ships, 90 prod)
+    # cleanly absorbs our 12-ship fleet without flipping!
+    planets = [
+        Planet(1, 1, 7.0, 60.0, 160.0, 30.0, 14.0),
+        Planet(2, 1, 8.0, 260.0, 160.0, 30.0, 14.0),   # Even under imminent attack, Evacuate must stay OFF!
+        Planet(3, 2, 100.0, 400.0, 100.0, 150.0, 24.0),
+        Planet(4, 2, 100.0, 400.0, 220.0, 150.0, 24.0),
+        Planet(5, 0, 8.0, 160.0, 120.0, 80.0, 18.0),   # Too weak: 12-ship fleet would capture it!
+        Planet(6, 0, 35.0, 180.0, 220.0, 90.0, 20.0),  # Absorbs 12-ship fleet cleanly without capturing!
+    ]
+    my_fl = Fleet(
+        id=980,
+        owner=1,
+        ships=12.0,
+        x=150.0,
+        y=160.0,
+        source=1,
+        target=3,
+        radius=4.0,
+        num_units=1,
+        units=[[150.0, 160.0]],
+        unit_headings=[[1.0, 0.0]],
+    )
+    en_kill = Fleet(
+        id=981,
+        owner=2,
+        ships=40.0,
+        x=290.0,  # 0.30s ETA on P2
+        y=160.0,
+        source=3,
+        target=2,
+        radius=5.0,
+        num_units=1,
+        units=[[290.0, 160.0]],
+        unit_headings=[[-1.0, 0.0]],
+    )
+    sim = GalconSim(planets, [my_fl, en_kill], allow_redirect=True, use_cpp=True)
+    sim.tick = 50
+    bot = HiveMindBot(record_trace=True)
+    orders = bot.act(sim, player=1)
+
+    # All planets must pass (zero SendOrders — EvacuateMind is disabled!)
+    assert not any(isinstance(o, SendOrder) for o in orders)
+    # Existing 12-ship fleet must crash into absorbing neutral P6 (NOT P5 which it would capture!)
+    assert any(isinstance(o, RedirOrder) and o.fleet_id == 980 and o.dst_id == 6 for o in orders)
+    assert bot.last_decision_trace is not None
+    assert any(a.mind_name == "Surrender" for a in bot.last_decision_trace.chosen)
+
 
 
 

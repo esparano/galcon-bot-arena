@@ -9,6 +9,9 @@ Priority calibration framework:
 
 Mind roster:
 - **Hybrid Minds** (both suggest Actions and grade others', plus optional ``prepare``):
+  - ``SurrenderMind``: detects hopeless positions, vetoes all planet orders (passing),
+    disables ``EvacuateMind``/``FloatMind``, and crashes remaining fleets into the nearest
+    absorbing high-value neutral without capturing it so lost games end cleanly.
   - ``DefendMind``: explicit incoming-threat reserves, Joint Planet + Fleet defense,
     immediate recaptures, and exposure grading.
   - ``RedirectDefenseMind``: spatial distance-falloff cluster reservations against
@@ -55,6 +58,7 @@ __all__ = [
     "HiveContext",
     "ClusterCoverResult",
     "compute_cluster_tie_down",
+    "SurrenderMind",
     "DefendMind",
     "RedirectDefenseMind",
     "EvacuateMind",
@@ -274,6 +278,140 @@ def _best_offensive_target_scored(
 # ---------------------------------------------------------------------------
 # Hybrid Minds (Propose + Grade, plus optional prepare)
 # ---------------------------------------------------------------------------
+
+
+class SurrenderMind(Mind):
+    """Hybrid Mind: detects hopeless games, makes all planets pass, and wastes fleets cleanly.
+
+    When triggered (``ctx.surrender_active = True``):
+    - Disables ``EvacuateMind`` and ``FloatMind`` so lost games are never stalled out.
+    - Vetoes all actions from other minds via ``grade_action`` so every planet passes.
+    - Redirects remaining friendly fleets (when Redirects ON) into the nearest high-value
+      neutral that absorbs them *without capturing it* (or nearest fortified enemy planet
+      if no neutral can absorb the fleet), ending the game as quickly as possible.
+      *(Ready to emit a dedicated Surrender order if the simulator/arena adds one.)*
+    """
+
+    name = "Surrender"
+
+    def prepare(self, ctx: HiveContext) -> None:
+        ctx.surrender_active = False
+        sim = ctx.sim
+        par = ctx.params
+        if par.surrender_enabled <= 0.5:
+            return
+
+        my_planets = [p for p in sim.planets.values() if p.owner == ctx.player]
+        en_planets = [p for p in sim.planets.values() if p.owner == ctx.opp]
+        if not en_planets:
+            return
+
+        # Case 1: Zero planets left — surrender if no realistic capture/comeback exists
+        if not my_planets:
+            if not sim.allow_redirect:
+                ctx.surrender_active = True
+                return
+            my_fleets = [fl for fl in sim.fleets.values() if fl.owner == ctx.player and fl.ships >= 1.0]
+            max_fl = max((fl.ships for fl in my_fleets), default=0.0)
+            min_cap_cost = min((p.ships for p in sim.planets.values()), default=1e9)
+            cannot_capture_any = max_fl <= min_cap_cost + 1.0
+            hopeless_ships = (
+                ctx.en_total_ships >= 20.0
+                and ctx.my_total_ships <= ctx.en_total_ships * par.surrender_ship_ratio
+            )
+            if cannot_capture_any or hopeless_ships:
+                ctx.surrender_active = True
+            return
+
+        # Case 2: Crushing ship AND production deficit after early game
+        if sim.tick < int(par.surrender_min_tick):
+            return
+        if ctx.en_total_ships < par.surrender_min_enemy_ships:
+            return
+        if (
+            ctx.my_total_ships <= ctx.en_total_ships * par.surrender_ship_ratio
+            and ctx.my_total_prod <= ctx.en_total_prod * par.surrender_prod_ratio
+        ):
+            ctx.surrender_active = True
+
+    def suggest_actions(self, ctx: HiveContext) -> List[Action]:
+        if not ctx.surrender_active:
+            return []
+        sim = ctx.sim
+        if not sim.allow_redirect:
+            return []
+
+        my_fleets = [
+            fl
+            for fl in sim.fleets.values()
+            if fl.owner == ctx.player and fl.ships >= 1.0 and fl.id not in ctx.redirected_fleets
+        ]
+        if not my_fleets:
+            return []
+
+        neutrals = [p for p in sim.planets.values() if p.owner == 0]
+        en_planets = [p for p in sim.planets.values() if p.owner == ctx.opp]
+
+        # Track ships already committed toward each neutral so crashing multiple fleets won't flip it!
+        committed_to_neutral: Dict[int, float] = {}
+        for np_p in neutrals:
+            tl = ctx.timelines[np_p.id]
+            committed_to_neutral[np_p.id] = tl.inc_friendly + max(0.0, ctx.extra_inc_my.get(np_p.id, 0.0))
+
+        actions: List[Action] = []
+        for fl in my_fleets:
+            cur_tp = sim.planets.get(fl.target)
+            # If already crashing safely into an absorbing neutral (won't capture it), keep flying!
+            if cur_tp is not None and cur_tp.owner == 0:
+                if float(cur_tp.ships) > committed_to_neutral.get(cur_tp.id, fl.ships) + 0.5:
+                    continue
+
+            # Prefer the nearest high-value neutral that cleanly absorbs `fl` WITHOUT capturing it
+            best_neu: Optional[Tuple[float, Planet]] = None
+            for np_p in neutrals:
+                already = committed_to_neutral.get(np_p.id, 0.0)
+                if cur_tp is not None and cur_tp.id == np_p.id:
+                    already = max(0.0, already - fl.ships)
+                if float(np_p.ships) <= already + fl.ships + 1.0:
+                    continue  # Would capture (or nearly capture) the neutral!
+                d = fleet_direct_distance(fl, np_p)
+                # Nearest high-value neutral (proximity dominates, high neutral value breaks ties)
+                sc = -d + float(np_p.production) * 0.25 + float(np_p.ships) * 0.15
+                if best_neu is None or sc > best_neu[0]:
+                    best_neu = (sc, np_p)
+
+            target_p: Optional[Planet] = None
+            mode = "crash-neutral"
+            if best_neu is not None:
+                target_p = best_neu[1]
+                committed_to_neutral[target_p.id] = committed_to_neutral.get(target_p.id, 0.0) + fl.ships
+            elif en_planets:
+                # Fallback: no neutral can absorb without flipping -> crash into nearest fortified enemy planet
+                absorbing_en = [ep for ep in en_planets if float(ep.ships) > fl.ships + 1.0]
+                pool = absorbing_en if absorbing_en else en_planets
+                target_p = min(pool, key=lambda ep: fleet_direct_distance(fl, ep))
+                mode = "crash-enemy"
+
+            if target_p is not None and (cur_tp is None or target_p.id != cur_tp.id):
+                actions.append(
+                    Action.make_redirect(
+                        priority=500.0,
+                        mind=self.name,
+                        description=f"surrender {mode} fl#{fl.id} ({fl.ships:.0f}s) -> P{target_p.id}",
+                        target_id=target_p.id,
+                        fleet_ids=[fl.id],
+                        tags=("surrender", "surrender_crash"),
+                    )
+                )
+
+        return actions
+
+    def grade_action(self, action: Action, ctx: HiveContext) -> Optional[Opinion]:
+        if not ctx.surrender_active:
+            return None
+        if action.action_type == "pass" or action.has_tag("surrender"):
+            return None
+        return Opinion(delta=-10000.0, mind=self.name, reason="surrendering: pass all planets")
 
 
 class DefendMind(Mind):
@@ -640,6 +778,8 @@ class EvacuateMind(Mind):
     name = "Evacuate"
 
     def suggest_actions(self, ctx: HiveContext) -> List[Action]:
+        if ctx.surrender_active:
+            return []
         sim = ctx.sim
         par = ctx.params
         speed = max(1e-6, float(sim.fleet_speed))
@@ -648,7 +788,8 @@ class EvacuateMind(Mind):
         my_planets = [p for p in sim.planets.values() if p.owner == ctx.player]
         enemy_planets = [p for p in sim.planets.values() if p.owner == ctx.opp]
         neutral_planets = [p for p in sim.planets.values() if p.owner == 0]
-        if not my_planets:
+        # Never evacuate our very last planet alive (don't stall out lost games).
+        if len(my_planets) <= 1 or not enemy_planets:
             return []
 
         avail_fleets: List[Fleet] = (
@@ -722,11 +863,25 @@ class EvacuateMind(Mind):
                 if backup_reach >= need:
                     continue
 
-            # Confirmed doomed with no backup: value converting ships_now into a mobile fleet
-            # minus the tiny fraction of production forfeited before impact.
+            # Confirmed doomed with no backup: be careful NOT to abandon core friendly-cluster
+            # planets or key central mid-positions as undamaged enemy fortresses — strongly prefer
+            # evacuating exposed outposts deep in or near the enemy's cluster!
+            d_near_en = min(ctx.tunnels.direct_dist(p.id, ep.id) for ep in enemy_planets)
+            d_near_my = min(ctx.tunnels.direct_dist(p.id, fp.id) for fp in my_planets if fp.id != p.id)
+            enemy_depth = (d_near_my - d_near_en) / max(40.0, d_near_my + d_near_en)
+            if enemy_depth < par.evac_min_enemy_depth:
+                continue
+
+            cent_adv = max(0.0, ctx.tunnels.geom.static_closeness_adv.get(p.id, 0.0))
+            pos_adjust = (
+                par.evac_enemy_depth_bonus * max(0.0, enemy_depth)
+                - par.evac_core_cluster_penalty * max(0.0, -enemy_depth)
+                - par.evac_mid_centrality_penalty * cent_adv * (float(p.production) / 100.0)
+            )
+
             lost_prod = float(p.production) * prod_rate * max(0.0, loss_eta - 0.15)
             per_ship = par.evac_harass_value_per_ship if sim.allow_redirect else par.evac_noredir_value_per_ship
-            base_prio = par.evac_base_bonus + per_ship * ships_now - lost_prod
+            base_prio = par.evac_base_bonus + per_ship * ships_now + pos_adjust - lost_prod
             evac_leg = SendLeg(src_id=p.id, desired_ships=ships_now, use_tunnel=False, respect_reservations=False)
 
             # Candidate A: Enemy harasser vector (Redirects ON) or clean counter-capture (ON / OFF)
@@ -1955,7 +2110,7 @@ class FloatMind(Mind):
 
     def suggest_actions(self, ctx: HiveContext) -> List[Action]:
         sim = ctx.sim
-        if not sim.allow_redirect:
+        if ctx.surrender_active or not sim.allow_redirect:
             return []
         speed = max(1e-6, float(sim.fleet_speed))
         prod_rate = 1.0 / float(PRODUCTION_DIVISOR)

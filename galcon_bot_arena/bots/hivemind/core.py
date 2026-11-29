@@ -244,6 +244,8 @@ class HiveContext:
     # SnipeMind ambush accounting: neutral_id -> (enemy_cap_eta, enemy_leftover); planet_id -> ships reserved
     snipe_targets: Dict[int, Tuple[float, float]] = field(default_factory=dict)
     snipe_reserved: Dict[int, float] = field(default_factory=dict)
+    # SurrenderMind flag: when True, all planets pass, Evacuate/Float disable, and fleets crash into neutrals
+    surrender_active: bool = False
     # Symmetric PressureMind enemy tie-down accounting (friendly fleet_id -> enemy ships tied down)
     fleet_enemy_tiedown: Dict[int, float] = field(default_factory=dict)
     # CenterControlMind dynamic in-play closeness advantage (planet_id -> seconds faster than median)

@@ -26,6 +26,7 @@ if TYPE_CHECKING:
 
 # Canonical list of built-in HiveMind Mind names (proposers, hybrids, graders).
 MIND_NAMES: Tuple[str, ...] = (
+    "Surrender",
     "Defend",
     "RedirectDefense",
     "Evacuate",
@@ -312,6 +313,19 @@ class HiveMindParams:
     evac_harass_min_dist: float = _p(85.0, 20.0, 200.0, "evacuate", "Preferred min flight dist for Redirects-ON harasser")
     evac_enemy_harass_bonus: float = _p(5.5, -10.0, 20.0, "evacuate", "Priority bonus for enemy harasser launch (Redirects ON)")
     evac_friendly_rally_bonus: float = _p(3.5, -10.0, 20.0, "evacuate", "Priority bonus for rallying to a friendly planet")
+    evac_min_enemy_depth: float = _p(0.0, -1.0, 0.80, "evacuate", "Min enemy-cluster depth (d_my-d_en)/(d_my+d_en) to evacuate")
+    evac_enemy_depth_bonus: float = _p(8.0, 0.0, 25.0, "evacuate", "Priority bonus for evacuating deep enemy-cluster outposts")
+    evac_core_cluster_penalty: float = _p(14.0, 0.0, 40.0, "evacuate", "Penalty for abandoning planets inside our own cluster")
+    evac_mid_centrality_penalty: float = _p(6.0, 0.0, 25.0, "evacuate", "Caution penalty for abandoning key central mid-planets")
+
+    # ------------------------------------------------------------------
+    # 6d. SurrenderMind Parameters (End Hopeless Games Cleanly Without Stalling)
+    # ------------------------------------------------------------------
+    surrender_enabled: float = _p(1.0, 0.0, 1.0, "surrender", "Enable SurrenderMind (>0.5 active)")
+    surrender_min_tick: float = _p(32.0, 8.0, 160.0, "surrender", "Earliest tick to surrender while still holding planets")
+    surrender_min_enemy_ships: float = _p(50.0, 15.0, 150.0, "surrender", "Min enemy ships before triggering surrender")
+    surrender_ship_ratio: float = _p(0.18, 0.05, 0.45, "surrender", "Surrender when my_ships <= en_ships * ratio")
+    surrender_prod_ratio: float = _p(0.30, 0.05, 0.65, "surrender", "Surrender when my_prod <= en_prod * ratio")
 
     # ------------------------------------------------------------------
     # 6c. SnipeMind Tactical Parameters (Split-Second Sniping & Last-Second Anti-Sniping)
@@ -487,6 +501,7 @@ class LinearWeightPolicy:
             return max(0.0, val)
 
         table: Dict[str, MindWeights] = {
+            "Surrender": MindWeights(propose_weight=1.0, grade_weight=1.0),
             "Defend": MindWeights(
                 propose_weight=_pos(
                     p.w_defend_propose + p.ctx_defend_ship_adv * sa + p.ctx_defend_prod_adv * pa + p.ctx_defend_threat * th

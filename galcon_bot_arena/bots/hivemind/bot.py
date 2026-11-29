@@ -45,6 +45,7 @@ from .minds import (
     RedirectMind,
     RedirectStabilityMind,
     SnipeMind,
+    SurrenderMind,
     _effective_target_state,
 )
 from .params import (
@@ -61,7 +62,9 @@ def default_minds() -> List[Mind]:
     """Return the default ordered HiveMind roster (hybrids, proposers, and graders)."""
     return [
         # Preparation & core hybrid minds
-        # (Defend prepares explicit threats first; RedirectDefense adds cluster-falloff cover next)
+        # (Surrender prepares first so Evacuate/Float immediately yield when surrendering;
+        #  Defend prepares explicit threats next; RedirectDefense adds cluster-falloff cover)
+        SurrenderMind(),
         DefendMind(),
         RedirectDefenseMind(),
         EvacuateMind(),
