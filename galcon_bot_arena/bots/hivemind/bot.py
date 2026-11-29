@@ -1,11 +1,13 @@
-"""HiveMind v0.3.6: Parameterized, Position-Conditioned Propose + Grade Galcon bot.
+"""HiveMind v1.0.0: Parameterized, Position-Conditioned Propose + Grade Galcon bot.
 
 Architecture:
+- Separate Redirects-ON and Redirects-OFF parameter profiles (loaded automatically from
+  ``profiles/latest_redir_{on,off}.json`` unless an explicit ``params`` override is passed).
 - Every ``Mind`` participates in a unified per-tick deliberation loop:
   1. ``extract_game_features(ctx)`` & ``MindWeightPolicy.compute_weights(...)`` compute
      position-conditioned proposal/grading weights for every Mind on the current tick
      (``LinearWeightPolicy`` driven by ``HiveMindParams`` by default, or any drop-in NN).
-  2. ``prepare(ctx)`` computes shared tactical state, explicit & spatial redirect-defense
+  2. ``prepare(ctx)`` computes shared tactical state, explicit & spatial float-defense
      reservations, front weights, and symmetric enemy tie-down metrics.
   3. In each deliberation round (up to ``max_rounds`` per tick):
      - Proposer & hybrid minds call ``suggest_actions(ctx)`` on the exact live state;
@@ -21,6 +23,7 @@ Architecture:
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from galcon_bot_arena.sim import GalconSim, Order
@@ -85,14 +88,39 @@ def default_minds() -> List[Mind]:
     ]
 
 
+HIVEMIND_VERSION = "1.0.0"
+PROFILES_DIR = Path(__file__).resolve().parent / "profiles"
+_PROFILE_CACHE: Dict[Tuple[str, float], HiveMindParams] = {}
+
+
+def load_default_params(allow_redirect: bool) -> HiveMindParams:
+    """Load the saved ``latest_redir_{on,off}.json`` profile if present, else default ``HiveMindParams()``."""
+    fname = "latest_redir_on.json" if allow_redirect else "latest_redir_off.json"
+    path = PROFILES_DIR / fname
+    if not path.is_file():
+        return HiveMindParams()
+    mtime = path.stat().st_mtime
+    ckey = (str(path), mtime)
+    cached = _PROFILE_CACHE.get(ckey)
+    if cached is not None:
+        return cached
+    loaded = HiveMindParams.load_json(path)
+    _PROFILE_CACHE[ckey] = loaded
+    return loaded
+
+
 class HiveMindBot:
     """Modular, parameterizable Propose + Grade HiveMind bot (``GalconBot`` protocol)."""
+
+    version: str = HIVEMIND_VERSION
 
     def __init__(
         self,
         *,
         minds: Optional[Sequence[Mind]] = None,
         params: Optional[HiveMindParams] = None,
+        params_redir_on: Optional[HiveMindParams] = None,
+        params_redir_off: Optional[HiveMindParams] = None,
         weight_policy: Optional[MindWeightPolicy] = None,
         record_trace: bool = False,
         max_rounds: int = 16,
@@ -100,10 +128,25 @@ class HiveMindBot:
         self._geom: Optional[StaticMapGeometry] = None
         self._geom_sig: Optional[Tuple[Tuple[int, int, int, int], ...]] = None
         self._fleet_redir_history: Dict[int, Tuple[int, int]] = {}
-        self.params: HiveMindParams = params if params is not None else HiveMindParams()
-        self.weight_policy: MindWeightPolicy = (
-            weight_policy if weight_policy is not None else LinearWeightPolicy(self.params)
+        if params is not None:
+            self.params_redir_on: HiveMindParams = params
+            self.params_redir_off: HiveMindParams = params
+        else:
+            self.params_redir_on = (
+                params_redir_on if params_redir_on is not None else load_default_params(allow_redirect=True)
+            )
+            self.params_redir_off = (
+                params_redir_off if params_redir_off is not None else load_default_params(allow_redirect=False)
+            )
+        self.params: HiveMindParams = self.params_redir_on
+        self._explicit_weight_policy: Optional[MindWeightPolicy] = weight_policy
+        self._policy_on: MindWeightPolicy = (
+            weight_policy if weight_policy is not None else LinearWeightPolicy(self.params_redir_on)
         )
+        self._policy_off: MindWeightPolicy = (
+            weight_policy if weight_policy is not None else LinearWeightPolicy(self.params_redir_off)
+        )
+        self.weight_policy: MindWeightPolicy = self._policy_on
         self.minds: List[Mind] = list(minds) if minds is not None else default_minds()
         self.record_trace: bool = bool(record_trace)
         self.max_rounds: int = max(1, int(max_rounds))
@@ -153,13 +196,22 @@ class HiveMindBot:
                 if fid not in alive_fids or sim.tick < self._fleet_redir_history[fid][0]:
                     self._fleet_redir_history.pop(fid, None)
 
+        active_params = self.params_redir_on if sim.allow_redirect else self.params_redir_off
+        active_policy = (
+            self._explicit_weight_policy
+            if self._explicit_weight_policy is not None
+            else (self._policy_on if sim.allow_redirect else self._policy_off)
+        )
+        self.params = active_params
+        self.weight_policy = active_policy
+
         ctx = HiveContext(
             sim=sim,
             player=player,
             opp=opp,
             tunnels=tunnels,
             timelines=timelines,
-            params=self.params,
+            params=active_params,
             reservations=ShipReservations(),
             live_ships=live_ships,
             front_ids={p.id for p in fronts if p.owner == player},
@@ -173,7 +225,7 @@ class HiveMindBot:
 
         # Phase 0: Compute position-conditioned Mind weights for this tick.
         features = extract_game_features(ctx)
-        mind_weights = self.weight_policy.compute_weights(features, [m.name for m in self.minds])
+        mind_weights = active_policy.compute_weights(features, [m.name for m in self.minds])
         ctx.features = features
         ctx.mind_weights = mind_weights
         default_mw = MindWeights()

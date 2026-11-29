@@ -175,6 +175,19 @@ def fleet_obstruction_detour(
     return det
 
 
+def _get_sim_tick_caches(sim: GalconSim) -> Tuple[Dict[tuple, float], Dict[tuple, Tuple[float, float, float, float]]]:
+    """Return per-tick lossless ``(turn_cache, eta_cache)`` attached to ``sim``."""
+    tick = sim.tick
+    if getattr(sim, "_hm_eta_cache_tick", None) != tick:
+        sim._hm_eta_cache_tick = tick  # type: ignore[attr-defined]
+        turn_c: Dict[tuple, float] = {}
+        eta_c: Dict[tuple, Tuple[float, float, float, float]] = {}
+        sim._hm_turn_cache = turn_c  # type: ignore[attr-defined]
+        sim._hm_eta_cache = eta_c  # type: ignore[attr-defined]
+        return turn_c, eta_c
+    return sim._hm_turn_cache, sim._hm_eta_cache  # type: ignore[attr-defined]
+
+
 def fleet_redirect_turn_time(fleet: Fleet, target: Planet, sim: GalconSim) -> float:
     """Extra travel time (seconds) caused by turning ``fleet`` from its current heading toward ``target``.
 
@@ -183,10 +196,17 @@ def fleet_redirect_turn_time(fleet: Fleet, target: Planet, sim: GalconSim) -> fl
     ``R * sin(theta)`` along the target axis, so the net time penalty is ``(theta - sin(theta)) / omega``
     (0.0s at 0 deg, ~0.15s at 90 deg, ~0.80s for a 180 deg U-turn).
     """
+    turn_cache, _ = _get_sim_tick_caches(sim)
+    ckey = (fleet.id, target.id, fleet.x, fleet.y, fleet.target)
+    cached = turn_cache.get(ckey)
+    if cached is not None:
+        return cached
+
     dx = target.x - fleet.x
     dy = target.y - fleet.y
     dist = math.hypot(dx, dy)
     if dist <= 1e-6:
+        turn_cache[ckey] = 0.0
         return 0.0
 
     hx = 0.0
@@ -201,22 +221,28 @@ def fleet_redirect_turn_time(fleet: Fleet, target: Planet, sim: GalconSim) -> fl
             hx += float(h[0])
             hy += float(h[1])
     elif fleet.target == target.id:
+        turn_cache[ckey] = 0.0
         return 0.0
     else:
         cur_tp = sim.planets.get(fleet.target)
         if cur_tp is None:
+            turn_cache[ckey] = 0.0
             return 0.0
         hx = cur_tp.x - fleet.x
         hy = cur_tp.y - fleet.y
 
     h_len = math.hypot(hx, hy)
     if h_len <= 1e-6:
+        turn_cache[ckey] = 0.0
         return 0.0
     dot = max(-1.0, min(1.0, (hx * dx + hy * dy) / (h_len * dist)))
     theta = math.acos(dot)
     if theta <= 1e-4:
+        turn_cache[ckey] = 0.0
         return 0.0
-    return (theta - math.sin(theta)) / SHIP_TURN_RATE
+    res = (theta - math.sin(theta)) / SHIP_TURN_RATE
+    turn_cache[ckey] = res
+    return res
 
 
 def fleet_calibrated_eta_and_spread(
@@ -233,6 +259,12 @@ def fleet_calibrated_eta_and_spread(
     When ``include_turn=True``, adds the exact circular turn-radius delay for redirecting
     from the fleet's current heading toward ``target``.
     """
+    _, eta_cache = _get_sim_tick_caches(sim)
+    ckey = (fleet.id, target.id, fleet.x, fleet.y, fleet.target, include_turn)
+    cached = eta_cache.get(ckey)
+    if cached is not None:
+        return cached
+
     speed = max(1e-6, float(sim.fleet_speed))
     raw_t = fleet_direct_distance(fleet, target) / speed
     obs_dt = fleet_obstruction_detour(fleet, target, sim.planets.values()) / speed
@@ -241,7 +273,9 @@ def fleet_calibrated_eta_and_spread(
     t_mid = raw_t + obs_dt + turn_dt + FLEET_SPREAD_CENTER_SHIFT * r_t
     h_front = min(t_mid, FLEET_SPREAD_FRONT_R * r_t + FLEET_SPREAD_FRONT_OBS * obs_dt)
     h_tail = FLEET_SPREAD_TAIL_R * r_t + FLEET_SPREAD_TAIL_OBS * obs_dt
-    return t_mid, h_front, h_tail, obs_dt
+    res = (t_mid, h_front, h_tail, obs_dt)
+    eta_cache[ckey] = res
+    return res
 
 
 def fleet_calibrated_eta(

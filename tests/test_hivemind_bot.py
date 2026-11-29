@@ -2107,6 +2107,34 @@ def test_five_grader_minds_seconds_signed_commitment_and_tunnel_overcapture() ->
     assert op_fn.delta > 1.0, "float_feint targeting dense enemy cluster should earn tie-down leverage credit!"
 
 
+def test_v1_dual_profiles_and_version() -> None:
+    from galcon_bot_arena.bots.hivemind import HIVEMIND_VERSION, PROFILES_DIR, load_default_params
+
+    assert HIVEMIND_VERSION.startswith("1.0.")
+    assert (PROFILES_DIR / "v1.0.0_redir_on.json").is_file()
+    assert (PROFILES_DIR / "v1.0.0_redir_off.json").is_file()
+    p_on = HiveMindParams(expand_base_bias=3.25)
+    p_off = HiveMindParams(expand_base_bias=-1.75)
+    bot = HiveMindBot(params_redir_on=p_on, params_redir_off=p_off)
+
+    ps = [
+        Planet(1, 1, 50.0, 80.0, 160.0, 100.0, 22.0),
+        Planet(2, 0, 5.0, 180.0, 160.0, 80.0, 18.0),
+        Planet(3, 2, 50.0, 380.0, 160.0, 100.0, 22.0),
+    ]
+    sim_on = GalconSim(ps, [], allow_redirect=True, use_cpp=True)
+    bot.act(sim_on, 1)
+    assert bot.params.expand_base_bias == 3.25
+
+    sim_off = GalconSim(ps, [], allow_redirect=False, use_cpp=True)
+    bot.act(sim_off, 1)
+    assert bot.params.expand_base_bias == -1.75
+
+    assert isinstance(load_default_params(True), HiveMindParams)
+    assert isinstance(load_default_params(False), HiveMindParams)
+
+
+
 
 
 
