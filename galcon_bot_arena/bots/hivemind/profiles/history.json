@@ -1,6 +1,6 @@
 {
-  "current_version": "1.0.6",
-  "redir_on_version": "1.0.6",
+  "current_version": "1.0.7",
+  "redir_on_version": "1.0.7",
   "redir_off_version": "1.0.5-nr",
   "releases": [
     {
@@ -1116,6 +1116,106 @@
         }
       },
       "notes": "Campaign 2 50/50 convex blend of TuRBO-R1 Snipe-0 blend and 99-D surgical weak-Mind Sep-CMA-ES blend (attenuating Snipe -70% to exact sweet spot, 0/18 Minds crushed w_* in [0.33, 2.18]); passed 1,800-game held-out gate +19.31 +/- 13.64 Elo (+100 net wins) and shattered 81%+ on BOTH fresh 41k (82.50%, +4.0pp, 0.33% draws) and hist 40k (81.17%, +2.0pp) = 81.83% across 600g!"
+    },
+    {
+      "version": "1.0.7",
+      "mode": "redir_on",
+      "timestamp": "2026-11-29T21:44:36Z",
+      "profile": "v1.0.7.json",
+      "discovered_by": "campaign2_mp_worker1_sparse_dream_de_r2",
+      "gate_vs_incumbent": {
+        "pairs": 1350,
+        "games": 2700,
+        "wins": 1498,
+        "draws": 22,
+        "losses": 1180,
+        "win_rate": 0.55889,
+        "mean_margin": 0.063,
+        "elo_diff": 41.1,
+        "elo_low95": 26.57,
+        "elo_high95": 55.77,
+        "ci95_half_width": 14.6,
+        "se_paired": 0.01056,
+        "elapsed_sec": 1446.5
+      },
+      "anchors": {
+        "waffleopt": {
+          "pairs": 20,
+          "games": 40,
+          "wins": 28,
+          "draws": 0,
+          "losses": 12,
+          "win_rate": 0.7,
+          "mean_margin": 0.1568,
+          "elo_diff": 143.17,
+          "elo_low95": 10.61,
+          "elo_high95": 338.01,
+          "ci95_half_width": 163.7,
+          "se_paired": 0.09177,
+          "elapsed_sec": 9.27
+        },
+        "waffle": {
+          "pairs": 20,
+          "games": 40,
+          "wins": 25,
+          "draws": 8,
+          "losses": 7,
+          "win_rate": 0.725,
+          "mean_margin": 0.4012,
+          "elo_diff": 163.65,
+          "elo_low95": 48.33,
+          "elo_high95": 330.09,
+          "ci95_half_width": 140.88,
+          "se_paired": 0.07673,
+          "elapsed_sec": 8.93
+        },
+        "sparky": {
+          "pairs": 20,
+          "games": 40,
+          "wins": 33,
+          "draws": 0,
+          "losses": 7,
+          "win_rate": 0.825,
+          "mean_margin": 0.3693,
+          "elo_diff": 259.99,
+          "elo_low95": 123.08,
+          "elo_high95": 571.48,
+          "ci95_half_width": 224.2,
+          "se_paired": 0.075,
+          "elapsed_sec": 8.6
+        },
+        "sparkyn": {
+          "pairs": 20,
+          "games": 40,
+          "wins": 26,
+          "draws": 0,
+          "losses": 14,
+          "win_rate": 0.65,
+          "mean_margin": 0.0168,
+          "elo_diff": 104.75,
+          "elo_low95": -30.02,
+          "elo_high95": 282.67,
+          "ci95_half_width": 156.35,
+          "se_paired": 0.09665,
+          "elapsed_sec": 8.51
+        },
+        "counter": {
+          "pairs": 20,
+          "games": 40,
+          "wins": 38,
+          "draws": 0,
+          "losses": 2,
+          "win_rate": 0.95,
+          "mean_margin": 0.8672,
+          "elo_diff": 475.01,
+          "elo_low95": 332.66,
+          "elo_high95": 1599.98,
+          "ci95_half_width": 633.66,
+          "se_paired": 0.03441,
+          "elapsed_sec": 7.27
+        }
+      },
+      "notes": "Campaign 2 Round-2 Sparse Elitist 293-D Joint Dream-Team DE (CR=0.16, blend5050_cent_r1top2); passed 2,700-game held-out gate +41.10 +/- 14.60 Elo (0.81% draws, +318 net wins), swept all 3 Redirects-ON Titans with 0% draws, restored w_defend_rush_grade (40-0 vs greedy), and hit 77.00% Top-5 on BOTH fresh untouched 41k (+7.67pp over v1.0.5) and historical 40k (80.0% Top-4)!"
     }
   ]
 }
