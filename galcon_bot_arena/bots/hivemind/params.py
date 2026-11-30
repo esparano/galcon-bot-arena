@@ -362,6 +362,7 @@ class HiveMindParams:
     pressure_tiedown_prod_credit: float = _p(0.75, 0.0, 1.5, "pressure", "Estimated enemy prod credit over ETA")
     pressure_tiedown_value_per_ship: float = _p(0.12, 0.0, 0.80, "pressure", "Positional value per enemy ship tied down")
     pressure_harass_hold_horizon_sec: float = _p(4.0, 1.0, 15.0, "pressure", "PV hold window (s) when landing vs keeping enemy pinned")
+    pressure_eta_tau_sec: float = _p(5.0, 0.5, 25.0, "pressure", "Flight-ETA decay (s) for front & tie-down pressure bonuses")
 
     # ------------------------------------------------------------------
     # 6. DefendMind Tactical & Economic Parameters

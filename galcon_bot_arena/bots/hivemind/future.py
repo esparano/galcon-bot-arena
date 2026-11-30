@@ -234,11 +234,16 @@ def simulate_full_attack(
     allow_enemy_redirect: bool = True,
     planet_ships_override: Optional[Dict[int, float]] = None,
     pending_sends: Optional[Sequence[Tuple[int, int, float]]] = None,
+    enemy_planned_captures: Optional[Dict[int, float]] = None,
+    pending_sends_owner: Optional[int] = None,
 ) -> FullAttackResult:
     """Port of ``FullAttackSimulation``: sweep all friendly & enemy forces into ``target_id``."""
     target = sim.planets[target_id]
     res = reservations if reservations is not None else ShipReservations()
     plans = planned_captures or {}
+    enemy_plans = enemy_planned_captures or {}
+    opp = 2 if player == 1 else 1
+    ps_owner = player if pending_sends_owner is None else int(pending_sends_owner)
     speed = max(1e-6, float(sim.fleet_speed))
     prod_rate = 1.0 / float(PRODUCTION_DIVISOR)
 
@@ -266,13 +271,13 @@ def simulate_full_attack(
                 continue
             if dst_p.owner == 0 and dst_id != target_id:
                 continue
-            if sim.allow_redirect:
+            if sim.allow_redirect and (ps_owner == player or allow_enemy_redirect):
                 d = tunnels.dist_for_ships(src_id, target_id, sent_ships)
             else:
                 d = tunnels.dist_for_ships(src_id, dst_id, sent_ships) + tunnels.dist_for_ships(
                     dst_id, target_id, sent_ships
                 )
-            sources.append((d, False, False, player, -1000 - idx, float(sent_ships), 0.0))
+            sources.append((d, False, False, ps_owner, -1000 - idx, float(sent_ships), 0.0))
 
     for fl in sim.fleets.values():
         if fl.ships <= 0.0:
@@ -295,6 +300,14 @@ def simulate_full_attack(
         if pp is not None and pp.owner == 0:
             d = float(cap_dist) + tunnels.dist(plan_pid, target_id)
             sources.append((d, True, True, player, plan_pid, 0.0, float(pp.production)))
+
+    for plan_pid, cap_dist in enemy_plans.items():
+        if plan_pid == target_id:
+            continue
+        pp = sim.planets.get(plan_pid)
+        if pp is not None and pp.owner == 0:
+            d = float(cap_dist) + tunnels.dist(plan_pid, target_id)
+            sources.append((d, True, True, opp, plan_pid, 0.0, float(pp.production)))
 
     sources.sort(key=lambda x: x[0])
 
