@@ -2969,6 +2969,7 @@ class ExpandMind(Mind):
         self._en_minimax_pool: List[Tuple[int, float, bool]] = []  # (nid, en_net_pv, base_en_safe)
         self._committed_inner_reserves: Dict[int, float] = {}
         self._tunnel_cache: Dict[int, MapTunnels] = {}
+        self._my_tunnel_cache: Dict[Tuple[int, int], MapTunnels] = {}
         self._safety_cache: Dict[Tuple[int, Tuple[Tuple[int, int], ...], int], Tuple[float, float, float, float]] = {}
 
     @staticmethod
@@ -3020,6 +3021,7 @@ class ExpandMind(Mind):
         self._en_minimax_pool.clear()
         self._committed_inner_reserves.clear()
         self._tunnel_cache.clear()
+        self._my_tunnel_cache.clear()
         self._safety_cache.clear()
 
         sim = ctx.sim
@@ -3074,6 +3076,8 @@ class ExpandMind(Mind):
                     planet_ships_override=ctx.live_ships,
                     pending_sends=ctx.pending_sends,
                     pending_sends_owner=ctx.player,
+                    my_tunnels=ctx.en_tunnels,
+                    en_tunnels=ctx.my_tunnels,
                 )
                 base_safe = bool(en_fa.owns_at_end and en_fa.enemy_prod_from_target <= 0.5)
                 self._en_minimax_pool.append((n.id, en_net, base_safe))
@@ -3207,6 +3211,12 @@ class ExpandMind(Mind):
             test_tunnels = ctx.tunnels.copy()
             test_tunnels.set_tunnelable(target.id)
             self._tunnel_cache[target.id] = test_tunnels
+        my_t_key = (target.id, len(ctx.planned_captures))
+        test_my_tunnels = self._my_tunnel_cache.get(my_t_key)
+        if test_my_tunnels is None and ctx.my_tunnels is not None:
+            test_my_tunnels = ctx.my_tunnels.copy()
+            test_my_tunnels.set_tunnelable(target.id)
+            self._my_tunnel_cache[my_t_key] = test_my_tunnels
         test_plans = dict(ctx.planned_captures)
         test_plans[target.id] = plan.t_cap * speed
 
@@ -3225,6 +3235,8 @@ class ExpandMind(Mind):
                 allow_enemy_redirect=sim.allow_redirect,
                 planet_ships_override=ctx.live_ships,
                 pending_sends=ctx.pending_sends,
+                my_tunnels=test_my_tunnels,
+                en_tunnels=ctx.en_tunnels,
             )
             if not fp_fa.owns_at_end:
                 front_risk_pv += par.defend_prod_swing_mult * discounted_future_prod(
@@ -3253,6 +3265,8 @@ class ExpandMind(Mind):
                     pending_sends=ctx.pending_sends,
                     enemy_planned_captures=test_plans,
                     pending_sends_owner=ctx.player,
+                    my_tunnels=ctx.en_tunnels,
+                    en_tunnels=test_my_tunnels,
                 )
                 if en_fa_after.owns_at_end and en_fa_after.enemy_prod_from_target <= 0.5:
                     if en_net_pv > enemy_resp_pv:

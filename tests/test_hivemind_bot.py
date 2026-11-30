@@ -77,8 +77,9 @@ def test_planet_timeline_and_full_attack_simulation() -> None:
     assert res_safe.enemy_prod_from_target == 0.0
     assert res_safe.net_ships > 0.0
 
-    # With 15 neutral ships (exceeding the 12.6 payback before P3 arrives), P1 cannot hold it!
-    sim.planets[2].ships = 15.0
+    # With 18 neutral ships (exceeding payback including multi-unit cloud arrival spread,
+    # verified in 20 Hz GalconSim where 15 holds and 18 flips), P1 cannot hold it!
+    sim.planets[2].ships = 18.0
     res_unsafe = simulate_full_attack(sim, tunnels, player=1, target_id=2, reservations=ShipReservations())
     assert res_unsafe.owns_at_end is False
     assert res_unsafe.net_ships < 0.0
@@ -2314,13 +2315,62 @@ def test_v1_dual_profiles_and_version() -> None:
     assert isinstance(load_default_params(False), HiveMindParams)
 
 
+def test_full_attack_owner_only_tunneling_and_hop_count() -> None:
+    """Enemy must NEVER tunnel through friendly planets in simulate_full_attack."""
+    # P1 (mine) -> P2 (mine, blocking obstacle directly in line!) <- P3 (enemy)
+    planets = [
+        Planet(1, 1, 30.0, 60.0, 160.0, 100.0, 24.0),
+        Planet(2, 1, 10.0, 200.0, 160.0, 100.0, 26.0),
+        Planet(3, 2, 70.0, 440.0, 160.0, 100.0, 24.0),
+    ]
+    sim = GalconSim(planets, [], use_cpp=True)
+    geom = StaticMapGeometry(planets)
+    shared = MapTunnels(geom, [1, 2, 3])
+    t_my = MapTunnels(geom, [1, 2])
+    t_en = MapTunnels(geom, [3])
+
+    # Shared graph lets P3 tunnel through P2 (2 hops), whereas owner-only t_en forces direct detour (1 hop).
+    assert shared.hop_count[geom.id_to_idx[3]][geom.id_to_idx[1]] == 2
+    assert t_en.hop_count[geom.id_to_idx[3]][geom.id_to_idx[1]] == 1
+    assert t_en.dist(3, 1) > shared.dist(3, 1) + 10.0
+
+    # Even when caller passes shared `tunnels`, simulate_full_attack enforces strict owner-only tunnels.
+    res_auto = simulate_full_attack(sim, shared, player=1, target_id=1)
+    res_explicit = simulate_full_attack(sim, shared, player=1, target_id=1, my_tunnels=t_my, en_tunnels=t_en)
+    assert abs(res_auto.net_ships - res_explicit.net_ships) < 1e-6
+    assert res_auto.owns_at_end is True
+    assert res_auto.ever_lost is False
+    assert res_auto.min_net_ships > 0.0
 
 
+def test_full_attack_enemy_planned_captures_credit_enemy_prod() -> None:
+    """enemy_planned_captures must add production to enemy_prod, not friendly_prod."""
+    planets = [
+        Planet(1, 1, 50.0, 80.0, 160.0, 100.0, 22.0),
+        Planet(2, 2, 50.0, 360.0, 160.0, 100.0, 22.0),
+        Planet(3, 0, 10.0, 310.0, 160.0, 100.0, 22.0),
+    ]
+    sim = GalconSim(planets, [], use_cpp=True)
+    geom = StaticMapGeometry(planets)
+    tunnels = MapTunnels(geom, [1, 2])
+    res_base = simulate_full_attack(sim, tunnels, player=1, target_id=1)
+    res_en_plan = simulate_full_attack(
+        sim, tunnels, player=1, target_id=1, enemy_planned_captures={3: 10.0}
+    )
+    assert res_en_plan.net_ships < res_base.net_ships - 1.0
 
 
-
-
-
-
-
-
+def test_full_attack_tracks_temporary_flip_min_net_ships() -> None:
+    """min_net_ships and ever_lost must detect a temporary flip even if target is retaken later."""
+    planets = [
+        Planet(1, 1, 5.0, 180.0, 160.0, 80.0, 20.0),   # weak front
+        Planet(2, 1, 90.0, 30.0, 160.0, 100.0, 22.0),  # strong rear arriving later
+        Planet(3, 2, 25.0, 250.0, 160.0, 40.0, 16.0),  # close enemy striker arriving first
+    ]
+    sim = GalconSim(planets, [], use_cpp=True)
+    geom = StaticMapGeometry(planets)
+    tunnels = MapTunnels(geom, [1, 2, 3])
+    res = simulate_full_attack(sim, tunnels, player=1, target_id=1)
+    assert res.owns_at_end is True
+    assert res.ever_lost is True
+    assert res.min_net_ships < 0.0

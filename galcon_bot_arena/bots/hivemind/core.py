@@ -23,7 +23,7 @@ from galcon_bot_arena.sim import Fleet, GalconSim, Order, RedirOrder, SendOrder
 
 from .future import FullAttackResult, PlanetTimeline, ShipReservations, simulate_full_attack
 from .params import GameFeatures, HiveMindParams, MindWeights
-from .tunnels import MapTunnels, fleet_calibrated_eta
+from .tunnels import MapTunnels, TunnelCache, fleet_calibrated_eta
 
 ActionType = Literal["send", "redirect", "pass"]
 
@@ -33,7 +33,7 @@ def exact_send_percent(
     desired_ships: float,
     reserved_ships: float = 0.0,
 ) -> Tuple[int, float]:
-    """Return ``(percent, actual_ships_sent)`` matching Galcon 2's round-half-up send rule."""
+    """Return ``(percent, actual_ships_sent)`` in 5% increments (5..100) matching Galcon 2's round-half-up send rule."""
     avail = max(0.0, float(planet_ships) - max(0.0, float(reserved_ships)))
     if planet_ships < 1.0 - 1e-9 or avail < 1.0 - 1e-9 or desired_ships < 1.0 - 1e-9:
         return 0, 0.0
@@ -42,16 +42,19 @@ def exact_send_percent(
         return 0, 0.0
 
     raw_pct = int(math.ceil((target / float(planet_ships)) * 100.0))
-    pct = max(1, min(100, raw_pct))
+    pct = max(5, min(100, ((raw_pct + 4) // 5) * 5))
 
     def _sent(p_val: int) -> float:
         return min(float(planet_ships), float(int(math.floor(float(planet_ships) * (p_val / 100.0) + 0.5))))
 
     sent = _sent(pct)
-    while pct > 1 and sent > avail + 1e-6:
-        pct -= 1
+    while pct < 100 and sent < target - 1e-6 and _sent(pct + 5) <= avail + 1e-6:
+        pct += 5
         sent = _sent(pct)
-    if sent < 1.0 - 1e-9 or sent > avail + 1e-6:
+    while pct >= 5 and sent > avail + 1e-6:
+        pct -= 5
+        sent = _sent(pct) if pct >= 5 else 0.0
+    if pct < 5 or sent < 1.0 - 1e-9 or sent > avail + 1e-6:
         return 0, 0.0
     return pct, sent
 
@@ -256,6 +259,7 @@ class HiveContext:
     expand_staging_reserved: Dict[int, float] = field(default_factory=dict)
     expand_staging_value: Dict[int, float] = field(default_factory=dict)
     expand_busy_until: Dict[int, float] = field(default_factory=dict)
+    expand_relayed_targets: Set[int] = field(default_factory=set)
     # SurrenderMind flag: when True, all planets pass, Evacuate/Float disable, and fleets crash cleanly
     surrender_active: bool = False
     # Symmetric PressureMind enemy tie-down accounting (friendly fleet_id -> enemy ships tied down)
@@ -278,6 +282,9 @@ class HiveContext:
     features: Optional[GameFeatures] = None
     mind_weights: Dict[str, MindWeights] = field(default_factory=dict)
     full_attack_cache: Dict[int, FullAttackResult] = field(default_factory=dict)
+    my_tunnels: Optional[MapTunnels] = None
+    en_tunnels: Optional[MapTunnels] = None
+    tunnel_cache: Optional[TunnelCache] = None
 
     def available_ships(self, planet_id: int) -> float:
         cur = self.live_ships.get(planet_id, 0.0)
@@ -381,6 +388,8 @@ class HiveContext:
                 allow_enemy_redirect=self.sim.allow_redirect,
                 planet_ships_override=self.live_ships,
                 pending_sends=self.pending_sends,
+                my_tunnels=self.my_tunnels,
+                en_tunnels=self.en_tunnels,
             )
             self.full_attack_cache[target_id] = res
         return res

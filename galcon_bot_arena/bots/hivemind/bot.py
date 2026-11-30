@@ -58,7 +58,7 @@ from .params import (
     MindWeights,
     extract_game_features,
 )
-from .tunnels import MapTunnels, StaticMapGeometry
+from .tunnels import MapTunnels, StaticMapGeometry, TunnelCache
 
 
 def default_minds() -> List[Mind]:
@@ -89,9 +89,9 @@ def default_minds() -> List[Mind]:
     ]
 
 
-HIVEMIND_VERSION = "1.0.7"
-HIVEMIND_VERSION_ON = "1.0.7"
-HIVEMIND_VERSION_OFF = "1.0.5-nr"
+HIVEMIND_VERSION = "1.0.12"
+HIVEMIND_VERSION_ON = "1.0.12"
+HIVEMIND_VERSION_OFF = "1.0.7-nr"
 PROFILES_DIR = Path(__file__).resolve().parent / "profiles"
 _PROFILE_CACHE: Dict[Tuple[str, float], HiveMindParams] = {}
 
@@ -130,6 +130,7 @@ class HiveMindBot:
     ) -> None:
         self._geom: Optional[StaticMapGeometry] = None
         self._geom_sig: Optional[Tuple[Tuple[int, int, int, int], ...]] = None
+        self._tunnel_cache: Optional[TunnelCache] = None
         self._fleet_redir_history: Dict[int, Tuple[int, int]] = {}
         if params is not None:
             self.params_redir_on: HiveMindParams = params
@@ -158,6 +159,9 @@ class HiveMindBot:
     def reset(self) -> None:
         self._geom = None
         self._geom_sig = None
+        if self._tunnel_cache is not None:
+            self._tunnel_cache.clear()
+        self._tunnel_cache = None
         self._fleet_redir_history.clear()
         self.last_decision_trace = None
         for mind in self.minds:
@@ -173,6 +177,7 @@ class HiveMindBot:
         if self._geom is None or self._geom_sig != sig:
             self._geom = StaticMapGeometry(list(sim.planets.values()))
             self._geom_sig = sig
+            self._tunnel_cache = TunnelCache(self._geom)
         return self._geom
 
     def act(self, sim: GalconSim, player: int) -> List[Order]:
@@ -186,8 +191,22 @@ class HiveMindBot:
             return []
 
         geom = self._get_geometry(sim)
-        non_neutral_ids = [p.id for p in sim.planets.values() if p.owner != 0]
-        tunnels = MapTunnels(geom, tunnelable_ids=non_neutral_ids)
+        tcache = self._tunnel_cache
+        if tcache is None:
+            tcache = TunnelCache(geom)
+            self._tunnel_cache = tcache
+        tcache.begin_frame()
+        my_ids: List[int] = []
+        en_ids: List[int] = []
+        for p in sim.planets.values():
+            if p.owner == player:
+                my_ids.append(p.id)
+            elif p.owner == opp:
+                en_ids.append(p.id)
+        non_neutral_ids = my_ids + en_ids
+        tunnels = tcache.get(non_neutral_ids)
+        my_tunnels = tcache.get(my_ids)
+        en_tunnels = tcache.get(en_ids)
         timelines = build_planet_timelines(sim, player)
 
         live_ships: Dict[int, float] = {
@@ -228,6 +247,9 @@ class HiveMindBot:
             my_total_prod=float(sim.total_production(player)),
             en_total_prod=float(sim.total_production(opp)),
             fleet_redir_history=self._fleet_redir_history,
+            my_tunnels=my_tunnels,
+            en_tunnels=en_tunnels,
+            tunnel_cache=tcache,
         )
 
         # Phase 0: Compute position-conditioned Mind weights for weighted minds (fixed minds like Surrender are unweighted).
@@ -337,12 +359,19 @@ class HiveMindBot:
             return False
 
         if action.has_tag("expand") and not action.has_tag("expand_stalemate"):
-            if target_id in ctx.planned_captures:
+            plan_tids = [pl.target_id for pl in action.plans if pl.kind == "expand_capture"]
+            relay_tids = [pl.target_id for pl in action.plans if pl.kind == "expand_relay"]
+            if plan_tids and not relay_tids and all(tid in ctx.planned_captures for tid in plan_tids):
                 return False
-            tl = ctx.timelines[target_id]
-            already_inc = tl.inc_friendly + ctx.extra_inc_my.get(target_id, 0.0)
-            if tp.owner == 0 and (tl.final_owner == ctx.player or already_inc >= tp.ships + 0.5):
+            if relay_tids and not plan_tids and all(tid in ctx.expand_relayed_targets for tid in relay_tids):
                 return False
+            if not relay_tids and (not plan_tids or (len(plan_tids) == 1 and plan_tids[0] == target_id)):
+                if target_id in ctx.planned_captures:
+                    return False
+                tl = ctx.timelines[target_id]
+                already_inc = tl.inc_friendly + ctx.extra_inc_my.get(target_id, 0.0)
+                if tp.owner == 0 and (tl.final_owner == ctx.player or already_inc >= tp.ships + 0.5):
+                    return False
         elif action.has_tag("attack") or action.has_tag("exploit_empty"):
             proj_owner, proj_ships = _effective_target_state(ctx, target_id)
             if proj_owner == ctx.player and proj_ships > 8.0:
@@ -378,8 +407,17 @@ class HiveMindBot:
             ctx.defend_queued_ids.add(target_id)
 
         for plan in action.plans:
+            if plan.kind == "expand_relay":
+                ctx.expand_relayed_targets.add(plan.target_id)
+                continue
             if plan.kind == "expand_capture":
                 ctx.planned_captures[plan.target_id] = float(plan.data.get("cap_dist", 0.0))
+                if ctx.my_tunnels is not None and not ctx.my_tunnels.is_tunnelable(plan.target_id):
+                    if ctx.tunnel_cache is not None:
+                        ctx.my_tunnels = ctx.tunnel_cache.with_planet(ctx.my_tunnels, plan.target_id)
+                    else:
+                        ctx.my_tunnels = ctx.my_tunnels.copy()
+                        ctx.my_tunnels.set_tunnelable(plan.target_id)
                 inner_res = plan.data.get("inner_reserves")
                 if isinstance(inner_res, dict):
                     stage_val = float(plan.data.get("stage_val", 0.0))

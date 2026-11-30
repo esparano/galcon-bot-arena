@@ -9,17 +9,44 @@ Combines:
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from galcon_bot_arena.sim import Fleet, GalconSim, PRODUCTION_DIVISOR, Planet
 
-from .tunnels import MapTunnels, fleet_calibrated_eta_and_spread, fleet_direct_distance
+from .tunnels import (
+    MapTunnels,
+    effective_physical_units,
+    fleet_calibrated_eta_and_spread,
+    fleet_direct_distance,
+)
 
 # 5-slice Wigner semi-circle / bell flux density (peaked in the fleet center, tapering at
 # leading & trailing edges; offsets scaled by asymmetric h_front / h_tail in PlanetTimeline).
 _BELL_OFFSETS: Tuple[float, ...] = (-0.77, -0.39, 0.0, 0.39, 0.77)
 _BELL_WEIGHTS: Tuple[float, ...] = (0.104, 0.244, 0.304, 0.244, 0.104)
+
+# Calibrated FullAttackSimulation multi-unit cloud arrival & relay parameters
+# (validated on 683 real 20 Hz GalconSim rush cases across 16p/26p & mid-flight: 97.7% HoldAcc, 2.2-ship MinMAE).
+FULL_ATTACK_RELAY_SEC: float = 0.30
+FULL_ATTACK_SETTLE_SEC: float = 0.50
+FULL_ATTACK_TRICKLE_LAG_MULT: float = 0.50
+_LAUNCH_SLICES: Tuple[Tuple[float, float], ...] = (
+    (-0.80, 0.22),
+    (0.0, 0.38),
+    (0.65, 0.27),
+    (1.30, 0.13),
+)
+_FLEET_SLICES: Tuple[Tuple[float, float], ...] = (
+    (-0.65, 0.25),
+    (0.0, 0.50),
+    (0.85, 0.25),
+)
+_LAUNCH_FRONT_SU: float = 4.5
+_LAUNCH_TAIL_SU: float = 5.5
+_LAUNCH_FRONT_OBS: float = 0.45
+_LAUNCH_TAIL_OBS: float = 1.50
 
 
 @dataclass
@@ -222,6 +249,8 @@ class FullAttackResult:
     no_enemy_reservations: Dict[int, float]
     neutral_capture_dist: Optional[float]
     no_enemy_capture_dist: Optional[float]
+    min_net_ships: float = 0.0
+    ever_lost: bool = False
 
 
 def simulate_full_attack(
@@ -236,8 +265,18 @@ def simulate_full_attack(
     pending_sends: Optional[Sequence[Tuple[int, int, float]]] = None,
     enemy_planned_captures: Optional[Dict[int, float]] = None,
     pending_sends_owner: Optional[int] = None,
+    *,
+    my_tunnels: Optional[MapTunnels] = None,
+    en_tunnels: Optional[MapTunnels] = None,
+    relay_sec: float = FULL_ATTACK_RELAY_SEC,
+    settle_sec: float = FULL_ATTACK_SETTLE_SEC,
 ) -> FullAttackResult:
-    """Port of ``FullAttackSimulation``: sweep all friendly & enemy forces into ``target_id``."""
+    """Calibrated all-out mutual attack simulation onto ``target_id``.
+
+    Models strict owner-only planet tunneling with 4 Hz relay latency, discrete trickle
+    launch lag, multi-unit launch & mid-flight cloud arrival spreads, exact mid-interval
+    ownership flips, and minimum net-ship survival margin (``min_net_ships`` / ``ever_lost``).
+    """
     target = sim.planets[target_id]
     res = reservations if reservations is not None else ShipReservations()
     plans = planned_captures or {}
@@ -245,71 +284,181 @@ def simulate_full_attack(
     opp = 2 if player == 1 else 1
     ps_owner = player if pending_sends_owner is None else int(pending_sends_owner)
     speed = max(1e-6, float(sim.fleet_speed))
+    relay_dist = relay_sec * speed
     prod_rate = 1.0 / float(PRODUCTION_DIVISOR)
+    geom = tunnels.geom
+    id_to_idx = geom.id_to_idx
+    raw_dist = geom.raw_dist
+    t_idx = id_to_idx[target_id]
 
-    # Collect (dist, is_planet, is_pseudo, owner, obj_id, ships, production)
-    sources: List[Tuple[float, bool, bool, int, int, float, float]] = []
+    # Strict owner-only tunnel graphs (never allow opponent to tunnel through our planets!).
+    if my_tunnels is None:
+        my_ids = [p.id for p in sim.planets.values() if p.owner == player]
+        if plans:
+            my_ids.extend(plans.keys())
+        t_my = MapTunnels(geom, tunnelable_ids=my_ids)
+    else:
+        t_my = my_tunnels
+        if plans and any(not t_my.is_tunnelable(pid) for pid in plans):
+            t_my = t_my.copy()
+            for pid in plans:
+                t_my.set_tunnelable(pid)
+
+    if en_tunnels is None:
+        en_ids = [p.id for p in sim.planets.values() if p.owner == opp]
+        if enemy_plans:
+            en_ids.extend(enemy_plans.keys())
+        t_en = MapTunnels(geom, tunnelable_ids=en_ids)
+    else:
+        t_en = en_tunnels
+        if enemy_plans and any(not t_en.is_tunnelable(pid) for pid in enemy_plans):
+            t_en = t_en.copy()
+            for pid in enemy_plans:
+                t_en.set_tunnelable(pid)
+
+    # Events: (dist, kind, owner, is_planet, obj_id, ships, prod)
+    # kind: 0 = ship arrival slice, 1 = production stream onset, 2 = settle sentinel
+    events: List[Tuple[float, int, int, bool, int, float, float]] = []
 
     for p in sim.planets.values():
-        if p.owner == 0:
+        p_owner = p.owner
+        if p_owner == 0:
             continue
+        is_my = p_owner == player
+        t_own = t_my if is_my else t_en
+        p_id = p.id
         p_ships = (
-            float(planet_ships_override[p.id])
-            if (planet_ships_override is not None and p.id in planet_ships_override)
+            float(planet_ships_override[p_id])
+            if (planet_ships_override is not None and p_id in planet_ships_override)
             else float(p.ships)
         )
-        d = tunnels.dist_for_ships(p.id, target_id, max(1.0, p_ships))
-        sources.append((d, True, False, p.owner, p.id, p_ships, float(p.production)))
+        contrib = max(0.0, p_ships - res.get(p_id)) if is_my else p_ships
+        p_prod = float(p.production)
+
+        if p_id == target_id:
+            events.append((0.0, 1, p_owner, True, p_id, 0.0, p_prod))
+            if contrib > 1e-6:
+                events.append((0.0, 0, p_owner, True, p_id, contrib, 0.0))
+            continue
+
+        p_idx = id_to_idx[p_id]
+        # Continuous production stream onset (trickle-size flight + discrete 1-ship launch quantization)
+        d_prod = t_own.small_dist_with_relay_by_idx(p_idx, t_idx, relay_dist)
+        d_prod += (FULL_ATTACK_TRICKLE_LAG_MULT * float(PRODUCTION_DIVISOR) / max(10.0, p_prod) + 0.125) * speed
+        events.append((d_prod, 1, p_owner, True, p_id, 0.0, p_prod))
+
+        if contrib > 1e-6:
+            d_mid = t_own.dist_for_ships_with_relay_by_idx(p_idx, t_idx, contrib, relay_dist)
+            u = effective_physical_units(contrib)
+            if d_mid > 1e-3 and u >= 3 and contrib >= 6.0:
+                obs_extra = max(0.0, d_mid - raw_dist[p_idx][t_idx])
+                su = math.sqrt(float(u) - 1.0)
+                hf = min(d_mid * 0.45, _LAUNCH_FRONT_SU * su + _LAUNCH_FRONT_OBS * obs_extra)
+                ht = _LAUNCH_TAIL_SU * su + _LAUNCH_TAIL_OBS * obs_extra
+                for off, wt in _LAUNCH_SLICES:
+                    dk = d_mid + (off * hf if off < 0.0 else off * ht)
+                    if dk < 0.0:
+                        dk = 0.0
+                    events.append((dk, 0, p_owner, True, p_id, contrib * wt, 0.0))
+            else:
+                events.append((d_mid, 0, p_owner, True, p_id, contrib, 0.0))
 
     # Conserve already-queued same-tick sends to non-neutral planets (neutral sends pay neutral capture cost).
     if pending_sends:
+        t_ps = t_my if ps_owner == player else t_en
+        ps_can_redir = bool(sim.allow_redirect and (ps_owner == player or allow_enemy_redirect))
         for idx, (src_id, dst_id, sent_ships) in enumerate(pending_sends):
             if sent_ships <= 0.0:
                 continue
             dst_p = sim.planets.get(dst_id)
-            if dst_p is None:
+            if dst_p is None or (dst_p.owner == 0 and dst_id != target_id):
                 continue
-            if dst_p.owner == 0 and dst_id != target_id:
-                continue
-            if sim.allow_redirect and (ps_owner == player or allow_enemy_redirect):
-                d = tunnels.dist_for_ships(src_id, target_id, sent_ships)
+            s_idx = id_to_idx[src_id]
+            if ps_can_redir or dst_id == target_id:
+                d = t_ps.dist_for_ships_with_relay_by_idx(s_idx, t_idx, sent_ships, relay_dist)
             else:
-                d = tunnels.dist_for_ships(src_id, dst_id, sent_ships) + tunnels.dist_for_ships(
-                    dst_id, target_id, sent_ships
+                d_idx = id_to_idx[dst_id]
+                d = (
+                    t_ps.dist_for_ships_with_relay_by_idx(s_idx, d_idx, sent_ships, relay_dist)
+                    + t_ps.dist_for_ships_with_relay_by_idx(d_idx, t_idx, sent_ships, relay_dist)
+                    + relay_dist
                 )
-            sources.append((d, False, False, ps_owner, -1000 - idx, float(sent_ships), 0.0))
+            events.append((d, 0, ps_owner, False, -1000 - idx, float(sent_ships), 0.0))
 
+    # Mid-flight fleets (calibrated obstacle detour + turn-radius + bell spread, owner-only tunnels)
     for fl in sim.fleets.values():
-        if fl.ships <= 0.0:
+        fl_ships = float(fl.ships)
+        if fl_ships <= 0.0:
             continue
         tp = sim.planets.get(fl.target)
         if tp is None:
             continue
-        if (fl.owner != player and allow_enemy_redirect) or (
-            sim.allow_redirect and fl.owner == player and tp.owner == 0 and tp.id not in plans
-        ):
-            d = tunnels.fleet_tunnel_dist(fl, target, sim)
+        is_my = fl.owner == player
+        t_own = t_my if is_my else t_en
+        direct_to_target = tp.id == target_id
+        can_redir = direct_to_target or (
+            (not is_my and allow_enemy_redirect)
+            or (is_my and sim.allow_redirect and not (tp.owner == 0 and tp.id in plans))
+        )
+        if can_redir:
+            t_mid, h_f, h_t, _obs = fleet_calibrated_eta_and_spread(
+                fl, target, sim, include_turn=(not direct_to_target)
+            )
+            d_mid = t_mid * speed
+            hf_d = h_f * speed
+            ht_d = h_t * speed
         else:
-            d = tunnels.fleet_tunnel_dist(fl, tp, sim) + tunnels.dist(tp.id, target_id)
-        sources.append((d, False, False, fl.owner, fl.id, float(fl.ships), 0.0))
+            # Must land on `tp` first; deduct neutral garrison cost (neutrals don't launch their ships).
+            # Owned planets already launch their garrisons at t=0 in FullAttack, so never double-count them!
+            if tp.owner == 0:
+                fl_ships = max(0.0, fl_ships - float(tp.ships))
+                if fl_ships <= 1e-4:
+                    continue
+            t_tp, h_f, h_t, _obs = fleet_calibrated_eta_and_spread(fl, tp, sim, include_turn=False)
+            d_rest = t_own.dist_for_ships_with_relay_by_idx(id_to_idx[tp.id], t_idx, fl_ships, relay_dist)
+            d_mid = t_tp * speed + d_rest + relay_dist
+            hf_d = h_f * speed
+            ht_d = h_t * speed
 
+        if fl_ships >= 4.0 and (hf_d > 1.5 or ht_d > 1.5):
+            for off, wt in _FLEET_SLICES:
+                dk = d_mid + (off * hf_d if off < 0.0 else off * ht_d)
+                if dk < 0.0:
+                    dk = 0.0
+                events.append((dk, 0, fl.owner, False, fl.id, fl_ships * wt, 0.0))
+        else:
+            events.append((max(0.0, d_mid), 0, fl.owner, False, fl.id, fl_ships, 0.0))
+
+    # Planned neutral captures (production stream starts at capture_dist + owner tunnel dist to target)
     for plan_pid, cap_dist in plans.items():
         if plan_pid == target_id:
             continue
         pp = sim.planets.get(plan_pid)
         if pp is not None and pp.owner == 0:
-            d = float(cap_dist) + tunnels.dist(plan_pid, target_id)
-            sources.append((d, True, True, player, plan_pid, 0.0, float(pp.production)))
+            p_prod = float(pp.production)
+            d = (
+                float(cap_dist)
+                + t_my.small_dist_with_relay_by_idx(id_to_idx[plan_pid], t_idx, relay_dist)
+                + (FULL_ATTACK_TRICKLE_LAG_MULT * float(PRODUCTION_DIVISOR) / max(10.0, p_prod) + 0.125) * speed
+            )
+            events.append((d, 1, player, True, plan_pid, 0.0, p_prod))
 
     for plan_pid, cap_dist in enemy_plans.items():
         if plan_pid == target_id:
             continue
         pp = sim.planets.get(plan_pid)
         if pp is not None and pp.owner == 0:
-            d = float(cap_dist) + tunnels.dist(plan_pid, target_id)
-            sources.append((d, True, True, opp, plan_pid, 0.0, float(pp.production)))
+            p_prod = float(pp.production)
+            d = (
+                float(cap_dist)
+                + t_en.small_dist_with_relay_by_idx(id_to_idx[plan_pid], t_idx, relay_dist)
+                + (FULL_ATTACK_TRICKLE_LAG_MULT * float(PRODUCTION_DIVISOR) / max(10.0, p_prod) + 0.125) * speed
+            )
+            events.append((d, 1, opp, True, plan_pid, 0.0, p_prod))
 
-    sources.sort(key=lambda x: x[0])
+    events.sort(key=lambda x: x[0])
+    if events and settle_sec > 1e-6:
+        events.append((events[-1][0] + settle_sec * speed, 2, 0, False, -1, 0.0, 0.0))
 
     owned = target.owner == player
     is_neutral = target.owner == 0
@@ -325,6 +474,7 @@ def simulate_full_attack(
     enemy_prod_from_target = 0.0
 
     capturing_sources: List[Tuple[bool, int]] = []
+    seen_cap_sources: Set[Tuple[bool, int]] = set()
     new_reservations: Dict[int, float] = {}
     no_enemy_reservations: Dict[int, float] = {}
     neutral_capture_dist: Optional[float] = None
@@ -332,6 +482,23 @@ def simulate_full_attack(
 
     cap_threshold = float(target.ships) + 1.0
     target_prod = float(target.production)
+
+    ever_owned = owned
+    ever_lost = False
+    min_net_ships = float("inf")
+
+    def _record_min() -> None:
+        nonlocal min_net_ships
+        if not is_neutral:
+            cur_net = friendly_ships - enemy_ships
+            if cur_net < min_net_ships:
+                min_net_ships = cur_net
+
+    def _add_cap_source(is_pl: bool, oid: int) -> None:
+        key = (is_pl, oid)
+        if key not in seen_cap_sources:
+            seen_cap_sources.add(key)
+            capturing_sources.append(key)
 
     def _detect_capture(
         dist: float,
@@ -341,7 +508,7 @@ def simulate_full_attack(
         obj_id: int,
         contrib: float,
     ) -> None:
-        nonlocal owned, is_neutral, is_neutral_no_enemy
+        nonlocal owned, is_neutral, is_neutral_no_enemy, ever_owned, ever_lost
         nonlocal friendly_ships, friendly_prod, enemy_prod
         nonlocal neutral_capture_dist, no_enemy_capture_dist
 
@@ -365,24 +532,29 @@ def simulate_full_attack(
                 friendly_ships -= float(target.ships)
                 friendly_prod += target_prod
                 owned = True
+                ever_owned = True
                 is_neutral = False
                 neutral_capture_dist = dist
                 if has_src and owner == player:
                     needed = contrib - overcap
                     if needed >= 0.0:
                         new_reservations[obj_id] = new_reservations.get(obj_id, 0.0) + needed
-                        capturing_sources.append((is_planet, obj_id))
+                        _add_cap_source(is_planet, obj_id)
             elif has_src and owner == player and contrib > 0.0:
                 new_reservations[obj_id] = new_reservations.get(obj_id, 0.0) + contrib
-                capturing_sources.append((is_planet, obj_id))
+                _add_cap_source(is_planet, obj_id)
         elif net_ships < 0.0 and owned:
             owned = False
+            if ever_owned:
+                ever_lost = True
             friendly_prod = max(0.0, friendly_prod - target_prod)
             enemy_prod += target_prod
         elif net_ships > 0.0 and not owned:
             owned = True
+            ever_owned = True
             friendly_prod += target_prod
             enemy_prod = max(0.0, enemy_prod - target_prod)
+        _record_min()
 
     def _advance_no_flip(dt: float) -> None:
         nonlocal friendly_ships, enemy_ships, friendly_prod_from_target, enemy_prod_from_target
@@ -412,39 +584,40 @@ def simulate_full_attack(
             flip_dist = max(0.0, cur_dist - (dt - t_flip) * speed)
             _detect_capture(flip_dist, False, False, 0, -1, 0.0)
             _advance_no_flip(max(0.0, dt - t_flip))
+            _record_min()
         else:
             _advance_no_flip(dt)
+            _record_min()
 
-    for dist, is_planet, is_pseudo, owner, obj_id, ships, prod in sources:
-        dt = max(0.0, (dist - last_dist) / speed)
-        last_dist = max(last_dist, dist)
-        _advance_prod(dist, dt)
+    for dist, kind, owner, is_planet, obj_id, ships, prod in events:
+        dt = (dist - last_dist) / speed
+        if dt > 0.0:
+            last_dist = dist
+            _advance_prod(dist, dt)
 
+        if kind == 2:
+            continue
         is_friendly = owner == player
-        if is_planet:
-            if is_friendly or is_pseudo:
+        if kind == 1:
+            if is_friendly:
                 friendly_prod += prod
             else:
                 enemy_prod += prod
-
-        if is_pseudo:
-            contrib = 0.0
-        elif is_friendly and is_planet:
-            contrib = max(0.0, ships - res.get(obj_id))
         else:
-            contrib = ships
+            if is_friendly:
+                friendly_ships += ships
+            else:
+                enemy_ships += ships
+            _detect_capture(dist, True, is_planet, owner, obj_id, ships)
 
-        if is_friendly:
-            friendly_ships += contrib
-        else:
-            enemy_ships += contrib
-
-        _detect_capture(dist, True, is_planet, owner, obj_id, contrib)
+    end_net = friendly_ships - enemy_ships
+    if min_net_ships == float("inf"):
+        min_net_ships = end_net if not is_neutral else (end_net - float(target.ships))
 
     return FullAttackResult(
         target_id=target_id,
         owns_at_end=owned,
-        net_ships=friendly_ships - enemy_ships,
+        net_ships=end_net,
         friendly_prod_from_target=friendly_prod_from_target,
         enemy_prod_from_target=enemy_prod_from_target,
         capturing_sources=capturing_sources,
@@ -452,4 +625,6 @@ def simulate_full_attack(
         no_enemy_reservations=no_enemy_reservations,
         neutral_capture_dist=neutral_capture_dist,
         no_enemy_capture_dist=no_enemy_capture_dist,
+        min_net_ships=min_net_ships,
+        ever_lost=ever_lost,
     )

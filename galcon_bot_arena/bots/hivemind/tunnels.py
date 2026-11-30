@@ -22,6 +22,8 @@ across the full 1..100 ship combat range:
 from __future__ import annotations
 
 import math
+import time
+from collections import OrderedDict
 from statistics import median
 from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
@@ -338,6 +340,7 @@ class StaticMapGeometry:
         "raw_dist",
         "corridor_obs",
         "direct_dist",
+        "small_dist",
         "avg_congestion_ratio",
         "sorted_neighbors",
         "static_closeness_adv",
@@ -376,6 +379,7 @@ class StaticMapGeometry:
             [empty_obs] * n for _ in range(n)
         ]
         direct_dist: List[List[float]] = [[0.0] * n for _ in range(n)]
+        small_dist: List[List[float]] = [[0.0] * n for _ in range(n)]
         sum_dist = 0.0
         sum_obs_corr = 0.0
 
@@ -421,6 +425,8 @@ class StaticMapGeometry:
                 val_ji = _eval_directed_flight_dist(d_ij, rj, tup_ji, NOMINAL_COMBAT_SHIPS)
                 direct_dist[i][j] = val_ij
                 direct_dist[j][i] = val_ji
+                small_dist[i][j] = _eval_directed_flight_dist(d_ij, ri, tup_ij, 2.0)
+                small_dist[j][i] = _eval_directed_flight_dist(d_ij, rj, tup_ji, 2.0)
 
                 # Track pure obstacle detour ratio (excluding launch lag) for already-flying fleets
                 clear_ij = _eval_directed_flight_dist(d_ij, ri, empty_obs, NOMINAL_COMBAT_SHIPS)
@@ -430,6 +436,7 @@ class StaticMapGeometry:
 
         self.corridor_obs = corridor_obs
         self.direct_dist = direct_dist
+        self.small_dist = small_dist
         # Pure obstacle detour ratio (excludes launch lag since already-flying fleets have launched).
         self.avg_congestion_ratio: float = (sum_obs_corr / sum_dist) if sum_dist > 1e-9 else 0.0
 
@@ -514,16 +521,39 @@ class StaticMapGeometry:
 
 
 class MapTunnels:
-    """Dynamic shortest-path tunnel graph over non-neutral (and planned-capture) planets."""
+    """Dynamic shortest-path tunnel graph over non-neutral (and planned-capture) planets.
 
-    __slots__ = ("geom", "tunnelable", "tunnel_dist", "alias_idx")
+    Uses owned-rows-only incremental relaxation with copy-on-write rows:
+    - Adding planet ``k`` takes ``O(|S| * N)`` instead of ``O(N^2)``, where ``|S|`` is the
+      number of tunnelable planets (1..10 instead of N=26..200).
+    - ``copy()`` performs shallow row-pointer copies (O(N)) and untouched rows are never copied.
+    - Queries from any tunnelable source ``i`` are O(1) array lookups; queries from a neutral
+      source ``i`` compute the exact shortest path through ``S`` in O(|S|) on the fly, so
+      results are 100% mathematically identical to full Floyd-Warshall for every ``(i, j)``.
+    """
+
+    __slots__ = (
+        "geom",
+        "tunnelable",
+        "tunnelable_idxs",
+        "tunnel_mask",
+        "tunnel_dist",
+        "alias_idx",
+        "hop_count",
+    )
 
     def __init__(self, geom: StaticMapGeometry, tunnelable_ids: Optional[Iterable[int]] = None) -> None:
         self.geom = geom
         n = geom.n
         self.tunnelable: List[bool] = [False] * n
-        self.tunnel_dist: List[List[float]] = [row[:] for row in geom.direct_dist]
-        self.alias_idx: List[List[int]] = [list(range(n)) for _ in range(n)]
+        self.tunnelable_idxs: List[int] = []
+        self.tunnel_mask: int = 0
+        # Share static direct_dist rows read-only until a row is actually relaxed (copy-on-write!)
+        self.tunnel_dist: List[List[float]] = list(geom.direct_dist)
+        base_alias = list(range(n))
+        self.alias_idx: List[List[int]] = [base_alias] * n
+        base_hops = [1] * n
+        self.hop_count: List[List[int]] = [base_hops] * n
         if tunnelable_ids is not None:
             for pid in tunnelable_ids:
                 self.set_tunnelable(pid)
@@ -532,46 +562,114 @@ class MapTunnels:
         clone = MapTunnels.__new__(MapTunnels)
         clone.geom = self.geom
         clone.tunnelable = self.tunnelable[:]
-        clone.tunnel_dist = [row[:] for row in self.tunnel_dist]
-        clone.alias_idx = [row[:] for row in self.alias_idx]
+        clone.tunnelable_idxs = self.tunnelable_idxs[:]
+        clone.tunnel_mask = self.tunnel_mask
+        # Copy-on-write: shallow copy of outer row references; rows are copied only when mutated!
+        clone.tunnel_dist = self.tunnel_dist[:]
+        clone.alias_idx = self.alias_idx[:]
+        clone.hop_count = self.hop_count[:]
         return clone
 
     def is_tunnelable(self, planet_id: int) -> bool:
         idx = self.geom.id_to_idx.get(planet_id)
         return False if idx is None else self.tunnelable[idx]
 
+    def set_tunnelable_idx(self, idx: int) -> None:
+        if idx < 0 or idx >= self.geom.n or self.tunnelable[idx]:
+            return
+        self._relax_via(idx)
+        self.tunnelable[idx] = True
+        self.tunnelable_idxs.append(idx)
+        self.tunnel_mask |= 1 << idx
+
     def set_tunnelable(self, planet_id: int) -> None:
         idx = self.geom.id_to_idx.get(planet_id)
         if idx is None or self.tunnelable[idx]:
             return
-        self.tunnelable[idx] = True
-        self._relax_via(idx)
+        self.set_tunnelable_idx(idx)
 
     def _relax_via(self, k: int) -> None:
-        """One directed Floyd-Warshall pivot step through planet index ``k``."""
+        """Exact O(|S| * N) directed shortest-path update when adding planet ``k`` to ``S``."""
         n = self.geom.n
+        dd = self.geom.direct_dist
         td = self.tunnel_dist
         al = self.alias_idx
-        row_k = td[k]
-        for i in range(n):
-            if i == k:
-                continue
-            dik = td[i][k]
+        hc = self.hop_count
+        existing = self.tunnelable_idxs
+
+        # 1. Build exact row `k` by relaxing direct edges `k -> m` against existing `m in S`
+        row_k = dd[k][:]
+        al_k = list(range(n))
+        hc_k = [1] * n
+        hc_k[k] = 0
+        if existing:
+            dd_k = dd[k]
+            for m in existing:
+                dkm = dd_k[m]
+                row_m = td[m]
+                hc_m = hc[m]
+                for j in range(n):
+                    if j == k or j == m:
+                        continue
+                    cand = dkm + row_m[j]
+                    if cand < row_k[j] - 1e-5:
+                        row_k[j] = cand
+                        al_k[j] = m
+                        hc_k[j] = 1 + hc_m[j]
+        td[k] = row_k
+        al[k] = al_k
+        hc[k] = hc_k
+
+        # 2. Relax each existing owned row `i in S` through `k` (copy-on-write: only copy if improved!)
+        for i in existing:
             row_i = td[i]
+            dik = row_i[k]
             al_i = al[i]
+            hc_i = hc[i]
             al_ik = al_i[k]
+            hc_ik = hc_i[k]
+            copied = False
             for j in range(n):
                 if j == i or j == k:
                     continue
                 cand = dik + row_k[j]
                 if cand < row_i[j] - 1e-5:
+                    if not copied:
+                        row_i = row_i[:]
+                        al_i = al_i[:]
+                        hc_i = hc_i[:]
+                        td[i] = row_i
+                        al[i] = al_i
+                        hc[i] = hc_i
+                        copied = True
                     row_i[j] = cand
                     al_i[j] = al_ik
+                    hc_i[j] = hc_ik + hc_k[j]
+
+    def _neutral_best_hop(self, i: int, j: int) -> Tuple[float, int]:
+        """Exact O(|S|) shortest path and first hop from a non-tunnelable source ``i`` to ``j``."""
+        dd_i = self.geom.direct_dist[i]
+        best_d = dd_i[j]
+        best_hop = j
+        td = self.tunnel_dist
+        for m in self.tunnelable_idxs:
+            if m == i or m == j:
+                continue
+            cand = dd_i[m] + td[m][j]
+            if cand < best_d - 1e-5:
+                best_d = cand
+                best_hop = m
+        return best_d, best_hop
 
     def dist(self, src_id: int, dst_id: int) -> float:
         i = self.geom.id_to_idx[src_id]
         j = self.geom.id_to_idx[dst_id]
-        return self.tunnel_dist[i][j]
+        if i == j:
+            return 0.0
+        if self.tunnelable[i]:
+            return self.tunnel_dist[i][j]
+        best_d, _ = self._neutral_best_hop(i, j)
+        return best_d
 
     def direct_dist(self, src_id: int, dst_id: int) -> float:
         i = self.geom.id_to_idx[src_id]
@@ -589,23 +687,71 @@ class MapTunnels:
         geom = self.geom
         i = geom.id_to_idx[src_id]
         j = geom.id_to_idx[dst_id]
+        return self.dist_for_ships_with_relay_by_idx(i, j, ships, 0.0)
+
+    def dist_for_ships_with_relay_by_idx(
+        self,
+        i: int,
+        j: int,
+        ships: float,
+        relay_dist: float,
+    ) -> float:
+        """Fast index-based fleet-size-aware shortest path with per-intermediate-hop relay distance."""
+        if i == j:
+            return 0.0
+        geom = self.geom
         d_dir = geom.fleet_direct_dist_by_idx(i, j, ships)
-        nxt = self.alias_idx[i][j]
+        al = self.alias_idx
+        if self.tunnelable[i]:
+            nxt = al[i][j]
+        else:
+            _, nxt = self._neutral_best_hop(i, j)
         if nxt == j:
             return d_dir
-        # Sum fleet-size-aware hop distances along the tunnel route (typically 2 hops)
-        tun = 0.0
-        cur = i
-        steps = 0
+        tun = geom.fleet_direct_dist_by_idx(i, nxt, ships)
+        cur = nxt
+        hops = 1
         limit = geom.n
-        while cur != j and steps < limit:
-            hop = self.alias_idx[cur][j]
+        while cur != j and hops < limit:
+            hop = al[cur][j]
             if hop == cur:
                 return d_dir
             tun += geom.fleet_direct_dist_by_idx(cur, hop, ships)
             cur = hop
-            steps += 1
-        return tun if (cur == j and tun < d_dir) else d_dir
+            hops += 1
+        if cur != j:
+            return d_dir
+        tun_tot = tun + (hops - 1) * relay_dist if hops > 1 else tun
+        return tun_tot if tun_tot < d_dir else d_dir
+
+    def small_dist_with_relay_by_idx(self, i: int, j: int, relay_dist: float) -> float:
+        """O(1)-fast-path trickle-size shortest path with per-intermediate-hop relay distance."""
+        if i == j:
+            return 0.0
+        sd = self.geom.small_dist
+        d_dir = sd[i][j]
+        al = self.alias_idx
+        if self.tunnelable[i]:
+            nxt = al[i][j]
+        else:
+            _, nxt = self._neutral_best_hop(i, j)
+        if nxt == j:
+            return d_dir
+        tun = sd[i][nxt]
+        cur = nxt
+        hops = 1
+        limit = self.geom.n
+        while cur != j and hops < limit:
+            hop = al[cur][j]
+            if hop == cur:
+                return d_dir
+            tun += sd[cur][hop]
+            cur = hop
+            hops += 1
+        if cur != j:
+            return d_dir
+        tun_tot = tun + (hops - 1) * relay_dist if hops > 1 else tun
+        return tun_tot if tun_tot < d_dir else d_dir
 
     def raw_dist(self, src_id: int, dst_id: int) -> float:
         i = self.geom.id_to_idx[src_id]
@@ -615,7 +761,12 @@ class MapTunnels:
     def alias_id(self, src_id: int, dst_id: int) -> int:
         i = self.geom.id_to_idx[src_id]
         j = self.geom.id_to_idx[dst_id]
-        return self.geom.planet_ids[self.alias_idx[i][j]]
+        if i == j:
+            return dst_id
+        if self.tunnelable[i]:
+            return self.geom.planet_ids[self.alias_idx[i][j]]
+        _, hop = self._neutral_best_hop(i, j)
+        return self.geom.planet_ids[hop]
 
     def fleet_direct_dist(self, fleet: Fleet, target: Planet) -> float:
         return (1.0 + self.geom.avg_congestion_ratio) * fleet_direct_distance(fleet, target)
@@ -625,9 +776,7 @@ class MapTunnels:
         t_idx = self.geom.id_to_idx[target.id]
         td = self.tunnel_dist
         mul = 1.0 + self.geom.avg_congestion_ratio
-        for k, is_tun in enumerate(self.tunnelable):
-            if not is_tun:
-                continue
+        for k in self.tunnelable_idxs:
             p = sim.planets[self.geom.planet_ids[k]]
             d = mul * fleet_direct_distance(fleet, p) + td[k][t_idx]
             if d < best:
@@ -672,3 +821,171 @@ class MapTunnels:
             if is_front:
                 fronts.append(sim.planets[fid])
         return fronts
+
+
+class TunnelCache:
+    """Per-match arbitrary-size bitmask cache of immutable ``MapTunnels`` snapshots + rebuild telemetry.
+
+    Uses Python's arbitrary-precision ``int`` bitmasks (``1 << planet_index``), so maps with
+    16, 26, 64, 100, or 500+ planets all work identically with O(1) dictionary lookups.
+    Returned ``MapTunnels`` objects MUST be treated as immutable (derive extensions via
+    ``with_planet`` / ``with_planet_idx`` instead of mutating in place).
+    """
+
+    __slots__ = (
+        "geom",
+        "max_entries",
+        "_cache",
+        "frame_hits",
+        "frame_incremental_rebuilds",
+        "frame_full_rebuilds",
+        "frame_rebuild_ms",
+        "total_hits",
+        "total_incremental_rebuilds",
+        "total_full_rebuilds",
+        "total_rebuild_ms",
+    )
+
+    def __init__(self, geom: StaticMapGeometry, max_entries: int = 256) -> None:
+        self.geom = geom
+        self.max_entries = max(16, int(max_entries))
+        self._cache: "OrderedDict[int, MapTunnels]" = OrderedDict()
+        self.frame_hits: int = 0
+        self.frame_incremental_rebuilds: int = 0
+        self.frame_full_rebuilds: int = 0
+        self.frame_rebuild_ms: float = 0.0
+        self.total_hits: int = 0
+        self.total_incremental_rebuilds: int = 0
+        self.total_full_rebuilds: int = 0
+        self.total_rebuild_ms: float = 0.0
+
+    def clear(self) -> None:
+        self._cache.clear()
+        self.frame_hits = 0
+        self.frame_incremental_rebuilds = 0
+        self.frame_full_rebuilds = 0
+        self.frame_rebuild_ms = 0.0
+        self.total_hits = 0
+        self.total_incremental_rebuilds = 0
+        self.total_full_rebuilds = 0
+        self.total_rebuild_ms = 0.0
+
+    def begin_frame(self) -> None:
+        self.frame_hits = 0
+        self.frame_incremental_rebuilds = 0
+        self.frame_full_rebuilds = 0
+        self.frame_rebuild_ms = 0.0
+
+    def _put(self, mask: int, tunnels: MapTunnels) -> None:
+        cache = self._cache
+        cache[mask] = tunnels
+        cache.move_to_end(mask)
+        if len(cache) > self.max_entries:
+            cache.popitem(last=False)
+
+    def mask_for_ids(self, planet_ids: Iterable[int]) -> int:
+        id_to_idx = self.geom.id_to_idx
+        mask = 0
+        for pid in planet_ids:
+            idx = id_to_idx.get(pid)
+            if idx is not None:
+                mask |= 1 << idx
+        return mask
+
+    def get_by_mask(self, mask: int) -> MapTunnels:
+        cached = self._cache.get(mask)
+        if cached is not None:
+            self._cache.move_to_end(mask)
+            self.frame_hits += 1
+            self.total_hits += 1
+            return cached
+
+        t0 = time.perf_counter()
+        # Check if any 1-planet subset is already cached -> cheap 1-pivot incremental rebuild!
+        m = mask
+        while m:
+            lsb = m & -m
+            parent = self._cache.get(mask ^ lsb)
+            if parent is not None:
+                idx = lsb.bit_length() - 1
+                clone = parent.copy()
+                clone.set_tunnelable_idx(idx)
+                dt_ms = (time.perf_counter() - t0) * 1000.0
+                self.frame_incremental_rebuilds += 1
+                self.total_incremental_rebuilds += 1
+                self.frame_rebuild_ms += dt_ms
+                self.total_rebuild_ms += dt_ms
+                self._put(mask, clone)
+                return clone
+            m ^= lsb
+
+        # Full rebuild from scratch
+        tunnels = MapTunnels(self.geom)
+        m = mask
+        while m:
+            lsb = m & -m
+            tunnels.set_tunnelable_idx(lsb.bit_length() - 1)
+            m ^= lsb
+        dt_ms = (time.perf_counter() - t0) * 1000.0
+        self.frame_full_rebuilds += 1
+        self.total_full_rebuilds += 1
+        self.frame_rebuild_ms += dt_ms
+        self.total_rebuild_ms += dt_ms
+        self._put(mask, tunnels)
+        return tunnels
+
+    def get(self, planet_ids: Iterable[int]) -> MapTunnels:
+        return self.get_by_mask(self.mask_for_ids(planet_ids))
+
+    def with_planet_idx(self, base: MapTunnels, idx: int) -> MapTunnels:
+        if idx < 0 or idx >= self.geom.n or base.tunnelable[idx]:
+            return base
+        new_mask = base.tunnel_mask | (1 << idx)
+        cached = self._cache.get(new_mask)
+        if cached is not None:
+            self._cache.move_to_end(new_mask)
+            self.frame_hits += 1
+            self.total_hits += 1
+            return cached
+        t0 = time.perf_counter()
+        clone = base.copy()
+        clone.set_tunnelable_idx(idx)
+        dt_ms = (time.perf_counter() - t0) * 1000.0
+        self.frame_incremental_rebuilds += 1
+        self.total_incremental_rebuilds += 1
+        self.frame_rebuild_ms += dt_ms
+        self.total_rebuild_ms += dt_ms
+        self._put(new_mask, clone)
+        return clone
+
+    def with_planet(self, base: MapTunnels, planet_id: int) -> MapTunnels:
+        idx = self.geom.id_to_idx.get(planet_id)
+        if idx is None:
+            return base
+        return self.with_planet_idx(base, idx)
+
+    def with_planets_idx(self, base: MapTunnels, idxs: Iterable[int]) -> MapTunnels:
+        cur = base
+        for idx in idxs:
+            cur = self.with_planet_idx(cur, idx)
+        return cur
+
+    def frame_stats(self) -> Dict[str, float]:
+        return {
+            "hits": int(self.frame_hits),
+            "incremental_rebuilds": int(self.frame_incremental_rebuilds),
+            "full_rebuilds": int(self.frame_full_rebuilds),
+            "total_rebuilds": int(self.frame_incremental_rebuilds + self.frame_full_rebuilds),
+            "rebuild_ms": float(self.frame_rebuild_ms),
+            "cache_size": int(len(self._cache)),
+        }
+
+    def total_stats(self) -> Dict[str, float]:
+        return {
+            "hits": int(self.total_hits),
+            "incremental_rebuilds": int(self.total_incremental_rebuilds),
+            "full_rebuilds": int(self.total_full_rebuilds),
+            "total_rebuilds": int(self.total_incremental_rebuilds + self.total_full_rebuilds),
+            "rebuild_ms": float(self.total_rebuild_ms),
+            "cache_size": int(len(self._cache)),
+        }
