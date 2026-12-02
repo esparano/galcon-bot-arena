@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 from galcon_bot_arena.arena import BotSpec, SimArena
-from galcon_bot_arena.bots import CPP_BOT_KINDS, HAS_CPP_BOTS, list_bots, make_bot, make_bot_spec
+from galcon_bot_arena.bots import CPP_BOT_KINDS, HAS_CPP_BOTS, get_bot_version, list_bots, make_bot, make_bot_spec
 from galcon_bot_arena.elo import EloLadder, MatchRecord, PlayerEntry
 from galcon_bot_arena.replay import record_sim_match_20hz, render_replay_html
 from galcon_bot_arena.sim import (
@@ -99,6 +99,8 @@ def parse_match_spec(spec: str, default_seed: int = 100) -> Tuple[str, str, int]
 
 def _bot_backend_label(name: str) -> str:
     key = name.strip().lower()
+    if key in ("wafflenn", "wafflenn_main", "wafflenn-main", "waffle_nn", "waffle-nn") or key.startswith("wafflenn:"):
+        return "Python + NumPy (NN)"
     if key in CPP_BOT_KINDS:
         return "C++17"
     if key == "mcts" or key.startswith("mcts:"):
@@ -125,10 +127,10 @@ def _format_h2h_matrix(ranked: Sequence[str], h2h: Dict[Tuple[str, str], Tuple[i
 def _cmd_bots(_args: argparse.Namespace) -> int:
     bots = list_bots()
     print(f"Registered bots ({len(bots)}) — C++ sim: {HAS_FAST_SIM_CPP}, C++ bots: {HAS_CPP_BOTS}")
-    print(f"{'Bot':16s} | {'Backend'}")
-    print("-" * 38)
+    print(f"{'Bot':16s} | {'Backend':20s} | {'Version'}")
+    print("-" * 72)
     for name in bots:
-        print(f"{name:16s} | {_bot_backend_label(name)}")
+        print(f"{name:16s} | {_bot_backend_label(name):20s} | {get_bot_version(name)}")
     print("\nParameterized forms: mcts:<sims> (e.g. mcts:32, mcts:64)")
     return 0
 
@@ -669,8 +671,11 @@ def _cmd_ladder_calibrate(args: argparse.Namespace) -> int:
             )
         for b in bot_names:
             pid = f"bot:{b}"
+            ver = get_bot_version(b) or None
             if pid not in ladder.players:
-                ladder.register_player(PlayerEntry(player_id=pid, kind="bot", bot_type=b, active=True))
+                ladder.register_player(PlayerEntry(player_id=pid, kind="bot", bot_type=b, version=ver, active=True))
+            elif ver and not ladder.players[pid].version:
+                ladder.players[pid].version = ver
         if getattr(args, "no_save_checkpoints", False):
             ladder.save_checkpoints = False
     else:
@@ -680,6 +685,10 @@ def _cmd_ladder_calibrate(args: argparse.Namespace) -> int:
             opponents_per_eval=5,
             save_checkpoints=not bool(getattr(args, "no_save_checkpoints", False)),
         )
+        for b in bot_names:
+            ver = get_bot_version(b) or None
+            if ver and f"bot:{b}" in ladder.players:
+                ladder.players[f"bot:{b}"].version = ver
 
     specs = [_make_named_spec(f"bot:{b}", b) for b in bot_names]
     pairs = list(itertools.combinations(specs, 2))
@@ -730,6 +739,7 @@ def _cmd_ladder_eval(args: argparse.Namespace) -> int:
                     player_id=candidate_id,
                     kind="checkpoint",
                     bot_type=bot_spec_name,
+                    version=get_bot_version(bot_spec_name) or None,
                     active=bool(args.activate),
                 )
             )

@@ -10,9 +10,11 @@ from galcon_bot_arena.bots.cpp import (
 )
 from galcon_bot_arena.bots.hivemind import HiveMindBot
 from galcon_bot_arena.bots.mcts import GalconMCTSSearch, GalconSimMCTSBot
-from galcon_bot_arena.bots.registry import list_bots, make_bot, make_bot_spec
+from galcon_bot_arena.bots.registry import BOT_VERSIONS, get_bot_version, list_bots, make_bot, make_bot_spec
+from galcon_bot_arena.bots.wafflenn import WaffleNNBot, WaffleNNModel
 
 __all__ = [
+    "BOT_VERSIONS",
     "CPP_BOT_KINDS",
     "CPP_BOT_TYPES",
     "GalconBot",
@@ -24,6 +26,9 @@ __all__ = [
     "HiveMindBot",
     "PassBot",
     "RandomSimBot",
+    "WaffleNNBot",
+    "WaffleNNModel",
+    "get_bot_version",
     "list_bots",
     "make_bot",
     "make_bot_spec",

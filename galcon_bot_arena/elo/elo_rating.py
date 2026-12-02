@@ -117,6 +117,7 @@ class PlayerEntry:
     ckpt_path: Optional[str] = None
     config_path: Optional[str] = None
     bot_type: Optional[str] = None
+    version: Optional[str] = None
     train_iter: Optional[int] = None
     envstep: Optional[int] = None
     is_anchor: bool = False
@@ -124,7 +125,7 @@ class PlayerEntry:
     created_at: float = field(default_factory=time.time)
 
     def to_dict(self) -> Dict[str, Any]:
-        return {
+        out: Dict[str, Any] = {
             'player_id': self.player_id,
             'kind': self.kind,
             'ckpt_path': self.ckpt_path,
@@ -136,6 +137,9 @@ class PlayerEntry:
             'active': bool(self.active),
             'created_at': float(self.created_at),
         }
+        if self.version:
+            out['version'] = self.version
+        return out
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> 'PlayerEntry':
@@ -145,6 +149,7 @@ class PlayerEntry:
             ckpt_path=data.get('ckpt_path'),
             config_path=data.get('config_path'),
             bot_type=data.get('bot_type'),
+            version=str(data['version']) if data.get('version') else None,
             train_iter=int(data['train_iter']) if data.get('train_iter') is not None else None,
             envstep=int(data['envstep']) if data.get('envstep') is not None else None,
             is_anchor=bool(data.get('is_anchor', False)),
@@ -1110,10 +1115,20 @@ class EloLadder:
     ) -> str:
         """Render a clean ASCII leaderboard table for console/log output."""
         rows = self.leaderboard(active_only=active_only, estimates=estimates)
-        lines = [
-            f"{'Rank':>4}  {'Player':<28}  {'Elo':>8}  {'±Std':>6}  {'Games':>5}  {'W-D-L':<13}  {'Score%':>6}  {'Status'}",
-            '-' * 88,
-        ]
+        has_versions = any(
+            (self.players.get(est.player_id) is not None and bool(self.players[est.player_id].version))
+            for est in rows
+        )
+        if has_versions:
+            lines = [
+                f"{'Rank':>4}  {'Player':<24}  {'Elo':>8}  {'±Std':>6}  {'Games':>5}  {'W-D-L':<13}  {'Score%':>6}  {'Status':<8}  {'Version'}",
+                '-' * 116,
+            ]
+        else:
+            lines = [
+                f"{'Rank':>4}  {'Player':<28}  {'Elo':>8}  {'±Std':>6}  {'Games':>5}  {'W-D-L':<13}  {'Score%':>6}  {'Status'}",
+                '-' * 88,
+            ]
         for rank, est in enumerate(rows, start=1):
             entry = self.players.get(est.player_id)
             if entry is None:
@@ -1128,10 +1143,17 @@ class EloLadder:
                 status = 'archived'
             wdl = f'{est.wins}-{est.draws}-{est.losses}'
             std_str = f'{est.elo_std:6.1f}' if math.isfinite(est.elo_std) else '   inf'
-            lines.append(
-                f'{rank:>4}  {est.player_id:<28}  {est.elo:>8.1f}  {std_str}  '
-                f'{est.games:>5}  {wdl:<13}  {100.0 * est.score_rate:>5.1f}%  {status}'
-            )
+            if has_versions:
+                ver_str = (entry.version or '') if entry is not None else ''
+                lines.append(
+                    f'{rank:>4}  {est.player_id:<24}  {est.elo:>8.1f}  {std_str}  '
+                    f'{est.games:>5}  {wdl:<13}  {100.0 * est.score_rate:>5.1f}%  {status:<8}  {ver_str}'
+                )
+            else:
+                lines.append(
+                    f'{rank:>4}  {est.player_id:<28}  {est.elo:>8.1f}  {std_str}  '
+                    f'{est.games:>5}  {wdl:<13}  {100.0 * est.score_rate:>5.1f}%  {status}'
+                )
         return '\n'.join(lines)
 
     def to_dict(self, include_checkpoints: Optional[bool] = None) -> Dict[str, Any]:

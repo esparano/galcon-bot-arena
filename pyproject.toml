@@ -25,6 +25,7 @@ include = ["galcon_bot_arena*"]
 [tool.setuptools.package-data]
 "galcon_bot_arena.sim" = ["*.cpp"]
 "galcon_bot_arena.bots.cpp" = ["*.cpp", "*.hpp"]
+"galcon_bot_arena.bots.wafflenn" = ["*.npz"]
 "galcon_bot_arena.replay" = ["*.html", "assets/*.png"]
 "galcon_bot_arena.probes" = ["*.lua", "traces/*.json"]
 

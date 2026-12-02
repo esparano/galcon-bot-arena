@@ -2,23 +2,58 @@
 
 from __future__ import annotations
 
-from typing import Any, List
+from typing import Any, Dict, List
 
 from galcon_bot_arena.arena import BotSpec
 
 from galcon_bot_arena.bots.base import PassBot, RandomSimBot
 from galcon_bot_arena.bots.cpp import CPP_BOT_KINDS, CPP_BOT_TYPES, GalconSimCppBot
-from galcon_bot_arena.bots.hivemind import HiveMindBot
+from galcon_bot_arena.bots.hivemind import HIVEMIND_VERSION_OFF, HIVEMIND_VERSION_ON, HiveMindBot
 from galcon_bot_arena.bots.mcts import GalconSimMCTSBot
+from galcon_bot_arena.bots.wafflenn import WAFFLENN_MAIN_ONLY_VERSION, WAFFLENN_VERSION, WaffleNNBot
+
+BOT_VERSIONS: Dict[str, str] = {
+    "pass": "baseline",
+    "random": "baseline",
+    "mcts": "PUCT MCTS (32 sims)",
+    "hivemind": f"v{HIVEMIND_VERSION_ON} / {HIVEMIND_VERSION_OFF}",
+    "wafflenn": WAFFLENN_VERSION,
+    "wafflenn_main": WAFFLENN_MAIN_ONLY_VERSION,
+    "waffle": "waffle3z (waffle.lua)",
+    "waffleopt": "waffle3z-opt (GalconModVault)",
+    "sparky": "Sparky v1.6 (4Hz FIFO)",
+    "sparkyn": "Sparky v1.6 (native)",
+    "greedy": "arena-baseline",
+    "expand": "arena-baseline",
+    "pressure": "arena-baseline",
+    "arcade": "arena-baseline",
+    "counter": "waffle3z + rush-counter",
+}
+
+
+def get_bot_version(name: str) -> str:
+    """Return a concise human-readable version/provenance string for a registered bot spec."""
+    key = str(name).strip().lower()
+    if key in BOT_VERSIONS:
+        return BOT_VERSIONS[key]
+    if key in ("waffle_nn", "waffle-nn"):
+        return WAFFLENN_VERSION
+    if key in ("wafflenn-main", "wafflenn:main"):
+        return WAFFLENN_MAIN_ONLY_VERSION
+    if key.startswith("mcts:") or (key.startswith("mcts") and key[4:].isdigit()):
+        sims_str = key.split(":", 1)[1] if ":" in key else key[4:]
+        if sims_str.isdigit():
+            return f"PUCT MCTS ({int(sims_str)} sims)"
+    return ""
 
 
 def list_bots() -> List[str]:
     """Return all registered bot names (excluding parameterized ``mcts:<sims>`` forms)."""
-    return ["pass", "random", "mcts", "hivemind", *CPP_BOT_TYPES]
+    return ["pass", "random", "mcts", "hivemind", "wafflenn", "wafflenn_main", *CPP_BOT_TYPES]
 
 
 def make_bot(name: str, **kwargs: Any) -> Any:
-    """Instantiate a ``GalconSim`` bot by name (e.g. ``'waffle'``, ``'mcts:16'``, ``'hivemind'``)."""
+    """Instantiate a ``GalconSim`` bot by name (e.g. ``'waffle'``, ``'wafflenn'``, ``'wafflenn_main'``, ``'mcts:16'``)."""
     key = str(name).strip().lower()
     if key == "pass":
         return PassBot(**kwargs)
@@ -26,6 +61,12 @@ def make_bot(name: str, **kwargs: Any) -> Any:
         return RandomSimBot(**kwargs)
     if key == "hivemind":
         return HiveMindBot(**kwargs)
+    if key in ("wafflenn", "waffle_nn", "waffle-nn"):
+        return WaffleNNBot(**kwargs)
+    if key in ("wafflenn_main", "wafflenn-main", "wafflenn:main"):
+        kw = dict(kwargs)
+        kw.setdefault("use_opening_net", False)
+        return WaffleNNBot(**kw)
     if key == "mcts":
         return GalconSimMCTSBot(**kwargs)
     if key.startswith("mcts:") or (key.startswith("mcts") and key[4:].isdigit()):
