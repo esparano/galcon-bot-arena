@@ -1,7 +1,7 @@
 {
-  "current_version": "1.0.7",
-  "redir_on_version": "1.0.7",
-  "redir_off_version": "1.0.5-nr",
+  "current_version": "1.0.13",
+  "redir_on_version": "1.0.13",
+  "redir_off_version": "1.0.8-nr",
   "releases": [
     {
       "version": "1.0.0",
@@ -1216,6 +1216,918 @@
         }
       },
       "notes": "Campaign 2 Round-2 Sparse Elitist 293-D Joint Dream-Team DE (CR=0.16, blend5050_cent_r1top2); passed 2,700-game held-out gate +41.10 +/- 14.60 Elo (0.81% draws, +318 net wins), swept all 3 Redirects-ON Titans with 0% draws, restored w_defend_rush_grade (40-0 vs greedy), and hit 77.00% Top-5 on BOTH fresh untouched 41k (+7.67pp over v1.0.5) and historical 40k (80.0% Top-4)!"
+    },
+    {
+      "version": "1.0.8",
+      "mode": "redir_on",
+      "timestamp": "2026-11-30T01:59:33Z",
+      "profile": "v1.0.8.json",
+      "discovered_by": "campaign2_mp_worker2_float_macro_16p26p_8d27",
+      "gate_vs_incumbent": {
+        "pairs": 1050,
+        "games": 2100,
+        "wins": 1082,
+        "draws": 48,
+        "losses": 970,
+        "win_rate": 0.52667,
+        "mean_margin": 0.0508,
+        "elo_diff": 18.54,
+        "elo_low95": 4.69,
+        "elo_high95": 32.45,
+        "ci95_half_width": 13.88,
+        "se_paired": 0.01016,
+        "elapsed_sec": 2872.18
+      },
+      "anchors": {
+        "waffleopt": {
+          "pairs": 20,
+          "games": 40,
+          "wins": 29,
+          "draws": 0,
+          "losses": 11,
+          "win_rate": 0.725,
+          "mean_margin": 0.2259,
+          "elo_diff": 163.65,
+          "elo_low95": 37.08,
+          "elo_high95": 355.99,
+          "ci95_half_width": 159.46,
+          "se_paired": 0.08488,
+          "elapsed_sec": 10.58
+        },
+        "waffle": {
+          "pairs": 20,
+          "games": 40,
+          "wins": 27,
+          "draws": 8,
+          "losses": 5,
+          "win_rate": 0.775,
+          "mean_margin": 0.5006,
+          "elo_diff": 208.23,
+          "elo_low95": 96.76,
+          "elo_high95": 383.3,
+          "ci95_half_width": 143.27,
+          "se_paired": 0.06762,
+          "elapsed_sec": 9.28
+        },
+        "sparky": {
+          "pairs": 20,
+          "games": 40,
+          "wins": 29,
+          "draws": 0,
+          "losses": 11,
+          "win_rate": 0.725,
+          "mean_margin": 0.1867,
+          "elo_diff": 163.65,
+          "elo_low95": 37.08,
+          "elo_high95": 355.99,
+          "ci95_half_width": 159.46,
+          "se_paired": 0.08488,
+          "elapsed_sec": 28.35
+        },
+        "sparkyn": {
+          "pairs": 20,
+          "games": 40,
+          "wins": 26,
+          "draws": 0,
+          "losses": 14,
+          "win_rate": 0.65,
+          "mean_margin": 0.0365,
+          "elo_diff": 104.75,
+          "elo_low95": -20.35,
+          "elo_high95": 265.71,
+          "ci95_half_width": 143.03,
+          "se_paired": 0.08959,
+          "elapsed_sec": 13.24
+        },
+        "counter": {
+          "pairs": 20,
+          "games": 40,
+          "wins": 37,
+          "draws": 0,
+          "losses": 3,
+          "win_rate": 0.925,
+          "mean_margin": 0.8172,
+          "elo_diff": 411.99,
+          "elo_low95": 248.97,
+          "elo_high95": 1599.98,
+          "ci95_half_width": 675.51,
+          "se_paired": 0.05471,
+          "elapsed_sec": 9.95
+        }
+      },
+      "notes": "First multi-map (50% 16p + 50% 26p g2_botwar) promotion on 8d27e71: 46-D Float+Macro surgical retune (blend5050, anti-passivity bounds); passed 2,100-game gate +18.54 +/- 13.88 Elo (+10.6 16p, +26.5 26p_botwar, 2.29% draws), hitting 84.5% 16p, 77.5% 26p_botwar (0% draws), 82.33% Fresh 41k, and beating 36b61e6 by +24.2 Elo H2H (+41.5 26p) and +6.25pp on 42k!"
+    },
+    {
+      "version": "1.0.9",
+      "mode": "redir_on",
+      "timestamp": "2026-11-30T05:18:33Z",
+      "profile": "v1.0.9.json",
+      "discovered_by": "campaign2_mp_worker1_8d27_diverse_de",
+      "gate_vs_incumbent": {
+        "pairs": 1200,
+        "games": 2400,
+        "wins": 1293,
+        "draws": 50,
+        "losses": 1057,
+        "win_rate": 0.54917,
+        "mean_margin": 0.0749,
+        "elo_diff": 34.26,
+        "elo_low95": 20.09,
+        "elo_high95": 48.55,
+        "ci95_half_width": 14.23,
+        "se_paired": 0.01034,
+        "elapsed_sec": 3591.19
+      },
+      "anchors": {
+        "waffleopt": {
+          "pairs": 20,
+          "games": 40,
+          "wins": 25,
+          "draws": 1,
+          "losses": 14,
+          "win_rate": 0.6375,
+          "mean_margin": 0.1171,
+          "elo_diff": 95.55,
+          "elo_low95": -36.4,
+          "elo_high95": 263.98,
+          "ci95_half_width": 150.19,
+          "se_paired": 0.09507,
+          "elapsed_sec": 10.28
+        },
+        "waffle": {
+          "pairs": 20,
+          "games": 40,
+          "wins": 26,
+          "draws": 8,
+          "losses": 6,
+          "win_rate": 0.75,
+          "mean_margin": 0.4469,
+          "elo_diff": 185.24,
+          "elo_low95": 78.36,
+          "elo_high95": 341.1,
+          "ci95_half_width": 131.37,
+          "se_paired": 0.06786,
+          "elapsed_sec": 9.48
+        },
+        "sparky": {
+          "pairs": 20,
+          "games": 40,
+          "wins": 32,
+          "draws": 0,
+          "losses": 8,
+          "win_rate": 0.8,
+          "mean_margin": 0.3493,
+          "elo_diff": 232.99,
+          "elo_low95": 102.63,
+          "elo_high95": 483.67,
+          "ci95_half_width": 190.52,
+          "se_paired": 0.07609,
+          "elapsed_sec": 11.19
+        },
+        "sparkyn": {
+          "pairs": 20,
+          "games": 40,
+          "wins": 28,
+          "draws": 0,
+          "losses": 12,
+          "win_rate": 0.7,
+          "mean_margin": 0.1905,
+          "elo_diff": 143.17,
+          "elo_low95": 20.81,
+          "elo_high95": 315.83,
+          "ci95_half_width": 147.51,
+          "se_paired": 0.08429,
+          "elapsed_sec": 11.84
+        },
+        "counter": {
+          "pairs": 20,
+          "games": 40,
+          "wins": 39,
+          "draws": 0,
+          "losses": 1,
+          "win_rate": 0.975,
+          "mean_margin": 0.9666,
+          "elo_diff": 568.2,
+          "elo_low95": 411.5,
+          "elo_high95": 1599.98,
+          "ci95_half_width": 594.24,
+          "se_paired": 0.025,
+          "elapsed_sec": 12.52
+        }
+      },
+      "notes": "Campaign 2 Pure-8d27e71 294-D Diverse Multi-Map DE (top1, pressure_eta_tau_sec=4.60); passed 2,400-game 50/50 16p+26p_botwar gate +34.26 +/- 14.23 Elo (+35.12 16p, +33.37 26p_botwar, 2.08% draws), beating v1.0.7(36b61e6) by +34.6 Elo (+93.3 26p, 0% draws) and across ALL 4 anchor suites (81.5% 16p, 76.5% 26p, 82.0% 41k, 77.25% 40k)!"
+    },
+    {
+      "version": "1.0.10",
+      "mode": "redir_on",
+      "timestamp": "2026-11-30T06:36:16Z",
+      "profile": "v1.0.10.json",
+      "discovered_by": "Campaign-2 40-D Surgical ClusterControl+Attack+pressure_eta_tau_sec CMA-ES on Frozen 8d27e71",
+      "gate_vs_incumbent": {
+        "pairs": 1350,
+        "games": 2700,
+        "wins": 1589,
+        "draws": 59,
+        "losses": 1052,
+        "win_rate": 0.59944,
+        "mean_margin": 0.1718,
+        "elo_diff": 70.01,
+        "elo_low95": 56.3,
+        "elo_high95": 83.93,
+        "ci95_half_width": 13.81,
+        "se_paired": 0.00973,
+        "elapsed_sec": 3792.72
+      },
+      "anchors": {
+        "waffleopt": {
+          "pairs": 20,
+          "games": 40,
+          "wins": 29,
+          "draws": 1,
+          "losses": 10,
+          "win_rate": 0.7375,
+          "mean_margin": 0.3219,
+          "elo_diff": 174.29,
+          "elo_low95": 71.32,
+          "elo_high95": 318.54,
+          "ci95_half_width": 123.61,
+          "se_paired": 0.06658,
+          "elapsed_sec": 9.33
+        },
+        "waffle": {
+          "pairs": 20,
+          "games": 40,
+          "wins": 27,
+          "draws": 8,
+          "losses": 5,
+          "win_rate": 0.775,
+          "mean_margin": 0.5507,
+          "elo_diff": 208.23,
+          "elo_low95": 112.48,
+          "elo_high95": 346.36,
+          "ci95_half_width": 116.94,
+          "se_paired": 0.05707,
+          "elapsed_sec": 10.84
+        },
+        "sparky": {
+          "pairs": 20,
+          "games": 40,
+          "wins": 33,
+          "draws": 0,
+          "losses": 7,
+          "win_rate": 0.825,
+          "mean_margin": 0.4186,
+          "elo_diff": 259.99,
+          "elo_low95": 110.43,
+          "elo_high95": 679.33,
+          "ci95_half_width": 284.45,
+          "se_paired": 0.08331,
+          "elapsed_sec": 8.69
+        },
+        "sparkyn": {
+          "pairs": 20,
+          "games": 40,
+          "wins": 33,
+          "draws": 0,
+          "losses": 7,
+          "win_rate": 0.825,
+          "mean_margin": 0.348,
+          "elo_diff": 259.99,
+          "elo_low95": 110.43,
+          "elo_high95": 679.33,
+          "ci95_half_width": 284.45,
+          "se_paired": 0.08331,
+          "elapsed_sec": 18.19
+        },
+        "counter": {
+          "pairs": 20,
+          "games": 40,
+          "wins": 37,
+          "draws": 0,
+          "losses": 3,
+          "win_rate": 0.925,
+          "mean_margin": 0.833,
+          "elo_diff": 411.99,
+          "elo_low95": 280.87,
+          "elo_high95": 916.55,
+          "ci95_half_width": 317.84,
+          "se_paired": 0.04096,
+          "elapsed_sec": 9.7
+        }
+      },
+      "notes": "Multi-map gate (2700g 106000..107349): +70.01 +/- 13.81 Elo vs v1.0.9 (16p +88.26, 26p_botwar +52.08, 2.19% drw); 91.25% All-9 multi-map (90.28% 16p, 92.22% 26p_botwar 0% drw); 85.5% 42k Top-5 (87.0% 26p_botwar), 81.75% 40k, 80.83% 41k; +138.23 +/- 53.61 Elo (200g) vs v1.0.7(36b61e6)."
+    },
+    {
+      "version": "1.0.6-nr",
+      "mode": "redir_off",
+      "timestamp": "2026-11-30T12:36:27Z",
+      "profile": "v1.0.6-nr.json",
+      "discovered_by": "Campaign-3 202-D Pooled-Objective Multi-Basin DE on Frozen 8d27e71",
+      "gate_type": "pooled_multimap_bt_gate",
+      "gate_pooled_multimap": {
+        "seeds_used": [
+          300000,
+          300239
+        ],
+        "pairs_per_opp": 240,
+        "incumbent_weight": 0.3333333333333333,
+        "cpp_pool": [
+          "waffleopt",
+          "waffle",
+          "sparky",
+          "sparkyn"
+        ],
+        "combined": {
+          "pairs_per_opp": 240,
+          "cand_games_total": 2400,
+          "elo_diff": 20.15,
+          "elo_low95": 6.53,
+          "elo_high95": 33.54,
+          "ci95_half_width": 13.51,
+          "cand_pool_wr": 0.66615,
+          "inc_pool_wr": 0.64097,
+          "delta_pool_wr": 0.02517
+        },
+        "16p": {
+          "elo_diff": 12.29,
+          "elo_low95": -5.45,
+          "elo_high95": 29.69,
+          "ci95_half_width": 17.57,
+          "delta_pool_wr": 0.01562
+        },
+        "26p_botwar": {
+          "elo_diff": 28.42,
+          "elo_low95": 7.97,
+          "elo_high95": 49.31,
+          "ci95_half_width": 20.67,
+          "delta_pool_wr": 0.03472
+        },
+        "elapsed_sec": 2078.22
+      },
+      "gate_vs_incumbent": {
+        "pairs": 240,
+        "games": 480,
+        "win_rate": 0.54688,
+        "elo_diff": 32.67,
+        "elo_low95": 6.65,
+        "elo_high95": 59.06,
+        "ci95_half_width": 26.21,
+        "se_paired": 0.01904,
+        "wins": 212,
+        "draws": 101,
+        "losses": 167,
+        "draw_rate": 0.21042,
+        "mean_margin": 0.05454
+      },
+      "anchors_pooled_top4": {
+        "cand_mean_wr": 0.72578,
+        "inc_mean_wr": 0.71146,
+        "delta_mean_wr": 0.01432,
+        "bt_elo_diff": 12.4,
+        "bt_elo_low95": -2.34,
+        "bt_elo_high95": 28.32,
+        "by_opp": {
+          "waffleopt": {
+            "cand_wr": 0.75521,
+            "inc_wr": 0.73333,
+            "delta_wr": 0.02188,
+            "se_delta_wr": 0.01865,
+            "cand_bt_elo_vs_inc": 19.97
+          },
+          "waffle": {
+            "cand_wr": 0.71875,
+            "inc_wr": 0.6625,
+            "delta_wr": 0.05625,
+            "se_delta_wr": 0.02045,
+            "cand_bt_elo_vs_inc": 45.83
+          },
+          "sparky": {
+            "cand_wr": 0.75313,
+            "inc_wr": 0.78229,
+            "delta_wr": -0.02917,
+            "se_delta_wr": 0.01686,
+            "cand_bt_elo_vs_inc": -28.44
+          },
+          "sparkyn": {
+            "cand_wr": 0.67604,
+            "inc_wr": 0.66771,
+            "delta_wr": 0.00833,
+            "se_delta_wr": 0.01475,
+            "cand_bt_elo_vs_inc": 6.57
+          }
+        }
+      },
+      "notes": "FIRST Formal Pooled Multi-Map Promotion Gate pass (1/3 Incumbent + 2/3 Top-4, seeds 300000..300239, 2400 cand-g / 4320 total): +20.15 +/- 13.51 Elo [+6.53, +33.54] (16p +12.29, 26p_botwar +28.42 [+7.97, +49.31]); Direct Mirror +32.67 +/- 26.21 Elo (+31.9 16p, +33.4 26p); Top-4 C++ +1.43pp (+12.40 BT Elo: waffle +5.62pp, waffleopt +2.19pp, sparkyn +0.83pp / +4.58pp 26p); 41k 78.5%, 40k 76.83%, 20-0 greedy both maps."
+    },
+    {
+      "version": "1.0.7-nr",
+      "mode": "redir_off",
+      "timestamp": "2026-11-30T15:38:47Z",
+      "profile": "v1.0.7-nr.json",
+      "discovered_by": "Campaign-3 40-D Surgical Attack+ClusterControl High-SNR CMA-ES on Frozen 8d27e71",
+      "gate_type": "pooled_multimap_bt_gate",
+      "gate_pooled_multimap": {
+        "seeds_used": [
+          302000,
+          302359
+        ],
+        "pairs_per_opp": 360,
+        "incumbent_weight": 0.3333333333333333,
+        "cpp_pool": [
+          "waffleopt",
+          "waffle",
+          "sparky",
+          "sparkyn"
+        ],
+        "combined": {
+          "pairs_per_opp": 360,
+          "cand_games_total": 3600,
+          "elo_diff": 24.73,
+          "elo_low95": 10.6,
+          "elo_high95": 39.56,
+          "ci95_half_width": 14.48,
+          "cand_pool_wr": 0.68785,
+          "inc_pool_wr": 0.65891,
+          "delta_pool_wr": 0.02894
+        },
+        "16p": {
+          "elo_diff": 20.94,
+          "elo_low95": 2.61,
+          "elo_high95": 40.18,
+          "ci95_half_width": 18.79,
+          "delta_pool_wr": 0.02338
+        },
+        "26p_botwar": {
+          "elo_diff": 28.51,
+          "elo_low95": 6.21,
+          "elo_high95": 50.12,
+          "ci95_half_width": 21.96,
+          "delta_pool_wr": 0.03449
+        },
+        "elapsed_sec": 3275.79
+      },
+      "gate_vs_incumbent": {
+        "pairs": 360,
+        "games": 720,
+        "win_rate": 0.52083,
+        "elo_diff": 14.48,
+        "elo_low95": -8.98,
+        "elo_high95": 38.09,
+        "ci95_half_width": 23.54,
+        "se_paired": 0.01722,
+        "wins": 293,
+        "draws": 164,
+        "losses": 263,
+        "draw_rate": 0.22778,
+        "mean_margin": 0.02943
+      },
+      "anchors_pooled_top4": {
+        "cand_mean_wr": 0.77135,
+        "inc_mean_wr": 0.73837,
+        "delta_mean_wr": 0.03299,
+        "bt_elo_diff": 31.84,
+        "bt_elo_low95": 14.49,
+        "bt_elo_high95": 49.68,
+        "by_opp": {
+          "waffleopt": {
+            "cand_wr": 0.83819,
+            "inc_wr": 0.80694,
+            "delta_wr": 0.03125,
+            "se_delta_wr": 0.01719,
+            "cand_bt_elo_vs_inc": 37.28
+          },
+          "waffle": {
+            "cand_wr": 0.84167,
+            "inc_wr": 0.75278,
+            "delta_wr": 0.08889,
+            "se_delta_wr": 0.0191,
+            "cand_bt_elo_vs_inc": 96.8
+          },
+          "sparky": {
+            "cand_wr": 0.77222,
+            "inc_wr": 0.74583,
+            "delta_wr": 0.02639,
+            "se_delta_wr": 0.01527,
+            "cand_bt_elo_vs_inc": 25.08
+          },
+          "sparkyn": {
+            "cand_wr": 0.63333,
+            "inc_wr": 0.64792,
+            "delta_wr": -0.01458,
+            "se_delta_wr": 0.01712,
+            "cand_bt_elo_vs_inc": -11.01
+          }
+        }
+      },
+      "notes": "Second Formal Pooled Multi-Map Promotion Gate pass (seeds 302000..302359, 3600 cand-g / 6480 total): +24.73 +/- 14.48 Elo [+10.60, +39.56] (+44.9 Elo chained on 8d27e71); BOTH maps individually significant (16p +20.94 [+2.61, +40.18], 26p_botwar +28.51 [+6.21, +50.12]); Direct Mirror +14.48 Elo; Top-4 C++ (2880g) jumped 73.84%->77.14% (+3.30pp, +31.84 BT Elo [+14.5, +49.7]: waffleopt 83.82% [+3.1pp], waffle 84.17% [+8.9pp!], sparky 77.22% [+2.6pp]); 20-0 greedy both maps."
+    },
+    {
+      "version": "1.0.11",
+      "mode": "redir_on",
+      "timestamp": "2026-11-30T17:09:50Z",
+      "profile": "v1.0.11.json",
+      "discovered_by": "Campaign-3 Pure 33-D Stage-2 LinearWeightPolicy High-SNR CMA-ES on Frozen 8d27e71",
+      "gate_type": "pooled_multimap_bt_gate",
+      "gate_pooled_multimap": {
+        "seeds_used": [
+          304000,
+          304359
+        ],
+        "pairs_per_opp": 360,
+        "incumbent_weight": 0.3333333333333333,
+        "cpp_pool": [
+          "waffleopt",
+          "waffle",
+          "sparky",
+          "sparkyn"
+        ],
+        "combined": {
+          "pairs_per_opp": 360,
+          "cand_games_total": 3600,
+          "elo_diff": 19.49,
+          "elo_low95": 5.51,
+          "elo_high95": 33.62,
+          "ci95_half_width": 14.05,
+          "cand_pool_wr": 0.70208,
+          "inc_pool_wr": 0.68021,
+          "delta_pool_wr": 0.02188
+        },
+        "16p": {
+          "elo_diff": 22.51,
+          "elo_low95": 4.49,
+          "elo_high95": 40.24,
+          "ci95_half_width": 17.87,
+          "delta_pool_wr": 0.02477
+        },
+        "26p_botwar": {
+          "elo_diff": 16.61,
+          "elo_low95": -5.61,
+          "elo_high95": 36.92,
+          "ci95_half_width": 21.27,
+          "delta_pool_wr": 0.01898
+        },
+        "elapsed_sec": 5618.49
+      },
+      "gate_vs_incumbent": {
+        "pairs": 360,
+        "games": 720,
+        "win_rate": 0.51875,
+        "elo_diff": 13.03,
+        "elo_low95": -10.0,
+        "elo_high95": 36.18,
+        "ci95_half_width": 23.09,
+        "se_paired": 0.01691,
+        "wins": 363,
+        "draws": 21,
+        "losses": 336,
+        "draw_rate": 0.02917,
+        "mean_margin": 0.03918
+      },
+      "anchors_pooled_top4": {
+        "cand_mean_wr": 0.79375,
+        "inc_mean_wr": 0.77031,
+        "delta_mean_wr": 0.02344,
+        "bt_elo_diff": 24.31,
+        "bt_elo_low95": 7.03,
+        "bt_elo_high95": 41.18,
+        "by_opp": {
+          "waffleopt": {
+            "cand_wr": 0.74514,
+            "inc_wr": 0.69653,
+            "delta_wr": 0.04861,
+            "se_delta_wr": 0.01864,
+            "cand_bt_elo_vs_inc": 42.05
+          },
+          "waffle": {
+            "cand_wr": 0.77986,
+            "inc_wr": 0.7625,
+            "delta_wr": 0.01736,
+            "se_delta_wr": 0.01548,
+            "cand_bt_elo_vs_inc": 17.1
+          },
+          "sparky": {
+            "cand_wr": 0.875,
+            "inc_wr": 0.85972,
+            "delta_wr": 0.01528,
+            "se_delta_wr": 0.01436,
+            "cand_bt_elo_vs_inc": 23.09
+          },
+          "sparkyn": {
+            "cand_wr": 0.775,
+            "inc_wr": 0.7625,
+            "delta_wr": 0.0125,
+            "se_delta_wr": 0.0165,
+            "cand_bt_elo_vs_inc": 12.22
+          }
+        }
+      },
+      "notes": "Third Formal Pooled Multi-Map Promotion Gate pass (seeds 304000..304359, 3600 cand-g / 6480 total): +19.49 +/- 14.05 Elo [+5.51, +33.62] vs v1.0.10 (16p +22.51 [+4.49, +40.24], 26p_botwar +16.61); Direct Mirror +13.03 Elo (+31.9 16p); UNANIMOUS 4-for-4 sweep across 2880 paired Top-4 C++ games to 79.37% (+2.34pp / +24.31 BT Elo: waffleopt 74.51% [+4.86pp!], waffle 77.99% [+1.74pp], sparky 87.50% [+1.53pp], sparkyn 77.50% [+1.25pp / +4.17pp 26p]); 20-0 greedy on both maps; all 266 Stage-1 internals frozen."
+    },
+    {
+      "version": "1.0.12",
+      "mode": "redir_on",
+      "timestamp": "2026-11-30T21:56:55Z",
+      "profile": "v1.0.12.json",
+      "discovered_by": "c3_on_8d27_surgical_float_exp_v1011 (32-D Stage-1 Float/FloatDefense/Expand/Pressure CMA-ES on v1.0.11, 267 params frozen)",
+      "gate_type": "pooled_multimap_bt_gate",
+      "gate_pooled_multimap": {
+        "seeds_used": [
+          336000,
+          336479
+        ],
+        "pairs_per_opp": 480,
+        "incumbent_weight": 0.3333333333333333,
+        "cpp_pool": [
+          "waffleopt",
+          "waffle",
+          "sparky",
+          "sparkyn"
+        ],
+        "combined": {
+          "pairs_per_opp": 480,
+          "cand_games_total": 4800,
+          "elo_diff": 19.6,
+          "elo_low95": 5.08,
+          "elo_high95": 33.96,
+          "ci95_half_width": 14.44,
+          "cand_pool_wr": 0.71398,
+          "inc_pool_wr": 0.69245,
+          "delta_pool_wr": 0.02153
+        },
+        "16p": {
+          "elo_diff": 15.73,
+          "elo_low95": -4.56,
+          "elo_high95": 36.32,
+          "ci95_half_width": 20.44,
+          "delta_pool_wr": 0.01719
+        },
+        "26p_botwar": {
+          "elo_diff": 23.45,
+          "elo_low95": 2.44,
+          "elo_high95": 44.96,
+          "ci95_half_width": 21.26,
+          "delta_pool_wr": 0.02587
+        },
+        "elapsed_sec": 2208.75
+      },
+      "gate_vs_incumbent": {
+        "pairs": 480,
+        "games": 960,
+        "win_rate": 0.55625,
+        "elo_diff": 39.25,
+        "elo_low95": 17.13,
+        "elo_high95": 61.7,
+        "ci95_half_width": 22.29,
+        "se_paired": 0.01613,
+        "wins": 514,
+        "draws": 40,
+        "losses": 406,
+        "draw_rate": 0.04167,
+        "mean_margin": 0.10705
+      },
+      "anchors_pooled_top4": {
+        "cand_mean_wr": 0.79284,
+        "inc_mean_wr": 0.78867,
+        "delta_mean_wr": 0.00417,
+        "bt_elo_diff": 4.48,
+        "bt_elo_low95": -13.55,
+        "bt_elo_high95": 22.19,
+        "by_opp": {
+          "waffleopt": {
+            "cand_wr": 0.70469,
+            "inc_wr": 0.72969,
+            "delta_wr": -0.025,
+            "se_delta_wr": 0.01747,
+            "cand_bt_elo_vs_inc": -21.42
+          },
+          "waffle": {
+            "cand_wr": 0.76562,
+            "inc_wr": 0.79844,
+            "delta_wr": -0.03281,
+            "se_delta_wr": 0.01594,
+            "cand_bt_elo_vs_inc": -33.49
+          },
+          "sparky": {
+            "cand_wr": 0.90417,
+            "inc_wr": 0.87917,
+            "delta_wr": 0.025,
+            "se_delta_wr": 0.01272,
+            "cand_bt_elo_vs_inc": 45.14
+          },
+          "sparkyn": {
+            "cand_wr": 0.79688,
+            "inc_wr": 0.7474,
+            "delta_wr": 0.04948,
+            "se_delta_wr": 0.01469,
+            "cand_bt_elo_vs_inc": 49.01
+          }
+        }
+      },
+      "notes": "Extended Pooled Multi-Map Gate PASS on frozen 8d27e71 (seeds 336000..336479, 480p/opp=4800 cand-g / 8640 total): +19.60 +/- 14.44 Elo [+5.08, +33.96] (16p +15.73, 26p_botwar +23.45 [+2.44, +44.96], Mirror +39.25 [+17.1, +61.7], Top-4 79.28% [+0.42pp; sparky 90.42%, sparkyn 79.69%])."
+    },
+    {
+      "version": "1.0.8-nr",
+      "mode": "redir_off",
+      "timestamp": "2026-12-01T03:56:41Z",
+      "profile": "v1.0.8-nr.json",
+      "discovered_by": "c4_off_8d27_surg_open_rush_snp_v107nr (34-D Stage-1 DefendRush/Expand/ExploitEmpty + Snipe-silencing CMA-ES on v1.0.7-nr, 265 params frozen incl. w_center_grade)",
+      "gate_type": "pooled_multimap_bt_gate",
+      "gate_pooled_multimap": {
+        "seeds_used": [
+          310000,
+          310479
+        ],
+        "pairs_per_opp": 480,
+        "incumbent_weight": 0.3333333333333333,
+        "cpp_pool": [
+          "waffleopt",
+          "waffle",
+          "sparky",
+          "sparkyn"
+        ],
+        "combined": {
+          "pairs_per_opp": 480,
+          "cand_games_total": 4800,
+          "elo_diff": 17.75,
+          "elo_low95": 4.26,
+          "elo_high95": 30.89,
+          "ci95_half_width": 13.32,
+          "cand_pool_wr": 0.68993,
+          "inc_pool_wr": 0.66901,
+          "delta_pool_wr": 0.02092
+        },
+        "16p": {
+          "elo_diff": 10.72,
+          "elo_low95": -6.31,
+          "elo_high95": 27.78,
+          "ci95_half_width": 17.05,
+          "delta_pool_wr": 0.01267
+        },
+        "26p_botwar": {
+          "elo_diff": 24.89,
+          "elo_low95": 2.94,
+          "elo_high95": 46.85,
+          "ci95_half_width": 21.96,
+          "delta_pool_wr": 0.02917
+        },
+        "elapsed_sec": 4310.4
+      },
+      "gate_vs_incumbent": {
+        "pairs": 480,
+        "games": 960,
+        "win_rate": 0.5651,
+        "elo_diff": 45.5,
+        "elo_low95": 24.09,
+        "elo_high95": 67.26,
+        "ci95_half_width": 21.58,
+        "se_paired": 0.01556,
+        "wins": 461,
+        "draws": 163,
+        "losses": 336,
+        "draw_rate": 0.16979,
+        "mean_margin": 0.10395
+      },
+      "anchors_pooled_top4": {
+        "cand_mean_wr": 0.75234,
+        "inc_mean_wr": 0.75352,
+        "delta_mean_wr": -0.00117,
+        "bt_elo_diff": -1.12,
+        "bt_elo_low95": -18.24,
+        "bt_elo_high95": 15.09,
+        "by_opp": {
+          "waffleopt": {
+            "cand_wr": 0.79219,
+            "inc_wr": 0.79219,
+            "delta_wr": 0.0,
+            "se_delta_wr": 0.01602,
+            "cand_bt_elo_vs_inc": 0.0
+          },
+          "waffle": {
+            "cand_wr": 0.77917,
+            "inc_wr": 0.80625,
+            "delta_wr": -0.02708,
+            "se_delta_wr": 0.01665,
+            "cand_bt_elo_vs_inc": -28.66
+          },
+          "sparky": {
+            "cand_wr": 0.77396,
+            "inc_wr": 0.78385,
+            "delta_wr": -0.0099,
+            "se_delta_wr": 0.01527,
+            "cand_bt_elo_vs_inc": -9.98
+          },
+          "sparkyn": {
+            "cand_wr": 0.66406,
+            "inc_wr": 0.63177,
+            "delta_wr": 0.03229,
+            "se_delta_wr": 0.01552,
+            "cand_bt_elo_vs_inc": 24.6
+          }
+        }
+      },
+      "notes": "Formal 310k Pooled Multi-Map Gate PASS on frozen 8d27e71 (seeds 310000..310479, 480p/opp=4800 cand-g / 8640 total): +17.75 +/- 13.32 Elo [+4.26, +30.89] (16p +10.72, 26p_botwar +24.89 [+2.94, +46.85], Mirror +45.50 [+24.1, +67.3], 26p Top-4 4-for-4 sweep +1.51pp, sparkyn +3.23pp [+4.58pp 26p], 42-0 greedy)."
+    },
+    {
+      "version": "1.0.13",
+      "mode": "redir_on",
+      "timestamp": "2026-12-01T05:21:44Z",
+      "profile": "v1.0.13.json",
+      "discovered_by": "c4_on_8d27_surg_atk_exp_clst_v1012 (34-D Stage-1 Attack/ExploitEmpty/ClusterControl CMA-ES on v1.0.12, 265 params frozen, sigma0=0.09)",
+      "gate_type": "pooled_multimap_bt_gate",
+      "gate_pooled_multimap": {
+        "seeds_used": [
+          340000,
+          340479
+        ],
+        "pairs_per_opp": 480,
+        "incumbent_weight": 0.3333333333333333,
+        "cpp_pool": [
+          "waffleopt",
+          "waffle",
+          "sparky",
+          "sparkyn"
+        ],
+        "combined": {
+          "pairs_per_opp": 480,
+          "cand_games_total": 4800,
+          "elo_diff": 29.88,
+          "elo_low95": 16.16,
+          "elo_high95": 44.29,
+          "ci95_half_width": 14.07,
+          "cand_pool_wr": 0.72283,
+          "inc_pool_wr": 0.68976,
+          "delta_pool_wr": 0.03307
+        },
+        "16p": {
+          "elo_diff": 34.97,
+          "elo_low95": 13.99,
+          "elo_high95": 55.83,
+          "ci95_half_width": 20.92,
+          "delta_pool_wr": 0.0375
+        },
+        "26p_botwar": {
+          "elo_diff": 25.19,
+          "elo_low95": 5.51,
+          "elo_high95": 44.87,
+          "ci95_half_width": 19.68,
+          "delta_pool_wr": 0.02865
+        },
+        "elapsed_sec": 6513.39
+      },
+      "gate_vs_incumbent": {
+        "pairs": 480,
+        "games": 960,
+        "win_rate": 0.5901,
+        "elo_diff": 63.3,
+        "elo_low95": 38.49,
+        "elo_high95": 88.77,
+        "ci95_half_width": 25.14,
+        "se_paired": 0.01782,
+        "wins": 557,
+        "draws": 19,
+        "losses": 384,
+        "draw_rate": 0.01979,
+        "mean_margin": 0.05275
+      },
+      "anchors_pooled_top4": {
+        "cand_mean_wr": 0.78919,
+        "inc_mean_wr": 0.78464,
+        "delta_mean_wr": 0.00456,
+        "bt_elo_diff": 4.83,
+        "bt_elo_low95": -11.7,
+        "bt_elo_high95": 22.66,
+        "by_opp": {
+          "waffleopt": {
+            "cand_wr": 0.74687,
+            "inc_wr": 0.70365,
+            "delta_wr": 0.04323,
+            "se_delta_wr": 0.01793,
+            "cand_bt_elo_vs_inc": 37.75
+          },
+          "waffle": {
+            "cand_wr": 0.7849,
+            "inc_wr": 0.79115,
+            "delta_wr": -0.00625,
+            "se_delta_wr": 0.01763,
+            "cand_bt_elo_vs_inc": -6.5
+          },
+          "sparky": {
+            "cand_wr": 0.89062,
+            "inc_wr": 0.88177,
+            "delta_wr": 0.00885,
+            "se_delta_wr": 0.01157,
+            "cand_bt_elo_vs_inc": 15.26
+          },
+          "sparkyn": {
+            "cand_wr": 0.73438,
+            "inc_wr": 0.76198,
+            "delta_wr": -0.0276,
+            "se_delta_wr": 0.01784,
+            "cand_bt_elo_vs_inc": -25.47
+          }
+        }
+      },
+      "notes": "Formal 340k Pooled Multi-Map Gate SLAM-DUNK PASS on frozen 8d27e71 (seeds 340000..340479, 480p/opp=4800 cand-g / 8640 total): +29.88 +/- 14.07 Elo [+16.16, +44.29] (16p +34.97 [+14.0, +55.8], 26p_botwar +25.19 [+5.5, +44.9], Mirror +63.30 [+38.5, +88.8] 1.98% drw, Top-4 78.92% [+0.46pp; waffleopt +4.32pp to 74.69%, sparky 89.06% (90.0% 26p)], 42-0 greedy)."
     }
   ]
 }
