@@ -573,7 +573,7 @@ class ColabCLI:
         gpu: Optional[str] = 'L4',
         high_mem: bool = False,
     ) -> str:
-        """Allocate a Colab runtime; supports comma-separated GPU fallbacks (e.g. ``L4,A100``)."""
+        """Allocate a Colab runtime (defaults strictly to cost-efficient ``L4``)."""
         candidates = [g.strip() for g in (gpu or 'CPU').split(',') if g.strip()] or ['CPU']
         last_err: Optional[Exception] = None
         for cand in candidates:
@@ -1568,7 +1568,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_run = sub.add_parser('run', help='Provision Colab VM, launch 1-2 LightZero/MiniZero runs, sync periodically, and clean up.')
     p_run.add_argument('--backend', choices=VALID_BACKENDS, required=True, help='Training backend: lightzero or minizero.')
     p_run.add_argument('--session', required=True, help='Colab CLI session name (e.g. galcon-l4-1).')
-    p_run.add_argument('--gpu', default='L4', help='GPU type or comma-separated fallback list (e.g. L4,A100,T4,CPU).')
+    p_run.add_argument(
+        '--gpu',
+        default='L4',
+        help="GPU type (default: 'L4' only; cost-efficient tier — avoid higher-tier fallbacks unless explicitly requested).",
+    )
     p_run.add_argument('--high-mem', action='store_true', help='Request High-RAM shape (for CPU/T4/A100).')
     p_run.add_argument('--repo-dir', default=None, help='Local LightZero or MiniZero repo/worktree to upload (defaults by backend).')
     p_run.add_argument('--galcon-dir', default=str(default_galcon_dir()), help='Local galcon-bot-arena repo to upload.')
