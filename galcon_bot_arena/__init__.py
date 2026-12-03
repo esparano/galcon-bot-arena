@@ -4,6 +4,7 @@ __all__ = [
     "arena",
     "bots",
     "elo",
+    "ladders",
     "probes",
     "replay",
     "sim",

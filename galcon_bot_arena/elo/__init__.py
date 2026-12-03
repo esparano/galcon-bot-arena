@@ -9,6 +9,7 @@ from .elo_rating import (
     PlayerEntry,
     expected_score,
     fit_bradley_terry_elo,
+    fit_bradley_terry_elo_fixed_anchors,
 )
 
 __all__ = [
@@ -20,4 +21,5 @@ __all__ = [
     "PlayerEntry",
     "expected_score",
     "fit_bradley_terry_elo",
+    "fit_bradley_terry_elo_fixed_anchors",
 ]

@@ -423,6 +423,217 @@ def fit_bradley_terry_elo(
     return estimates
 
 
+def fit_bradley_terry_elo_fixed_anchors(
+    player_ids: Sequence[str],
+    matches: Sequence[MatchRecord],
+    fixed_elos: Dict[str, float],
+    anchor_id: str,
+    anchor_elo: float = 0.0,
+    prior_draws: float = 0.1,
+    l2_reg: float = 1e-4,
+    max_iter: int = 100,
+    tol: float = 1e-10,
+) -> Dict[str, EloEstimate]:
+    """Fit joint Bradley-Terry MLE Elo ratings while strictly locking ``fixed_elos``.
+
+    Any player present in ``fixed_elos`` keeps its exact canonical Elo rating (with
+    ``elo_std = 0.0``) and is never drifted or overridden by new match records.
+    All remaining free players are solved jointly via damped Newton-Raphson MLE.
+    """
+    unique_ids: List[str] = []
+    seen: Set[str] = set()
+    for pid in player_ids:
+        if pid not in seen:
+            unique_ids.append(pid)
+            seen.add(pid)
+    for m in matches:
+        for pid in (m.player_a, m.player_b):
+            if pid not in seen:
+                unique_ids.append(pid)
+                seen.add(pid)
+    if anchor_id not in seen:
+        unique_ids.insert(0, anchor_id)
+        seen.add(anchor_id)
+
+    effective_fixed: Dict[str, float] = {
+        pid: float(val)
+        for pid, val in fixed_elos.items()
+        if pid in seen and val is not None and math.isfinite(float(val))
+    }
+    if anchor_id not in effective_fixed:
+        effective_fixed[anchor_id] = float(anchor_elo)
+
+    if len(effective_fixed) <= 1:
+        return fit_bradley_terry_elo(
+            player_ids=unique_ids,
+            matches=matches,
+            anchor_id=anchor_id,
+            anchor_elo=effective_fixed[anchor_id],
+            prior_draws=prior_draws,
+            l2_reg=l2_reg,
+            max_iter=max_iter,
+            tol=tol,
+        )
+
+    n_players = len(unique_ids)
+    idx_of = {pid: idx for idx, pid in enumerate(unique_ids)}
+    base_elo = effective_fixed[anchor_id]
+
+    wins = np.zeros(n_players, dtype=np.int64)
+    draws = np.zeros(n_players, dtype=np.int64)
+    losses = np.zeros(n_players, dtype=np.int64)
+    pair_totals: Dict[Tuple[int, int], List[float]] = {}
+
+    for m in matches:
+        if m.wins_a < 0 or m.draws < 0 or m.losses_a < 0:
+            raise ValueError(
+                f'MatchRecord counts must be non-negative, got ({m.wins_a}, {m.draws}, {m.losses_a})'
+            )
+        if m.total_games <= 0 or m.player_a == m.player_b:
+            continue
+        ia = idx_of[m.player_a]
+        ib = idx_of[m.player_b]
+        wins[ia] += int(m.wins_a)
+        draws[ia] += int(m.draws)
+        losses[ia] += int(m.losses_a)
+        wins[ib] += int(m.losses_a)
+        draws[ib] += int(m.draws)
+        losses[ib] += int(m.wins_a)
+
+        if ia < ib:
+            key = (ia, ib)
+            sa, sb = m.score_a, m.score_b
+        else:
+            key = (ib, ia)
+            sa, sb = m.score_b, m.score_a
+
+        entry = pair_totals.get(key)
+        if entry is None:
+            pair_totals[key] = [sa, sb, float(m.total_games)]
+        else:
+            entry[0] += sa
+            entry[1] += sb
+            entry[2] += float(m.total_games)
+
+    edges_i = np.array([k[0] for k in pair_totals], dtype=np.int64)
+    edges_j = np.array([k[1] for k in pair_totals], dtype=np.int64)
+    half_prior = 0.5 * max(0.0, float(prior_draws))
+    eff_s_ij = np.array([v[0] + half_prior for v in pair_totals.values()], dtype=np.float64)
+    eff_s_ji = np.array([v[1] + half_prior for v in pair_totals.values()], dtype=np.float64)
+    eff_n_ij = eff_s_ij + eff_s_ji
+
+    fixed_idx_set = {idx_of[pid] for pid in effective_fixed}
+    reg = max(0.0, float(l2_reg))
+    free_indices = np.array([i for i in range(n_players) if i not in fixed_idx_set], dtype=np.int64)
+
+    gamma = np.zeros(n_players, dtype=np.float64)
+    for pid, elo_val in effective_fixed.items():
+        gamma[idx_of[pid]] = (elo_val - base_elo) * INV_ELO_SCALE
+
+    def _objective(g: np.ndarray) -> float:
+        val = 0.5 * reg * float(np.dot(g[free_indices], g[free_indices]))
+        if edges_i.size > 0:
+            diff = g[edges_i] - g[edges_j]
+            val += float(
+                np.sum(eff_s_ij * np.logaddexp(0.0, -diff) + eff_s_ji * np.logaddexp(0.0, diff))
+            )
+        return val
+
+    def _grad_and_hess(g: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        grad = np.zeros(n_players, dtype=np.float64)
+        hess = np.zeros((n_players, n_players), dtype=np.float64)
+        grad[free_indices] += reg * g[free_indices]
+        hess[free_indices, free_indices] += reg
+
+        if edges_i.size > 0:
+            diff = g[edges_i] - g[edges_j]
+            pos = diff >= 0.0
+            p_ij = np.empty_like(diff)
+            p_ij[pos] = 1.0 / (1.0 + np.exp(-diff[pos]))
+            exp_neg = np.exp(diff[~pos])
+            p_ij[~pos] = exp_neg / (1.0 + exp_neg)
+
+            residual = eff_n_ij * p_ij - eff_s_ij
+            weight = eff_n_ij * p_ij * (1.0 - p_ij)
+
+            np.add.at(grad, edges_i, residual)
+            np.add.at(grad, edges_j, -residual)
+            np.add.at(hess, (edges_i, edges_i), weight)
+            np.add.at(hess, (edges_j, edges_j), weight)
+            np.add.at(hess, (edges_i, edges_j), -weight)
+            np.add.at(hess, (edges_j, edges_i), -weight)
+
+        return grad[free_indices], hess[np.ix_(free_indices, free_indices)]
+
+    stds = np.full(n_players, float('inf'), dtype=np.float64)
+    for fi in fixed_idx_set:
+        stds[fi] = 0.0
+
+    if free_indices.size > 0:
+        cur_obj = _objective(gamma)
+        for _ in range(max_iter):
+            grad_free, hess_free = _grad_and_hess(gamma)
+            if float(np.max(np.abs(grad_free))) < tol:
+                break
+            try:
+                step = np.linalg.solve(hess_free, -grad_free)
+            except np.linalg.LinAlgError:
+                damped = hess_free + 1e-8 * np.eye(len(free_indices), dtype=np.float64)
+                step = np.linalg.solve(damped, -grad_free)
+
+            slope = float(np.dot(grad_free, step))
+            if not np.all(np.isfinite(step)) or not math.isfinite(slope) or slope >= 0.0:
+                step = -grad_free
+                slope = float(np.dot(grad_free, step))
+
+            alpha = 1.0
+            accepted = False
+            for _ls in range(30):
+                cand = gamma.copy()
+                cand[free_indices] += alpha * step
+                cand_obj = _objective(cand)
+                if math.isfinite(cand_obj) and cand_obj <= cur_obj + 1e-4 * alpha * slope:
+                    gamma = cand
+                    cur_obj = cand_obj
+                    accepted = True
+                    break
+                alpha *= 0.5
+            if not accepted:
+                break
+
+        _, hess_free = _grad_and_hess(gamma)
+        try:
+            cov_free = np.linalg.inv(hess_free)
+            diag_var = np.maximum(0.0, np.diag(cov_free))
+            stds[free_indices] = ELO_SCALE * np.sqrt(diag_var)
+        except np.linalg.LinAlgError:
+            nz_mask = np.diag(hess_free) > 1e-12
+            if np.any(nz_mask):
+                sub_hess = hess_free[np.ix_(nz_mask, nz_mask)]
+                try:
+                    sub_cov = np.linalg.inv(sub_hess)
+                    sub_var = np.maximum(0.0, np.diag(sub_cov))
+                    stds[free_indices[nz_mask]] = ELO_SCALE * np.sqrt(sub_var)
+                except np.linalg.LinAlgError:
+                    pass
+
+    elos = base_elo + ELO_SCALE * gamma
+
+    estimates: Dict[str, EloEstimate] = {}
+    for idx, pid in enumerate(unique_ids):
+        g_count = int(wins[idx] + draws[idx] + losses[idx])
+        estimates[pid] = EloEstimate(
+            player_id=pid,
+            elo=float(elos[idx]),
+            elo_std=float(stds[idx]),
+            games=g_count,
+            wins=int(wins[idx]),
+            draws=int(draws[idx]),
+            losses=int(losses[idx]),
+        )
+    return estimates
+
+
 def _connected_to_anchor(
     anchor_id: str,
     player_ids: Iterable[str],

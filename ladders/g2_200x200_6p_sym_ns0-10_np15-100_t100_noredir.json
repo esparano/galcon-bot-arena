@@ -61,7 +61,7 @@
         "envstep": null,
         "is_anchor": true,
         "active": true,
-        "created_at": 1796259110.1928494,
+        "created_at": 1796258355.3883936,
         "version": "baseline"
       },
       "bot:pass": {
@@ -74,7 +74,7 @@
         "envstep": null,
         "is_anchor": false,
         "active": true,
-        "created_at": 1796259110.1928525,
+        "created_at": 1796258355.3883967,
         "version": "baseline"
       },
       "bot:mcts": {
@@ -87,7 +87,7 @@
         "envstep": null,
         "is_anchor": false,
         "active": true,
-        "created_at": 1796259110.1928535,
+        "created_at": 1796258355.388398,
         "version": "PUCT MCTS (32 sims)"
       },
       "bot:hivemind": {
@@ -100,7 +100,7 @@
         "envstep": null,
         "is_anchor": false,
         "active": true,
-        "created_at": 1796259110.1928542,
+        "created_at": 1796258355.3883986,
         "version": "v1.0.13 / 1.0.8-nr"
       },
       "bot:wafflenn": {
@@ -113,7 +113,7 @@
         "envstep": null,
         "is_anchor": false,
         "active": true,
-        "created_at": 1796259110.1928551,
+        "created_at": 1796258355.3883994,
         "version": "reach6+opl1 (mod v0.0.51)"
       },
       "bot:wafflenn_main": {
@@ -126,7 +126,7 @@
         "envstep": null,
         "is_anchor": false,
         "active": true,
-        "created_at": 1796259110.1928556,
+        "created_at": 1796258355.3884,
         "version": "reach6 (mod v0.0.51)"
       },
       "bot:waffle": {
@@ -139,7 +139,7 @@
         "envstep": null,
         "is_anchor": false,
         "active": true,
-        "created_at": 1796259110.1928563,
+        "created_at": 1796258355.3884008,
         "version": "waffle3z (waffle.lua)"
       },
       "bot:waffleopt": {
@@ -152,7 +152,7 @@
         "envstep": null,
         "is_anchor": false,
         "active": true,
-        "created_at": 1796259110.192857,
+        "created_at": 1796258355.3884017,
         "version": "waffle3z-opt (GalconModVault)"
       },
       "bot:sparky": {
@@ -165,7 +165,7 @@
         "envstep": null,
         "is_anchor": false,
         "active": true,
-        "created_at": 1796259110.1928575,
+        "created_at": 1796258355.3884027,
         "version": "Sparky v1.6 (4Hz FIFO)"
       },
       "bot:sparkyn": {
@@ -178,7 +178,7 @@
         "envstep": null,
         "is_anchor": false,
         "active": true,
-        "created_at": 1796259110.192859,
+        "created_at": 1796258355.3884034,
         "version": "Sparky v1.6 (native)"
       },
       "bot:greedy": {
@@ -191,7 +191,7 @@
         "envstep": null,
         "is_anchor": false,
         "active": true,
-        "created_at": 1796259110.19286,
+        "created_at": 1796258355.388404,
         "version": "arena-baseline"
       },
       "bot:expand": {
@@ -204,7 +204,7 @@
         "envstep": null,
         "is_anchor": false,
         "active": true,
-        "created_at": 1796259110.1928608,
+        "created_at": 1796258355.3884048,
         "version": "arena-baseline"
       },
       "bot:pressure": {
@@ -217,7 +217,7 @@
         "envstep": null,
         "is_anchor": false,
         "active": true,
-        "created_at": 1796259110.1928618,
+        "created_at": 1796258355.3884118,
         "version": "arena-baseline"
       },
       "bot:arcade": {
@@ -230,7 +230,7 @@
         "envstep": null,
         "is_anchor": false,
         "active": true,
-        "created_at": 1796259110.1928625,
+        "created_at": 1796258355.3884125,
         "version": "arena-baseline"
       },
       "bot:counter": {
@@ -243,7 +243,7 @@
         "envstep": null,
         "is_anchor": false,
         "active": true,
-        "created_at": 1796259110.192863,
+        "created_at": 1796258355.3884132,
         "version": "waffle3z + rush-counter"
       }
     },
@@ -254,7 +254,7 @@
         "wins_a": 100,
         "draws": 0,
         "losses_a": 0,
-        "timestamp": 1796259152.0987139,
+        "timestamp": 1796258442.2868383,
         "metadata": {
           "seeds": [
             1000,
@@ -270,7 +270,7 @@
         "wins_a": 1,
         "draws": 0,
         "losses_a": 99,
-        "timestamp": 1796259152.0987186,
+        "timestamp": 1796258442.2868443,
         "metadata": {
           "seeds": [
             1000,
@@ -286,7 +286,7 @@
         "wins_a": 0,
         "draws": 0,
         "losses_a": 100,
-        "timestamp": 1796259152.0987203,
+        "timestamp": 1796258442.2868457,
         "metadata": {
           "seeds": [
             1000,
@@ -302,7 +302,7 @@
         "wins_a": 0,
         "draws": 0,
         "losses_a": 100,
-        "timestamp": 1796259152.0987215,
+        "timestamp": 1796258442.2868466,
         "metadata": {
           "seeds": [
             1000,
@@ -318,7 +318,7 @@
         "wins_a": 0,
         "draws": 0,
         "losses_a": 100,
-        "timestamp": 1796259152.0987232,
+        "timestamp": 1796258442.286848,
         "metadata": {
           "seeds": [
             1000,
@@ -334,7 +334,7 @@
         "wins_a": 0,
         "draws": 0,
         "losses_a": 100,
-        "timestamp": 1796259152.0987241,
+        "timestamp": 1796258442.286849,
         "metadata": {
           "seeds": [
             1000,
@@ -350,7 +350,7 @@
         "wins_a": 0,
         "draws": 0,
         "losses_a": 100,
-        "timestamp": 1796259152.098725,
+        "timestamp": 1796258442.2868497,
         "metadata": {
           "seeds": [
             1000,
@@ -366,7 +366,7 @@
         "wins_a": 1,
         "draws": 0,
         "losses_a": 99,
-        "timestamp": 1796259152.098726,
+        "timestamp": 1796258442.286851,
         "metadata": {
           "seeds": [
             1000,
@@ -382,7 +382,7 @@
         "wins_a": 1,
         "draws": 0,
         "losses_a": 99,
-        "timestamp": 1796259152.0987272,
+        "timestamp": 1796258442.286852,
         "metadata": {
           "seeds": [
             1000,
@@ -398,7 +398,7 @@
         "wins_a": 6,
         "draws": 0,
         "losses_a": 94,
-        "timestamp": 1796259152.0987282,
+        "timestamp": 1796258442.2868526,
         "metadata": {
           "seeds": [
             1000,
@@ -414,7 +414,7 @@
         "wins_a": 11,
         "draws": 0,
         "losses_a": 89,
-        "timestamp": 1796259152.0987294,
+        "timestamp": 1796258442.286853,
         "metadata": {
           "seeds": [
             1000,
@@ -430,7 +430,7 @@
         "wins_a": 24,
         "draws": 0,
         "losses_a": 76,
-        "timestamp": 1796259152.0987306,
+        "timestamp": 1796258442.2868538,
         "metadata": {
           "seeds": [
             1000,
@@ -446,7 +446,7 @@
         "wins_a": 16,
         "draws": 0,
         "losses_a": 84,
-        "timestamp": 1796259152.0987315,
+        "timestamp": 1796258442.286855,
         "metadata": {
           "seeds": [
             1000,
@@ -462,7 +462,7 @@
         "wins_a": 0,
         "draws": 0,
         "losses_a": 100,
-        "timestamp": 1796259152.0987327,
+        "timestamp": 1796258442.2868557,
         "metadata": {
           "seeds": [
             1000,
@@ -478,7 +478,7 @@
         "wins_a": 0,
         "draws": 0,
         "losses_a": 100,
-        "timestamp": 1796259152.0987344,
+        "timestamp": 1796258442.2868567,
         "metadata": {
           "seeds": [
             1000,
@@ -494,7 +494,7 @@
         "wins_a": 0,
         "draws": 36,
         "losses_a": 64,
-        "timestamp": 1796259152.0987353,
+        "timestamp": 1796258442.2868578,
         "metadata": {
           "seeds": [
             1000,
@@ -510,7 +510,7 @@
         "wins_a": 0,
         "draws": 23,
         "losses_a": 77,
-        "timestamp": 1796259152.098737,
+        "timestamp": 1796258442.2868586,
         "metadata": {
           "seeds": [
             1000,
@@ -526,7 +526,7 @@
         "wins_a": 0,
         "draws": 12,
         "losses_a": 88,
-        "timestamp": 1796259152.098738,
+        "timestamp": 1796258442.2868593,
         "metadata": {
           "seeds": [
             1000,
@@ -542,7 +542,7 @@
         "wins_a": 0,
         "draws": 24,
         "losses_a": 76,
-        "timestamp": 1796259152.098739,
+        "timestamp": 1796258442.2868605,
         "metadata": {
           "seeds": [
             1000,
@@ -558,7 +558,7 @@
         "wins_a": 0,
         "draws": 24,
         "losses_a": 76,
-        "timestamp": 1796259152.0987399,
+        "timestamp": 1796258442.2868614,
         "metadata": {
           "seeds": [
             1000,
@@ -574,7 +574,7 @@
         "wins_a": 10,
         "draws": 20,
         "losses_a": 70,
-        "timestamp": 1796259152.0987413,
+        "timestamp": 1796258442.2868621,
         "metadata": {
           "seeds": [
             1000,
@@ -590,7 +590,7 @@
         "wins_a": 0,
         "draws": 20,
         "losses_a": 80,
-        "timestamp": 1796259152.098742,
+        "timestamp": 1796258442.2868629,
         "metadata": {
           "seeds": [
             1000,
@@ -606,7 +606,7 @@
         "wins_a": 0,
         "draws": 0,
         "losses_a": 100,
-        "timestamp": 1796259152.098743,
+        "timestamp": 1796258442.2868636,
         "metadata": {
           "seeds": [
             1000,
@@ -622,7 +622,7 @@
         "wins_a": 0,
         "draws": 0,
         "losses_a": 100,
-        "timestamp": 1796259152.0987442,
+        "timestamp": 1796258442.2868648,
         "metadata": {
           "seeds": [
             1000,
@@ -638,7 +638,7 @@
         "wins_a": 0,
         "draws": 0,
         "losses_a": 100,
-        "timestamp": 1796259152.0987456,
+        "timestamp": 1796258442.2868655,
         "metadata": {
           "seeds": [
             1000,
@@ -654,7 +654,7 @@
         "wins_a": 0,
         "draws": 0,
         "losses_a": 100,
-        "timestamp": 1796259152.0987468,
+        "timestamp": 1796258442.2868664,
         "metadata": {
           "seeds": [
             1000,
@@ -670,7 +670,7 @@
         "wins_a": 0,
         "draws": 24,
         "losses_a": 76,
-        "timestamp": 1796259152.0987477,
+        "timestamp": 1796258442.2868676,
         "metadata": {
           "seeds": [
             1000,
@@ -686,7 +686,7 @@
         "wins_a": 13,
         "draws": 0,
         "losses_a": 87,
-        "timestamp": 1796259152.0987487,
+        "timestamp": 1796258442.2868686,
         "metadata": {
           "seeds": [
             1000,
@@ -702,7 +702,7 @@
         "wins_a": 13,
         "draws": 0,
         "losses_a": 87,
-        "timestamp": 1796259152.0987499,
+        "timestamp": 1796258442.2868698,
         "metadata": {
           "seeds": [
             1000,
@@ -718,7 +718,7 @@
         "wins_a": 8,
         "draws": 0,
         "losses_a": 92,
-        "timestamp": 1796259152.0987508,
+        "timestamp": 1796258442.2868705,
         "metadata": {
           "seeds": [
             1000,
@@ -734,7 +734,7 @@
         "wins_a": 14,
         "draws": 0,
         "losses_a": 86,
-        "timestamp": 1796259152.0987525,
+        "timestamp": 1796258442.286872,
         "metadata": {
           "seeds": [
             1000,
@@ -750,7 +750,7 @@
         "wins_a": 30,
         "draws": 0,
         "losses_a": 70,
-        "timestamp": 1796259152.0987537,
+        "timestamp": 1796258442.2868726,
         "metadata": {
           "seeds": [
             1000,
@@ -766,7 +766,7 @@
         "wins_a": 40,
         "draws": 0,
         "losses_a": 60,
-        "timestamp": 1796259152.098755,
+        "timestamp": 1796258442.2868748,
         "metadata": {
           "seeds": [
             1000,
@@ -782,7 +782,7 @@
         "wins_a": 39,
         "draws": 0,
         "losses_a": 61,
-        "timestamp": 1796259152.0987558,
+        "timestamp": 1796258442.2868764,
         "metadata": {
           "seeds": [
             1000,
@@ -798,7 +798,7 @@
         "wins_a": 86,
         "draws": 0,
         "losses_a": 14,
-        "timestamp": 1796259152.0987568,
+        "timestamp": 1796258442.2868776,
         "metadata": {
           "seeds": [
             1000,
@@ -814,7 +814,7 @@
         "wins_a": 87,
         "draws": 0,
         "losses_a": 13,
-        "timestamp": 1796259152.0987573,
+        "timestamp": 1796258442.2868788,
         "metadata": {
           "seeds": [
             1000,
@@ -830,7 +830,7 @@
         "wins_a": 97,
         "draws": 0,
         "losses_a": 3,
-        "timestamp": 1796259152.0987585,
+        "timestamp": 1796258442.2868795,
         "metadata": {
           "seeds": [
             1000,
@@ -846,7 +846,7 @@
         "wins_a": 86,
         "draws": 0,
         "losses_a": 14,
-        "timestamp": 1796259152.0987597,
+        "timestamp": 1796258442.2868805,
         "metadata": {
           "seeds": [
             1000,
@@ -862,7 +862,7 @@
         "wins_a": 13,
         "draws": 0,
         "losses_a": 87,
-        "timestamp": 1796259152.0987604,
+        "timestamp": 1796258442.2868814,
         "metadata": {
           "seeds": [
             1000,
@@ -878,7 +878,7 @@
         "wins_a": 57,
         "draws": 0,
         "losses_a": 43,
-        "timestamp": 1796259152.0987618,
+        "timestamp": 1796258442.2868824,
         "metadata": {
           "seeds": [
             1000,
@@ -894,7 +894,7 @@
         "wins_a": 72,
         "draws": 0,
         "losses_a": 28,
-        "timestamp": 1796259152.0987632,
+        "timestamp": 1796258442.286883,
         "metadata": {
           "seeds": [
             1000,
@@ -910,7 +910,7 @@
         "wins_a": 82,
         "draws": 1,
         "losses_a": 17,
-        "timestamp": 1796259152.0987642,
+        "timestamp": 1796258442.2868838,
         "metadata": {
           "seeds": [
             1000,
@@ -926,7 +926,7 @@
         "wins_a": 75,
         "draws": 0,
         "losses_a": 25,
-        "timestamp": 1796259152.0987651,
+        "timestamp": 1796258442.2868848,
         "metadata": {
           "seeds": [
             1000,
@@ -942,7 +942,7 @@
         "wins_a": 79,
         "draws": 0,
         "losses_a": 21,
-        "timestamp": 1796259152.0987663,
+        "timestamp": 1796258442.2868857,
         "metadata": {
           "seeds": [
             1000,
@@ -958,7 +958,7 @@
         "wins_a": 76,
         "draws": 0,
         "losses_a": 24,
-        "timestamp": 1796259152.0987675,
+        "timestamp": 1796258442.2868862,
         "metadata": {
           "seeds": [
             1000,
@@ -974,7 +974,7 @@
         "wins_a": 100,
         "draws": 0,
         "losses_a": 0,
-        "timestamp": 1796259152.0987687,
+        "timestamp": 1796258442.2868872,
         "metadata": {
           "seeds": [
             1000,
@@ -990,7 +990,7 @@
         "wins_a": 100,
         "draws": 0,
         "losses_a": 0,
-        "timestamp": 1796259152.09877,
+        "timestamp": 1796258442.2868881,
         "metadata": {
           "seeds": [
             1000,
@@ -1006,7 +1006,7 @@
         "wins_a": 100,
         "draws": 0,
         "losses_a": 0,
-        "timestamp": 1796259152.0987709,
+        "timestamp": 1796258442.2868893,
         "metadata": {
           "seeds": [
             1000,
@@ -1022,7 +1022,7 @@
         "wins_a": 100,
         "draws": 0,
         "losses_a": 0,
-        "timestamp": 1796259152.0987723,
+        "timestamp": 1796258442.28689,
         "metadata": {
           "seeds": [
             1000,
@@ -1038,7 +1038,7 @@
         "wins_a": 84,
         "draws": 0,
         "losses_a": 16,
-        "timestamp": 1796259152.098773,
+        "timestamp": 1796258442.286891,
         "metadata": {
           "seeds": [
             1000,
@@ -1054,7 +1054,7 @@
         "wins_a": 51,
         "draws": 0,
         "losses_a": 49,
-        "timestamp": 1796259152.0987747,
+        "timestamp": 1796258442.286892,
         "metadata": {
           "seeds": [
             1000,
@@ -1070,7 +1070,7 @@
         "wins_a": 51,
         "draws": 0,
         "losses_a": 49,
-        "timestamp": 1796259152.098776,
+        "timestamp": 1796258442.2868931,
         "metadata": {
           "seeds": [
             1000,
@@ -1086,7 +1086,7 @@
         "wins_a": 75,
         "draws": 0,
         "losses_a": 25,
-        "timestamp": 1796259152.098777,
+        "timestamp": 1796258442.2868938,
         "metadata": {
           "seeds": [
             1000,
@@ -1102,7 +1102,7 @@
         "wins_a": 86,
         "draws": 0,
         "losses_a": 14,
-        "timestamp": 1796259152.098779,
+        "timestamp": 1796258442.2868996,
         "metadata": {
           "seeds": [
             1000,
@@ -1118,7 +1118,7 @@
         "wins_a": 83,
         "draws": 0,
         "losses_a": 17,
-        "timestamp": 1796259152.09878,
+        "timestamp": 1796258442.2869008,
         "metadata": {
           "seeds": [
             1000,
@@ -1134,7 +1134,7 @@
         "wins_a": 100,
         "draws": 0,
         "losses_a": 0,
-        "timestamp": 1796259152.098781,
+        "timestamp": 1796258442.2869022,
         "metadata": {
           "seeds": [
             1000,
@@ -1150,7 +1150,7 @@
         "wins_a": 100,
         "draws": 0,
         "losses_a": 0,
-        "timestamp": 1796259152.098783,
+        "timestamp": 1796258442.2869039,
         "metadata": {
           "seeds": [
             1000,
@@ -1166,7 +1166,7 @@
         "wins_a": 100,
         "draws": 0,
         "losses_a": 0,
-        "timestamp": 1796259152.098784,
+        "timestamp": 1796258442.2869048,
         "metadata": {
           "seeds": [
             1000,
@@ -1182,7 +1182,7 @@
         "wins_a": 100,
         "draws": 0,
         "losses_a": 0,
-        "timestamp": 1796259152.0987852,
+        "timestamp": 1796258442.286906,
         "metadata": {
           "seeds": [
             1000,
@@ -1198,7 +1198,7 @@
         "wins_a": 72,
         "draws": 1,
         "losses_a": 27,
-        "timestamp": 1796259152.0987866,
+        "timestamp": 1796258442.2869072,
         "metadata": {
           "seeds": [
             1000,
@@ -1214,7 +1214,7 @@
         "wins_a": 33,
         "draws": 17,
         "losses_a": 50,
-        "timestamp": 1796259152.0987933,
+        "timestamp": 1796258442.2869081,
         "metadata": {
           "seeds": [
             1000,
@@ -1230,7 +1230,7 @@
         "wins_a": 46,
         "draws": 0,
         "losses_a": 54,
-        "timestamp": 1796259152.098794,
+        "timestamp": 1796258442.2869096,
         "metadata": {
           "seeds": [
             1000,
@@ -1246,7 +1246,7 @@
         "wins_a": 88,
         "draws": 0,
         "losses_a": 12,
-        "timestamp": 1796259152.0987952,
+        "timestamp": 1796258442.286911,
         "metadata": {
           "seeds": [
             1000,
@@ -1262,7 +1262,7 @@
         "wins_a": 88,
         "draws": 0,
         "losses_a": 12,
-        "timestamp": 1796259152.0987964,
+        "timestamp": 1796258442.286912,
         "metadata": {
           "seeds": [
             1000,
@@ -1278,7 +1278,7 @@
         "wins_a": 100,
         "draws": 0,
         "losses_a": 0,
-        "timestamp": 1796259152.0987976,
+        "timestamp": 1796258442.286913,
         "metadata": {
           "seeds": [
             1000,
@@ -1294,7 +1294,7 @@
         "wins_a": 100,
         "draws": 0,
         "losses_a": 0,
-        "timestamp": 1796259152.0987995,
+        "timestamp": 1796258442.286916,
         "metadata": {
           "seeds": [
             1000,
@@ -1310,7 +1310,7 @@
         "wins_a": 100,
         "draws": 0,
         "losses_a": 0,
-        "timestamp": 1796259152.0988004,
+        "timestamp": 1796258442.2869174,
         "metadata": {
           "seeds": [
             1000,
@@ -1326,7 +1326,7 @@
         "wins_a": 100,
         "draws": 0,
         "losses_a": 0,
-        "timestamp": 1796259152.0988014,
+        "timestamp": 1796258442.286919,
         "metadata": {
           "seeds": [
             1000,
@@ -1342,7 +1342,7 @@
         "wins_a": 48,
         "draws": 8,
         "losses_a": 44,
-        "timestamp": 1796259152.098803,
+        "timestamp": 1796258442.2869203,
         "metadata": {
           "seeds": [
             1000,
@@ -1358,7 +1358,7 @@
         "wins_a": 60,
         "draws": 0,
         "losses_a": 40,
-        "timestamp": 1796259152.098804,
+        "timestamp": 1796258442.2869217,
         "metadata": {
           "seeds": [
             1000,
@@ -1374,7 +1374,7 @@
         "wins_a": 75,
         "draws": 2,
         "losses_a": 23,
-        "timestamp": 1796259152.0988047,
+        "timestamp": 1796258442.2869234,
         "metadata": {
           "seeds": [
             1000,
@@ -1390,7 +1390,7 @@
         "wins_a": 75,
         "draws": 0,
         "losses_a": 25,
-        "timestamp": 1796259152.0988066,
+        "timestamp": 1796258442.2869253,
         "metadata": {
           "seeds": [
             1000,
@@ -1406,7 +1406,7 @@
         "wins_a": 100,
         "draws": 0,
         "losses_a": 0,
-        "timestamp": 1796259152.0988076,
+        "timestamp": 1796258442.2869265,
         "metadata": {
           "seeds": [
             1000,
@@ -1422,7 +1422,7 @@
         "wins_a": 98,
         "draws": 0,
         "losses_a": 2,
-        "timestamp": 1796259152.0988085,
+        "timestamp": 1796258442.2869282,
         "metadata": {
           "seeds": [
             1000,
@@ -1438,7 +1438,7 @@
         "wins_a": 99,
         "draws": 0,
         "losses_a": 1,
-        "timestamp": 1796259152.09881,
+        "timestamp": 1796258442.2869294,
         "metadata": {
           "seeds": [
             1000,
@@ -1454,7 +1454,7 @@
         "wins_a": 100,
         "draws": 0,
         "losses_a": 0,
-        "timestamp": 1796259152.098811,
+        "timestamp": 1796258442.2869303,
         "metadata": {
           "seeds": [
             1000,
@@ -1470,7 +1470,7 @@
         "wins_a": 72,
         "draws": 2,
         "losses_a": 26,
-        "timestamp": 1796259152.0988119,
+        "timestamp": 1796258442.2869315,
         "metadata": {
           "seeds": [
             1000,
@@ -1486,7 +1486,7 @@
         "wins_a": 75,
         "draws": 4,
         "losses_a": 21,
-        "timestamp": 1796259152.0988128,
+        "timestamp": 1796258442.2869334,
         "metadata": {
           "seeds": [
             1000,
@@ -1502,7 +1502,7 @@
         "wins_a": 71,
         "draws": 6,
         "losses_a": 23,
-        "timestamp": 1796259152.0988145,
+        "timestamp": 1796258442.2869356,
         "metadata": {
           "seeds": [
             1000,
@@ -1518,7 +1518,7 @@
         "wins_a": 99,
         "draws": 0,
         "losses_a": 1,
-        "timestamp": 1796259152.0988152,
+        "timestamp": 1796258442.286937,
         "metadata": {
           "seeds": [
             1000,
@@ -1534,7 +1534,7 @@
         "wins_a": 97,
         "draws": 0,
         "losses_a": 3,
-        "timestamp": 1796259152.0988162,
+        "timestamp": 1796258442.2869387,
         "metadata": {
           "seeds": [
             1000,
@@ -1550,7 +1550,7 @@
         "wins_a": 99,
         "draws": 0,
         "losses_a": 1,
-        "timestamp": 1796259152.0988173,
+        "timestamp": 1796258442.2869394,
         "metadata": {
           "seeds": [
             1000,
@@ -1566,7 +1566,7 @@
         "wins_a": 100,
         "draws": 0,
         "losses_a": 0,
-        "timestamp": 1796259152.0988183,
+        "timestamp": 1796258442.2869406,
         "metadata": {
           "seeds": [
             1000,
@@ -1582,7 +1582,7 @@
         "wins_a": 79,
         "draws": 0,
         "losses_a": 21,
-        "timestamp": 1796259152.098819,
+        "timestamp": 1796258442.2869418,
         "metadata": {
           "seeds": [
             1000,
@@ -1598,7 +1598,7 @@
         "wins_a": 23,
         "draws": 7,
         "losses_a": 70,
-        "timestamp": 1796259152.0988202,
+        "timestamp": 1796258442.2869427,
         "metadata": {
           "seeds": [
             1000,
@@ -1614,7 +1614,7 @@
         "wins_a": 89,
         "draws": 0,
         "losses_a": 11,
-        "timestamp": 1796259152.098821,
+        "timestamp": 1796258442.2869449,
         "metadata": {
           "seeds": [
             1000,
@@ -1630,7 +1630,7 @@
         "wins_a": 98,
         "draws": 0,
         "losses_a": 2,
-        "timestamp": 1796259152.0988214,
+        "timestamp": 1796258442.2869456,
         "metadata": {
           "seeds": [
             1000,
@@ -1646,7 +1646,7 @@
         "wins_a": 98,
         "draws": 0,
         "losses_a": 2,
-        "timestamp": 1796259152.0988226,
+        "timestamp": 1796258442.2869468,
         "metadata": {
           "seeds": [
             1000,
@@ -1662,7 +1662,7 @@
         "wins_a": 97,
         "draws": 0,
         "losses_a": 3,
-        "timestamp": 1796259152.0988233,
+        "timestamp": 1796258442.2869484,
         "metadata": {
           "seeds": [
             1000,
@@ -1678,7 +1678,7 @@
         "wins_a": 43,
         "draws": 0,
         "losses_a": 57,
-        "timestamp": 1796259152.0988245,
+        "timestamp": 1796258442.2869496,
         "metadata": {
           "seeds": [
             1000,
@@ -1694,7 +1694,7 @@
         "wins_a": 97,
         "draws": 0,
         "losses_a": 3,
-        "timestamp": 1796259152.0988252,
+        "timestamp": 1796258442.2869508,
         "metadata": {
           "seeds": [
             1000,
@@ -1710,7 +1710,7 @@
         "wins_a": 99,
         "draws": 0,
         "losses_a": 1,
-        "timestamp": 1796259152.0988262,
+        "timestamp": 1796258442.286952,
         "metadata": {
           "seeds": [
             1000,
@@ -1726,7 +1726,7 @@
         "wins_a": 99,
         "draws": 0,
         "losses_a": 1,
-        "timestamp": 1796259152.0988271,
+        "timestamp": 1796258442.2869534,
         "metadata": {
           "seeds": [
             1000,
@@ -1742,7 +1742,7 @@
         "wins_a": 97,
         "draws": 0,
         "losses_a": 3,
-        "timestamp": 1796259152.0988283,
+        "timestamp": 1796258442.2869556,
         "metadata": {
           "seeds": [
             1000,
@@ -1758,7 +1758,7 @@
         "wins_a": 55,
         "draws": 0,
         "losses_a": 45,
-        "timestamp": 1796259152.098829,
+        "timestamp": 1796258442.286957,
         "metadata": {
           "seeds": [
             1000,
@@ -1774,7 +1774,7 @@
         "wins_a": 37,
         "draws": 0,
         "losses_a": 63,
-        "timestamp": 1796259152.0988302,
+        "timestamp": 1796258442.286958,
         "metadata": {
           "seeds": [
             1000,
@@ -1790,7 +1790,7 @@
         "wins_a": 66,
         "draws": 0,
         "losses_a": 34,
-        "timestamp": 1796259152.0988314,
+        "timestamp": 1796258442.2869594,
         "metadata": {
           "seeds": [
             1000,
@@ -1806,7 +1806,7 @@
         "wins_a": 28,
         "draws": 0,
         "losses_a": 72,
-        "timestamp": 1796259152.0988324,
+        "timestamp": 1796258442.2869604,
         "metadata": {
           "seeds": [
             1000,
@@ -1822,7 +1822,7 @@
         "wins_a": 0,
         "draws": 0,
         "losses_a": 100,
-        "timestamp": 1796259152.0988333,
+        "timestamp": 1796258442.286961,
         "metadata": {
           "seeds": [
             1000,
@@ -1838,7 +1838,7 @@
         "wins_a": 76,
         "draws": 0,
         "losses_a": 24,
-        "timestamp": 1796259152.0988345,
+        "timestamp": 1796258442.2869627,
         "metadata": {
           "seeds": [
             1000,
@@ -1854,7 +1854,7 @@
         "wins_a": 59,
         "draws": 0,
         "losses_a": 41,
-        "timestamp": 1796259152.0988355,
+        "timestamp": 1796258442.2869635,
         "metadata": {
           "seeds": [
             1000,
@@ -1870,7 +1870,7 @@
         "wins_a": 2,
         "draws": 0,
         "losses_a": 98,
-        "timestamp": 1796259152.0988364,
+        "timestamp": 1796258442.2869644,
         "metadata": {
           "seeds": [
             1000,
@@ -1886,7 +1886,7 @@
         "wins_a": 42,
         "draws": 0,
         "losses_a": 58,
-        "timestamp": 1796259152.0988379,
+        "timestamp": 1796258442.2869656,
         "metadata": {
           "seeds": [
             1000,
@@ -1902,7 +1902,7 @@
         "wins_a": 1,
         "draws": 0,
         "losses_a": 99,
-        "timestamp": 1796259152.098839,
+        "timestamp": 1796258442.2869666,
         "metadata": {
           "seeds": [
             1000,
@@ -1918,7 +1918,7 @@
         "wins_a": 0,
         "draws": 0,
         "losses_a": 100,
-        "timestamp": 1796259152.09884,
+        "timestamp": 1796258442.2869675,
         "metadata": {
           "seeds": [
             1000,
@@ -2067,5 +2067,142 @@
       }
     },
     "eval_history": []
-  }
+  },
+  "checkpoints": [
+    {
+      "player_id": "ref:sgaz_rb20_30k",
+      "kind": "minizero",
+      "elo": 1054.04,
+      "elo_std": 34.86,
+      "bot_type": null,
+      "model_path": "checkpoints/g2_200x200_6p_sym_ns0-10_np15-100_t100_noredir/ref_sgaz_rb20_30k.pt",
+      "config_path": "checkpoints/g2_200x200_6p_sym_ns0-10_np15-100_t100_noredir/ref_sgaz_rb20_30k.cfg",
+      "simulations": 50,
+      "version": "minizero:50sims",
+      "notes": "Sampled GAZ 73k (rb=20, 30k steps) - early mid-tier rung",
+      "active": true,
+      "is_anchor": false,
+      "games": 0
+    },
+    {
+      "player_id": "ref:sgaz_rb10_30k",
+      "kind": "minizero",
+      "elo": 1124.55,
+      "elo_std": 35.27,
+      "bot_type": null,
+      "model_path": "checkpoints/g2_200x200_6p_sym_ns0-10_np15-100_t100_noredir/ref_sgaz_rb10_30k.pt",
+      "config_path": "checkpoints/g2_200x200_6p_sym_ns0-10_np15-100_t100_noredir/ref_sgaz_rb10_30k.cfg",
+      "simulations": 50,
+      "version": "minizero:50sims",
+      "notes": "Sampled GAZ 73k (rb=10, 30k steps) - ~1050 bridge rung",
+      "active": true,
+      "is_anchor": false,
+      "games": 0
+    },
+    {
+      "player_id": "ref:sgaz_rb40_60k",
+      "kind": "minizero",
+      "elo": 1185.82,
+      "elo_std": 33.89,
+      "bot_type": null,
+      "model_path": "checkpoints/g2_200x200_6p_sym_ns0-10_np15-100_t100_noredir/ref_sgaz_rb40_60k.pt",
+      "config_path": "checkpoints/g2_200x200_6p_sym_ns0-10_np15-100_t100_noredir/ref_sgaz_rb40_60k.cfg",
+      "simulations": 50,
+      "version": "minizero:50sims",
+      "notes": "Sampled GAZ 73k (rb=40, 60k steps) - ~1105 mid-tier rung",
+      "active": true,
+      "is_anchor": false,
+      "games": 0
+    },
+    {
+      "player_id": "ref:sgaz_rb5_90k",
+      "kind": "minizero",
+      "elo": 1260.59,
+      "elo_std": 34.6,
+      "bot_type": null,
+      "model_path": "checkpoints/g2_200x200_6p_sym_ns0-10_np15-100_t100_noredir/ref_sgaz_rb5_90k.pt",
+      "config_path": "checkpoints/g2_200x200_6p_sym_ns0-10_np15-100_t100_noredir/ref_sgaz_rb5_90k.cfg",
+      "simulations": 50,
+      "version": "minizero:50sims",
+      "notes": "Sampled GAZ 73k (rb=5, 90k steps) - aggressive narrow-buffer style",
+      "active": true,
+      "is_anchor": false,
+      "games": 0
+    },
+    {
+      "player_id": "ref:gaz_120k",
+      "kind": "minizero",
+      "elo": 1288.4,
+      "elo_std": 36.63,
+      "bot_type": null,
+      "model_path": "checkpoints/g2_200x200_6p_sym_ns0-10_np15-100_t100_noredir/ref_gaz_120k.pt",
+      "config_path": "checkpoints/g2_200x200_6p_sym_ns0-10_np15-100_t100_noredir/ref_gaz_120k.cfg",
+      "simulations": 50,
+      "version": "minizero:50sims",
+      "notes": "Regular full-expansion GAZ 73k (120k steps) - style diversity anchor",
+      "active": true,
+      "is_anchor": false,
+      "games": 0
+    },
+    {
+      "player_id": "ref:sgaz_rb80_120k",
+      "kind": "minizero",
+      "elo": 1307.35,
+      "elo_std": 35.53,
+      "bot_type": null,
+      "model_path": "checkpoints/g2_200x200_6p_sym_ns0-10_np15-100_t100_noredir/ref_sgaz_rb80_120k.pt",
+      "config_path": "checkpoints/g2_200x200_6p_sym_ns0-10_np15-100_t100_noredir/ref_sgaz_rb80_120k.cfg",
+      "simulations": 50,
+      "version": "minizero:50sims",
+      "notes": "Sampled GAZ 73k (rb=80, 120k steps, 40-0 vs waffleopt) - wide-buffer style",
+      "active": true,
+      "is_anchor": false,
+      "games": 0
+    },
+    {
+      "player_id": "ref:sgaz_rb20_120k",
+      "kind": "minizero",
+      "elo": 1314.42,
+      "elo_std": 35.6,
+      "bot_type": null,
+      "model_path": "checkpoints/g2_200x200_6p_sym_ns0-10_np15-100_t100_noredir/ref_sgaz_rb20_120k.pt",
+      "config_path": "checkpoints/g2_200x200_6p_sym_ns0-10_np15-100_t100_noredir/ref_sgaz_rb20_120k.cfg",
+      "simulations": 50,
+      "version": "minizero:50sims",
+      "notes": "Sampled GAZ 73k (rb=20, 120k steps) - #1 calibrated champion",
+      "active": true,
+      "is_anchor": false,
+      "games": 0
+    },
+    {
+      "player_id": "ref:sgaz_64ch_rb40_417k",
+      "kind": "minizero",
+      "elo": 1421.44,
+      "elo_std": 23.98,
+      "bot_type": null,
+      "model_path": "checkpoints/g2_200x200_6p_sym_ns0-10_np15-100_t100_noredir/ref_sgaz_64ch_rb40_417k.pt",
+      "config_path": "checkpoints/g2_200x200_6p_sym_ns0-10_np15-100_t100_noredir/ref_sgaz_64ch_rb40_417k.cfg",
+      "simulations": 50,
+      "version": "minizero:50sims",
+      "notes": "Sampled GAZ 6b\u00d764ch (521k, rb=40, gamma=0.995, 417k steps) - decisive 64ch champion",
+      "active": true,
+      "is_anchor": false,
+      "games": 0
+    },
+    {
+      "player_id": "ref:sgaz_64ch_rb20_416k",
+      "kind": "minizero",
+      "elo": 1450.0,
+      "elo_std": 23.91,
+      "bot_type": null,
+      "model_path": "checkpoints/g2_200x200_6p_sym_ns0-10_np15-100_t100_noredir/ref_sgaz_64ch_rb20_416k.pt",
+      "config_path": "checkpoints/g2_200x200_6p_sym_ns0-10_np15-100_t100_noredir/ref_sgaz_64ch_rb20_416k.cfg",
+      "simulations": 50,
+      "version": "minizero:50sims",
+      "notes": "Sampled GAZ 6b\u00d764ch (521k, rb=20, gamma=0.995, 416.7k steps) - #1 BT 64ch champion",
+      "active": true,
+      "is_anchor": false,
+      "games": 0
+    }
+  ]
 }

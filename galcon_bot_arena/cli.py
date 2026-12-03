@@ -564,11 +564,21 @@ def _load_ladder_file(path: Path) -> Tuple[EloLadder, Dict[str, Any]]:
 
 def _save_ladder_file(path: Path, ladder: EloLadder, sim_config: Dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {
+    existing_checkpoints: Optional[List[Dict[str, Any]]] = None
+    if path.is_file():
+        try:
+            old = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(old, dict) and isinstance(old.get("checkpoints"), list):
+                existing_checkpoints = list(old["checkpoints"])
+        except Exception:
+            existing_checkpoints = None
+    payload: Dict[str, Any] = {
         "schema": "galcon_bot_arena_ladder_v1",
         "sim_config": dict(sim_config),
         "ladder": ladder.to_dict(),
     }
+    if existing_checkpoints:
+        payload["checkpoints"] = existing_checkpoints
     path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
 
@@ -957,10 +967,19 @@ def _cmd_ladder_show(args: argparse.Namespace) -> int:
     if not ladder_path.is_file():
         raise FileNotFoundError(f"Ladder file not found: {ladder_path}")
     ladder, sim_cfg = _load_ladder_file(ladder_path)
+    raw_data = json.loads(ladder_path.read_text(encoding="utf-8"))
+    ext_ckpts = raw_data.get("checkpoints", []) if isinstance(raw_data, dict) else []
     total_games = sum(m.total_games for m in ladder.matches)
-    print(f"Ladder: {ladder_path} | players={len(ladder.players)} | match_records={len(ladder.matches)} | total_games={total_games}")
+    ckpt_tag = f" | external_checkpoints={len(ext_ckpts)}" if ext_ckpts else ""
+    print(f"Ladder: {ladder_path} | players={len(ladder.players)} | match_records={len(ladder.matches)} | total_games={total_games}{ckpt_tag}")
     print(f"Map/Rules: {_format_sim_config(sim_cfg)}\n")
     print(ladder.format_leaderboard(active_only=bool(args.active_only)))
+    if ext_ckpts:
+        from galcon_bot_arena.ladders import load_canonical_ladder
+
+        canon = load_canonical_ladder(ladder_path)
+        print("\nUnified Canonical Ladder (Arena Bots + Anchored Neural Checkpoints):")
+        print(canon.format_unified_leaderboard(active_only=bool(args.active_only)))
     if ladder.eval_history and not args.no_history:
         print("\nRecent evaluations:")
         for item in ladder.eval_history[-10:]:
