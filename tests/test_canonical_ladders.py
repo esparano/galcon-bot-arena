@@ -150,6 +150,15 @@ def test_curate_benchmark_rungs_deduplicates_all_canonical_ladders():
         assert "bot:pass" not in ids
         assert 5 <= len(bots) <= 9
 
+        # playable_bot_names() inherits curated roster by default (curate=True)
+        default_names = canon.playable_bot_names(include_pass=False, include_mcts=True)
+        full_names = canon.playable_bot_names(include_pass=False, include_mcts=True, curate=False)
+        assert default_names[0] == "random"
+        assert len(default_names) == len(bots)
+        assert len(default_names) < len(full_names)
+        assert "wafflenn" in default_names
+        assert "wafflenn_main" not in default_names
+
         # Neural checkpoints deduplicated while preserving top 2
         if canon.checkpoint_rungs:
             assert len(ckpts) <= 6

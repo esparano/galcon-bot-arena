@@ -280,11 +280,23 @@ class CanonicalLadder:
         *,
         include_pass: bool = False,
         include_mcts: bool = True,
+        curate: bool = True,
     ) -> List[str]:
-        """Return calibrated playable bot names from this ladder, with anchor ('random') first."""
+        """Return calibrated playable bot names from this ladder, with anchor ('random') first.
+
+        When ``curate=True`` (default), delegates to :meth:`curate_benchmark_rungs` so
+        downstream consumers (MiniZero, LightZero) automatically inherit the deduplicated,
+        personality-preserving bot roster across every canonical ladder. Pass
+        ``curate=False`` to retrieve every calibrated bot on the ladder.
+        """
+        source_rungs = (
+            self.curate_benchmark_rungs(kinds=("bot",))
+            if curate
+            else self.bot_rungs
+        )
         ordered: List[str] = []
         seen = set()
-        for r in self.bot_rungs:
+        for r in source_rungs:
             bt = (r.bot_type or r.player_id.removeprefix("bot:")).strip().lower()
             if not bt or bt in seen:
                 continue
