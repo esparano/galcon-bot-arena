@@ -11,3 +11,6 @@
 ## Git Workflow (Commit, Merge to Main, Push)
 - After every agreed-upon bug fix, feature, or ladder calibration is implemented and verified with passing tests, immediately **commit** the change, **merge to `main`**, and **push to `origin/main`** right away instead of batching multiple fixes uncommitted.
 - Never stage or modify `profiles/` or unrelated external working-tree edits (such as active optimizer profile outputs).
+
+## HiveMind Optimization Protocol
+- Before tuning, gating, or promoting HiveMind profiles, read `galcon_bot_arena/bots/hivemind/OPTIMIZATION.md` (covers the Pooled Multi-Map Gate in `scripts/hivemind_opt/`, untouched seed ledger, strict 1-send/tick & no-hard-thresholds rules, and `<= 6` total CPU threads cap).
