@@ -319,6 +319,112 @@ class CanonicalLadder:
                 out[r.player_id] = float(r.elo)
         return out
 
+    def curate_benchmark_rungs(
+        self,
+        *,
+        bot_min_gap: float = 350.0,
+        ckpt_min_gap: float = 115.0,
+        top_bots: int = 2,
+        top_checkpoints: int = 2,
+        prefer_bots: Sequence[str] = ("sparky", "waffleopt", "wafflenn_main", "hivemind"),
+        exclude_bots: Sequence[str] = ("pass", "wafflenn", "waffle", "sparkyn"),
+        kinds: Optional[Sequence[str]] = None,
+    ) -> List[CanonicalRung]:
+        """Return a deduplicated, well-spaced subset of rungs for fast Elo evaluation & tournaments.
+
+        Applies automatically across any ruleset ladder (6p, 16p, 26p, redirect ON/OFF) without
+        altering or discarding any calibrated ratings in the canonical JSON:
+          - Always keeps the anchor bot (``bot:random``), distinct personality anchors
+            (``sparky``, ``waffleopt``, ``wafflenn_main``, ``hivemind`` — deduplicating near-clone
+            variants ``wafflenn``, ``waffle``, ``sparkyn`` when their preferred sibling is present),
+            and the ``top_bots`` strongest eligible bots, filling wide gaps (>= ``bot_min_gap``)
+            with at most one intermediate bot per band.
+          - Always keeps the ``top_checkpoints`` strongest neural checkpoints, plus at most
+            one checkpoint per ``ckpt_min_gap`` Elo band below them.
+        """
+        allowed_kinds = set(kinds) if kinds is not None else None
+        excluded = {b.strip().lower() for b in exclude_bots}
+        preferred = {b.strip().lower() for b in prefer_bots}
+
+        selected: Dict[str, CanonicalRung] = {}
+
+        # --- 1. Curate bot rungs ---
+        raw_bots = [r for r in self.bot_rungs if allowed_kinds is None or r.kind in allowed_kinds]
+        if raw_bots:
+            # Only drop duplicate family variants if their preferred sibling exists on this ladder
+            avail_types = {(r.bot_type or r.player_id.removeprefix("bot:")).lower() for r in raw_bots}
+            effective_excluded = set(excluded)
+            for dup, pref in (("wafflenn", "wafflenn_main"), ("waffle", "waffleopt"), ("sparkyn", "sparky")):
+                if pref not in avail_types:
+                    effective_excluded.discard(dup)
+
+            cand_bots = [
+                r
+                for r in raw_bots
+                if (r.bot_type or r.player_id.removeprefix("bot:")).lower() not in effective_excluded
+                or r.player_id == self.anchor_id
+            ]
+            cand_bots.sort(key=lambda r: (r.elo, r.player_id))
+
+            kept_bots: Dict[str, CanonicalRung] = {}
+            for r in cand_bots:
+                bt = (r.bot_type or r.player_id.removeprefix("bot:")).lower()
+                if r.player_id == self.anchor_id or r.is_anchor or bt in preferred:
+                    kept_bots[r.player_id] = r
+            # Always keep top_bots strongest eligible bots
+            for r in cand_bots[-max(0, int(top_bots)):]:
+                kept_bots[r.player_id] = r
+
+            # Fill any wide Elo gap (>= bot_min_gap) between consecutive kept bots with the best midpoint bot
+            if bot_min_gap > 0 and len(kept_bots) >= 2:
+                changed = True
+                while changed:
+                    changed = False
+                    ordered = sorted(kept_bots.values(), key=lambda r: (r.elo, r.player_id))
+                    for lo, hi in zip(ordered, ordered[1:]):
+                        if (hi.elo - lo.elo) < bot_min_gap:
+                            continue
+                        mid = 0.5 * (lo.elo + hi.elo)
+                        margin = 0.35 * bot_min_gap
+                        between = [
+                            r
+                            for r in cand_bots
+                            if r.player_id not in kept_bots
+                            and (lo.elo + margin) <= r.elo <= (hi.elo - margin)
+                        ]
+                        if between:
+                            best_mid = min(between, key=lambda r: (abs(r.elo - mid), r.player_id))
+                            kept_bots[best_mid.player_id] = best_mid
+                            changed = True
+                            break
+
+            selected.update(kept_bots)
+
+        # --- 2. Curate neural checkpoint rungs ---
+        raw_ckpts = [r for r in self.checkpoint_rungs if allowed_kinds is None or r.kind in allowed_kinds]
+        if raw_ckpts:
+            raw_ckpts.sort(key=lambda r: (r.elo, r.player_id))
+            kept_ckpts: List[CanonicalRung] = list(raw_ckpts[-max(0, int(top_checkpoints)):])
+            kept_ids = {r.player_id for r in kept_ckpts}
+            top_bot_elo = max((r.elo for r in selected.values() if r.kind == "bot"), default=float("-inf"))
+            # Greedily keep 1 checkpoint per ckpt_min_gap band walking upward from top_bot_elo
+            floor_elo = top_bot_elo
+            ceiling_elo = min((r.elo for r in kept_ckpts), default=float("inf"))
+            for r in raw_ckpts:
+                if r.player_id in kept_ids:
+                    continue
+                if r.elo < floor_elo + (0.5 * ckpt_min_gap if math.isfinite(floor_elo) else 0.0):
+                    continue
+                if (ceiling_elo - r.elo) < 0.75 * ckpt_min_gap:
+                    continue
+                kept_ckpts.append(r)
+                kept_ids.add(r.player_id)
+                floor_elo = r.elo + 0.5 * ckpt_min_gap
+            for r in kept_ckpts:
+                selected[r.player_id] = r
+
+        return sorted(selected.values(), key=lambda r: (r.elo, r.player_id))
+
     def format_unified_leaderboard(self, *, active_only: bool = True) -> str:
         """Render bots and migrated neural checkpoints together sorted by Elo descending."""
         rows = [r for r in self.rungs if not active_only or r.active]

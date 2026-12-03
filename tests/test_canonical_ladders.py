@@ -128,3 +128,31 @@ def test_register_external_checkpoint_preserves_bot_elos_and_cli_save(tmp_path: 
     assert "ref:test_ckpt" in canon2.fixed_elos()
     raw = json.loads(lpath.read_text(encoding="utf-8"))
     assert len(raw["checkpoints"]) == 1
+
+
+def test_curate_benchmark_rungs_deduplicates_all_canonical_ladders():
+    """Verify curate_benchmark_rungs() yields a lean, personality-preserving rung set across all 6 canonical ladders."""
+    ladder_files = sorted(DEFAULT_LADDERS_DIR.glob("*.json"))
+    assert len(ladder_files) >= 6
+    for lpath in ladder_files:
+        canon = load_canonical_ladder(lpath)
+        curated = canon.curate_benchmark_rungs()
+        ids = {r.player_id for r in curated}
+        bots = [r for r in curated if r.kind == "bot"]
+        ckpts = [r for r in curated if r.kind != "bot"]
+
+        # Anchor + personality bots preserved; wafflenn_main preferred over wafflenn; pass excluded
+        assert "bot:random" in ids
+        assert "bot:sparky" in ids
+        assert "bot:waffleopt" in ids or "bot:waffle" in ids
+        assert "bot:wafflenn_main" in ids
+        assert "bot:wafflenn" not in ids
+        assert "bot:pass" not in ids
+        assert 5 <= len(bots) <= 9
+
+        # Neural checkpoints deduplicated while preserving top 2
+        if canon.checkpoint_rungs:
+            assert len(ckpts) <= 6
+            top2_raw = {r.player_id for r in canon.checkpoint_rungs[-2:]}
+            assert top2_raw.issubset(ids)
+
