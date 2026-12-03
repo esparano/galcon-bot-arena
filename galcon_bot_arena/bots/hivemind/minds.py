@@ -2727,6 +2727,7 @@ class SnipeMind(Mind):
             and not action.has_tag("snipe")
             and not action.has_tag("defend")
             and not action.has_tag("evacuate")
+            and not action.has_tag("rush_punish")
         ):
             drain_pen = 0.0
             for leg in action.send_legs:
@@ -3544,6 +3545,7 @@ class ExpandMind(Mind):
             and not action.has_tag("expand")
             and not action.has_tag("defend")
             and not action.has_tag("evacuate")
+            and not action.has_tag("rush_punish")
         ):
             drain_pen = 0.0
             for leg in action.send_legs:
@@ -5345,6 +5347,8 @@ class OvercaptureMind(Mind):
             or action.has_tag("redirect_trick")
             or action.has_tag("float_retreat")
             or action.has_tag("float_feint")
+            or action.has_tag("minimax_expand")
+            or action.has_tag("rush_punish")
         ):
             return None
 
@@ -5588,6 +5592,7 @@ class DefendRushMind(Mind):
             )
             and not action.has_tag("defend")
             and not action.has_tag("evacuate")
+            and not action.has_tag("rush_punish")
         ):
             tp = sim.planets.get(action.target_id)
             if tp is not None and tp.owner == ctx.opp and action.send_legs:

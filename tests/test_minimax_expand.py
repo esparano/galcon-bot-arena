@@ -900,3 +900,687 @@ def test_full_attack_signed_timeline_order_invariant_and_neutral_buffer() -> Non
     )
     assert not own_m2 and lost_m2
     assert abs(end_m2 - expected_end) < 1e-6, f"Mid-interval flip mismatch: got {end_m2:.6f} vs exact {expected_end:.6f}"
+
+
+def test_minimax_action_on_executed_no_premature_state_mutation() -> None:
+    """Bug #4: MinimaxExpandMind must NOT mutate state during suggest_actions; Action.on_executed
+    and ctx.acted_minds only commit after HiveMindBot actually executes the winning action."""
+    from galcon_bot_arena.bots.hivemind import HiveMindBot, PassMind
+    from galcon_bot_arena.bots.hivemind.core import Action, Mind, SendLeg
+    from galcon_bot_arena.bots.hivemind.minimax_expand import MinimaxExpandMind
+
+    class _OutbidSendMind(Mind):
+        name = "OutbidSend"
+
+        def __init__(self, *, src_id: int, target_id: int, ships: float = 2.0, prio: float = 500.0, max_fires: int = 1):
+            self.src_id = src_id
+            self.target_id = target_id
+            self.ships = ships
+            self.prio = prio
+            self.max_fires = max_fires
+            self.fires = 0
+
+        def suggest_actions(self, ctx):
+            if self.fires >= self.max_fires:
+                return []
+            self.fires += 1
+            return [
+                Action.make_send(
+                    priority=self.prio,
+                    mind=self.name,
+                    description="outbid",
+                    target_id=self.target_id,
+                    legs=[SendLeg(src_id=self.src_id, desired_ships=self.ships)],
+                )
+            ]
+
+    # --- Case 1: Rush-punish outbid on Round 0 must NOT lock MinimaxExpandMind out of Round 1 ---
+    ps = generate_galcon_map(seed=29523, num_planets=26, width=618.0, height=412.0, symmetric=True)
+    sim1 = GalconSim(ps, [], width=618.0, height=412.0, allow_redirect=False, max_ticks=240, use_cpp=True)
+    mm1 = MinimaxExpandMind()
+    bot1 = HiveMindBot(minds=[mm1, PassMind()])
+    o0 = bot1.act(sim1, 1)
+    sim1.step({1: o0, 2: [SendOrder(src_id=2, dst_id=16, percent=45)]})
+    bot1_outbid = HiveMindBot(
+        minds=[mm1, _OutbidSendMind(src_id=1, target_id=21, ships=2.0, prio=500.0, max_fires=1), PassMind()]
+    )
+    o1 = bot1_outbid.act(sim1, 1)
+    assert len(o1) == 2 and any(isinstance(o, SendOrder) and o.percent == 100 for o in o1), (
+        f"Expected Rush-Punish to still execute in Round 1 after being outbid in Round 0: {o1}"
+    )
+
+    # --- Case 2: Conditional mirror outbid (max_rounds=1) must NOT pollute _conditional_mirror_pids ---
+    planets_m = [
+        Planet(1, 1, 70.0, 60.0, 200.0, 100.0, 24.0),
+        Planet(2, 2, 70.0, 620.0, 200.0, 100.0, 24.0),
+        Planet(3, 0, 34.0, 165.0, 95.0, 100.0, 22.0),
+        Planet(4, 0, 34.0, 515.0, 305.0, 100.0, 22.0),
+    ]
+    sim2 = GalconSim(planets_m, [], width=680.0, height=400.0, allow_redirect=True, max_ticks=240, use_cpp=True)
+    mm2 = MinimaxExpandMind()
+    sim2.step({1: [], 2: [SendOrder(src_id=2, dst_id=4, percent=55)]})
+    bot2_outbid = HiveMindBot(
+        minds=[mm2, _OutbidSendMind(src_id=1, target_id=2, ships=2.0, prio=500.0, max_fires=1), PassMind()],
+        max_rounds=1,
+    )
+    o2 = bot2_outbid.act(sim2, 1)
+    assert len(o2) == 1 and o2[0].dst_id == 2
+    assert mm2._conditional_mirror_pids == set(), f"Outbid conditional mirror polluted state: {mm2._conditional_mirror_pids}"
+    assert "conditional_mirror_target" not in mm2.last_plan_stats
+
+    # --- Case 3: Abort-redirect outbid must keep mirror tracked (max_rounds=1) AND still abort in Round 1 ---
+    sim3 = GalconSim(planets_m, [], width=680.0, height=400.0, allow_redirect=True, max_ticks=240, use_cpp=True)
+    mm3 = MinimaxExpandMind()
+    bot3 = HiveMindBot(minds=[mm3, PassMind()])
+    sim3.step({1: [], 2: [SendOrder(src_id=2, dst_id=4, percent=55)]})
+    o3_1 = bot3.act(sim3, 1)
+    assert mm3._conditional_mirror_pids == {3}
+    sim3.step({1: o3_1, 2: []})
+    en_fls = [fl for fl in sim3.fleets.values() if fl.owner == 2 and fl.target == 4]
+    sim3.step({1: bot3.act(sim3, 1), 2: [RedirOrder(fleet_id=fl.id, dst_id=2) for fl in en_fls]})
+
+    # 3a. Outbid on max_rounds=1 -> abort does not execute, so P3 stays in _conditional_mirror_pids!
+    bot3_out1 = HiveMindBot(
+        minds=[mm3, _OutbidSendMind(src_id=1, target_id=2, ships=2.0, prio=500.0, max_fires=1), PassMind()],
+        max_rounds=1,
+    )
+    o3_a = bot3_out1.act(sim3, 1)
+    assert all(not isinstance(o, RedirOrder) for o in o3_a)
+    assert mm3._conditional_mirror_pids == {3}, "Outbid abort must NOT discard P3 from _conditional_mirror_pids"
+
+    # 3b. Outbid on Round 0 with multi-round bot -> Round 1 STILL aborts P3 and THEN clears tracking!
+    bot3_out2 = HiveMindBot(
+        minds=[mm3, _OutbidSendMind(src_id=1, target_id=2, ships=2.0, prio=500.0, max_fires=1), PassMind()]
+    )
+    o3_b = bot3_out2.act(sim3, 1)
+    assert any(isinstance(o, RedirOrder) and o.dst_id == 1 for o in o3_b), (
+        f"Expected abort-redirect to execute in Round 1 after Round-0 outbid: {o3_b}"
+    )
+    assert mm3._conditional_mirror_pids == set()
+
+    # --- Case 4: Losing-branch _active_relays must NOT leak, AND winning-branch relay MUST commit only on execution ---
+    planets_r = [
+        Planet(1, 1, 100.0, 60.0, 200.0, 100.0, 22.0),
+        Planet(2, 2, 100.0, 560.0, 200.0, 100.0, 22.0),
+        Planet(3, 0, 5.0, 140.0, 110.0, 30.0, 26.0),   # hub for lower-prod branch A (P3 -> P4)
+        Planet(4, 0, 5.0, 210.0, 55.0, 35.0, 16.0),    # downstream of P3
+        Planet(5, 0, 5.0, 140.0, 290.0, 120.0, 22.0),  # higher-prod direct branch B (wins!)
+    ]
+    sim4 = GalconSim(planets_r, [], width=620.0, height=400.0, allow_redirect=False, max_ticks=240, use_cpp=True)
+    mm4 = MinimaxExpandMind()
+    o4 = HiveMindBot(minds=[mm4, PassMind()]).act(sim4, 1)
+    assert len(o4) == 1 and o4[0].dst_id == 5
+    assert mm4._active_relays == {}, f"Losing branch P3->P4 leaked into _active_relays: {mm4._active_relays}"
+
+    # 4b. When the relay branch IS the winning branch: outbid -> empty; executed -> populated!
+    planets_r2 = [
+        Planet(1, 1, 100.0, 60.0, 200.0, 100.0, 22.0),
+        Planet(2, 2, 100.0, 560.0, 200.0, 100.0, 22.0),
+        Planet(3, 0, 5.0, 140.0, 110.0, 80.0, 26.0),
+        Planet(4, 0, 5.0, 210.0, 55.0, 80.0, 16.0),
+    ]
+    sim4b = GalconSim(planets_r2, [], width=620.0, height=400.0, allow_redirect=False, max_ticks=240, use_cpp=True)
+    mm4b = MinimaxExpandMind()
+    o4b_out = HiveMindBot(
+        minds=[mm4b, _OutbidSendMind(src_id=1, target_id=2, ships=2.0, prio=500.0, max_fires=1), PassMind()],
+        max_rounds=1,
+    ).act(sim4b, 1)
+    assert len(o4b_out) == 1 and o4b_out[0].dst_id == 2
+    assert mm4b._active_relays == {}, f"Outbid winning relay leaked into _active_relays: {mm4b._active_relays}"
+
+    o4b_win = HiveMindBot(minds=[mm4b, PassMind()]).act(sim4b, 1)
+    assert len(o4b_win) == 1 and o4b_win[0].dst_id == 3
+    assert 3 in mm4b._active_relays and mm4b._active_relays[3][0] == 4, (
+        f"Expected executed relay branch to commit P3->P4 into _active_relays: {mm4b._active_relays}"
+    )
+
+
+def test_minimax_bug5a_decoy_plus_feint_crucial_fleet_tracking() -> None:
+    """Bug #5a: A tiny close decoy + large far feint must NEVER bait an early non-abortable
+    expansion, and an in-flight conditional mirror must abort if only the tiny decoy lands
+    before it while the crucial far feint is still redirectable."""
+    from galcon_bot_arena.bots.hivemind import HiveMindBot, PassMind
+    from galcon_bot_arena.bots.hivemind.minimax_expand import MinimaxExpandMind
+
+    # 1. Pre-launch guard: Red sends 5% tiny decoy to P5 (0.5s) + 60% big far feint to P4 (4.2s).
+    #    P5 alone is NOT enough to make P3 safe, and crucial P4 lands long after P3 (~0.85s) -> MUST HOLD!
+    planets = [
+        Planet(1, 1, 75.0, 60.0, 200.0, 100.0, 24.0),   # Blue home
+        Planet(2, 2, 85.0, 580.0, 200.0, 100.0, 24.0),  # Red home
+        Planet(3, 0, 36.0, 155.0, 125.0, 120.0, 24.0),  # Blue tempting neutral (~0.85s)
+        Planet(4, 0, 34.0, 360.0, 335.0, 100.0, 22.0),  # Red FAR crucial feint (~4.2s)
+        Planet(5, 0, 3.0, 495.0, 175.0, 20.0, 14.0),    # Red TINY close decoy (~0.5s)
+    ]
+    sim = GalconSim(planets, [], width=640.0, height=400.0, allow_redirect=True, max_ticks=240, use_cpp=True)
+    mm = MinimaxExpandMind(time_budget_ms=50.0)
+    bot = HiveMindBot(minds=[mm, PassMind()])
+    sim.step({1: [], 2: [SendOrder(src_id=2, dst_id=5, percent=5), SendOrder(src_id=2, dst_id=4, percent=60)]})
+    for t in range(1, 6):
+        o1 = bot.act(sim, 1)
+        assert o1 == [], f"Tick {t}: Decoy P5 + far feint P4 must NOT bait early P3 launch: {o1}"
+        sim.step({1: o1, 2: []})
+
+    # 2. Positive case: once crucial P4 actually gets close enough (t_e_front < t_m_front - 0.8*dt),
+    #    Blue DOES conditionally pre-launch P1->P3 right on cue!
+    launched_p3 = False
+    for t in range(6, 18):
+        o1 = bot.act(sim, 1)
+        if any(isinstance(o, SendOrder) and o.dst_id == 3 for o in o1):
+            launched_p3 = True
+            assert mm.last_plan_stats.get("conditional_mirror_target") == 3
+            break
+        sim.step({1: o1, 2: []})
+    assert launched_p3, "Expected Blue to pre-launch P1->P3 once crucial P4 gets close enough"
+
+    # 3. In-flight abort guard: suppose Blue already has a tracked conditional mirror fleet heading
+    #    to P3 (~0.85s), while Red has tiny decoy P5 (0.2s) + crucial far feint P4 (4.0s).
+    #    Because P5 alone does NOT cover P3 and P4 lands after P3, Blue MUST abort immediately!
+    sim_ab = GalconSim(
+        [Planet(p.id, p.owner, p.ships, p.x, p.y, p.production, p.radius) for p in planets],
+        [],
+        width=640.0,
+        height=400.0,
+        allow_redirect=True,
+        max_ticks=240,
+        use_cpp=True,
+    )
+    mm_ab = MinimaxExpandMind(time_budget_ms=50.0)
+    bot_ab = HiveMindBot(minds=[mm_ab, PassMind()])
+    sim_ab.step({
+        1: [SendOrder(src_id=1, dst_id=3, percent=50)],
+        2: [SendOrder(src_id=2, dst_id=5, percent=5), SendOrder(src_id=2, dst_id=4, percent=60)],
+    })
+    mm_ab._conditional_mirror_pids.add(3)
+    o_ab = bot_ab.act(sim_ab, 1)
+    assert any(isinstance(o, RedirOrder) and o.dst_id == 1 for o in o_ab), (
+        f"Expected immediate abort when only tiny decoy P5 lands before P3 while crucial P4 is far: {o_ab}"
+    )
+
+
+def test_minimax_bug5b_physical_front_eta_and_spawn_radius_touch() -> None:
+    """Bug #5b: Physical leading-ship ETA + Vogel spawn-disc front advance eliminate 1.96*radius
+    false aborts AND correctly predict 0.0s instant touch when spawning next to a very close planet."""
+    from galcon_bot_arena.bots.hivemind import HiveMindBot, PassMind
+    from galcon_bot_arena.bots.hivemind.core import HiveContext
+    from galcon_bot_arena.bots.hivemind.expand.feint import _estimate_launch_front_eta, _fleet_front_eta
+    from galcon_bot_arena.bots.hivemind.minimax_expand import MinimaxExpandMind
+    from galcon_bot_arena.bots.hivemind.tunnels import StaticMapGeometry, TunnelCache
+
+    # 1. Very close neutral where Vogel spawn disc touches target at t=0 -> MUST return 0.0s!
+    planets_close = [
+        Planet(1, 1, 100.0, 100.0, 200.0, 100.0, 24.0),
+        Planet(2, 2, 100.0, 500.0, 200.0, 100.0, 24.0),
+        # Center distance = 70px, radii = 24+20+12 = 56px -> raw edge distance = 14px < spawn_disc_r (~34px for 40s)!
+        Planet(3, 0, 39.0, 170.0, 200.0, 100.0, 20.0),
+    ]
+    sim_c = GalconSim(planets_close, [], width=600.0, height=400.0, allow_redirect=True, use_cpp=True)
+    tc_c = TunnelCache(StaticMapGeometry(planets_close))
+    ctx_c = HiveContext(
+        sim=sim_c, player=1, opp=2, tunnels=tc_c.get([1, 2]),
+        timelines=build_planet_timelines(sim_c, 1), reservations=ShipReservations(),
+        live_ships={1: 100.0}, my_tunnels=tc_c.get([1]), en_tunnels=tc_c.get([2]),
+        tunnel_cache=tc_c, my_total_ships=100.0, en_total_ships=100.0, my_total_prod=100.0, en_total_prod=100.0,
+    )
+    mm = MinimaxExpandMind()
+    tctx_c, root_c = mm._build_state(ctx_c)
+    t_touch = _estimate_launch_front_eta(tctx_c, root_c, 1, tctx_c.id_to_idx[3])
+    assert t_touch == 0.0, f"Expected 0.0s instant spawn-touch for very close neutral, got {t_touch:.3f}s"
+
+    # 2. Pre-launch spawn-front estimate matches 1-tick-later physical _fleet_front_eta within 0.08s!
+    planets_mid = [
+        Planet(1, 1, 100.0, 100.0, 200.0, 100.0, 24.0),
+        Planet(2, 2, 100.0, 550.0, 200.0, 100.0, 24.0),
+        Planet(3, 0, 39.0, 280.0, 200.0, 100.0, 20.0),
+    ]
+    sim_m = GalconSim(planets_mid, [], width=600.0, height=400.0, allow_redirect=True, use_cpp=True)
+    tc_m = TunnelCache(StaticMapGeometry(planets_mid))
+    ctx_m = HiveContext(
+        sim=sim_m, player=1, opp=2, tunnels=tc_m.get([1, 2]),
+        timelines=build_planet_timelines(sim_m, 1), reservations=ShipReservations(),
+        live_ships={1: 100.0}, my_tunnels=tc_m.get([1]), en_tunnels=tc_m.get([2]),
+        tunnel_cache=tc_m, my_total_ships=100.0, en_total_ships=100.0, my_total_prod=100.0, en_total_prod=100.0,
+    )
+    tctx_m, root_m = mm._build_state(ctx_m)
+    t_pre = _estimate_launch_front_eta(tctx_m, root_m, 1, tctx_m.id_to_idx[3])
+    sim_m.step({1: [SendOrder(src_id=1, dst_id=3, percent=40)], 2: []})
+    fl_m = next(iter(sim_m.fleets.values()))
+    t_after_1t = _fleet_front_eta(fl_m, sim_m.planets[3], sim_m, include_obs=False)
+    expected_after_1t = t_pre - sim_m.tick_dt
+    assert abs(t_after_1t - expected_after_1t) < 0.08, (
+        f"Pre-launch front ETA ({t_pre:.3f}s - 0.25s = {expected_after_1t:.3f}s) diverged from physical 1-tick ETA ({t_after_1t:.3f}s)"
+    )
+
+    # 3. Seed 29523 genuine P2->P18 (35%) commit at T0 -> ZERO false aborts across T0..T19!
+    ps = generate_galcon_map(seed=29523, num_planets=26, width=618.0, height=412.0, symmetric=True)
+    sim_s = GalconSim(ps, [], width=618.0, height=412.0, allow_redirect=True, max_ticks=240, use_cpp=True)
+    mm_s = MinimaxExpandMind(time_budget_ms=50.0)
+    bot_s = HiveMindBot(minds=[mm_s, PassMind()])
+    redirs = []
+    for t in range(20):
+        o1 = bot_s.act(sim_s, 1)
+        o2 = [SendOrder(src_id=2, dst_id=18, percent=35)] if t == 0 else []
+        redirs.extend(o for o in o1 if isinstance(o, RedirOrder))
+        sim_s.step({1: o1, 2: o2})
+    assert redirs == [], f"Genuine P18 commit must produce 0 false aborts, got {redirs}"
+
+
+def test_minimax_bug6_cache_keys_include_inflight_ships() -> None:
+    """Bug #6: safety_cache and greedy_cache must include inflight_ships whenever owned
+    landing tails exist, so states that differ only in inflight_ships never collide."""
+    from galcon_bot_arena.bots.hivemind.core import HiveContext
+    from galcon_bot_arena.bots.hivemind.minimax_expand import MinimaxExpandMind
+    from galcon_bot_arena.bots.hivemind.tunnels import StaticMapGeometry, TunnelCache
+
+    # P1 has 45 ships on planet + 30 incoming friendly ships (inflight_ships=30); P2 has 55 ships.
+    # P3 (16s, 140p) is SAFE with inflight_ships=30, UNSAFE with inflight_ships=0!
+    planets = [
+        Planet(1, 1, 45.0, 80.0, 200.0, 100.0, 24.0),
+        Planet(2, 2, 55.0, 360.0, 200.0, 100.0, 24.0),
+        Planet(3, 0, 16.0, 150.0, 130.0, 140.0, 20.0),
+    ]
+    inc_fl = Fleet(id=701, owner=1, ships=30.0, x=40.0, y=200.0, source=1, target=1, radius=6.0, num_units=10)
+    sim = GalconSim(planets, [inc_fl], width=480.0, height=400.0, allow_redirect=False, use_cpp=True)
+    tc = TunnelCache(StaticMapGeometry(planets))
+    ctx = HiveContext(
+        sim=sim, player=1, opp=2, tunnels=tc.get([1, 2]),
+        timelines=build_planet_timelines(sim, 1), reservations=ShipReservations(),
+        live_ships={1: 45.0}, my_tunnels=tc.get([1]), en_tunnels=tc.get([2]), tunnel_cache=tc,
+        my_total_ships=75.0, en_total_ships=55.0, my_total_prod=100.0, en_total_prod=100.0,
+    )
+    mm = MinimaxExpandMind()
+    tctx, state_rich = mm._build_state(ctx)
+    state_poor = state_rich.clone_shallow()
+    state_poor.inflight_ships[tctx.id_to_idx[1]] = 0.0
+
+    shared_cache = {}
+    res_rich = mm._step2_pick_next(tctx, state_rich, 1, 16.0, 4.0, safety_cache=shared_cache)
+    res_poor_fresh = mm._step2_pick_next(tctx, state_poor, 1, 16.0, 4.0, safety_cache={})
+    res_poor_shared = mm._step2_pick_next(tctx, state_poor, 1, 16.0, 4.0, safety_cache=shared_cache)
+
+    # Rich state takes P3 safely; poor state (0 inflight) must match fresh evaluation bit-for-bit!
+    assert res_rich[0] == tctx.id_to_idx[3]
+    assert res_poor_fresh[0] is None
+    assert res_poor_shared == res_poor_fresh, (
+        f"safety_cache aliased on inflight_ships: shared={res_poor_shared} vs fresh={res_poor_fresh}"
+    )
+    assert abs(res_rich[3] - res_poor_shared[3]) > 20.0
+    # Verify cache keys actually contain non-empty inflight tuples when init_owned_inc_ships > 0
+    assert any(len(k) == 6 and len(k[5]) == tctx.n for k in shared_cache.keys())
+
+
+def test_minimax_bug7_conditional_mirror_no_bloat_and_safe_relay() -> None:
+    """Bug #7:
+    1) Conditional mirror launches must NOT bundle extra unchecked Nash-PV follow-up ships.
+    2) Tunneling through a non-conditional neutral hub stages ONE clean relay wave (no duplicate
+       re-send on the next tick, and does not mis-tag the committed hub as conditional).
+    3) Tunneling skips any intermediate neutral hub that IS itself in conditional_mirror_pids."""
+    import time
+    from galcon_bot_arena.bots.hivemind import HiveMindBot, PassMind
+    from galcon_bot_arena.bots.hivemind.core import HiveContext
+    from galcon_bot_arena.bots.hivemind.expand.execution import build_bundled_expand_action
+    from galcon_bot_arena.bots.hivemind.minimax_expand import MinimaxExpandMind
+    from galcon_bot_arena.bots.hivemind.tunnels import StaticMapGeometry, TunnelCache
+
+    # --- Case 7a: Conditional mirror P3 must send 45% (33s), NOT 75% (57s) bloated with P5! ---
+    planets_7a = [
+        Planet(1, 1, 75.0, 60.0, 200.0, 100.0, 24.0),
+        Planet(2, 2, 75.0, 580.0, 200.0, 100.0, 24.0),
+        Planet(3, 0, 32.0, 165.0, 115.0, 115.0, 28.0),
+        Planet(5, 0, 20.0, 255.0, 50.0, 110.0, 22.0),
+        Planet(4, 0, 34.0, 485.0, 285.0, 100.0, 22.0),
+    ]
+    sim_7a = GalconSim(planets_7a, [], width=640.0, height=400.0, allow_redirect=True, use_cpp=True)
+    mm_7a = MinimaxExpandMind(time_budget_ms=50.0)
+    bot_7a = HiveMindBot(minds=[mm_7a, PassMind()])
+    sim_7a.step({1: [], 2: [SendOrder(src_id=2, dst_id=4, percent=60)]})
+    o1_7a = bot_7a.act(sim_7a, 1)
+    assert len(o1_7a) == 1 and isinstance(o1_7a[0], SendOrder)
+    assert o1_7a[0].dst_id == 3 and o1_7a[0].percent <= 50, (
+        f"Conditional mirror launch to P3 must NOT be bloated by Nash-PV P5 ships: {o1_7a}"
+    )
+    assert mm_7a._conditional_mirror_pids == {3}
+    assert mm_7a._active_relays == {}
+
+    # --- Case 7b (non-conditional neutral hub P3): ONE clean 40% relay wave, ZERO duplicate send on F02! ---
+    planets_7b = [
+        Planet(1, 1, 90.0, 60.0, 200.0, 100.0, 24.0),
+        Planet(2, 2, 90.0, 560.0, 200.0, 100.0, 24.0),
+        Planet(3, 0, 12.0, 145.0, 130.0, 80.0, 28.0),
+        Planet(5, 0, 30.0, 235.0, 65.0, 130.0, 24.0),
+        Planet(4, 0, 38.0, 445.0, 290.0, 100.0, 22.0),
+    ]
+    sim_7b = GalconSim(planets_7b, [], width=620.0, height=400.0, allow_redirect=True, use_cpp=True)
+    mm_7b = MinimaxExpandMind(time_budget_ms=50.0)
+    bot_7b = HiveMindBot(minds=[mm_7b, PassMind()])
+    sim_7b.step({1: [SendOrder(src_id=1, dst_id=3, percent=15)], 2: [SendOrder(src_id=2, dst_id=4, percent=55)]})
+    o_f1 = bot_7b.act(sim_7b, 1)
+    assert len(o_f1) == 1 and isinstance(o_f1[0], SendOrder) and o_f1[0].dst_id == 3 and o_f1[0].percent == 40
+    # Non-conditional P3 must NOT be tagged as a conditional mirror capture!
+    assert 3 not in mm_7b._conditional_mirror_pids
+    sim_7b.step({1: o_f1, 2: []})
+    o_f2 = bot_7b.act(sim_7b, 1)
+    assert o_f2 == [], f"Expected NO duplicate relay send on F02 when 31 surplus ships are already flying to P3: {o_f2}"
+
+    # --- Case 7b (conditional neutral hub P3): build_bundled_expand_action must skip tunneling through P3 ---
+    sim_7c = GalconSim(
+        [Planet(p.id, p.owner, p.ships, p.x, p.y, p.production, p.radius) for p in planets_7b],
+        [],
+        width=620.0,
+        height=400.0,
+        allow_redirect=True,
+        use_cpp=True,
+    )
+    sim_7c.step({1: [SendOrder(src_id=1, dst_id=3, percent=15)], 2: []})
+    tc_c = TunnelCache(StaticMapGeometry(list(sim_7c.planets.values())))
+    ctx_c = HiveContext(
+        sim=sim_7c, player=1, opp=2, tunnels=tc_c.get([1, 2]),
+        timelines=build_planet_timelines(sim_7c, 1), reservations=ShipReservations(),
+        live_ships={1: sim_7c.planets[1].ships}, my_tunnels=tc_c.get([1]), en_tunnels=tc_c.get([2]),
+        tunnel_cache=tc_c, my_total_ships=sim_7c.total_ships(1), en_total_ships=sim_7c.total_ships(2),
+        my_total_prod=100.0, en_total_prod=100.0,
+    )
+    mm_c = MinimaxExpandMind()
+    tctx_c, root_c = mm_c._build_state(ctx_c)
+    p5_idx = tctx_c.id_to_idx[5]
+    # When P3 is NOT conditional -> tunnels P5 through P3 (target_id == 3)
+    acts_normal = build_bundled_expand_action(
+        ctx_c, tctx_c, root_c, root_c, [(p5_idx, "step2", 10.0, 10.0)],
+        mind_name="Expand", horizon_T=20.0, t_start=time.perf_counter(),
+        enable_planned_tunneling=True, last_nash_pv_my_idxs=[], used_conditional_mirror=True,
+        active_relays={}, conditional_mirror_pids=set(), last_plan_stats={},
+    )
+    assert len(acts_normal) == 1 and acts_normal[0].target_id == 3
+    # When P3 IS a conditional neutral -> skips tunneling through P3, flies direct to P5 (target_id == 5)!
+    acts_cond = build_bundled_expand_action(
+        ctx_c, tctx_c, root_c, root_c, [(p5_idx, "step2", 10.0, 10.0)],
+        mind_name="Expand", horizon_T=20.0, t_start=time.perf_counter(),
+        enable_planned_tunneling=True, last_nash_pv_my_idxs=[], used_conditional_mirror=True,
+        active_relays={}, conditional_mirror_pids={3}, last_plan_stats={},
+    )
+    assert len(acts_cond) == 1 and acts_cond[0].target_id == 5, (
+        f"Must NOT tunnel through uncaptured conditional neutral P3, expected direct target_id=5, got {acts_cond}"
+    )
+
+
+def test_minimax_bug8_multimind_integration_b_c_d() -> None:
+    """Bug #8b, #8c, #8d: Full HiveMindBot multi-mind integration tests:
+    - 8b: build_bundled_expand_action sets neutral_cost/t_cap so DefendRushMind doesn't penalize
+          relay ships as burned neutral cost, and OvercaptureMind exempts minimax_expand & rush_punish.
+    - 8c: MinimaxExpandMind.grade_action protects in-flight relay, conditional-mirror, and essential
+          uncontested neutral-capture fleets from non-defensive redirects (e.g., FloatMind) while
+          still allowing DefendMind / expand_abort overrides.
+    - 8d: bot.py _try_execute_action exempts rush_punish from the proj_ships > 8.0 attack block."""
+    from galcon_bot_arena.bots.hivemind import (
+        DefendRushMind,
+        HiveMindBot,
+        HiveMindParams,
+        OvercaptureMind,
+        PassMind,
+    )
+    from galcon_bot_arena.bots.hivemind.core import Action, HiveContext
+    from galcon_bot_arena.bots.hivemind.minimax_expand import MinimaxExpandMind
+    from galcon_bot_arena.bots.hivemind.tunnels import StaticMapGeometry, TunnelCache
+
+    # --- 8b: Relay onto already-captured P3 has neutral_cost=0.0 -> 0 DefendRush / Overcapture penalty ---
+    planets_8b = [
+        Planet(1, 1, 95.0, 60.0, 200.0, 100.0, 24.0),
+        Planet(2, 2, 100.0, 560.0, 200.0, 100.0, 24.0),
+        Planet(3, 0, 4.0, 145.0, 130.0, 55.0, 28.0),
+        Planet(5, 0, 22.0, 250.0, 65.0, 110.0, 22.0),
+        Planet(4, 0, 45.0, 465.0, 300.0, 80.0, 20.0),
+    ]
+    sim_8b = GalconSim(planets_8b, [], width=620.0, height=400.0, allow_redirect=True, use_cpp=True)
+    sim_8b.step({1: [SendOrder(src_id=1, dst_id=3, percent=10)], 2: [SendOrder(src_id=2, dst_id=4, percent=75)]})
+    mm_8b = MinimaxExpandMind(time_budget_ms=50.0)
+    bot_8b = HiveMindBot(
+        minds=[mm_8b, OvercaptureMind(), DefendRushMind(), PassMind()],
+        params=HiveMindParams(),
+        record_trace=True,
+    )
+    o_8b = bot_8b.act(sim_8b, 1)
+    assert len(o_8b) == 1 and isinstance(o_8b[0], SendOrder) and o_8b[0].dst_id == 3
+    exp_cands = [c for c in bot_8b.last_decision_trace.candidates if c.mind_name == "Expand"]
+    assert exp_cands and exp_cands[0].meta["neutral_cost"] == 0.0
+    assert all(op.mind not in ("DefendRush", "Overcapture") for op in exp_cands[0].opinions), (
+        f"Expected 0 DefendRush/Overcapture penalty on 0-cost relay staging, got {exp_cands[0].opinions}"
+    )
+
+    # --- 8c: MinimaxExpandMind.grade_action blocks FloatMind hijack of relay/expand fleet, allows DefendMind ---
+    planets_8c = [
+        Planet(1, 1, 80.0, 60.0, 200.0, 100.0, 24.0),
+        Planet(2, 2, 80.0, 560.0, 200.0, 100.0, 24.0),
+        Planet(3, 0, 12.0, 165.0, 115.0, 90.0, 22.0),
+    ]
+    fl_cap = Fleet(id=910, owner=1, ships=14.0, x=110.0, y=160.0, source=1, target=3, radius=6.0, num_units=8)
+    sim_8c = GalconSim(planets_8c, [fl_cap], width=620.0, height=400.0, allow_redirect=True, use_cpp=True)
+    tc_8c = TunnelCache(StaticMapGeometry(planets_8c))
+    ctx_8c = HiveContext(
+        sim=sim_8c, player=1, opp=2, tunnels=tc_8c.get([1, 2]),
+        timelines=build_planet_timelines(sim_8c, 1), reservations=ShipReservations(),
+        live_ships={1: 80.0}, params=HiveMindParams(),
+    )
+    mm_8c = MinimaxExpandMind()
+    float_hijack = Action.make_redirect(
+        priority=15.0, mind="Float", description="float-retreat", target_id=1, fleet_ids=[910], tags=("float_retreat",)
+    )
+    defend_override = Action.make_redirect(
+        priority=80.0, mind="Defend", description="defend-home", target_id=1, fleet_ids=[910], tags=("defend",)
+    )
+    op_hijack = mm_8c.grade_action(float_hijack, ctx_8c)
+    op_defend = mm_8c.grade_action(defend_override, ctx_8c)
+    assert op_hijack is not None and op_hijack.delta <= -25.0, f"Expected strong hijack penalty, got {op_hijack}"
+    assert op_defend is None, f"DefendMind emergency redirect must NOT be penalized: {op_defend}"
+
+    # Real 26p Seed 2004 full HiveMindBot check: 0 FloatMind neutral-fleet hijacks across 20 ticks!
+    ps_2004 = generate_galcon_map(seed=2004, num_planets=26, width=618.0, height=412.0, symmetric=True)
+    sim_2004 = GalconSim(ps_2004, [], width=618.0, height=412.0, allow_redirect=True, max_ticks=240, use_cpp=True)
+    base_bot = HiveMindBot(params=HiveMindParams())
+    mm_2004 = MinimaxExpandMind(time_budget_ms=50.0)
+    bot1_2004 = HiveMindBot(
+        minds=[mm_2004 if m.name == "Expand" else m for m in base_bot.minds],
+        params=HiveMindParams(),
+        record_trace=True,
+    )
+    bot2_2004 = HiveMindBot(params=HiveMindParams())
+    for t in range(20):
+        o1 = bot1_2004.act(sim_2004, 1)
+        o2 = bot2_2004.act(sim_2004, 2)
+        for c in bot1_2004.last_decision_trace.chosen:
+            if c.action_type == "redirect" and c.mind_name == "Float":
+                for fid in c.fleet_ids:
+                    fl = sim_2004.fleets.get(fid)
+                    if fl is not None:
+                        tp_f = sim_2004.planets[fl.target]
+                        other_inc = sum(
+                            f2.ships
+                            for f2 in sim_2004.fleets.values()
+                            if f2.owner == 1 and f2.target == tp_f.id and f2.id != fl.id
+                        )
+                        is_protected = (
+                            tp_f.id in mm_2004._active_relays
+                            or tp_f.id in mm_2004._conditional_mirror_pids
+                            or (tp_f.owner == 0 and other_inc < tp_f.ships + 0.5)
+                        )
+                        assert not is_protected, (
+                            f"Seed 2004 T{t}: FloatMind hijacked protected fleet {fl.id} targeting P{tp_f.id}: {c.description}"
+                        )
+        sim_2004.step({1: o1, 2: o2})
+
+    # --- 8d: bot.py:378 must NOT block a winning neutral-tunnel rush_punish when neutral projects >8 friendly ships ---
+    planets_8d = [
+        Planet(1, 1, 95.0, 80.0, 200.0, 100.0, 24.0),
+        Planet(2, 2, 65.0, 440.0, 200.0, 160.0, 24.0),
+        Planet(3, 0, 2.0, 260.0, 200.0, 80.0, 34.0),
+    ]
+    fl_my = Fleet(id=901, owner=1, ships=16.0, x=150.0, y=200.0, source=1, target=3, radius=5.0, num_units=8)
+    fl_en = Fleet(id=902, owner=2, ships=2.0, x=390.0, y=200.0, source=2, target=3, radius=3.0, num_units=2)
+    sim_8d = GalconSim(planets_8d, [fl_my, fl_en], width=520.0, height=400.0, allow_redirect=False, use_cpp=True)
+    mm_8d = MinimaxExpandMind(time_budget_ms=50.0)
+    bot_8d = HiveMindBot(minds=[mm_8d, OvercaptureMind(), PassMind()], params=HiveMindParams())
+    o_8d = bot_8d.act(sim_8d, 1)
+    assert len(o_8d) == 1 and isinstance(o_8d[0], SendOrder) and o_8d[0].src_id == 1 and o_8d[0].dst_id == 3 and o_8d[0].percent == 100, (
+        f"Expected winning neutral-tunnel rush_punish P1->P3(100%) to execute immediately, got {o_8d}"
+    )
+
+
+def test_minimax_bug8a_round0_pending_sends_preserved_in_round1() -> None:
+    """Bug #8a: Same-tick Round-0 sends (ctx.pending_sends) must NOT vanish in Round-1
+    build_expand_state / Full-Attack, and calm owned feeds must use their real travel ETA."""
+    from galcon_bot_arena.bots.hivemind import DefendMind, HiveMindBot, HiveMindParams, PassMind
+    from galcon_bot_arena.bots.hivemind.core import HiveContext
+    from galcon_bot_arena.bots.hivemind.expand.combat import _simulate_full_attack_state
+    from galcon_bot_arena.bots.hivemind.minimax_expand import MinimaxExpandMind
+    from galcon_bot_arena.bots.hivemind.tunnels import StaticMapGeometry, TunnelCache
+
+    # 1. Round-0 DefendMind defends front P6 -> Round-1 MinimaxExpandMind MUST see those defending
+    #    ships in flight and ALSO expand to safe neutral P4 on the exact same tick!
+    planets = [
+        Planet(1, 1, 120.0, 60.0, 200.0, 100.0, 24.0),
+        Planet(6, 1, 10.0, 220.0, 200.0, 110.0, 22.0),
+        Planet(4, 0, 18.0, 115.0, 105.0, 95.0, 22.0),
+        Planet(2, 2, 100.0, 460.0, 200.0, 100.0, 24.0),
+        Planet(7, 2, 30.0, 520.0, 120.0, 80.0, 20.0),
+    ]
+    sim = GalconSim(planets, [], width=580.0, height=360.0, allow_redirect=False, max_ticks=240, use_cpp=True)
+    sim.step({1: [], 2: [SendOrder(src_id=2, dst_id=6, percent=40)]})
+    mm = MinimaxExpandMind(time_budget_ms=50.0)
+    bot = HiveMindBot(minds=[DefendMind(), mm, PassMind()], params=HiveMindParams(), record_trace=True)
+    orders = bot.act(sim, 1)
+    chosen_names = [a.mind_name for a in bot.last_decision_trace.chosen]
+    assert chosen_names == ["Defend", "Expand"], (
+        f"Expected Defend (R0) + Expand (R1) on same tick, got chosen={chosen_names}, orders={orders}"
+    )
+    assert any(isinstance(o, SendOrder) and o.dst_id == 6 for o in orders)
+    assert any(isinstance(o, SendOrder) and o.dst_id == 4 for o in orders)
+
+    # 2. Direct conservation check: issuing a 30-ship pending_send from P1 -> P6 (calm owned hub ~3s away)
+    #    must preserve all 30 ships in Full-Attack AND set inflight_dist[P6] to the real travel distance (> 1.5s)!
+    planets_c = [
+        Planet(1, 1, 80.0, 60.0, 200.0, 100.0, 24.0),
+        Planet(6, 1, 20.0, 220.0, 200.0, 100.0, 22.0),
+        Planet(2, 2, 80.0, 480.0, 200.0, 100.0, 24.0),
+    ]
+    sim_c = GalconSim(planets_c, [], width=560.0, height=360.0, allow_redirect=False, max_ticks=240, use_cpp=True)
+    tc_c = TunnelCache(StaticMapGeometry(planets_c))
+    ctx_before = HiveContext(
+        sim=sim_c, player=1, opp=2, tunnels=tc_c.get([1, 6, 2]),
+        timelines=build_planet_timelines(sim_c, 1), reservations=ShipReservations(),
+        live_ships={1: 80.0, 6: 20.0}, my_tunnels=tc_c.get([1, 6]), en_tunnels=tc_c.get([2]),
+        tunnel_cache=tc_c, my_total_ships=100.0, en_total_ships=80.0, my_total_prod=200.0, en_total_prod=100.0,
+    )
+    ctx_after = HiveContext(
+        sim=sim_c, player=1, opp=2, tunnels=tc_c.get([1, 6, 2]),
+        timelines=build_planet_timelines(sim_c, 1), reservations=ShipReservations(),
+        live_ships={1: 80.0, 6: 20.0}, my_tunnels=tc_c.get([1, 6]), en_tunnels=tc_c.get([2]),
+        tunnel_cache=tc_c, my_total_ships=100.0, en_total_ships=80.0, my_total_prod=200.0, en_total_prod=100.0,
+    )
+    sent = ctx_after.issue_send(1, 6, 30.0, use_tunnel=False)
+    assert sent >= 28.0
+    tctx_b, root_b = mm._build_state(ctx_before)
+    tctx_a, root_a = mm._build_state(ctx_after)
+    p6_i = tctx_a.id_to_idx[6]
+    # Real travel time P1->P6 is ~2.8s (NOT tick_dt=0.25s!)
+    assert root_a.inflight_ships[p6_i] == sent
+    assert root_a.inflight_dist[p6_i] / tctx_a.speed > 1.5, (
+        f"Expected real travel ETA > 1.5s for Round-0 pending_send, got {root_a.inflight_dist[p6_i]/tctx_a.speed:.2f}s"
+    )
+    # Full-Attack end net on P6 must NOT lose the 30 sent ships!
+    _, end_b, _, _, _ = _simulate_full_attack_state(tctx_b, root_b, defender=1, target_idx=p6_i, root_player=1)
+    _, end_a, _, _, _ = _simulate_full_attack_state(tctx_a, root_a, defender=1, target_idx=p6_i, root_player=1)
+    assert abs(end_a - end_b) < 3.0, f"Pending send ships vanished or double-counted in Full-Attack: before={end_b:.1f}, after={end_a:.1f}"
+
+
+def test_minimax_bug9_no_partial_neutral_fleet_double_count() -> None:
+    """Bug #9a & #9b:
+    - 9a (Redirect ON): An unabsorbed partial friendly fleet heading to a neutral must NOT also
+      discount root.ships[neutral] while remaining redirectable in tctx.fleets.
+    - 9a (Redirect OFF): An uncontested partial friendly fleet irrevocably reduces neutral cost.
+    - 9b: A neutral in _conditional_mirror_pids with too few incoming ships (< p.ships + 0.5)
+      must NOT be falsely marked as captured/owned."""
+    from galcon_bot_arena.bots.hivemind import DefendMind, HiveMindBot, HiveMindParams, PassMind
+    from galcon_bot_arena.bots.hivemind.core import HiveContext
+    from galcon_bot_arena.bots.hivemind.minimax_expand import MinimaxExpandMind
+    from galcon_bot_arena.bots.hivemind.tunnels import StaticMapGeometry, TunnelCache
+
+    # 1. Bug #9a (Redirect ON): partial 30s fleet toward 44s rear neutral P3 must NOT trick Blue
+    #    into dumping another 30% into P3 when Red (70s) is ready to rush P1!
+    planets = [
+        Planet(1, 1, 86.0, 170.0, 200.0, 100.0, 24.0),
+        Planet(3, 0, 44.0, 75.0, 130.0, 120.0, 24.0),
+        Planet(2, 2, 70.0, 520.0, 200.0, 100.0, 24.0),
+    ]
+    sim_r1 = GalconSim(
+        [Planet(p.id, p.owner, p.ships, p.x, p.y, p.production, p.radius) for p in planets],
+        [],
+        width=580.0,
+        height=360.0,
+        allow_redirect=True,
+        max_ticks=240,
+        use_cpp=True,
+    )
+    sim_r1.step({1: [SendOrder(src_id=1, dst_id=3, percent=35)], 2: []})
+    mm_r1 = MinimaxExpandMind(time_budget_ms=50.0)
+    tc_r1 = TunnelCache(StaticMapGeometry(list(sim_r1.planets.values())))
+    ctx_r1 = HiveContext(
+        sim=sim_r1, player=1, opp=2, tunnels=tc_r1.get([1, 2]),
+        timelines=build_planet_timelines(sim_r1, 1), reservations=ShipReservations(),
+        live_ships={1: sim_r1.planets[1].ships}, my_tunnels=tc_r1.get([1]), en_tunnels=tc_r1.get([2]),
+        tunnel_cache=tc_r1, my_total_ships=sim_r1.total_ships(1), en_total_ships=sim_r1.total_ships(2),
+        my_total_prod=100.0, en_total_prod=100.0,
+    )
+    tctx_r1, root_r1 = mm_r1._build_state(ctx_r1)
+    p3_i = tctx_r1.id_to_idx[3]
+    assert root_r1.owner[p3_i] == 0 and root_r1.ships[p3_i] == 44.0, (
+        f"Redirect ON must NOT double-count partial fleet by shrinking neutral cost: {root_r1.ships[p3_i]}"
+    )
+    o_r1 = HiveMindBot(minds=[DefendMind(), mm_r1, PassMind()], params=HiveMindParams()).act(sim_r1, 1)
+    assert o_r1 == [], f"Expected Blue to refuse suicidal P3 dump under Redirect ON, got {o_r1}"
+
+    # 2. Bug #9a (Redirect OFF): uncontested partial fleet irrevocably lowers neutral garrison!
+    sim_r0 = GalconSim(
+        [Planet(p.id, p.owner, p.ships, p.x, p.y, p.production, p.radius) for p in planets],
+        [],
+        width=580.0,
+        height=360.0,
+        allow_redirect=False,
+        max_ticks=240,
+        use_cpp=True,
+    )
+    sim_r0.step({1: [SendOrder(src_id=1, dst_id=3, percent=35)], 2: []})
+    mm_r0 = MinimaxExpandMind(time_budget_ms=50.0)
+    tc_r0 = TunnelCache(StaticMapGeometry(list(sim_r0.planets.values())))
+    ctx_r0 = HiveContext(
+        sim=sim_r0, player=1, opp=2, tunnels=tc_r0.get([1, 2]),
+        timelines=build_planet_timelines(sim_r0, 1), reservations=ShipReservations(),
+        live_ships={1: sim_r0.planets[1].ships}, my_tunnels=tc_r0.get([1]), en_tunnels=tc_r0.get([2]),
+        tunnel_cache=tc_r0, my_total_ships=sim_r0.total_ships(1), en_total_ships=sim_r0.total_ships(2),
+        my_total_prod=100.0, en_total_prod=100.0,
+    )
+    tctx_r0, root_r0 = mm_r0._build_state(ctx_r0)
+    assert root_r0.owner[tctx_r0.id_to_idx[3]] == 0 and root_r0.ships[tctx_r0.id_to_idx[3]] < 20.0
+
+    # 3. Bug #9b: conditional_mirror_pids with only 5 incoming ships toward 44-ship neutral must NOT mark owned!
+    sim_9b = GalconSim(
+        [Planet(p.id, p.owner, p.ships, p.x, p.y, p.production, p.radius) for p in planets],
+        [Fleet(id=991, owner=1, ships=5.0, x=130.0, y=170.0, source=1, target=3, radius=4.0, num_units=3)],
+        width=580.0,
+        height=360.0,
+        allow_redirect=True,
+        max_ticks=240,
+        use_cpp=True,
+    )
+    mm_9b = MinimaxExpandMind()
+    mm_9b._conditional_mirror_pids.add(3)
+    tc_9b = TunnelCache(StaticMapGeometry(list(sim_9b.planets.values())))
+    ctx_9b = HiveContext(
+        sim=sim_9b, player=1, opp=2, tunnels=tc_9b.get([1, 2]),
+        timelines=build_planet_timelines(sim_9b, 1), reservations=ShipReservations(),
+        live_ships={1: sim_9b.planets[1].ships}, my_tunnels=tc_9b.get([1]), en_tunnels=tc_9b.get([2]),
+        tunnel_cache=tc_9b, my_total_ships=sim_9b.total_ships(1), en_total_ships=sim_9b.total_ships(2),
+        my_total_prod=100.0, en_total_prod=100.0,
+    )
+    tctx_9b, root_9b = mm_9b._build_state(ctx_9b)
+    p3_9b = tctx_9b.id_to_idx[3]
+    assert root_9b.owner[p3_9b] == 0 and root_9b.ships[p3_9b] == 44.0, (
+        f"5-ship fleet in conditional_mirror_pids must NOT falsely capture 44-ship P3: owner={root_9b.owner[p3_9b]}, ships={root_9b.ships[p3_9b]}"
+    )

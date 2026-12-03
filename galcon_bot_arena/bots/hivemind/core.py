@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Literal, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, List, Literal, Optional, Sequence, Set, Tuple
 
 from galcon_bot_arena.sim import Fleet, GalconSim, Order, RedirOrder, SendOrder
 
@@ -105,6 +105,8 @@ class Action:
     opinions: List[Opinion] = field(default_factory=list)
     # Optional metadata for graders/re-validation (e.g., capture distance, defense deficit)
     meta: Dict[str, Any] = field(default_factory=dict)
+    # Optional callback invoked by HiveMindBot ONLY after this Action wins grading and executes
+    on_executed: Optional[Callable[["HiveContext"], None]] = field(default=None, repr=False, compare=False)
 
     @classmethod
     def make_send(
@@ -118,6 +120,7 @@ class Action:
         plans: Sequence[Plan] = (),
         tags: Sequence[str] = (),
         meta: Optional[Dict[str, Any]] = None,
+        on_executed: Optional[Callable[["HiveContext"], None]] = None,
     ) -> "Action":
         return cls(
             action_type="send",
@@ -129,6 +132,7 @@ class Action:
             plans=tuple(plans),
             tags=tuple(tags),
             meta=dict(meta) if meta else {},
+            on_executed=on_executed,
         )
 
     @classmethod
@@ -143,6 +147,7 @@ class Action:
         plans: Sequence[Plan] = (),
         tags: Sequence[str] = (),
         meta: Optional[Dict[str, Any]] = None,
+        on_executed: Optional[Callable[["HiveContext"], None]] = None,
     ) -> "Action":
         return cls(
             action_type="redirect",
@@ -154,6 +159,7 @@ class Action:
             plans=tuple(plans),
             tags=tuple(tags),
             meta=dict(meta) if meta else {},
+            on_executed=on_executed,
         )
 
     @classmethod
@@ -234,6 +240,7 @@ class HiveContext:
     extra_inc_my: Dict[int, float] = field(default_factory=dict)
     pending_sends: List[Tuple[int, int, float]] = field(default_factory=list)  # (src_id, dst_id, ships)
     orders: List[Order] = field(default_factory=list)
+    acted_minds: Set[str] = field(default_factory=set)
     redirected_fleets: Set[int] = field(default_factory=set)
     planned_captures: Dict[int, float] = field(default_factory=dict)  # neutral_id -> capture_dist
     front_ids: Set[int] = field(default_factory=set)

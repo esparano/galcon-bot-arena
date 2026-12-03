@@ -6,12 +6,11 @@ import math
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Set, Tuple
 
-from galcon_bot_arena.sim import Fleet, GalconSim
+from galcon_bot_arena.sim import Fleet, GalconSim, PRODUCTION_DIVISOR, SHIP_RADIUS
 
 from ..core import HiveContext
 from ..future import FULL_ATTACK_TRICKLE_LAG_MULT
-from ..tunnels import MapTunnels, TunnelCache, fleet_calibrated_eta_and_spread
-from galcon_bot_arena.sim import PRODUCTION_DIVISOR
+from ..tunnels import MapTunnels, TunnelCache, effective_physical_units, fleet_calibrated_eta_and_spread
 
 
 @dataclass(slots=True)
@@ -55,6 +54,8 @@ class _TickExpandCtx:
     init_owner: Tuple[int, ...]
     init_neutral_cost: Tuple[float, ...]
     planned_wave_cost: Tuple[float, ...]
+    # Neutral indices already covered by incoming friendly ships (contested with enemy) -> skip in expand search
+    blocked_expand_idxs: frozenset = frozenset()
     # Per-tick telemetry counters
     enemy_tunnel_bound_skips: int = 0
     enemy_tunnel_exact_calls: int = 0
@@ -304,6 +305,7 @@ def build_expand_state(
     full_attack_horizon_mult: float,
     conditional_mirror_pids: Set[int],
     absorb_enemy_neutrals: Optional[bool] = None,
+    absorb_enemy_pids: Optional[Set[int]] = None,
 ) -> Tuple[_TickExpandCtx, _ExpandState]:
     """Build per-tick ``_TickExpandCtx`` and root ``_ExpandState`` from live ``HiveContext``."""
     sim = ctx.sim
@@ -344,6 +346,7 @@ def build_expand_state(
     inflight_ships = [0.0] * n
     inflight_dist = [0.0] * n
     absorbed_neutral_ids = set()
+    blocked_expand: Set[int] = set()
     p1_extra: List[int] = []
     p2_extra: List[int] = []
 
@@ -365,17 +368,18 @@ def build_expand_state(
                     cap_dist[idx] = cap_eta * speed
                     absorbed_neutral_ids.add(pid)
                     (p1_extra if ctx.player == 1 else p2_extra).append(pid)
-                elif (
-                    already_inc >= float(p.ships) + 0.5
-                    or (pid in conditional_mirror_pids and already_inc >= 1.0)
-                ) and tl.inc_enemy <= 1e-6:
+                elif already_inc >= float(p.ships) + 0.5 and tl.inc_enemy <= 1e-6:
                     owner[idx] = ctx.player
                     ships[idx] = max(1.0, already_inc - float(p.ships))
                     cap_eta = tl.arrivals[-1].eta if tl.arrivals else 0.5
                     cap_dist[idx] = cap_eta * speed
                     absorbed_neutral_ids.add(pid)
                     (p1_extra if ctx.player == 1 else p2_extra).append(pid)
-                elif absorb_en and tl.final_owner == ctx.opp and tl.inc_friendly <= 1e-6:
+                elif (
+                    (absorb_en if absorb_enemy_pids is None else (pid in absorb_enemy_pids))
+                    and tl.final_owner == ctx.opp
+                    and tl.inc_friendly <= 1e-6
+                ):
                     owner[idx] = ctx.opp
                     ships[idx] = max(1.0, float(tl.final_ships))
                     cap_eta = tl.arrivals[-1].eta if tl.arrivals else 0.5
@@ -384,7 +388,16 @@ def build_expand_state(
                     (p1_extra if ctx.opp == 1 else p2_extra).append(pid)
                 else:
                     owner[idx] = 0
-                    ships[idx] = max(0.0, float(p.ships) - max(0.0, already_inc))
+                    if already_inc >= float(p.ships) + 0.5:
+                        blocked_expand.add(idx)
+                    # Under Redirect ON (or when contested), unabsorbed friendly fleets remain live
+                    # and redirectable in tctx.fleets — NEVER also discount neutral ships[idx] by
+                    # already_inc (which would double-count those ships!). Under Redirect OFF with
+                    # no enemy incoming, partial fleets irrevocably reduce the neutral garrison.
+                    if not sim.allow_redirect and tl.inc_enemy <= 1e-6:
+                        ships[idx] = max(0.0, float(p.ships) - max(0.0, already_inc))
+                    else:
+                        ships[idx] = float(p.ships)
         else:
             owner[idx] = int(p.owner)
             if p.owner == ctx.player:
@@ -394,6 +407,8 @@ def build_expand_state(
                 inc_f = float(tl.inc_friendly) + float(ctx.extra_inc_my.get(pid, 0.0))
                 if inc_f >= 1.0 - 1e-6 and tl.inc_enemy <= 1e-6:
                     f_etas = [a.eta for a in tl.arrivals if a.owner == ctx.player]
+                    for w_eta, _w_sh in ctx.extra_defend_waves.get(pid, ()):
+                        f_etas.append(float(w_eta))
                     eta_tail = max(f_etas) if f_etas else tick_dt
                     inflight_ships[idx] = inc_f
                     inflight_dist[idx] = max(0.0, eta_tail * speed)
@@ -450,6 +465,53 @@ def build_expand_state(
             )
         )
 
+    # Same-tick Round-0 sends (e.g., DefendMind / FeedFrontMind / AttackMind) are already
+    # deducted from ctx.live_ships[src_id] but not yet in sim.fleets — represent any unabsorbed
+    # pending sends as virtual _PreFleets so those ships never vanish in Round-1 Full-Attack!
+    for ps_i, (src_id, dst_id, sent_ships) in enumerate(ctx.pending_sends):
+        if sent_ships <= 1e-6 or dst_id in absorbed_neutral_ids:
+            continue
+        src_p = sim.planets.get(src_id)
+        tp = sim.planets.get(dst_id)
+        if src_p is None or tp is None or dst_id not in id_to_idx:
+            continue
+        tp_idx = id_to_idx[dst_id]
+        dx = float(tp.x) - float(src_p.x)
+        dy = float(tp.y) - float(src_p.y)
+        seg = math.hypot(dx, dy)
+        spawn_r = float(src_p.radius) + float(SHIP_RADIUS)
+        if seg > 1e-6:
+            fx = float(src_p.x) + (dx / seg) * spawn_r
+            fy = float(src_p.y) + (dy / seg) * spawn_r
+        else:
+            fx, fy = float(src_p.x), float(src_p.y)
+        u_cnt = max(1, int(effective_physical_units(sent_ships)))
+        vfl = Fleet(
+            id=-(200000 + ps_i),
+            owner=int(ctx.player),
+            ships=float(sent_ships),
+            x=fx,
+            y=fy,
+            source=int(src_id),
+            target=int(dst_id),
+            radius=max(3.0, min(14.0, 2.5 + 1.1 * math.sqrt(float(u_cnt)))),
+            num_units=u_cnt,
+        )
+        t_tp, h_f, h_t, obs_dt = fleet_calibrated_eta_and_spread(vfl, tp, sim, include_turn=False)
+        orig_eta = (t_tp * speed, h_f * speed, h_t * speed)
+        fleets.append(
+            _PreFleet(
+                owner=int(ctx.player),
+                ships=float(sent_ships),
+                orig_tp_idx=tp_idx,
+                orig_tp_owner=int(tp.owner),
+                orig_tp_ships=float(tp.ships),
+                fleet_obj=vfl,
+                redir_cache={tp_idx: (t_tp * speed, h_f * speed, h_t * speed, obs_dt * speed)},
+                orig_eta=orig_eta,
+            )
+        )
+
     init_owner = tuple(int(sim.planets[pid].owner) for pid in pids)
     init_neutral_cost = tuple(
         float(sim.planets[pid].ships) if sim.planets[pid].owner == 0 else 0.0 for pid in pids
@@ -483,6 +545,7 @@ def build_expand_state(
         init_owner=init_owner,
         init_neutral_cost=init_neutral_cost,
         planned_wave_cost=planned_wave_cost,
+        blocked_expand_idxs=frozenset(blocked_expand),
     )
     root = _ExpandState(
         owner=owner,

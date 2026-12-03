@@ -7,14 +7,39 @@ import time
 from dataclasses import replace
 from typing import Callable, Dict, List, Optional, Set, Tuple
 
-from galcon_bot_arena.sim import Fleet
+from galcon_bot_arena.sim import Fleet, GalconSim, Planet, SPAWN_AREA_RADIUS
 
 from ..core import Action, HiveContext
-from ..future import _LAUNCH_FRONT_OBS, _LAUNCH_FRONT_SU
-from ..tunnels import effective_physical_units, fleet_calibrated_eta_and_spread
+from ..tunnels import (
+    effective_physical_units,
+    fleet_calibrated_eta_and_spread,
+    fleet_direct_distance,
+    fleet_front_distance,
+    fleet_obstruction_detour,
+)
 from .combat import _check_condition1_safety
 from .search import _candidate_neutrals
-from .state import _ExpandState, _PreFleet, _TickExpandCtx
+from .state import _ExpandState, _PreFleet, _TickExpandCtx, _apply_expand
+
+
+def _fleet_front_eta(fl: Fleet, tp: Planet, sim: GalconSim, *, include_obs: bool) -> float:
+    """Physical front-edge impact ETA (seconds) for an in-flight fleet heading to ``tp``.
+
+    Uses the exact closest physical ship in ``fl.units`` via ``fleet_front_distance``
+    (falling back to ``fleet_direct_distance - fl.radius`` for synthetic unit-less fleets).
+    When ``include_obs=True`` (enemy fleets), adds half of the corridor obstacle detour so we
+    do not assume an obstructed enemy fleet will crash earlier than it physically can.
+    When ``include_obs=False`` (our own fleets), returns the strict geometric lower bound so
+    we never abort too late.
+    """
+    speed = max(1e-6, float(sim.fleet_speed))
+    if getattr(fl, "units", None):
+        d_front = fleet_front_distance(fl, tp)
+    else:
+        d_front = max(0.0, fleet_direct_distance(fl, tp) - max(0.0, float(getattr(fl, "radius", 0.0))))
+    if include_obs:
+        d_front += 0.5 * fleet_obstruction_detour(fl, tp, sim.planets.values())
+    return max(0.0, d_front / speed)
 
 
 def _active_enemy_neutral_commitments(ctx: HiveContext) -> List[Tuple[int, float, float, float]]:
@@ -23,7 +48,7 @@ def _active_enemy_neutral_commitments(ctx: HiveContext) -> List[Tuple[int, float
     Used under Redirect ON to distinguish:
     - Enemy fleets that could still be feints (not yet impacting the neutral), vs
     - Timing windows where our own pre-launched capture starts crashing strictly AFTER
-      the enemy fleet starts crashing into its neutral target (so we can abort in time!).
+      the crucial enemy fleet starts crashing into its neutral target (so we can abort in time!).
     """
     sim = ctx.sim
     opp = ctx.opp
@@ -46,8 +71,7 @@ def _active_enemy_neutral_commitments(ctx: HiveContext) -> List[Tuple[int, float
         tot_sh = 0.0
         for fl in fls:
             tot_sh += float(fl.ships)
-            t_m, h_f, _h_t, _ = fleet_calibrated_eta_and_spread(fl, tp, sim, include_turn=False)
-            tf = max(0.0, t_m - h_f)
+            tf = _fleet_front_eta(fl, tp, sim, include_obs=True)
             if tf < t_front:
                 t_front = tf
         if t_front < float("inf"):
@@ -62,11 +86,17 @@ def _estimate_launch_front_eta(
     player: int,
     target_idx: int,
 ) -> float:
-    """Estimate earliest front-impact ETA (seconds) if ``player`` launches to ``target_idx`` now."""
+    """Estimate earliest front-impact ETA (seconds) if ``player`` launches to ``target_idx`` now.
+
+    Accounts for Galcon 2's Vogel spawn disc + settle pushout (``1.12 * SPAWN_AREA_RADIUS * sqrt(u)``
+    in front of the source planet's surface) so close targets where spawning touches immediately
+    correctly return ``0.0s`` and mid-range launches match ``fleet_front_distance`` on the next tick.
+    """
     need = state.ships[target_idx] + 1.0
     if need <= 0.5:
         return 0.0
     t_own = state.t1 if player == 1 else state.t2
+    al_own = t_own.alias_idx
     raw_dist = tctx.geom.raw_dist
     res_arr = tctx.reserved_by_idx
     relay_dist = tctx.relay_dist
@@ -85,22 +115,23 @@ def _estimate_launch_front_eta(
 
     rem = need
     earliest_front = float("inf")
-    for d_f, si, av in srcs:
+    for _d_f, si, av in srcs:
         if rem <= 1e-6:
             break
         take = min(rem, av)
         if take < 1.0 - 1e-6:
             continue
         rem -= take
-        d_flight = t_own.dist_for_ships_with_relay_by_idx(si, target_idx, take, relay_dist)
+        d_dir = tctx.geom.fleet_direct_dist_by_idx(si, target_idx, take)
+        d_tun = t_own.dist_for_ships_with_relay_by_idx(si, target_idx, take, relay_dist)
+        hop_idx = al_own[si][target_idx] if (d_tun < d_dir - 1e-3 and state.owner[al_own[si][target_idx]] == player) else target_idx
         u = effective_physical_units(take)
-        if d_flight > 1e-3 and u >= 3 and take >= 6.0:
-            obs_extra = max(0.0, d_flight - raw_dist[si][target_idx])
-            su = math.sqrt(float(u) - 1.0)
-            hf_d = min(d_flight * 0.45, _LAUNCH_FRONT_SU * su + _LAUNCH_FRONT_OBS * obs_extra)
-        else:
-            hf_d = 0.0
-        t_front = max(0.0, (d_flight - hf_d) / speed)
+        # Vogel spawn disc centered on source surface + settle pushout advances the leading ship
+        # by ~1.12 * SPAWN_AREA_RADIUS * sqrt(u) toward the target when u >= 2 (0.0 for single unit).
+        spawn_advance = (1.12 * float(SPAWN_AREA_RADIUS) * math.sqrt(float(u))) if u >= 2 else 0.0
+        base_d = raw_dist[si][target_idx] if hop_idx == target_idx else d_tun
+        d_front_spawn = max(0.0, base_d - spawn_advance)
+        t_front = d_front_spawn / speed
         if t_front < earliest_front:
             earliest_front = t_front
     return 0.0 if earliest_front == float("inf") else earliest_front
@@ -235,16 +266,15 @@ def try_abort_conditional_mirror(
     margin: float,
     t_start: float,
     en_commitments: List[Tuple[int, float, float, float]],
-    t_e_front_min: float,
-    get_commit_world: Callable[[], Tuple[_TickExpandCtx, _ExpandState, float]],
+    get_commit_world: Callable[[Optional[Set[int]]], Tuple[_TickExpandCtx, _ExpandState, float]],
     conditional_mirror_pids: Set[int],
     redir_fork_scale: float,
     tunnel_bound_cushion: float,
-) -> Optional[Tuple[List[Action], Dict[str, object], bool]]:
+) -> Optional[Tuple[List[Action], Dict[str, object]]]:
     """Piece 3 (Redirect ON): Automatic tunnel-aware abort-redirect or hold on conditional mirrors.
 
     Returns ``None`` if execution should proceed normally into expansion planning, or
-    ``(actions, stats, did_abort)`` to return immediately from ``suggest_actions``.
+    ``(actions, stats)`` to return immediately from ``suggest_actions``.
     """
     sim = ctx.sim
     my_neutral_fleets: Dict[int, List[Fleet]] = {}
@@ -294,7 +324,7 @@ def try_abort_conditional_mirror(
             "tunnel_stats": tctx.tunnel_cache.frame_stats(),
             "holding_conditional_mirror": sorted(conditional_mirror_pids),
         }
-        return [], stats, False
+        return [], stats
 
     eligible: List[Tuple[float, int, List[Fleet]]] = []
     for x_pid in conditional_mirror_pids:
@@ -302,14 +332,7 @@ def try_abort_conditional_mirror(
         if not fls:
             continue
         xp = sim.planets[x_pid]
-        t_mf = min(
-            max(
-                0.0,
-                fleet_calibrated_eta_and_spread(fl, xp, sim, include_turn=False)[0]
-                - fleet_calibrated_eta_and_spread(fl, xp, sim, include_turn=False)[1],
-            )
-            for fl in fls
-        )
+        t_mf = min(_fleet_front_eta(fl, xp, sim, include_obs=False) for fl in fls)
         eligible.append((t_mf, x_pid, fls))
     eligible.sort(key=lambda item: -item[0])
 
@@ -318,21 +341,25 @@ def try_abort_conditional_mirror(
 
     covered_by_enemy_commit = False
     if en_commitments:
-        tc_c, rt_c, m_c = get_commit_world()
-        c_ok, _c_wmin, _ = _check_condition1_safety(
-            tc_c,
-            rt_c,
-            ctx.player,
-            margin=max(1.0, m_c - 1.5),
-            root_player=ctx.player,
-            redir_fork_scale=redir_fork_scale,
-            tunnel_bound_cushion=tunnel_bound_cushion,
-        )
-        # Still covered if World-1 is safe AND either:
-        #   - enemy has ALREADY started crashing into their neutral (t_e_front <= 0.05s), OR
-        #   - our conditional capture won't crash until strictly AFTER enemy starts crashing!
-        if c_ok and (t_e_front_min <= 0.05 or eligible[0][0] >= t_e_front_min + 0.8 * tctx.tick_dt):
-            covered_by_enemy_commit = True
+        t_mf_top = eligible[0][0]
+        # Only credit enemy neutral fleets that have ALREADY started crashing (<= 0.05s) OR
+        # whose front hits strictly BEFORE our mirror fleet's front (by >= 0.8 * tick_dt).
+        valid_commits = [
+            c for c in en_commitments if c[1] <= 0.05 or c[1] <= t_mf_top - 0.8 * tctx.tick_dt
+        ]
+        if valid_commits:
+            tc_c, rt_c, m_c = get_commit_world({c[0] for c in valid_commits})
+            c_ok, _c_wmin, _ = _check_condition1_safety(
+                tc_c,
+                rt_c,
+                ctx.player,
+                margin=max(1.0, m_c - 1.5),
+                root_player=ctx.player,
+                redir_fork_scale=redir_fork_scale,
+                tunnel_bound_cushion=tunnel_bound_cushion,
+            )
+            if c_ok:
+                covered_by_enemy_commit = True
 
     if covered_by_enemy_commit:
         stats = {
@@ -344,7 +371,7 @@ def try_abort_conditional_mirror(
             "tunnel_stats": tctx.tunnel_cache.frame_stats(),
             "holding_conditional_mirror": sorted(conditional_mirror_pids),
         }
-        return [], stats, False
+        return [], stats
 
     _t_mf, abort_pid, abort_fls = eligible[0]
     owned_idxs = [
@@ -388,7 +415,6 @@ def try_abort_conditional_mirror(
             actual_dst_pid = h_pid
     dst_pid = actual_dst_pid
     fids = [fl.id for fl in abort_fls]
-    conditional_mirror_pids.discard(abort_pid)
     stats = {
         "horizon_T": float(horizon_T),
         "elapsed_ms": (time.perf_counter() - t_start) * 1000.0,
@@ -399,6 +425,10 @@ def try_abort_conditional_mirror(
         "aborted_neutral_id": abort_pid,
         "abort_redirect_dst": dst_pid,
     }
+
+    def _on_abort_executed(_exec_ctx: HiveContext) -> None:
+        conditional_mirror_pids.discard(abort_pid)
+
     action = Action.make_redirect(
         priority=120.0,
         mind=mind_name,
@@ -413,8 +443,9 @@ def try_abort_conditional_mirror(
             "aborted_neutral_id": abort_pid,
             "abort_wmin": strict_wmin,
         },
+        on_executed=_on_abort_executed,
     )
-    return [action], stats, True
+    return [action], stats
 
 
 def try_conditional_mirror_prelaunch(
@@ -430,15 +461,15 @@ def try_conditional_mirror_prelaunch(
     eff_w_ship: float,
     t_start: float,
     time_budget_ms: float,
-    t_e_front_min: float,
-    get_commit_world: Callable[[], Tuple[_TickExpandCtx, _ExpandState, float]],
+    en_commitments: List[Tuple[int, float, float, float]],
+    get_commit_world: Callable[[Optional[Set[int]]], Tuple[_TickExpandCtx, _ExpandState, float]],
     plan_fn: Callable[..., Tuple[List[Tuple[int, str, float, float]], _ExpandState]],
     get_last_nash_pv: Callable[[], List[int]],
     redir_fork_scale: float,
     tunnel_bound_cushion: float,
 ) -> Tuple[List[Tuple[int, str, float, float]], _ExpandState, List[int], bool]:
     """Piece 2 (Redirect ON): Feint-proof Conditional Mirror Pre-Launch (Timing Guard + World-1 + World-2)."""
-    tc_c, rt_c, m_c = get_commit_world()
+    tc_c, rt_c, m_c = get_commit_world(None)
     rem_ms = max(2.5, time_budget_ms - (time.perf_counter() - t_start) * 1000.0)
     cond_entries, cond_state = plan_fn(
         ctx, tc_c, rt_c, horizon_T, m_c, budget_ms_override=rem_ms, max_steps=1
@@ -449,13 +480,52 @@ def try_conditional_mirror_prelaunch(
         strict_top_idx = plan_entries[0][0] if plan_entries else None
         if top_c_idx != strict_top_idx:
             t_m_front = _estimate_launch_front_eta(tctx, root, ctx.player, top_c_idx)
-            if t_m_front >= t_e_front_min + 0.8 * tctx.tick_dt:
+            # Filter enemy commitments to ONLY those whose front lands strictly before our front
+            # (or are already crashing <= 0.05s). Walk them in arrival order to identify the
+            # crucial enemy commitment needed for Condition-1 safety!
+            valid_commits = [
+                c for c in en_commitments if c[1] <= 0.05 or c[1] <= t_m_front - 0.8 * tctx.tick_dt
+            ]
+            crucial_t_e: Optional[float] = None
+            tc_crucial = tc_c
+            rt_crucial = rt_c
+            if valid_commits:
+                if len(valid_commits) == len(en_commitments) and len(valid_commits) == 1:
+                    # Fast path: single enemy commitment already verified safe by plan_fn
+                    crucial_t_e = valid_commits[0][1]
+                else:
+                    absorbed_prefix: Set[int] = set()
+                    t_max_so_far = 0.0
+                    for e_pid, t_ef, _sh, _nsh in valid_commits:
+                        absorbed_prefix.add(e_pid)
+                        if t_ef > t_max_so_far:
+                            t_max_so_far = t_ef
+                        tc_sub, rt_sub, m_sub = get_commit_world(absorbed_prefix)
+                        app = _apply_expand(tc_sub, rt_sub, ctx.player, ctx.player, top_c_idx, 0.0)
+                        if app is None:
+                            continue
+                        st_sub, _ = app
+                        ok_sub, _wm_sub, _ = _check_condition1_safety(
+                            tc_sub,
+                            st_sub,
+                            ctx.player,
+                            margin=m_sub,
+                            root_player=ctx.player,
+                            redir_fork_scale=redir_fork_scale,
+                            tunnel_bound_cushion=tunnel_bound_cushion,
+                        )
+                        if ok_sub:
+                            crucial_t_e = t_max_so_far
+                            tc_crucial = tc_sub
+                            rt_crucial = rt_sub
+                            break
+            if crucial_t_e is not None:
                 w2_ok, _w2_wmin = _check_abortable_world2_safety(
                     tctx,
                     root,
                     ctx.player,
                     top_c_idx,
-                    t_e_front_min,
+                    crucial_t_e,
                     margin,
                     redir_fork_scale=redir_fork_scale,
                     tunnel_bound_cushion=tunnel_bound_cushion,
@@ -465,7 +535,7 @@ def try_conditional_mirror_prelaunch(
                     if not prefer_cond and strict_top_idx is not None:
                         cands_w1 = dict(
                             _candidate_neutrals(
-                                tc_c, rt_c, ctx.player, ctx.player, horizon_T, top_k=None, w_ship=eff_w_ship
+                                tc_crucial, rt_crucial, ctx.player, ctx.player, horizon_T, top_k=None, w_ship=eff_w_ship
                             )
                         )
                         prefer_cond = cands_w1.get(top_c_idx, -1e9) > cands_w1.get(strict_top_idx, -1e9) + 1e-3
@@ -473,13 +543,8 @@ def try_conditional_mirror_prelaunch(
                         safe_cond_entries = [cond_entries[0]]
                         for ent in cond_entries[1:]:
                             ei = ent[0]
-                            if _estimate_launch_front_eta(tctx, root, ctx.player, ei) >= t_e_front_min + 0.8 * tctx.tick_dt:
+                            if _estimate_launch_front_eta(tctx, root, ctx.player, ei) >= crucial_t_e + 0.8 * tctx.tick_dt:
                                 safe_cond_entries.append(ent)
-                        filtered_nash = [
-                            ni
-                            for ni in cond_nash_pv
-                            if _estimate_launch_front_eta(tctx, root, ctx.player, ni)
-                            >= t_e_front_min + 0.8 * tctx.tick_dt
-                        ]
-                        return safe_cond_entries, cond_state, filtered_nash, True
+                        # Skip Nash-PV follow-up bundling on conditional launches (no unchecked bloat).
+                        return safe_cond_entries, cond_state, [], True
     return plan_entries, final_state, strict_nash_pv, False

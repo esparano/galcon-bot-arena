@@ -613,6 +613,34 @@ class HiveMindParams:
     expand_grade_staging_drain_scale: float = _p(
         0.55, 0.0, 2.0, "expand", "Grader penalty scale on staging PV when draining inner-circle save-up"
     )
+    # MinimaxExpandMind physics parameters (defaults match MinimaxExpandMind() verbatim)
+    mm_w_ship: float = _p(
+        0.50, 0.05, 1.50, "expand", "Ship conservation weight vs production growth in minimax leaf evaluation"
+    )
+    mm_horizon_k: float = _p(
+        2.50, 1.00, 5.00, "expand", "Dynamic horizon multiplier T = max(t_min, k * d_CoM)"
+    )
+    mm_t_min: float = _p(
+        8.0, 3.0, 20.0, "expand", "Minimum minimax evaluation horizon (s)"
+    )
+    mm_margin_r0: float = _p(
+        4.0, 0.0, 14.0, "expand", "Condition-1 FullAttack safety margin (ships) when Redirects OFF"
+    )
+    mm_margin_r1: float = _p(
+        4.5, 0.0, 14.0, "expand", "Condition-1 FullAttack base safety margin (ships) when Redirects ON"
+    )
+    mm_en_float_margin_slope: float = _p(
+        0.04, 0.0, 0.12, "expand", "Extra Redirects-ON safety margin per enemy floating ship (capped at 100s)"
+    )
+    mm_rush_win_margin: float = _p(
+        14.0, 4.0, 45.0, "expand", "Phase 0 Rush-Punish win margin threshold (ships)"
+    )
+    mm_redir_fork_scale: float = _p(
+        1.0, 0.0, 2.0, "expand", "Redirect-ON fork penalty weight in FullAttack safety check"
+    )
+    mm_fa_horizon_mult: float = _p(
+        0.25, 0.05, 0.75, "expand", "FullAttack settle-time horizon multiplier"
+    )
 
     # ------------------------------------------------------------------
     # 8. AttackMind & ExploitEmptyMind Parameters (PV Swings, Attrition, Base-Trade & Recapture Model)
@@ -735,10 +763,10 @@ class HiveMindParams:
     )
     feed_eta_penalty: float = _p(0.25, 0.0, 3.0, "feed", "Priority penalty per second of hop transit time")
     feed_neutral_home_keep_frac: float = _p(
-        0.10, 0.0, 0.45, "feed", "Home fraction kept while staging to neutral (redir ON)"
+        0.10, 0.0, 0.85, "feed", "Home fraction kept while pre-feeding an uncaptured neutral front"
     )
     feed_neutral_home_keep_min: float = _p(
-        8.0, 0.0, 30.0, "feed", "Min home ships kept while staging to neutral (redir ON)"
+        8.0, 0.0, 60.0, "feed", "Min home ships kept while pre-feeding an uncaptured neutral front"
     )
     feed_rebalance_bias: float = _p(
         -1.0, -15.0, 15.0, "feed", "Baseline priority offset (ships) for front-to-front rebalancing"

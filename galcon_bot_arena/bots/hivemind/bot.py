@@ -29,6 +29,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 from galcon_bot_arena.sim import GalconSim, Order
 
 from .core import Action, DecisionTrace, HiveContext, Mind, Opinion
+from .expand import MinimaxExpandMind
 from .future import ShipReservations, build_planet_timelines
 from .minds import (
     AttackMind,
@@ -312,6 +313,9 @@ class HiveMindBot:
                 if action.action_type == "pass" or action.overall_priority() <= pass_floor:
                     break
                 if self._try_execute_action(action, ctx):
+                    ctx.acted_minds.add(action.mind_name)
+                    if action.on_executed is not None:
+                        action.on_executed(ctx)
                     chosen.append(action)
                     executed = True
                     break
@@ -372,7 +376,7 @@ class HiveMindBot:
                 already_inc = tl.inc_friendly + ctx.extra_inc_my.get(target_id, 0.0)
                 if tp.owner == 0 and (tl.final_owner == ctx.player or already_inc >= tp.ships + 0.5):
                     return False
-        elif action.has_tag("attack") or action.has_tag("exploit_empty"):
+        elif (action.has_tag("attack") or action.has_tag("exploit_empty")) and not action.has_tag("rush_punish"):
             proj_owner, proj_ships = _effective_target_state(ctx, target_id)
             if proj_owner == ctx.player and proj_ships > 8.0:
                 return False

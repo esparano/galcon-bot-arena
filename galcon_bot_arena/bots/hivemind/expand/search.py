@@ -146,8 +146,9 @@ def _candidate_neutrals(
     ey = en_wy * inv_en_p if en_idxs else 0.0
 
     scored: List[Tuple[float, int]] = []
+    blocked = tctx.blocked_expand_idxs if player == root_player else ()
     for i in range(tctx.n):
-        if state.owner[i] != 0 or prod[i] <= 1e-6:
+        if state.owner[i] != 0 or prod[i] <= 1e-6 or (blocked and i in blocked):
             continue
         cost_ships = state.ships[i]
         if cost_ships + 1.0 > avail + 1e-4:
@@ -280,8 +281,9 @@ def _find_step1_guaranteed_neutral(
     best_idx: Optional[int] = None
     best_profit = 0.5  # strictly produces more than its true ship cost before enemy arrives
 
+    blocked = tctx.blocked_expand_idxs if player == root_player else ()
     for i in range(tctx.n):
-        if state.owner[i] != 0:
+        if state.owner[i] != 0 or (blocked and i in blocked):
             continue
         cost_ships = state.ships[i]
         if cost_ships + 1.0 > avail + 1e-4:
@@ -329,7 +331,10 @@ def step2_pick_next(
     budget_grace_max_ms: float,
     budget_grace_max_calls: int,
     safety_cache: Optional[
-        Dict[Tuple[int, int, Tuple[int, ...], Tuple[int, ...], Tuple[int, ...]], Tuple[bool, float, int]]
+        Dict[
+            Tuple[int, int, Tuple[int, ...], Tuple[int, ...], Tuple[int, ...], Tuple[int, ...]],
+            Tuple[bool, float, int],
+        ]
     ] = None,
     budget_state: Optional[List[float]] = None,
 ) -> Tuple[Optional[int], float, float, float, List[int]]:
@@ -346,6 +351,7 @@ def step2_pick_next(
     ply_step_dist = tctx.tick_dt * speed
     if safety_cache is None:
         safety_cache = {}
+    has_inflight = any(s > 1e-6 for s in tctx.init_owned_inc_ships)
     # budget_state = [cond1_calls_used, soft_deadline, hard_deadline]
     grace_sec = min(budget_grace_max_ms, time_budget_ms * budget_grace_frac) * 0.001
     if budget_state is None:
@@ -374,6 +380,7 @@ def step2_pick_next(
             tuple(st.owner),
             tuple(int(round(s)) for s in st.ships),
             tuple(int(round(c)) for c in st.cap_dist),
+            tuple(int(round(s)) for s in st.inflight_ships) if has_inflight else (),
         )
         res = safety_cache.get(key)
         if res is not None:
@@ -394,7 +401,8 @@ def step2_pick_next(
         return res
 
     greedy_cache: Dict[
-        Tuple[int, int, Tuple[int, ...], Tuple[int, ...], Tuple[int, ...]], Optional[Tuple[int, _ExpandState]]
+        Tuple[int, int, Tuple[int, ...], Tuple[int, ...], Tuple[int, ...], Tuple[int, ...]],
+        Optional[Tuple[int, _ExpandState]],
     ] = {}
 
     def greedy_best_safe(
@@ -407,6 +415,7 @@ def step2_pick_next(
             tuple(st.owner),
             tuple(int(round(s)) for s in st.ships),
             tuple(int(round(c)) for c in st.cap_dist),
+            tuple(int(round(s)) for s in st.inflight_ships) if has_inflight else (),
         )
         if gkey in greedy_cache:
             return greedy_cache[gkey]
@@ -816,7 +825,8 @@ def plan_expansion_sequence(
     # Phase 3 (Step 2): Continue adding best-to-worst until Conditions 1 or 2 stop us,
     # sharing Full-Attack safety cache and 10 ms time budget across iterations!
     shared_cache: Dict[
-        Tuple[int, int, Tuple[int, ...], Tuple[int, ...], Tuple[int, ...]], Tuple[bool, float, int]
+        Tuple[int, int, Tuple[int, ...], Tuple[int, ...], Tuple[int, ...], Tuple[int, ...]],
+        Tuple[bool, float, int],
     ] = {}
     eff_budget_ms = time_budget_ms if budget_ms_override is None else max(1.0, float(budget_ms_override))
     t0 = time.perf_counter()
