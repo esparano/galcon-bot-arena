@@ -2203,6 +2203,21 @@
       "active": true,
       "is_anchor": false,
       "games": 0
+    },
+    {
+      "player_id": "ref:sgaz_64ch_rb40_lr510k",
+      "kind": "minizero",
+      "elo": 1479.15,
+      "elo_std": 23.74,
+      "bot_type": null,
+      "model_path": "checkpoints/g2_200x200_6p_sym_ns0-10_np15-100_t100_noredir/ref_sgaz_64ch_rb40_lr510k.pt",
+      "config_path": "checkpoints/g2_200x200_6p_sym_ns0-10_np15-100_t100_noredir/ref_sgaz_64ch_rb40_lr510k.cfg",
+      "simulations": 50,
+      "version": "minizero:50sims",
+      "notes": "Sampled GAZ 6b\u00d764ch (521k, rb=40, gamma=0.995, Stage-2 LR 3e-4->1e-4, 417k->510k)",
+      "active": true,
+      "is_anchor": false,
+      "games": 0
     }
   ]
 }
