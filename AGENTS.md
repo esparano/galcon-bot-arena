@@ -9,5 +9,5 @@
 - Once the fix is implemented, update the replay viewer to show **BEFORE and AFTER side-by-side** (separate tabs in the same multi-tab 20 Hz HTML viewer) alongside unit tests covering the exact scenario.
 
 ## Git Workflow (Commit, Merge to Main, Push)
-- After every agreed-upon bug fix or feature is implemented and verified with passing tests, immediately **commit** the change, **merge to `main`**, and **push to `origin/main`** right away instead of batching multiple fixes uncommitted.
+- After every agreed-upon bug fix, feature, or ladder calibration is implemented and verified with passing tests, immediately **commit** the change, **merge to `main`**, and **push to `origin/main`** right away instead of batching multiple fixes uncommitted.
 - Never stage or modify `profiles/` or unrelated external working-tree edits (such as active optimizer profile outputs).
