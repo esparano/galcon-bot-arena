@@ -326,8 +326,8 @@ class CanonicalLadder:
         ckpt_min_gap: float = 115.0,
         top_bots: int = 2,
         top_checkpoints: int = 2,
-        prefer_bots: Sequence[str] = ("sparky", "waffleopt", "wafflenn_main", "hivemind"),
-        exclude_bots: Sequence[str] = ("pass", "wafflenn", "waffle", "sparkyn"),
+        prefer_bots: Sequence[str] = ("sparky", "waffleopt", "wafflenn", "hivemind"),
+        exclude_bots: Sequence[str] = ("pass", "wafflenn_main", "waffle", "sparkyn"),
         kinds: Optional[Sequence[str]] = None,
     ) -> List[CanonicalRung]:
         """Return a deduplicated, well-spaced subset of rungs for fast Elo evaluation & tournaments.
@@ -335,8 +335,8 @@ class CanonicalLadder:
         Applies automatically across any ruleset ladder (6p, 16p, 26p, redirect ON/OFF) without
         altering or discarding any calibrated ratings in the canonical JSON:
           - Always keeps the anchor bot (``bot:random``), distinct personality anchors
-            (``sparky``, ``waffleopt``, ``wafflenn_main``, ``hivemind`` — deduplicating near-clone
-            variants ``wafflenn``, ``waffle``, ``sparkyn`` when their preferred sibling is present),
+            (``sparky``, ``waffleopt``, ``wafflenn``, ``hivemind`` — deduplicating near-clone
+            variants ``wafflenn_main``, ``waffle``, ``sparkyn`` when their preferred sibling is present),
             and the ``top_bots`` strongest eligible bots, filling wide gaps (>= ``bot_min_gap``)
             with at most one intermediate bot per band.
           - Always keeps the ``top_checkpoints`` strongest neural checkpoints, plus at most
@@ -354,7 +354,7 @@ class CanonicalLadder:
             # Only drop duplicate family variants if their preferred sibling exists on this ladder
             avail_types = {(r.bot_type or r.player_id.removeprefix("bot:")).lower() for r in raw_bots}
             effective_excluded = set(excluded)
-            for dup, pref in (("wafflenn", "wafflenn_main"), ("waffle", "waffleopt"), ("sparkyn", "sparky")):
+            for dup, pref in (("wafflenn_main", "wafflenn"), ("waffle", "waffleopt"), ("sparkyn", "sparky")):
                 if pref not in avail_types:
                     effective_excluded.discard(dup)
 

@@ -141,12 +141,12 @@ def test_curate_benchmark_rungs_deduplicates_all_canonical_ladders():
         bots = [r for r in curated if r.kind == "bot"]
         ckpts = [r for r in curated if r.kind != "bot"]
 
-        # Anchor + personality bots preserved; wafflenn_main preferred over wafflenn; pass excluded
+        # Anchor + personality bots preserved; wafflenn preferred over wafflenn_main; pass excluded
         assert "bot:random" in ids
         assert "bot:sparky" in ids
         assert "bot:waffleopt" in ids or "bot:waffle" in ids
-        assert "bot:wafflenn_main" in ids
-        assert "bot:wafflenn" not in ids
+        assert "bot:wafflenn" in ids
+        assert "bot:wafflenn_main" not in ids
         assert "bot:pass" not in ids
         assert 5 <= len(bots) <= 9
 
