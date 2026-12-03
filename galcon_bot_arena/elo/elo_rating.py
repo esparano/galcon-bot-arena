@@ -910,6 +910,7 @@ class EloLadder:
         self,
         candidate_id: Optional[str] = None,
         max_opponents: Optional[int] = None,
+        ref_elo: Optional[float] = None,
     ) -> List[PlayerEntry]:
         """Choose informative ladder opponents for evaluating a new candidate.
 
@@ -918,8 +919,9 @@ class EloLadder:
         - Otherwise prioritize:
           1. Current checkpoint champion (``get_champion()``) — tests for new highs / promotion
              even if a bot currently outranks all checkpoints.
-          2. Rungs closest in Elo to ``last_candidate_elo`` (or champion if first eval) —
-             maximizes Bradley-Terry Fisher information and handles regressions accurately.
+          2. Rungs closest in Elo to ``ref_elo`` (falling back to ``last_candidate_elo``, or
+             ``anchor_elo`` = 0.0 on the first eval when unspecified) — maximizes Bradley-Terry
+             Fisher information and handles regressions accurately.
           3. One calibration rung (~250 Elo below the reference, or the anchor bot if
              reference Elo is still within 600 Elo of anchor) — maintains strong graph
              connectivity across the ladder.
@@ -945,10 +947,14 @@ class EloLadder:
             champion = pool[-1]
         _add(champion)
 
-        ref_elo = (
-            float(self.last_candidate_elo)
-            if self.last_candidate_elo is not None
-            else self.get_elo(champion.player_id)
+        resolved_ref_elo = (
+            float(ref_elo)
+            if ref_elo is not None
+            else (
+                float(self.last_candidate_elo)
+                if self.last_candidate_elo is not None
+                else float(self.anchor_elo)
+            )
         )
 
         # 2. Reserve 1 slot (if k >= 3) for a lower/calibration rung
@@ -956,7 +962,7 @@ class EloLadder:
         neighbor_limit = (k - 1) if reserve_calibration else k
 
         remaining = [p for p in pool if p.player_id not in chosen_ids]
-        remaining.sort(key=lambda p: (abs(self.get_elo(p.player_id) - ref_elo), -self.get_elo(p.player_id)))
+        remaining.sort(key=lambda p: (abs(self.get_elo(p.player_id) - resolved_ref_elo), -self.get_elo(p.player_id)))
         for p in remaining:
             if len(chosen) >= neighbor_limit:
                 break
@@ -967,14 +973,14 @@ class EloLadder:
             rest = [p for p in pool if p.player_id not in chosen_ids]
             if rest:
                 anchor_entry = next((p for p in rest if p.player_id == self.anchor_id), None)
-                if anchor_entry is not None and (ref_elo - self.anchor_elo) <= 600.0:
+                if anchor_entry is not None and (resolved_ref_elo - self.anchor_elo) <= 600.0:
                     _add(anchor_entry)
                 else:
-                    target_cal_elo = ref_elo - 250.0
+                    target_cal_elo = resolved_ref_elo - 250.0
                     rest.sort(key=lambda p: abs(self.get_elo(p.player_id) - target_cal_elo))
                     _add(rest[0])
 
-        # Fill any leftover slots by proximity to ref_elo
+        # Fill any leftover slots by proximity to resolved_ref_elo
         for p in remaining:
             if len(chosen) >= k:
                 break

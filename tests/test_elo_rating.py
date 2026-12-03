@@ -529,3 +529,43 @@ def test_prune_bot_checkpoints_preserves_connectivity_bridges_and_active_flag():
     # Anchor cannot be removed via remove_player
     with pytest.raises(ValueError, match='anchor'):
         ladder.remove_player('bot:random')
+
+
+@pytest.mark.unittest
+def test_select_opponents_defaults_ref_elo_to_anchor_elo_on_first_eval():
+    """When last_candidate_elo and ref_elo are unspecified on a pre-calibrated ladder,
+    select_opponents must default ref_elo to anchor_elo (0.0) so an untrained iter_0
+    plays low-tier anchors around 0 Elo instead of only the highest-Elo bots.
+    """
+    from galcon_bot_arena.elo import EloEstimate
+
+    bots = ('random', 'pressure', 'greedy', 'arcade', 'expand', 'sparky', 'waffleopt', 'wafflenn', 'hivemind')
+    elos = {
+        'bot:random': 0.0,
+        'bot:pressure': 152.0,
+        'bot:greedy': 226.0,
+        'bot:arcade': 248.0,
+        'bot:expand': 284.0,
+        'bot:sparky': 638.0,
+        'bot:waffleopt': 835.0,
+        'bot:wafflenn': 930.0,
+        'bot:hivemind': 985.0,
+    }
+    ladder = EloLadder(anchor_bots=bots, anchor_elo=0.0, max_ladder_size=10, opponents_per_eval=5)
+    ladder.estimates = {
+        pid: EloEstimate(player_id=pid, elo=val, elo_std=0.0, games=0, wins=0, draws=0, losses=0)
+        for pid, val in elos.items()
+    }
+    assert ladder.last_candidate_elo is None
+
+    first_eval_opps = [p.player_id for p in ladder.select_opponents(candidate_id='iter_0')]
+    assert len(first_eval_opps) == 5
+    assert 'bot:random' in first_eval_opps
+    assert 'bot:pressure' in first_eval_opps
+    assert 'bot:greedy' in first_eval_opps
+    assert 'bot:hivemind' in first_eval_opps  # top-rung ceiling check still preserved
+
+    # Explicit ref_elo overrides the default cleanly
+    mid_opps = [p.player_id for p in ladder.select_opponents(candidate_id='iter_0', ref_elo=850.0)]
+    assert 'bot:waffleopt' in mid_opps
+    assert 'bot:wafflenn' in mid_opps
