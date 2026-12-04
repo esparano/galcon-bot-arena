@@ -1217,7 +1217,10 @@ def test_surrender_mind_caps_redirects_without_infinite_loop_when_enemy_drains_t
         sim.step({1: orders, 2: []})
 
     assert total_redirs <= SurrenderMind._MAX_CRASH_REDIRECTS_PER_FLEET
-    assert 990 not in sim.fleets
+    # Under the 3.0s single-planet-owner rule, the match ends at 3.0s (winner=2) even if fl#990 is still flying.
+    assert sim.done or 990 not in sim.fleets
+    if sim.done:
+        assert sim.winner() == 2
 
 
 def test_surrender_mind_is_fixed_unweighted_and_excluded_from_optimizer_vectors() -> None:

@@ -14,11 +14,14 @@ from galcon_bot_arena.probes.verify_physics import (
 )
 from galcon_bot_arena.sim import (
     FastGalconCppSim,
+    Fleet,
     G2_CLASSIC,
     G3_STANDARD,
     GalconSim,
     HAS_FAST_SIM_CPP,
     Planet,
+    RedirOrder,
+    SINGLE_OWNER_END_SECONDS,
     SendOrder,
     physical_ship_count,
 )
@@ -170,3 +173,121 @@ def test_spawn_fleet_units_single_and_multi_unit_deterministic() -> None:
     assert u_a == u_b and h_a == h_b
     assert (cxa, cya, ra) == (cxb, cyb, rb)
     assert ra > 0.0
+
+
+def test_single_owner_3s_rule_2p_kiting_and_cpp_parity() -> None:
+    """Sole planet owner wins after 3.0s (12 ticks) even if kiter has more ships in space."""
+    assert abs(SINGLE_OWNER_END_SECONDS - 3.0) < 1e-9
+    planets = [
+        Planet(1, 1, 5.0, 60.0, 160.0, 50.0, 16.0),
+        Planet(2, 0, 500.0, 420.0, 160.0, 50.0, 16.0),
+    ]
+    # P2 has 0 planets but 80 ships flying toward planet 2 (far away, > 3s flight, plus kiting redirects).
+    fleets = [Fleet(1000, 2, 80.0, 240.0, 160.0, 1, 2, 0.0, 1, [[240.0, 160.0]], [[1.0, 0.0]])]
+
+    sim_py = GalconSim(planets, fleets, tick_dt=0.25, max_ticks=200, physics_substeps=5, use_cpp=False)
+    sim_cpp_phys = GalconSim(planets, fleets, tick_dt=0.25, max_ticks=200, physics_substeps=5, use_cpp=True)
+    sim_fast = FastGalconCppSim.from_sim(sim_py) if HAS_FAST_SIM_CPP else None
+
+    for t in range(1, 12):
+        target = 1 if (t % 2 == 1) else 2
+        orders = {2: [RedirOrder(1000, target)]}
+        sim_py.step(orders)
+        sim_cpp_phys.step(orders)
+        if sim_fast is not None:
+            sim_fast.step(orders)
+        assert not sim_py.done, f"Should not end early at tick {t}"
+        assert not sim_cpp_phys.done
+        assert abs(sim_py.single_owner_seconds - t * 0.25) < 1e-9
+        if sim_fast is not None:
+            assert not sim_fast.done
+            assert abs(sim_fast.single_owner_seconds - t * 0.25) < 1e-9
+
+    # Clone & round-trip at t=11 (2.75s) must preserve single_owner_seconds and end in 1 more tick.
+    cloned = sim_py.clone()
+    assert abs(cloned.single_owner_seconds - 2.75) < 1e-9
+    cloned.step({2: [RedirOrder(1000, 2)]})
+    assert cloned.done and cloned.winner() == 1
+
+    if sim_fast is not None:
+        roundtrip = sim_fast.to_sim(use_cpp=False)
+        assert abs(roundtrip.single_owner_seconds - 2.75) < 1e-9
+        re_fast = FastGalconCppSim.from_sim(roundtrip)
+        assert abs(re_fast.single_owner_seconds - 2.75) < 1e-9
+        re_fast.step({2: [RedirOrder(1000, 2)]})
+        assert re_fast.done and re_fast.winner() == 1
+
+    # 12th tick (3.0s) triggers termination; P1 wins by production (50 > 0) despite fewer ships.
+    sim_py.step({2: [RedirOrder(1000, 2)]})
+    sim_cpp_phys.step({2: [RedirOrder(1000, 2)]})
+    if sim_fast is not None:
+        sim_fast.step({2: [RedirOrder(1000, 2)]})
+    assert sim_py.done and sim_py.winner() == 1
+    assert sim_cpp_phys.done and sim_cpp_phys.winner() == 1
+    if sim_fast is not None:
+        assert sim_fast.done and sim_fast.winner() == 1
+
+
+def test_single_owner_3s_rule_recapture_resets_timer() -> None:
+    """Capturing a planet before 3.0s resets single_owner_seconds back to 0."""
+    planets = [
+        Planet(1, 1, 50.0, 60.0, 160.0, 50.0, 16.0),
+        Planet(2, 0, 1.0, 140.0, 160.0, 50.0, 16.0),
+    ]
+    # P2 fleet starts ~2.0s away from weak neutral planet 2 (dist=80u, land_r=22u -> ~58u -> ~6 ticks).
+    fleets = [Fleet(1000, 2, 10.0, 220.0, 160.0, 1, 2, 0.0, 1, [[220.0, 160.0]], [[-1.0, 0.0]])]
+    sim_py = GalconSim(planets, fleets, tick_dt=0.25, max_ticks=200, physics_substeps=5, use_cpp=False)
+    sim_fast = FastGalconCppSim.from_sim(sim_py) if HAS_FAST_SIM_CPP else None
+
+    for _ in range(15):
+        sim_py.step({})
+        if sim_fast is not None:
+            sim_fast.step({})
+
+    assert not sim_py.done
+    assert sim_py.planets[2].owner == 2
+    assert sim_py.single_owner_seconds == 0.0
+    if sim_fast is not None:
+        assert not sim_fast.done
+        assert sim_fast.single_owner_seconds == 0.0
+
+
+def test_single_owner_3s_rule_3player_ffa() -> None:
+    """In 3+ player games, 2 planet owners + 1 kiter continues; 1 planet owner + 2 kiters ends at 3.0s."""
+    # Case A: P1 & P2 own planets, P3 kites with 0 planets -> must NOT end after 3.0s.
+    planets_2owners = [
+        Planet(1, 1, 20.0, 60.0, 160.0, 50.0, 16.0),
+        Planet(2, 2, 20.0, 420.0, 160.0, 50.0, 16.0),
+    ]
+    fleets_p3 = [Fleet(1000, 3, 5.0, 240.0, 160.0, 1, 2, 0.0, 1, [[240.0, 160.0]], [[1.0, 0.0]])]
+    sim_a = GalconSim(planets_2owners, fleets_p3, tick_dt=0.25, max_ticks=200, physics_substeps=5, use_cpp=False)
+    sim_a_fast = FastGalconCppSim.from_sim(sim_a) if HAS_FAST_SIM_CPP else None
+    for t in range(16):
+        orders = {3: [RedirOrder(1000, 1 if (t % 2 == 0) else 2)]}
+        sim_a.step(orders)
+        if sim_a_fast is not None:
+            sim_a_fast.step(orders)
+    assert not sim_a.done and sim_a.single_owner_seconds == 0.0
+    if sim_a_fast is not None:
+        assert not sim_a_fast.done and sim_a_fast.single_owner_seconds == 0.0
+
+    # Case B: Only P1 owns planets, both P2 and P3 kite with 0 planets -> ends at 3.0s, P1 wins.
+    planets_1owner = [
+        Planet(1, 1, 10.0, 60.0, 160.0, 50.0, 16.0),
+        Planet(2, 0, 500.0, 420.0, 160.0, 50.0, 16.0),
+    ]
+    fleets_p2_p3 = [
+        Fleet(1000, 2, 40.0, 240.0, 120.0, 1, 2, 0.0, 1, [[240.0, 120.0]], [[1.0, 0.0]]),
+        Fleet(1001, 3, 60.0, 240.0, 200.0, 1, 2, 0.0, 1, [[240.0, 200.0]], [[1.0, 0.0]]),
+    ]
+    sim_b = GalconSim(planets_1owner, fleets_p2_p3, tick_dt=0.25, max_ticks=200, physics_substeps=5, use_cpp=False)
+    sim_b_fast = FastGalconCppSim.from_sim(sim_b) if HAS_FAST_SIM_CPP else None
+    for t in range(12):
+        tgt = 1 if (t % 2 == 0) else 2
+        orders = {2: [RedirOrder(1000, tgt)], 3: [RedirOrder(1001, tgt)]}
+        sim_b.step(orders)
+        if sim_b_fast is not None:
+            sim_b_fast.step(orders)
+    assert sim_b.done and sim_b.winner() == 1
+    if sim_b_fast is not None:
+        assert sim_b_fast.done and sim_b_fast.winner() == 1

@@ -17,6 +17,7 @@
 namespace {
 
 constexpr double PRODUCTION_DIVISOR = 50.0;
+constexpr double SINGLE_OWNER_END_SECONDS = 3.0;
 constexpr double DEFAULT_SHIP_RADIUS = 6.0;
 constexpr double DEFAULT_SHIP_SEP_DIST = 12.5;
 constexpr double TIE_EPS = 1e-9;
@@ -1415,6 +1416,7 @@ struct SimState {
     int32_t next_uid;
     int32_t done;
     int32_t winner;
+    double single_owner_seconds;
 
     // Planets SoA (sorted by planet id)
     int32_t n_planets;
@@ -1484,44 +1486,97 @@ struct SimState {
     }
 
     void check_terminal() {
-        bool alive1 = false, alive2 = false;
+        int32_t alive_owners[MAX_ARR_OWNERS];
+        int32_t n_alive = 0;
+        int32_t planet_owners[MAX_ARR_OWNERS];
+        int32_t n_planet_owners = 0;
+
+        auto add_unique = [](int32_t* arr, int32_t& cnt, int32_t owner) {
+            if (owner <= 0) return;
+            for (int32_t k = 0; k < cnt; ++k) {
+                if (arr[k] == owner) return;
+            }
+            if (cnt < MAX_ARR_OWNERS) {
+                arr[cnt++] = owner;
+            }
+        };
+
         for (int32_t i = 0; i < n_planets; ++i) {
-            if (p_owner[i] == 1) alive1 = true;
-            else if (p_owner[i] == 2) alive2 = true;
-        }
-        for (int32_t f = 0; f < n_fleets; ++f) {
-            if (fl_ships[f] > 0.0) {
-                if (fl_owner[f] == 1) alive1 = true;
-                else if (fl_owner[f] == 2) alive2 = true;
+            const int32_t o = p_owner[i];
+            if (o > 0) {
+                add_unique(alive_owners, n_alive, o);
+                add_unique(planet_owners, n_planet_owners, o);
             }
         }
-        if (alive1 && !alive2) {
+        for (int32_t f = 0; f < n_fleets; ++f) {
+            if (fl_ships[f] > 0.0 && fl_owner[f] > 0) {
+                add_unique(alive_owners, n_alive, fl_owner[f]);
+            }
+        }
+
+        if (n_alive == 1) {
             done = 1;
-            winner = 1;
+            winner = alive_owners[0];
             return;
         }
-        if (alive2 && !alive1) {
-            done = 1;
-            winner = 2;
-            return;
-        }
-        if (!alive1 && !alive2) {
+        if (n_alive == 0) {
             done = 1;
             winner = 0;
             return;
         }
+
+        // Traditional Galcon rule (generalized to 2+ players): if all planets are owned
+        // by at most 1 non-neutral player (and/or neutral) for 3.0 continuous seconds,
+        // end the match and score by highest production (tiebreak: total ships).
+        if (n_planet_owners <= 1) {
+            single_owner_seconds += tick_dt;
+        } else {
+            single_owner_seconds = 0.0;
+        }
+        if (single_owner_seconds >= SINGLE_OWNER_END_SECONDS - 1e-9) {
+            done = 1;
+            int32_t best_pid = 0;
+            double best_prod = -1.0;
+            double best_ships = -1.0;
+            bool tie = false;
+            auto round2_pos = [](double v) { return std::floor(v * 100.0 + 0.5) / 100.0; };
+            for (int32_t k = 0; k < n_alive; ++k) {
+                const int32_t pid = alive_owners[k];
+                const double pr = round2_pos(total_production(pid));
+                const double sh = round2_pos(total_ships(pid));
+                if (pr > best_prod || (pr == best_prod && sh > best_ships)) {
+                    best_pid = pid;
+                    best_prod = pr;
+                    best_ships = sh;
+                    tie = false;
+                } else if (pr == best_prod && sh == best_ships) {
+                    tie = true;
+                }
+            }
+            winner = tie ? 0 : best_pid;
+            return;
+        }
+
         if (tick >= max_ticks) {
             done = 1;
-            const double s1 = total_ships(1);
-            const double s2 = total_ships(2);
-            const double pr1 = total_production(1);
-            const double pr2 = total_production(2);
-            const double sc1 = s1 + 12.0 * (pr1 / prod_divisor);
-            const double sc2 = s2 + 12.0 * (pr2 / prod_divisor);
-            if (std::fabs(sc1 - sc2) < 1e-3) {
+            int32_t best_pid = 0;
+            double best_sc = -1e300;
+            double sec_sc = -1e300;
+            for (int32_t k = 0; k < n_alive; ++k) {
+                const int32_t pid = alive_owners[k];
+                const double sc = total_ships(pid) + 12.0 * (total_production(pid) / prod_divisor);
+                if (sc > best_sc) {
+                    sec_sc = best_sc;
+                    best_sc = sc;
+                    best_pid = pid;
+                } else if (sc > sec_sc) {
+                    sec_sc = sc;
+                }
+            }
+            if (n_alive >= 2 && std::fabs(best_sc - sec_sc) < 1e-3) {
                 winner = 0;
             } else {
-                winner = (sc1 > sc2) ? 1 : 2;
+                winner = best_pid;
             }
         }
     }
@@ -1944,6 +1999,7 @@ static inline void copy_sim_state_fast(const SimState* src, SimState* dst) {
     dst->next_uid = src->next_uid;
     dst->done = src->done;
     dst->winner = src->winner;
+    dst->single_owner_seconds = src->single_owner_seconds;
 
     const int32_t np = src->n_planets;
     dst->n_planets = np;
@@ -2149,6 +2205,7 @@ SimState* sim_create(
     st->next_uid = 0;
     st->done = 0;
     st->winner = 0;
+    st->single_owner_seconds = 0.0;
 
     st->n_planets = n_planets;
     for (int32_t i = 0; i < n_planets; ++i) {
@@ -2171,6 +2228,16 @@ void sim_set_meta(SimState* st, int32_t tick, int32_t next_fleet_id, int32_t don
     st->next_fleet_id = next_fleet_id;
     st->done = done;
     st->winner = winner;
+}
+
+void sim_set_single_owner_seconds(SimState* st, double seconds) {
+    if (!st) return;
+    st->single_owner_seconds = seconds > 0.0 ? seconds : 0.0;
+}
+
+double sim_get_single_owner_seconds(const SimState* st) {
+    if (!st) return 0.0;
+    return st->single_owner_seconds;
 }
 
 int32_t sim_load_fleets(
@@ -2655,6 +2722,7 @@ int32_t sim_update_planets(
         st->tick = 0;
         st->done = 0;
         st->winner = 0;
+        st->single_owner_seconds = 0.0;
     }
     return 0;
 }

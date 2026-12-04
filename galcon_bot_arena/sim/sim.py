@@ -19,6 +19,7 @@ import numpy as np
 from .fast_sim_cpp import HAS_FAST_SIM_CPP, step_physics_cpp as _step_physics_cpp
 
 PRODUCTION_DIVISOR = 50.0  # production=100 => 2.0 ships/sec (120 ships/min)
+SINGLE_OWNER_END_SECONDS = 3.0  # End match if <= 1 non-neutral player owns planets for 3.0s
 DEFAULT_FLEET_SPEED = 40.0
 DEFAULT_TICK_DT = 0.25
 DEFAULT_MAX_TICKS = 240  # 60 seconds at 4 ticks/sec
@@ -979,6 +980,7 @@ class GalconSim:
         allow_redirect: bool = True,
         physics_substeps: int = DEFAULT_PHYSICS_SUBSTEPS,
         use_cpp: Optional[bool] = None,
+        single_owner_seconds: float = 0.0,
     ) -> None:
         self.planets: Dict[int, Planet] = {
             p.id: Planet(p.id, p.owner, float(p.ships), float(p.x), float(p.y), float(p.production), float(p.radius))
@@ -1023,6 +1025,7 @@ class GalconSim:
         self.use_cpp = bool(HAS_FAST_SIM_CPP) if use_cpp is None else bool(use_cpp and HAS_FAST_SIM_CPP)
         self.done = False
         self._winner = 0
+        self.single_owner_seconds = max(0.0, float(single_owner_seconds))
 
     @classmethod
     def create(
@@ -1091,6 +1094,7 @@ class GalconSim:
         )
         sim.done = self.done
         sim._winner = self._winner
+        sim.single_owner_seconds = self.single_owner_seconds
         return sim
 
     def item_count(self) -> int:
@@ -1839,30 +1843,64 @@ class GalconSim:
         return sum(p.production for p in self.planets.values() if p.owner == player)
 
     def _check_terminal(self) -> None:
-        alive = []
-        for pid in (1, 2):
-            has_p = any(p.owner == pid for p in self.planets.values())
-            has_f = any(f.owner == pid and f.ships > 0 for f in self.fleets.values())
-            if has_p or has_f:
-                alive.append(pid)
+        planet_owners = {p.owner for p in self.planets.values() if p.owner > 0}
+        alive = set(planet_owners)
+        for f in self.fleets.values():
+            if f.owner > 0 and f.ships > 0.0:
+                alive.add(f.owner)
+
         if len(alive) == 1:
             self.done = True
-            self._winner = alive[0]
+            self._winner = next(iter(alive))
             return
         if len(alive) == 0:
             self.done = True
             self._winner = 0
             return
+
+        # Traditional Galcon rule (generalized to 2+ players): if all planets are owned
+        # by at most 1 non-neutral player (and/or neutral) for 3.0 continuous seconds,
+        # end the match and score by highest production (tiebreak: total ships).
+        if len(planet_owners) <= 1:
+            self.single_owner_seconds += self.tick_dt
+        else:
+            self.single_owner_seconds = 0.0
+        if self.single_owner_seconds >= SINGLE_OWNER_END_SECONDS - 1e-9:
+            self.done = True
+            best_pid = 0
+            best_prod = -1.0
+            best_ships = -1.0
+            tie = False
+            for pid in sorted(alive):
+                pr = math.floor(self.total_production(pid) * 100.0 + 0.5) / 100.0
+                sh = math.floor(self.total_ships(pid) * 100.0 + 0.5) / 100.0
+                if pr > best_prod or (pr == best_prod and sh > best_ships):
+                    best_pid = pid
+                    best_prod = pr
+                    best_ships = sh
+                    tie = False
+                elif pr == best_prod and sh == best_ships:
+                    tie = True
+            self._winner = 0 if tie else best_pid
+            return
+
         if self.tick >= self.max_ticks:
             self.done = True
-            s1, s2 = self.total_ships(1), self.total_ships(2)
-            p1, p2 = self.total_production(1), self.total_production(2)
-            score1 = s1 + 12.0 * (p1 / PRODUCTION_DIVISOR)
-            score2 = s2 + 12.0 * (p2 / PRODUCTION_DIVISOR)
-            if abs(score1 - score2) < 1e-3:
+            best_pid = 0
+            best_sc = -1e300
+            sec_sc = -1e300
+            for pid in sorted(alive):
+                sc = self.total_ships(pid) + 12.0 * (self.total_production(pid) / PRODUCTION_DIVISOR)
+                if sc > best_sc:
+                    sec_sc = best_sc
+                    best_sc = sc
+                    best_pid = pid
+                elif sc > sec_sc:
+                    sec_sc = sc
+            if len(alive) >= 2 and abs(best_sc - sec_sc) < 1e-3:
                 self._winner = 0
             else:
-                self._winner = 1 if score1 > score2 else 2
+                self._winner = best_pid
 
     def winner(self) -> int:
         return self._winner

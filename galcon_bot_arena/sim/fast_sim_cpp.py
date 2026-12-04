@@ -195,6 +195,12 @@ def _load_or_build_lib() -> Optional[ctypes.CDLL]:
         lib.sim_set_meta.argtypes = [_C_VP, _C_I32, _C_I32, _C_I32, _C_I32]
         lib.sim_set_meta.restype = None
 
+        lib.sim_set_single_owner_seconds.argtypes = [_C_VP, _C_F64]
+        lib.sim_set_single_owner_seconds.restype = None
+
+        lib.sim_get_single_owner_seconds.argtypes = [_C_VP]
+        lib.sim_get_single_owner_seconds.restype = _C_F64
+
         lib.sim_load_fleets.argtypes = [
             _C_VP, _C_I32, _C_VP, _C_VP, _C_VP, _C_VP,
             _C_VP, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP,
@@ -871,6 +877,10 @@ class FastGalconCppSim:
                 1 if sim.done else 0,
                 int(sim.winner()),
             )
+            _LIB.sim_set_single_owner_seconds(
+                handle,
+                float(getattr(sim, "single_owner_seconds", 0.0)),
+            )
             if n_fleets > 0:
                 sc.ensure_fleets(n_fleets)
                 sc.ensure_units(max(1, total_units))
@@ -1156,6 +1166,7 @@ class FastGalconCppSim:
         sim.use_cpp = bool(HAS_FAST_SIM_CPP) if use_cpp is None else bool(use_cpp and HAS_FAST_SIM_CPP)
         sim.done = done
         sim._winner = winner
+        sim.single_owner_seconds = float(self._lib.sim_get_single_owner_seconds(handle))
         return sim
 
     def to_sim(self, *, use_cpp: Optional[bool] = None) -> "GalconSim":
@@ -1268,6 +1279,7 @@ class FastGalconCppSim:
         )
         sim.done = done
         sim._winner = winner
+        sim.single_owner_seconds = float(self._lib.sim_get_single_owner_seconds(handle))
         return sim
 
     @property
@@ -1292,6 +1304,10 @@ class FastGalconCppSim:
     @property
     def num_units(self) -> int:
         return int(self._read_meta()[5])
+
+    @property
+    def single_owner_seconds(self) -> float:
+        return float(self._lib.sim_get_single_owner_seconds(self._require_handle()))
 
 
 class EnvCppSimHandle:
