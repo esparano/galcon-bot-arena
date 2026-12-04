@@ -1,0 +1,110 @@
+package classic
+
+// The classic scripted bots, Waffle and Sparky, ported to VEX from the C++
+// transliterations in data/bots/sim/bots.hpp (galbots::act_waffle and
+// galbots::act_sparky), which are the reference every training run and
+// evaluation uses. Each bot sees a Board and returns one Cmd per decision
+// (4 per second, like the network). The mod's glue (glue.vex) builds the
+// Board from galcon.Items and applies the Cmd; the parity test
+// (g3mods/classictest) feeds recorded boards from the C++ simulator and
+// compares commands.
+//
+// Board conventions (match the simulator):
+//   planets are indexed 0..NP-1; owner is -1 for neutral, else the seat (0/1);
+//   a planet's radius is Radius(production) (Galcon 2 radii, set by the room);
+//   fleets are listed id ascending (launch order); FTarget is a planet index,
+//   FOwner a seat; FId is the fleet's id (the item N in the game).
+//   Coordinates are any consistent frame: the bots only use distances.
+
+type Board struct {
+	NP      int
+	PX      []float
+	PY      []float
+	PProd   []float
+	PShips  []float
+	POwner  []float
+	NF      int
+	FId     []float
+	FX      []float
+	FY      []float
+	FShips  []float
+	FTarget []float
+	FOwner  []float
+}
+
+// Cmd is one decision: send Pct percent from every planet in Src to Target,
+// and redirect every fleet in Redir (fleet ids) to Target. Target -1 = hold.
+// Sources whose send size (SendSize) is 0 are skipped when the command is
+// applied, as galcon::send does.
+type Cmd struct {
+	Target int
+	Pct    float
+	Src    []int
+	Redir  []float
+}
+
+// NCmd is one command of a SparkyN turn (sparkyn.vex); a turn is a slice of
+// them, applied in order. Kind 0 = send exactly Ships ships from planet index
+// Src to planet index Target (a new fleet); Kind 1 = redirect fleet Fleet to
+// Target. Fleet is a board fleet id, or -(j+1) for the fleet launched by
+// command j of the same turn (it had no id when the bot decided).
+type NCmd struct {
+	Kind   int
+	Src    int
+	Fleet  float
+	Target int
+	Ships  float
+}
+
+func Hold() Cmd {
+	var c Cmd
+	c.Target = -1
+	c.Pct = 0
+	return c
+}
+
+// G3Radius switches Radius to Galcon 3's galcon.ProductionToRadius (8 + 0.16 p);
+// the host mod sets it to match the planets it deals (nnarcade: nn.G3R).
+var G3Radius = false
+
+// Radius is galcon.hpp planet_radius (g_radius_g3 selects the same two formulas).
+func Radius(production float) float {
+	if G3Radius {
+		return 8 + production*0.16
+	}
+	return (production + 70) * 12 / 85
+}
+
+// SnapPercent is botlib.lua _bots_apply's rounding (bots.hpp snap_percent).
+func SnapPercent(p float) float {
+	r := floor(p/5+0.5) * 5
+	if !(r > 5) {
+		return 5
+	}
+	if r > 100 {
+		return 100
+	}
+	return r
+}
+
+// EnginePercent is galcon::send's own snap: round(percent / 5) * 5 in 5..100.
+func EnginePercent(p float) float {
+	r := floor(p/5+0.5) * 5
+	if r < 5 {
+		return 5
+	}
+	if r > 100 {
+		return 100
+	}
+	return r
+}
+
+// SendSize is galcon.hpp send_size: the ships a send of pct percent launches.
+func SendSize(ships, pct float) float {
+	return floor(ships*pct/100 + 0.5)
+}
+
+func Dist(ax, ay, bx, by float) float {
+	dx, dy := bx-ax, by-ay
+	return sqrt(dx*dx + dy*dy)
+}

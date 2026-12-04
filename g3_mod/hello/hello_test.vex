@@ -1,0 +1,26 @@
+package hello
+
+import "galcon"
+
+func testScreenShowsTheCountAndATapButton() {
+	g := Screen("ann", 3)
+	assert(g.Title == "HELLO, ann", "the title should greet the player")
+	button, count := false, false
+	for _, item := range g.Items {
+		button = button || item.Value == "/tap"
+		count = count || item.Body == "TAPS: 3"
+	}
+	assert(button, "the screen should have a button sending /tap")
+	assert(count, "the screen should show the tap count")
+	assert(g.Quit == "/quit", "the top-left button should send /quit")
+}
+
+func testHandleCountsTapsAndReportsLeaving() {
+	Taps = 0
+	Show(1, "ann")
+	assert(!Handle(galcon.Message{XID: 1, Action: "/tap"}), "a tap should not leave")
+	assert(Taps == 1, "a tap should count")
+	assert(!Handle(galcon.Message{XID: 1, Action: "/other"}), "other actions are ignored")
+	assert(Handle(galcon.Message{XID: 1, Action: "/quit"}), "the top-left button should leave")
+	main()
+}

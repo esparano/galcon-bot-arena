@@ -1,0 +1,74 @@
+// Package hello is the smallest useful mod: a room that greets each player
+// and counts the taps on its button. Open this folder with the diskette on
+// the sign-in screen, then change it while it runs: the room reloads on save.
+//
+// The arcade also offers it from its menu: a room can host another by
+// importing its package and passing it messages, as arcade does with Show
+// and Handle.
+package hello
+
+import (
+	"galcon"
+	"grid"
+)
+
+// Taps counts button taps since the room started.
+var Taps int
+
+// main runs every server tick. Messages arrive from the game ("_join",
+// "_leave") and from players (the Value of a button they tapped).
+func main() {
+	var msg galcon.Message
+	for galcon.Recv(&msg) {
+		if msg.Action == "_join" {
+			Show(msg.XID, msg.Value)
+		} else if Handle(msg) {
+			// The top-left button: back to the sign-in screen.
+			send(galcon.Message{XID: msg.XID, Action: "/exit"})
+		}
+	}
+}
+
+// Show puts the hello screen in front of player xid.
+func Show(xid galcon.XID, name string) {
+	// "_" shows screens only (no Galcon board); then the screen.
+	send(galcon.Message{XID: xid, Action: "/state", Value: "_"})
+	send(galcon.Message{XID: xid, Action: "/grid", Value: jsonenc(Screen(name, Taps))})
+}
+
+// Handle answers a player on the hello screen. It reports true when they
+// tapped the top-left button to leave.
+func Handle(msg galcon.Message) bool {
+	switch msg.Action {
+	case "/tap":
+		Taps++
+		send(galcon.Message{XID: msg.XID, Action: "/grid", Value: jsonenc(Screen("again", Taps))})
+	case "/quit":
+		return true
+	}
+	return false
+}
+
+// Screen is the room's one grid.
+func Screen(name string, taps int) grid.Grid {
+	return grid.Grid{
+		Name: "hello", Title: "HELLO, " + name, Effect: "zoomRow",
+		Quit: "/quit", QuitKind: "back", QuitLabel: "BACK",
+		Cols: 12, Rows: 12,
+		Items: []grid.Choice{
+			Caption("TAPS: "+str(taps), 3),
+			{
+				Type: grid.Button, X: 3, Y: 6, Cols: 6, Rows: 2,
+				Name: "action", Value: "/tap", Body: "TAP ME",
+				Color: grid.ColorAlpha, Border: true,
+			},
+		},
+	}
+}
+
+// Caption is a line of quiet text across the whole 12-column row y.
+func Caption(body string, y int) grid.Choice {
+	c := grid.Text(body, 0, y, 0, grid.ColorGamma)
+	c.Cols, c.Rows = 12, 1
+	return c
+}

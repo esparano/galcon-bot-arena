@@ -1,0 +1,97 @@
+package nibbles
+
+import "galcon"
+
+func testNestedSliceStoragePreservesDimensionsAndIsolation() {
+	assert(len(TAILS) == 4, "tail storage must retain all player slots")
+	for _, tail := range TAILS {
+		assert(len(tail) == TAILSIZE, "each player must retain a complete tail")
+	}
+	assert(len(MAP) == MH && len(MAP[0]) == MW, "current map must retain every row and column")
+	assert(len(MAPS) == 16 && len(MAPS[0]) == MH && len(MAPS[0][0]) == MW, "round storage must retain all maps, rows, and columns")
+
+	TAILS[3][TAILSIZE-1] = vec2(12, 34)
+	assert(TAILS[3][TAILSIZE-1].x == 12 && TAILS[3][TAILSIZE-1].y == 34, "nested tail writes must preserve player indexing")
+	assert(TAILS[0][TAILSIZE-1].x == 0 && TAILS[0][TAILSIZE-1].y == 0, "player tails must have independent backing storage")
+
+	mapValue := MAP[MH-1][MW-1]
+	roundValue := MAPS[15][MH-1][MW-1]
+	MAP[MH-1][MW-1] = roundValue + 99
+	assert(MAPS[15][MH-1][MW-1] == roundValue, "current map writes must not mutate saved rounds")
+	MAP[MH-1][MW-1] = mapValue
+}
+
+func testDecompressTreatsControlValuesAsIntegers() {
+	got := decompress([]float{3, 10, 20, 30, -3, 3})
+	assert(len(got) == 6, "decompress must honor integer literal and back-reference lengths")
+	assert(got[0] == 10 && got[1] == 20 && got[2] == 30, "decompress must retain literal values")
+	assert(got[3] == 10 && got[4] == 20 && got[5] == 30, "decompress must copy the requested back-reference")
+}
+
+func testTickShiftsIntegerLengthTail() {
+	oldPlayers := PLAYERS
+	oldTails := TAILS
+	oldMap := MAP
+	oldOrders := ORDERS
+	oldNib := NIB
+
+	PLAYERS = [2]Player{}
+	TAILS = makeTails(4, TAILSIZE)
+	MAP = makeMap(MH, MW)
+	ORDERS = []int{0}
+	NIB = 1
+
+	TAILS[0][0] = vec2(1, 1)
+	TAILS[0][1] = vec2(2, 1)
+	MAP[1][1] = WALL
+	PLAYERS[0] = Player{Active: true, State: StateWait, Tail: 2, MaxLength: 1}
+
+	tick()
+
+	assert(PLAYERS[0].Tail == 1, "tick must reduce an oversized integer tail")
+	assert(TAILS[0][0].x == 2 && TAILS[0][0].y == 1, "tick must shift remaining tail positions")
+	assert(MAP[1][1] == 0, "tick must clear the removed tail position")
+
+	PLAYERS = oldPlayers
+	TAILS = oldTails
+	MAP = oldMap
+	ORDERS = oldOrders
+	NIB = oldNib
+}
+
+func testOnlySteeredSnakesReportScores() {
+	Reset()
+	p := PLAYERS[1]
+	p.Score = 30
+	PLAYERS[1] = p
+	assert(Reported(0) == "-1" && Reported(1) == "-1", "nobody has steered yet")
+	DEV[1] = vec4(1, 0, 0, 0)
+	event()
+	DEV[1] = vec4(0, 0, 0, 0)
+	assert(Reported(0) == "-1" && Reported(1) == "30", "a snake that was steered reports its score")
+	Reset()
+	assert(PLAYERS[1].Score == 0 && !STEERED[1], "a restart clears scores and who steered")
+}
+
+func testHearsTheBestScore() {
+	BEST = 0
+	Hear(galcon.Message{Action: "/other", Value: "9"})
+	assert(BEST == 0, "other messages are ignored")
+	Hear(galcon.Message{Action: "/best", Value: "120"})
+	assert(BEST == 120, "/best should set the best score shown")
+}
+
+func testGameEndsWhenEveryPlayerIsOutOfLives() {
+	Reset()
+	assert(!GameOver() && !OVER, "a fresh game is not over")
+	for n := range 2 {
+		p := PLAYERS[n]
+		p.Lives = 0
+		PLAYERS[n] = p
+	}
+	assert(GameOver(), "with no lives left the game is over")
+	tick()
+	assert(OVER, "the first tick after the end reports the scores once")
+	Reset()
+	assert(!OVER, "a reset starts a new game")
+}

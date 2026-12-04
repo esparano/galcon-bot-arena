@@ -9,3 +9,6 @@ venv/
 *.egg-info/
 probes/traces/*.html
 replays/
+local.sqlite*
+g3_mod/**/local.sqlite*
+g3_mod/bridge_worker.log*

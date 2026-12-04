@@ -1,0 +1,425 @@
+package grid
+
+const (
+	ColorAlpha = -1
+	ColorBeta  = -2
+	ColorGamma = -3
+	// NoFill as a choice's Fill draws no shading at all, so a framed
+	// control can sit over a picture without dimming it.
+	NoFill = -1000
+
+	BackdropDim = 0.5
+	FillOpacity = BackdropDim * 3 / 4
+)
+
+const (
+	Label    = 0
+	Button   = 1
+	Input    = 2
+	Password = 3
+	Slider   = 4
+	Radio    = 5
+	Toggle   = 6
+	Hidden   = 7
+	// Custom is a live cell for an interactive embed, such as a game. A
+	// Label with no Value is passive, so its embed only draws; a Custom
+	// item's embed runs every tick, reads input, and may send messages to the
+	// server (see send in builtin.vex), as may a Button's. Its embed's VALUE
+	// is submitted with the grid's form.
+	Custom      = 8
+	RadioButton = 10
+	Progress    = 11
+	// TableRef places the Grid.Tables entry named by Name in this cell.
+	TableRef = 12
+	// Line draws a calm hairline across the middle of its cell, along the
+	// cell's longer side. Color tints it; Bold thickens it; Bling animates it.
+	Line = 13
+	// Picker is a wheel picker: Body's lines turn past a lit center row,
+	// and the one there is the Value.
+	Picker = 14
+)
+
+// Keyboard names for Choice.Keyboard; they match mods/grid.
+const (
+	KeyboardUsername    = "username"
+	KeyboardNewPassword = "new-password"
+	KeyboardChat        = "chat"
+	KeyboardSearch      = "search"
+	KeyboardNumber      = "number"
+	KeyboardURL         = "url"
+)
+
+type Choice struct {
+	Type int `json:"type,omitempty"`
+	// ID   string `json:"id,omitempty"`
+
+	Name         string `json:"name,omitempty"`
+	Group        string `json:"group,omitempty"`
+	Next         string `json:"next,omitempty"`
+	Value        string `json:"value,omitempty"`
+	Checked      bool   `json:"checked,omitempty"`
+	CheckedBadge bool   `json:"checkedBadge,omitempty"`
+	Reactive     bool   `json:"reactive,omitempty"` // makes a button fire on DOWN not UP
+	Locked       bool   `json:"locked,omitempty"`   // makes focus state unchangable from true
+
+	X    int `json:"x,omitempty"`
+	Y    int `json:"y,omitempty"`
+	Cols int `json:"cols,omitempty"`
+	Rows int `json:"rows,omitempty"`
+	// Frame places this choice against the complete screen frame instead of the
+	// aspect-capped body canvas. Background independently controls draw order.
+	Frame bool `json:"frame,omitempty"`
+	// CellWidth and CellHeight override the rendered dimensions in fixed
+	// logical points. The fixed cell may extend beyond its selected region. Each
+	// zero dimension independently retains its calculated grid-region size, so
+	// callers may override width, height, or both.
+	// CellAlign is left (-1), center (0), or right (1), while CellValign is
+	// top (-1), center (0), or bottom (1).
+	CellWidth  float `json:"cellWidth,omitempty"`
+	CellHeight float `json:"cellHeight,omitempty"`
+	CellAlign  int   `json:"cellAlign,omitempty"`
+	CellValign int   `json:"cellValign,omitempty"`
+
+	Yaw   int `json:"yaw,omitempty"`
+	Pitch int `json:"pitch,omitempty"`
+
+	Color     int  `json:"color,omitempty"`
+	Glow      bool `json:"glow,omitempty"`
+	Attention bool `json:"attention,omitempty"`
+	Bling     bool `json:"bling,omitempty"`
+	Active    int  `json:"active,omitempty"`
+	Border    bool `json:"border,omitempty"`
+	Fill      int  `json:"fill,omitempty"`   // overrides the fill color of a bordered choice box; NoFill draws none
+	Shadow    bool `json:"shadow,omitempty"` // TODO: remove?
+	MixedCase bool `json:"mixedCase,omitempty"`
+	Outline   bool `json:"outline,omitempty"` // TODO: remove?
+	Top       int  `json:"top,omitempty"`
+	Right     int  `json:"right,omitempty"`
+	Bottom    int  `json:"bottom,omitempty"`
+	Left      int  `json:"left,omitempty"`
+
+	// Alt   string
+
+	Header string `json:"header,omitempty"`
+	Body   string `json:"body,omitempty"`
+	Footer string `json:"footer,omitempty"`
+	// Short is a terser Body drawn when Body does not fit its cell, in place
+	// of an ellipsis, so "🏆 BRONZE" can give way to "BRONZE". Tables let the
+	// cell shrink to fit Short. Wrapped bodies ignore it.
+	Short string `json:"short,omitempty"`
+	// Reserve is other text the choice may show in place of Body, a line
+	// each: a table keeps its cell wide enough for the widest.
+	Reserve string `json:"reserve,omitempty"`
+	// Tooltip is fancy text shown after the pointer rests on this choice.
+	// It supports the same colors, emoji, and newlines as other grid text.
+	Tooltip string `json:"tooltip,omitempty"`
+	// TooltipOpen keeps Tooltip shown at all times instead of on hover, to
+	// point out the choice to make.
+	TooltipOpen bool `json:"tooltipOpen,omitempty"`
+	// FooterSize overrides Size for footer text in whole logical units.
+	// A zero value inherits Size; positive values render at a minimum of 6.
+	FooterSize int `json:"footerSize,omitempty"`
+	// FooterColor overrides Color for footer text. A zero value inherits Color.
+	FooterColor int    `json:"footerColor,omitempty"`
+	Badge       string `json:"badge,omitempty"`
+	// Icon names an emoji drawn at the left of a centered label, so a
+	// button reads at a glance: "trophy", "play", "users".
+	Icon string `json:"icon,omitempty"`
+	// Size is the text/emoji size in whole logical units. Positive values render
+	// at a minimum of 6; zero selects Scale or the renderer default.
+	Size int `json:"size,omitempty"`
+	// Scale derives size from the shorter resolved cell dimension. An explicit
+	// Size takes precedence; zero for both retains the renderer default.
+	Scale     float  `json:"scale,omitempty"`
+	Spacing   float  `json:"spacing,omitempty"`   // multiline baseline spacing; zero uses 1.2
+	Wrap      bool   `json:"wrap,omitempty"`      // wraps body text to the padded choice width
+	OverflowX string `json:"overflowX,omitempty"` // "visible" draws a label beyond its cell width
+	// Elide lets the text end in an ellipsis when its cell is too narrow.
+	// Readable words are otherwise never cut: a screen flows, wraps, or
+	// scrolls to show them whole, and tests fail on any label it cuts. Set it
+	// only on text whose length the screen cannot know, such as a player's
+	// alias or a tournament's name, in a slot that must stay one line.
+	Elide  bool `json:"elide,omitempty"`
+	Align  int  `json:"align,omitempty"`
+	Italic bool `json:"italic,omitempty"`
+	Bold   bool `json:"bold,omitempty"`
+
+	Disabled bool `json:"disabled,omitempty"`
+	Ignore   bool `json:"ignore,omitempty"` // ignore for layout purposes
+	// Background renders this choice in the grid's background layer. The grid
+	// flushes that layer before drawing its title and foreground choices.
+	Background bool   `json:"background,omitempty"`
+	Effect     string `json:"effect,omitempty"` // overrides the grid effect; "none" keeps the choice stationary
+	Min        int    `json:"min,omitempty"`
+	Max        int    `json:"max,omitempty"`
+	Step       int    `json:"step,omitempty"`
+	Length     int    `json:"length,omitempty"`
+	// Keyboard says what an Input holds so a phone's system keyboard can fit
+	// it: one of the Keyboard* names. Empty is plain text.
+	Keyboard string `json:"keyboard,omitempty"`
+
+	Embed string `json:"embed,omitempty"`
+	Clip  bool   `json:"clip,omitempty"`
+
+	// Dim reduces embed intensity from 0 (normal) to 1 (invisible).
+	Dim float `json:"dim,omitempty"`
+
+	// LineUp names the item a shader embed lines up with: the client passes
+	// that item's on-screen rect to the shader as the uniform AlignRect, in
+	// fractions of the embed's own rect (x, y, w, h, y up). LineUpSpot names
+	// an item passed the same way as SpotRect.
+	LineUp     string `json:"lineUp,omitempty"`
+	LineUpSpot string `json:"lineUpSpot,omitempty"`
+
+	// KeepClear asks a live galaxy drawn under the grid to fit its whole
+	// map into the room beside or below this item, so the card never
+	// covers it.
+	KeepClear bool `json:"keepClear,omitempty"`
+
+	// Grow weights how much of a table's spare space this choice's column and
+	// row receive. It applies only to choices inside a Table.
+	Grow int `json:"grow,omitempty"`
+	// Drop lets a table hide this choice's columns when its minimum widths do
+	// not fit; columns with the largest Drop go first.
+	Drop int `json:"drop,omitempty"`
+	// Under lets a table set this choice on a line of its own under its row,
+	// the table's full width, when its row cannot hold it beside the cells
+	// before it; choices with the largest Under go first.
+	Under int `json:"under,omitempty"`
+	// Hint points a big passive onboarding arrow at this choice. The client
+	// picks the least distracting side to come in from and keeps the arrow
+	// there through flows and resizes. Put it on a card's TableRef to point
+	// at the whole card.
+	Hint bool `json:"hint,omitempty"`
+}
+
+// Table lays out its Items like an HTML table: columns and rows size to their
+// content, X/Y select a cell, and Cols/Rows span cells. Width and Height are
+// minimum sizes; ExpandX and ExpandY fill the placing cell on that axis.
+// RowGap spaces rows apart; zero keeps the dense list default.
+type Table struct {
+	Items   []Choice `json:"items"`
+	ExpandX bool     `json:"expandX,omitempty"`
+	ExpandY bool     `json:"expandY,omitempty"`
+	Width   float    `json:"width,omitempty"`
+	Height  float    `json:"height,omitempty"`
+	RowGap  float    `json:"rowGap,omitempty"`
+	// Pad insets the contents from the table's edges, like CSS padding. It is
+	// part of the table's size and keeps a Border frame clear of the cells.
+	Pad float `json:"pad,omitempty"`
+	// AutoFlow places Items in order and wraps them into the arrangement that
+	// gives growing items the largest square: side by side when wide, stacked
+	// when tall. Wrapped rows stay as even as possible: five wrap 3+2, not 4+1.
+	AutoFlow bool `json:"autoFlow,omitempty"`
+	// FlowStart keeps a flowing table's incomplete last row at the start
+	// instead of centering it, so a list that wraps into columns keeps them
+	// aligned.
+	FlowStart bool `json:"flowStart,omitempty"`
+	// FlowWhole lets a flowing table use only arrangements whose rows are
+	// all full, so three cards sit in one row or one column, never two over
+	// one.
+	FlowWhole bool `json:"flowWhole,omitempty"`
+	// Scroll lets a nested table give up height when the tables holding it
+	// run out of room, down to its Height, and scroll its own content, so
+	// the rows around it stay in place: a fixed header over a scrolling list,
+	// or a panel whose heading stays while its list scrolls.
+	Scroll bool `json:"scroll,omitempty"`
+	// Even gives every column the same width, the widest column's, so side
+	// by side panels or a wrapped list line up whatever each one holds.
+	Even bool `json:"even,omitempty"`
+	// Rules draws a hairline between a flowing table's columns, so a list
+	// that wraps into columns reads as columns.
+	Rules bool `json:"rules,omitempty"`
+	// Fit lays the table out at its Width x Height design size and scales
+	// that whole layout uniformly into its cell, like an SVG viewBox, so a
+	// composed scene keeps its proportions on any screen shape. Embeds and
+	// Scale text grow with it; fixed Size text keeps its size.
+	Fit bool `json:"fit,omitempty"`
+}
+
+type Tab struct {
+	Label    string `json:"label"`
+	Value    string `json:"value"`
+	Disabled bool   `json:"disabled,omitempty"`
+	Badge    string `json:"badge,omitempty"`
+	Size     int    `json:"size,omitempty"`
+	Hint     string `json:"hint,omitempty"`
+	// Icon names an emoji drawn at the left of the tab's label.
+	Icon string `json:"icon,omitempty"`
+	// Sub marks a sub-tab of the nearest tab before it that is not one. The
+	// bar frames that tab and its sub-tabs together in one tray, and lights
+	// the parent while one of its sub-tabs is open.
+	Sub bool `json:"sub,omitempty"`
+}
+
+type NavVisual struct {
+	Body  string `json:"body,omitempty"`
+	Embed string `json:"embed,omitempty"`
+	Color int    `json:"color,omitempty"`
+	Size  int    `json:"size,omitempty"`
+	Dim   float  `json:"dim,omitempty"`
+}
+
+type NavItem struct {
+	Label    string      `json:"label"`
+	Name     string      `json:"name,omitempty"`
+	Value    string      `json:"value,omitempty"`
+	Tooltip  string      `json:"tooltip,omitempty"`
+	Badge    string      `json:"badge,omitempty"`
+	Hint     string      `json:"hint,omitempty"`
+	Color    int         `json:"color,omitempty"`
+	Disabled bool        `json:"disabled,omitempty"`
+	Primary  bool        `json:"primary,omitempty"`
+	Selected bool        `json:"selected,omitempty"`
+	Art      []NavVisual `json:"art,omitempty"`
+}
+
+type ActionItem struct {
+	Label     string `json:"label"`
+	Name      string `json:"name,omitempty"`
+	Value     string `json:"value,omitempty"`
+	Tooltip   string `json:"tooltip,omitempty"`
+	Hint      string `json:"hint,omitempty"`
+	Color     int    `json:"color,omitempty"`
+	Disabled  bool   `json:"disabled,omitempty"`
+	Primary   bool   `json:"primary,omitempty"`
+	MixedCase bool   `json:"mixedCase,omitempty"`
+	// Icon names an emoji drawn at the left of the action's label.
+	Icon string `json:"icon,omitempty"`
+}
+
+type Grid struct {
+	Title string `json:"title"`
+	// ShortTitle is a terser center title, drawn in place of Title's center
+	// (the whole Title when it has no "|" parts) only when that will not fit
+	// whole in the header band, as on a phone: "TOP HITTERS" for "STAR-308
+	// TOP HITTERS". A title is never cut while its ShortTitle fits.
+	ShortTitle string `json:"shortTitle,omitempty"`
+	// ElideTitle lets the title's center end in an ellipsis when even
+	// ShortTitle will not fit, for a title that names data the screen cannot
+	// shorten, such as a ship's name. Titles are otherwise never cut.
+	ElideTitle   bool   `json:"elideTitle,omitempty"`
+	Name         string `json:"name"`
+	Effect       string `json:"effect"`
+	Quit         string `json:"quit,omitempty"`
+	QuitResume   string `json:"quitResume,omitempty"`
+	QuitKind     string `json:"quitKind,omitempty"`
+	QuitLabel    string `json:"quitLabel,omitempty"`
+	QuitDisabled bool   `json:"quitDisabled,omitempty"`
+	// ZoomOut is the action a close-up screen sends when the player pinches
+	// or scrolls out: the wider view it was opened from.
+	ZoomOut string `json:"zoomOut,omitempty"`
+	// Chart, on a galaxy screen, is where the live galaxy map's camera looks
+	// and what it marks, as query parameters (see the client's galaxy
+	// chart): the map shows behind any screen that sets it.
+	Chart string   `json:"chart,omitempty"`
+	Items []Choice `json:"items"`
+	// Maximum body aspect magnitude. The short canvas axis is always 224 logical
+	// pixels; A permits 1/A through A, while zero uses the default 3/2 envelope.
+	Aspect             float        `json:"aspect,omitempty"`
+	Tabs               []Tab        `json:"tabs,omitempty"`
+	TabName            string       `json:"tabName,omitempty"`
+	ActiveTab          string       `json:"activeTab,omitempty"`
+	Nav                []NavItem    `json:"nav,omitempty"`
+	Actions            []ActionItem `json:"actions,omitempty"`
+	Fade               bool         `json:"fade,omitempty"`
+	SkipBottomSafeArea bool         `json:"skipBottomSafeArea,omitempty"`
+	Bling              bool         `json:"bling,omitempty"`
+	// ChromeFade adds restrained dark fades behind the top title band and
+	// bottom action band while leaving the center of the grid unobscured.
+	ChromeFade bool `json:"chromeFade,omitempty"`
+	// CompactNav uses a reduced body-to-navigation gap so the body can expand
+	// without crowding the persistent navigation band.
+	CompactNav bool `json:"compactNav,omitempty"`
+	Cols       int  `json:"cols,omitempty"`
+	Rows       int  `json:"rows,omitempty"`
+	// MarginX overrides the renderer's horizontal edge margin in fixed logical
+	// points. Zero retains the renderer default.
+	MarginX float `json:"marginX,omitempty"`
+	// Map-space bounds, centered at 0,0, for a grid named "play".
+	Width  float `json:"width,omitempty"`
+	Height float `json:"height,omitempty"`
+	// Expand grows a screen's body canvas into the available space at the
+	// default text scale instead of keeping the fixed 4:3 canvas.
+	Expand bool `json:"expand,omitempty"`
+	// Tables holds the contents of every TableRef choice, keyed by its Name.
+	Tables map[string]Table `json:"tables,omitempty"`
+}
+
+// AddTable registers a table's contents under name. Place it with a
+// Choice{Type: TableRef, Name: name} in Items or in another table.
+func AddTable(m *Grid, name string, table Table) {
+	if len(m.Tables) == 0 {
+		m.Tables = make(map[string]Table)
+	}
+	m.Tables[name] = table
+}
+
+// BodyActions turns the compact action description into a centered stack of
+// ordinary body buttons. Use it for otherwise empty screens, such as pause
+// menus, where a persistent bottom action rail would give the controls more
+// navigational weight than they deserve.
+func BodyActions(actions []ActionItem, cols int, rows int) []Choice {
+	items := []Choice{}
+	if len(actions) == 0 || cols <= 0 || rows <= 0 {
+		return items
+	}
+	buttonCols := min(cols, int(8))
+	buttonRows := min(rows, int(2))
+	y := max((rows-len(actions)*buttonRows)/2, int(0))
+	x := (cols - buttonCols) / 2
+	for _, action := range actions {
+		if y >= rows {
+			break
+		}
+		name := action.Name
+		if name == "" {
+			name = "action"
+		}
+		itemRows := min(buttonRows, rows-y)
+		items = append(items, Choice{
+			Type: Button, Body: action.Label, Name: name, Value: action.Value,
+			Tooltip: action.Tooltip, Color: action.Color, Disabled: action.Disabled,
+			X: x, Y: y, Cols: buttonCols, Rows: itemRows, Size: 16,
+			Attention: action.Primary && !action.Disabled, MixedCase: action.MixedCase,
+		})
+		y += buttonRows
+	}
+	return items
+}
+
+// SuggestedQuitAction keeps close-button policy with the server-authored grid.
+// A visible Back/Cancel control wins, followed by a scene continuation; callers
+// choose the fallback used by top-level or match screens.
+func SuggestedQuitAction(m Grid, fallback string) string {
+	if m.Quit != "" {
+		return m.Quit
+	}
+	for _, action := range m.Actions {
+		if action.Disabled || action.Value == "" {
+			continue
+		}
+		if action.Label == "back" || action.Label == "cancel" || action.Label == "return to map" || index(action.Label, "back to ") == 0 {
+			return action.Value
+		}
+	}
+	for _, item := range m.Items {
+		if item.Type != Button || item.Disabled || item.Name != "action" || item.Value == "" {
+			continue
+		}
+		if item.Body == "back" || item.Body == "cancel" || item.Body == "return to map" || index(item.Body, "back to ") == 0 {
+			return item.Value
+		}
+	}
+	for _, item := range m.Items {
+		if item.Type == Button && !item.Disabled && item.Name == "action" && index(item.Value, "/sceneok ") == 0 {
+			return item.Value
+		}
+	}
+	for _, action := range m.Actions {
+		if !action.Disabled && index(action.Value, "/sceneok ") == 0 {
+			return action.Value
+		}
+	}
+	return fallback
+}

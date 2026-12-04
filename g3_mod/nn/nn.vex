@@ -1,0 +1,573 @@
+package nn
+
+// GalconNet forward pass in VEX (see data/bots/rl/model.py for the reference).
+//
+// Activations are row-major []float, one row of features per token, so a
+// Linear layer is one statement: copy(y, matmul(x, W, ...) + bias rows), with
+// weights stored [in][out]. Results are copied into buffers kept between
+// calls, which keeps a move free of allocations. Weights arrive int8-packed (nnw.vex, three per
+// float, one scale per 4x4 block, PyTorch's [out, in] order) and are unpacked
+// transposed by Init, a few blocks per call so no single frame runs long.
+//
+// Two nets (NETS = 2, nnw2.vex): the main net is net 0 and an opening net of
+// the same architecture is net 1. Init unpacks both; Use(k) points the
+// forward pass at one of them, and NetFor says which should play at a given
+// match time (the opening net before SWAPT seconds, when Opening is on).
+
+// ------------------------------------------------------------------ weights
+var WF []float   // every linear layer, layer k at WLT[4k+2] as [in][out]
+var BF []float   // biases, layer k at WLT[4k+3]
+var WQKV []float // q, k and v weights per layer and head, [D][dh] each
+var ONES []float
+var ready bool
+var initLayer int
+var initBlock int
+
+// every net's unpacked weights, [0] = main, [1] = opening (if any)
+var netWF [][]float
+var netBF [][]float
+var netQKV [][]float
+var netLN [][]float
+var netSlope [][]float
+var netRel [][]float
+
+// Active is the net the forward pass runs now (see Use).
+var Active int
+
+// Opening turns the opening net on (the menu's OPENING NET box). Off, or in
+// a one-net build, the main net plays the whole game.
+var Opening = true
+
+// Nets is how many nets this build carries.
+func Nets() int {
+	return NETS
+}
+
+// SwapT is the match time at which the opening net hands over.
+func SwapT() float {
+	return SWAPT
+}
+
+// Use points the forward pass at net k. Only between passes: a staged pass
+// (Begin / Step) must finish on the net it started with.
+func Use(k int) {
+	if k < 0 || k >= len(netWF) {
+		k = 0
+	}
+	Active = k
+	WF = netWF[k]
+	BF = netBF[k]
+	WQKV = netQKV[k]
+	WLN = netLN[k]
+	WSLOPE = netSlope[k]
+	WREL = netRel[k]
+}
+
+// NetFor is the net that plays at match time t.
+func NetFor(t float) int {
+	if Opening && NETS > 1 && t < SWAPT {
+		return 1
+	}
+	return 0
+}
+
+func nLinear() int {
+	return len(WLT) / 4
+}
+
+func nIn(k int) int {
+	return 4 * int(WLT[k*4])
+}
+
+func nOut(k int) int {
+	return 4 * int(WLT[k*4+1])
+}
+
+func wOff(k int) int {
+	return int(WLT[k*4+2])
+}
+
+func bOff(k int) int {
+	return int(WLT[k*4+3])
+}
+
+// Init unpacks up to `budget` weight blocks; returns true when done.
+func Init(budget int) bool {
+	if ready {
+		return true
+	}
+	if len(WF) == 0 {
+		total := 0
+		for k := 0; k < nLinear(); k++ {
+			total += nIn(k) * nOut(k)
+		}
+		WF = make([]float, total)
+		initLayer, initBlock = 0, 0
+	}
+	done := 0
+	for initLayer < nLinear() && done < budget {
+		k := initLayer
+		nin4 := int(WLT[k*4])
+		qo := wOff(k)
+		blk := initBlock
+		sc := WSC[int(WSO[k])+blk] // one scale per 4x4 block
+		// block blk is outputs 4ob.., inputs 4ib..; its element e is mat4
+		// column e/4 (input), row e%4 (output); stored at [input][output]
+		nout := 4 * int(WLT[k*4+1])
+		at := qo + 4*(blk%nin4)*nout + 4*int(blk/nin4)
+		for e := 0; e < 16; e++ {
+			g := qo + blk*16 + e
+			p := WP[int(g/3)]
+			r := g % 3
+			v := 0.0
+			if r == 0 {
+				v = p % 256
+			} else if r == 1 {
+				v = floor(p/256) % 256
+			} else {
+				v = floor(p / 65536)
+			}
+			WF[at+int(e/4)*nout+e%4] = (v - 128) * sc
+		}
+		done++
+		initBlock++
+		if initBlock >= nin4*int(WLT[k*4+1]) {
+			initBlock = 0
+			initLayer++
+		}
+	}
+	if initLayer >= nLinear() {
+		arrange()
+		netWF = append(netWF, WF)
+		netBF = append(netBF, BF)
+		netQKV = append(netQKV, WQKV)
+		netLN = append(netLN, WLN)
+		netSlope = append(netSlope, WSLOPE)
+		netRel = append(netRel, WREL)
+		if len(netWF) < NETS {
+			// next: the opening net's packed weights (same layer table)
+			WP = WP2
+			WSC = WSC2
+			WB = WB2
+			WLN = WLN2
+			WSLOPE = WSLOPE2
+			WREL = WREL2
+			WF = []float{}
+		} else {
+			WP = []float{} // the packed copies are no longer needed
+			WP2 = []float{}
+			Use(0)
+			ready = true
+		}
+	}
+	return ready
+}
+
+// arrange splits the qkv layers' weights by head, so each head's q, k and v
+// weights are a contiguous [D][dh] block, and folds the attention scale into
+// the query weights and biases. In [in][out] order the other layers whose
+// input arrives in pieces (attention output by head, selection by input
+// group) are already contiguous row ranges.
+func arrange() {
+	dh := int(D / HEADS)
+	BF = make([]float, len(WB))
+	copy(BF, WB)
+	scale := 1.0 / sqrt(float(dh))
+	WQKV = make([]float, LAYERS*3*HEADS*D*dh)
+	for l := 0; l < LAYERS; l++ {
+		kq := 4 + l*4
+		w := WF[wOff(kq) : wOff(kq)+D*3*D]
+		for p := 0; p < 3; p++ {
+			for h := 0; h < HEADS; h++ {
+				at := qkvOff(l, p, h)
+				for i := 0; i < D; i++ {
+					c := i*3*D + p*D + h*dh
+					copy(WQKV[at+i*dh:at+i*dh+dh], w[c:c+dh])
+				}
+			}
+		}
+		q := WQKV[qkvOff(l, 0, 0) : qkvOff(l, 0, 0)+D*D]
+		copy(q, q*scale)
+		qb := BF[bOff(kq) : bOff(kq)+D]
+		copy(qb, qb*scale)
+	}
+}
+
+// qkvOff is where part p (0 q, 1 k, 2 v) of head h of layer l starts in WQKV.
+func qkvOff(l, p, h int) int {
+	return ((l*3+p)*HEADS + h) * D * int(D/HEADS)
+}
+
+// --------------------------------------------------------------- primitives
+
+// scratch returns n floats of small buffer i, kept between calls.
+var SCR [][]float
+
+func scratch(i, n int) []float {
+	for len(SCR) <= i {
+		SCR = append(SCR, []float{})
+	}
+	SCR[i] = grow(SCR[i], n)
+	return SCR[i][0:n]
+}
+
+func grow(s []float, n int) []float {
+	if len(s) < n {
+		return make([]float, n)
+	}
+	return s
+}
+
+var ONES []float
+
+// ones makes ONES at least n long: matmul(ONES, r, n, 1, cols) is n rows of r.
+func ones(n int) {
+	if len(ONES) < n {
+		ONES = make([]float, n)
+		copy(ONES, ONES+1)
+	}
+}
+
+// linear sets y (n x nOut(k)) to layer k applied to x (n x nIn(k)).
+func linear(k int, y, x []float, n int) {
+	ni, no := nIn(k), nOut(k)
+	copy(y, matmul(x, WF[wOff(k):wOff(k)+ni*no], n, ni, no)+matmul(ONES, BF[bOff(k):bOff(k)+no], n, 1, no))
+}
+
+// head sets y (n x dh) to part p (0 q, 1 k, 2 v) of head h of layer l's qkv
+// layer applied to x (n x D).
+func head(l, p, h int, y, x []float, n int) {
+	dh := int(D / HEADS)
+	at := qkvOff(l, p, h)
+	b := bOff(4+l*4) + p*D + h*dh
+	copy(y, matmul(x, WQKV[at:at+D*dh], n, D, dh)+matmul(ONES, BF[b:b+dh], n, 1, dh))
+}
+
+// Exact GELU in place: 0.5 x (1 + erf(x / sqrt 2)).
+func gelu(x []float) {
+	copy(x, 0.5*x*(1+erf(x*0.70710678118654752)))
+}
+
+// Layernorm number l over T tokens of x into y.
+func layernormInto(l int, y, x []float, T int) {
+	o := l * 2 * D
+	copy(y, layernorm(x, WLN[o:o+D], WLN[o+D:o+2*D], T, D, 0.00001))
+}
+
+// ------------------------------------------------------------------ forward
+// Input: P planets and F fleets as token features (TF each, planets first),
+// fleet target planet slots (-1 none), selectable flags, 10 global features.
+// MarginHold picks the target as: hold only when the hold probability is at
+// least 1/2, else the most likely planet. Plain argmax over planets + hold
+// held forever when the net's wish to act was split over many planets (hold
+// 0.2, each planet < 0.15): a won game left idle. Off = the trained argmax.
+var MarginHold = true
+
+// MarginTarget applies the MarginHold rule to target logits tl (P planets,
+// then hold at tl[P]); -1 = hold.
+func MarginTarget(tl []float, P int) int {
+	best, bv := -1, -1e30
+	z := 0.0
+	for p := 0; p < P; p++ {
+		z += exp(tl[p] - tl[P])
+		if tl[p] > bv {
+			best, bv = p, tl[p]
+		}
+	}
+	if z <= 1 {
+		return -1
+	}
+	return best
+}
+
+// Output: target planet slot (-1 = hold), percent, selection over tokens.
+type Result struct {
+	Tgt float
+	Pct float
+	Sel []float
+	Tl  []float // target logits: P planets then hold (diagnostics/parity)
+}
+
+// activations, grown to the largest board seen
+var H []float
+var HN []float
+var ATT []float
+var MLP []float
+var Q []float
+var K []float
+var V []float
+var S []float
+var DIST []float
+var E1 []float
+var SH []float
+var PR []float
+var EX []float
+
+// Forward runs a whole pass at once (the parity test); the game runs it in
+// stages (Begin / Step): fwdPrep, one fwdLayer per layer, then fwdHeads.
+func Forward(P, F int, tok []float, ftgt []float, selok []float, glob []float) Result {
+	fwdPrep(P, F, tok, glob)
+	for l := 0; l < LAYERS; l++ {
+		fwdLayer(l, P, F, ftgt)
+	}
+	return fwdHeads(P, F, ftgt, selok)
+}
+
+var DX []float
+var DY []float
+var TOKP []float // token rows padded to the first layer's input width
+
+// fwdPrep sizes the buffers, fills the distance matrix and the embeddings.
+func fwdPrep(P, F int, tok []float, glob []float) {
+	T := 1 + P + F
+	Tn := P + F
+	dh := int(D / HEADS)
+	H = grow(H, T*D)
+	HN = grow(HN, T*D)
+	ATT = grow(ATT, T*D)
+	MLP = grow(MLP, 4*T*D)
+	Q = grow(Q, T*dh)
+	K = grow(K, T*dh)
+	V = grow(V, T*dh)
+	S = grow(S, T*T)
+	DIST = grow(DIST, T*T)
+	h := H[0 : T*D]
+	dist := DIST[0 : T*T]
+	ones(T)
+
+	// pairwise distances, token space incl. global (row/col 0 stay zero),
+	// as whole-matrix ops: x and y columns broadcast against their transposes
+	DX = grow(DX, T)
+	DY = grow(DY, T)
+	x := DX[0:T]
+	y := DY[0:T]
+	clear(x)
+	clear(y)
+	for a := 0; a < Tn; a++ {
+		x[a+1] = tok[a*TF+5] * 480
+		y[a+1] = tok[a*TF+6] * 320
+	}
+	xm := matmul(x, ONES[0:T], T, 1, T)
+	ym := matmul(y, ONES[0:T], T, 1, T)
+	dxm := xm - transpose(xm, T, T)
+	dym := ym - transpose(ym, T, T)
+	copy(dist, sqrt(dxm*dxm+dym*dym)/480)
+	for a := 0; a < T; a++ {
+		dist[a] = 0   // the global token's row and column
+		dist[a*T] = 0
+	}
+
+	// embeddings: tokens into rows 1..T-1 of h, global into row 0
+	E1 = grow(E1, Tn*D)
+	e1 := E1[0 : Tn*D]
+	// the first layer's input width is TF rounded up to a multiple of 4 (38 -> 40):
+	// pad the token rows with zeros when they differ
+	x0 := tok
+	if nIn(0) != TF {
+		ni := nIn(0)
+		TOKP = grow(TOKP, Tn*ni)
+		x0 = TOKP[0 : Tn*ni]
+		clear(x0)
+		for a := 0; a < Tn; a++ {
+			copy(x0[a*ni:a*ni+TF], tok[a*TF:a*TF+TF])
+		}
+	}
+	linear(0, e1, x0, Tn)
+	gelu(e1)
+	linear(1, h[D:T*D], e1, Tn)
+	g0 := scratch(0, nIn(2))
+	clear(g0)
+	copy(g0, glob)
+	g1 := scratch(1, D)
+	linear(2, g1, g0, 1)
+	gelu(g1)
+	linear(3, h[0:D], g1, 1)
+}
+
+// fwdLayer runs transformer layer l.
+func fwdLayer(l, P, F int, ftgt []float) {
+	T := 1 + P + F
+	dh := int(D / HEADS)
+	h := H[0 : T*D]
+	hn := HN[0 : T*D]
+	att := ATT[0 : T*D]
+	mlp := MLP[0 : 4*T*D]
+	q := Q[0 : T*dh]
+	k := K[0 : T*dh]
+	v := V[0 : T*dh]
+	s := S[0 : T*T]
+	dist := DIST[0 : T*T]
+	{
+		kq := 4 + l*4
+		layernormInto(2*l, hn, h, T)
+		// the attention output layer's bias, then each head's share of it
+		copy(att, matmul(ONES, BF[bOff(kq+1):bOff(kq+1)+D], T, 1, D))
+		for hd := 0; hd < HEADS; hd++ {
+			head(l, 0, hd, q, hn, T)
+			head(l, 1, hd, k, hn, T)
+			head(l, 2, hd, v, hn, T)
+			// scores: row = query, column = key (the scale is in q)
+			copy(s, matmul(q, transpose(k, T, dh), T, dh, T)+dist*WSLOPE[hd])
+			// fleet -> its target planet edges, both directions
+			for f := 0; f < F; f++ {
+				pt := ftgt[P+f]
+				if pt >= 0 {
+					fq := 1 + P + f
+					tq := 1 + int(pt)
+					s[fq*T+tq] += WREL[hd]       // query fleet, key target
+					s[tq*T+fq] += WREL[HEADS+hd] // query target, key fleet
+				}
+			}
+			copy(s, softmax(s, T, T))
+			wo := wOff(kq+1) + hd*dh*D // this head's input rows
+			copy(att, att+matmul(matmul(s, v, T, T, dh), WF[wo:wo+dh*D], T, dh, D))
+		}
+		copy(h, h+att)
+		layernormInto(2*l+1, hn, h, T)
+		linear(kq+2, mlp, hn, T)
+		gelu(mlp)
+		linear(kq+3, att, mlp, T)
+		copy(h, h+att)
+	}
+}
+
+// fwdHeads: the final layernorm, then target / hold, selection and percent.
+func fwdHeads(P, F int, ftgt []float, selok []float) Result {
+	T := 1 + P + F
+	Tn := P + F
+	h := H[0 : T*D]
+	hn := HN[0 : T*D]
+	dist := DIST[0 : T*T]
+	layernormInto(2*LAYERS, hn, h, T) // final hidden
+	kh := 4 + LAYERS*4
+
+	var r Result
+	r.Tl = make([]float, P+1)
+	// target head on planet tokens 1..P, hold head on token 0
+	th := scratch(2, P*D)
+	linear(kh, th, hn[D:(1+P)*D], P)
+	gelu(th)
+	to := scratch(3, P*4)
+	linear(kh+1, to, th, P)
+	hh := scratch(4, D)
+	linear(kh+2, hh, hn[0:D], 1)
+	gelu(hh)
+	ho := scratch(5, 4)
+	linear(kh+3, ho, hh, 1)
+	best, bv := -1, ho[0]
+	for p := 0; p < P; p++ {
+		r.Tl[p] = to[p*4]
+		if to[p*4] > bv {
+			best, bv = p, to[p*4]
+		}
+	}
+	r.Tl[P] = ho[0]
+	if MarginHold {
+		best = MarginTarget(r.Tl, P)
+	}
+	r.Tgt, r.Pct = -1, 100
+	r.Sel = make([]float, Tn)
+	if best < 0 {
+		return r
+	}
+	// selection head over all non-global tokens, conditioned on target: its
+	// input per token is [own, target, own * target, distance, aimed], applied
+	// one input group at a time
+	ti := 1 + best
+	ks := kh + 6
+	he := hn[D : T*D]
+	ht := hn[ti*D : ti*D+D]
+	SH = grow(SH, Tn*D)
+	PR = grow(PR, Tn*D)
+	EX = grow(EX, Tn*4)
+	sh := SH[0 : Tn*D]
+	pr := PR[0 : Tn*D]
+	ex := EX[0 : Tn*4]
+	ws := wOff(ks)      // input rows: own, target, own * target ([D][D] each), extras
+	tb := scratch(6, D) // bias plus the target's share: the same for every token
+	copy(tb, matmul(ht, WF[ws+D*D:ws+2*D*D], 1, D, D)+BF[bOff(ks):bOff(ks)+D])
+	copy(pr, matmul(ONES, ht, Tn, 1, D)*he) // own * target
+	clear(ex)
+	for t := 0; t < Tn; t++ {
+		ex[t*4] = dist[(t+1)*T+ti]
+		if ftgt[t] == float(best) {
+			ex[t*4+1] = 1
+		}
+	}
+	copy(sh, matmul(ONES, tb, Tn, 1, D)+matmul(he, WF[ws:ws+D*D], Tn, D, D)+matmul(pr, WF[ws+2*D*D:ws+3*D*D], Tn, D, D)+matmul(ex, WF[ws+3*D*D:ws+3*D*D+4*D], Tn, 4, D))
+	gelu(sh)
+	so := scratch(7, Tn*4)
+	linear(ks+1, so, sh, Tn)
+	anySel := false
+	for t := 0; t < Tn; t++ {
+		if selok[t] != 0 && so[t*4] > 0 {
+			r.Sel[t] = 1
+			anySel = true
+		}
+	}
+	if !anySel {
+		return r // empty selection executes as hold
+	}
+	// percent head on [global, target]
+	pi := scratch(8, 2*D)
+	copy(pi[0:D], hn[0:D])
+	copy(pi[D:2*D], ht)
+	ph := scratch(9, D)
+	linear(kh+4, ph, pi, 1)
+	gelu(ph)
+	po := scratch(10, nOut(kh+5))
+	linear(kh+5, po, ph, 1)
+	bi, bp := 0, po[0]
+	for i := 0; i < 20; i++ {
+		if po[i] > bp {
+			bi, bp = i, po[i]
+		}
+	}
+	r.Tgt = float(best)
+	r.Pct = float((bi + 1) * 5)
+	return r
+}
+
+// ------------------------------------------------------- staged interface
+// nnbot.vex spreads a move over server frames through Begin / Step /
+// StageCost. On 32-planet maps a pass is a few ms and runs in one frame; at
+// 200 planets (264 tokens) it is ~45 ms, so it runs one stage per frame:
+// prep, each layer, heads.
+var Res Result
+var fStage int
+var fP int
+var fF int
+var fTok []float
+var fFtgt []float
+var fSelok []float
+var fGlob []float
+
+// Stages is how many Step calls a pass takes.
+func Stages() int { return LAYERS + 2 }
+
+// StageCost is a stage's work in about 0.1 ms units (a layer at T tokens is
+// ~T*T/4000 ms on the builtins): the room's MoveBudget per frame decides how
+// many stages run in one frame.
+func StageCost(k int) int {
+	T := 1 + fP + fF
+	return 1 + T*T/400 + 0*k
+}
+
+func Begin(P, F int, tok []float, ftgt []float, selok []float, glob []float) {
+	fP, fF, fTok, fFtgt, fSelok, fGlob = P, F, tok, ftgt, selok, glob
+	fStage = 0
+}
+
+func Step() bool {
+	if fStage == 0 {
+		fwdPrep(fP, fF, fTok, fGlob)
+	} else if fStage <= LAYERS {
+		fwdLayer(fStage-1, fP, fF, fFtgt)
+	} else {
+		Res = fwdHeads(fP, fF, fFtgt, fSelok)
+		fStage = 0
+		return true
+	}
+	fStage++
+	return false
+}

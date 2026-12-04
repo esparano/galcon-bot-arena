@@ -1,0 +1,30 @@
+Galcon vs Neural Net -- a Galcon Playtest mod (nets: reach6 + opening net opl1)
+Needs Galcon Playtest v0.0.51 or later (older copies of this mod no longer load there).
+
+1. Unzip this folder anywhere you can write to (the mod saves its data beside itself).
+2. Start Galcon Playtest. On the sign-in screen, tap the diskette at the top right
+   and pick the nnarcade folder inside this one.
+   (Or from a terminal: galcon -mod <path>/galcon_nn_mod/nnarcade)
+3. GALCON plays a 1v1. Pick who plays each side in the BLUE and RED rows:
+   you, the neural net, or the classic bots Waffle, Sparky and Sparky+ (blue = a bot:
+   you watch). The other options set symmetric or classic maps, whether you
+   see red's ship counts, the planet count (4-100),
+   frenzy mode (every planet starts owned, half each), the time limit (0-5
+   minutes, 0 = none), the game speed (25-400%), the countdown before the
+   clock starts, and the map generator (neutral production and cost ranges,
+   home ships, and the map shape: SPACING % between planets, MAP SIZE %,
+   WIDE % (stretch sideways), COST BY PRODUCTION; the defaults are the maps
+   the net trained on).
+   Handicaps: NN APM caps the net's moves per minute (240 = full strength;
+   about 120 = strong, 60 = roughly Waffle, 30 = weaker than Waffle), and
+   BLUE HOME / RED HOME set each side's starting ships.
+   OPENING NET (on by default): a second net, trained only on openings, plays
+   the net's first 10 seconds and the main net takes over. Untick it to play
+   the main net alone and compare.
+
+Your games are recorded in nnarcade/local.sqlite. If you beat
+it, sending that file (with local.sqlite-wal / -shm if present, game closed)
+helps find what it misplays.
+
+Keep the whole folder together: nnarcade uses the other folders next to it.
+Details on the bot: nnarcade/README.txt

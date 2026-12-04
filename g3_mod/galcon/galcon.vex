@@ -1,0 +1,332 @@
+package galcon
+
+// ID is the type for galcon item indices (N field, map keys).
+type ID float
+
+// XID is the type for external user IDs (player identifiers from outside galcon).
+type XID int
+
+// Items is a map of Galcon items, it is automatically synchronized with the host environment.
+var Items map[ID]Item
+var LastN ID
+var GUID int
+
+// Each Reset counts on from a salt drawn when the package starts, so every
+// new world gets a new GUID: a seeded map deals the same rand() numbers each
+// time it is dealt, so the GUID cannot come from rand() at Reset.
+var guidSalt = int(rand() * 0xffff_ffff)
+var guidCount int
+
+func Reset() {
+	// Seeded boards were tuned with Reset taking the seed's first number;
+	// still take it, so every seed deals the board it always has.
+	_ = rand()
+	guidCount++
+	GUID = (guidSalt + guidCount*0x9e3779b9) & 0xffff_ffff
+	Items = make(map[ID]Item, 16)
+	LastN = 0
+}
+func Next() ID {
+	LastN++
+	return LastN
+}
+func Insert(o Item) ID {
+	if o.N == 0 {
+		o.N = Next()
+	}
+	Items[o.N] = o
+	return o.N
+}
+
+// Item is a Galcon item, do not add, remove, or re-order the fields in this struct or the synchronization with the game will fail.
+type Item struct {
+	N          ID
+	XID        XID // the external user ID for this player
+	Type       float
+	X          float
+	Y          float
+	Radius     float
+	Source     ID
+	Target     ID
+	Production float
+	Ships      float
+	Team       ID
+	Owner      ID
+	Color      vec3
+	Parent     ID
+	Name       string
+	Image      string
+	Embed      string
+	Meta       string
+	Region     float
+	Flags      int
+	V          float
+	Vx         float
+	Vy         float
+	Rank       string // a user's rank flag: emoji layers, comma separated, bottom first ("rank9,stars3#ffcc00")
+}
+
+type Message struct {
+	XID    XID
+	Action string
+	Value  string
+}
+
+// Recv copies the next host message into msg.
+func Recv(msg *Message) bool {
+	return recv(msg)
+}
+
+const (
+	TypeNone       = 0.0
+	TypeTeam       = 1.0
+	TypeUser       = 2.0
+	TypePlanet     = 4.0
+	TypeFleet      = 8.0
+	TypeLine       = 32.0
+	TypeConnection = 64.0
+	TypeShip       = 128.0
+	TypeCircle     = 256.0
+	TypeTriangle   = 512.0
+
+	// FlagStealth hides fleet render units while leaving simulation and
+	// impact effects authoritative and visible.
+	FlagStealth = 1
+	// FlagFadeOut fades fleet render units during their first second of flight.
+	FlagFadeOut = 2
+	// FlagBilliards enables planet-only motion and collisions.
+	FlagBilliards = 4
+	// FlagCrash enables fleet-on-fleet attrition for a user's fleets.
+	FlagCrash = 8
+	// FlagNoHover removes an item from pointer hit testing.
+	FlagNoHover = 16
+	// FlagDotted renders line items as separated strokes.
+	FlagDotted = 32
+	// FlagMoving animates dotted line strokes from Source toward Target.
+	FlagMoving = 64
+	// FlagCurved renders a line as a quadratic Bezier through Vx, Vy.
+	FlagCurved = 128
+	// FlagRevealShips reveals ship counts on planets owned by a marked user to
+	// every viewer.
+	FlagRevealShips = 256
+	// FlagFog marks a planet as participating in connection-driven fog of war.
+	// Visibility is derived independently for each viewer.
+	FlagFog = 512
+	// FlagShield prevents hostile fleets from damaging or capturing a planet.
+	FlagShield = 1024
+	// FlagNoEnemyTarget prevents hostile players from targeting a planet.
+	FlagNoEnemyTarget = 2048
+	// FlagHideShips hides a planet's ship count from every viewer.
+	FlagHideShips = 4096
+	// FlagShake visually vibrates a planet without changing its simulation position.
+	FlagShake = 8192
+	// FlagArrow draws a line item as a guide arrow from Source to Target; the
+	// client lays it out every frame, so it follows a moving fleet. Vx, Vy is
+	// the point its bend leans away from.
+	FlagArrow = 16384
+)
+
+// NewUser returns a user item with normal gameplay multipliers. Authored modes
+// can change either multiplier after creation when a scenario calls for it.
+func NewUser() Item {
+	return Item{Type: TypeUser, Production: 1, V: 1}
+}
+
+// NeutralOwner is the N of the neutral "user" (always first item created)
+var NeutralOwner ID = 1
+
+// NeutralColor is the color used for neutral planets/items
+var NeutralColor = atoc("#555555")
+
+// ProductionToRadius converts a production value to a planet radius.
+// Formula: 8.0 + production * 0.16 (gives radius 8-24 for production 0-100)
+func ProductionToRadius(production float) float {
+	return 8.0 + production*0.16
+}
+
+// CalculateBounds computes game bounds based on total planet count.
+// Keeps the original 320 base height while widening the aspect ratio to 16:9.
+func CalculateBounds(totalPlanets float) vec4 {
+	const baseHeight = 320.0
+	const baseAspect = 16.0 / 9.0
+	const baseWidth = baseHeight * baseAspect
+	const baseArea = baseWidth * baseHeight
+	const basePlanets = 23
+	area := baseArea * totalPlanets / basePlanets
+	scale := sqrt(area / baseArea)
+	width := baseWidth * scale
+	height := baseHeight * scale
+	return vec4{-width / 2, -height / 2, width, height}
+}
+
+// CalcView computes actual game bounds from current planet positions.
+// Unlike CalculateBounds which estimates based on planet count, this
+// calculates the exact bounding box that contains all planets including
+// their radii. Returns vec4{x, y, width, height}.
+func CalcView(items map[ID]Item) vec4 {
+	const z = 65535.0
+	minx, maxx, miny, maxy := z, -z, z, -z
+	found := false
+
+	for _, o := range items {
+		if o.Type != TypePlanet {
+			continue
+		}
+		found = true
+		minx = min(minx, o.X-o.Radius)
+		maxx = max(maxx, o.X+o.Radius)
+		miny = min(miny, o.Y-o.Radius)
+		maxy = max(maxy, o.Y+o.Radius)
+	}
+
+	if !found {
+		return vec4{0, 0, 0, 0}
+	}
+
+	return vec4{minx, miny, maxx - minx, maxy - miny}
+}
+
+// Padding is the standard padding between planets.
+const Padding = 8
+
+// IsPlayerFleet returns true if the fleet was created by a player (client-side),
+// false if it was created by a bot (server-side).
+// Player fleets have the 0x800000 bit set, with player ID in bits 16-22.
+// Bot fleets have IDs without the 0x800000 bit set (server uses 23-bit range).
+func IsPlayerFleet(fleetID ID) bool {
+	return (int(fleetID) & 0x800000) != 0
+}
+
+func Settle(items map[ID]Item, bounds vec4) {
+	gcPad := 8.0
+	// this is to compensate for the loss of distance due to rounding
+	// so that units can still fit between them in all cases
+	// Sqrt(0.5) because it could be a rounding problem on both X and Y
+	gcPad += sqrt(0.5) // 0.7071067811865476
+
+	var res []Item
+	var weights []float
+	var dxs []float
+	var dys []float
+	var rounded []Item
+
+	for i := 0; i < 4; i++ {
+		var item Item
+		item.Radius = 72
+		res = append(res, item)
+		weights = append(weights, 1000*1000*1000)
+		dxs = append(dxs, 0)
+		dys = append(dys, 0)
+	}
+
+	for _, o := range items {
+		switch o.Type {
+		case TypePlanet:
+			var item Item
+			item.N = o.N
+			item.X = o.X
+			item.Y = o.Y
+			item.Radius = o.Radius + gcPad
+			res = append(res, item)
+			weights = append(weights, o.Radius*o.Radius)
+			dxs = append(dxs, 0)
+			dys = append(dys, 0)
+			o.Production = round(o.Production)
+			o.Ships = round(o.Ships)
+			rounded = append(rounded, o)
+		}
+	}
+	for _, o := range rounded {
+		items[o.N] = o
+	}
+
+	x1, y1 := bounds.x, bounds.y
+	x2, y2 := bounds.x+bounds.z, bounds.y+bounds.w
+
+	for i := 0; i < 16; i++ {
+		for j := range res {
+			res[j].X = max(x1+res[j].Radius, res[j].X)
+			res[j].X = min(x2-res[j].Radius, res[j].X)
+			res[j].Y = max(y1+res[j].Radius, res[j].Y)
+			res[j].Y = min(y2-res[j].Radius, res[j].Y)
+			dxs[j] = 0
+			dys[j] = 0
+		}
+		res[0].X, res[0].Y = x1, y1
+		res[1].X, res[1].Y = x2, y1
+		res[2].X, res[2].Y = x1, y2
+		res[3].X, res[3].Y = x2, y2
+
+		for j := 0; j < len(res); j++ {
+			a := res[j]
+			for k := j + 1; k < len(res); k++ {
+				b := res[k]
+				dx := b.X - a.X
+				dy := b.Y - a.Y
+				r := a.Radius + b.Radius
+				rr := r * r
+				dd := dx*dx + dy*dy
+				if dd <= rr {
+					d := sqrt(dd)
+					if d < 0.001 {
+						d = 1.0
+						dx = 2*rand() - 1
+						dy = 2*rand() - 1
+					}
+					wa := weights[j]
+					wb := weights[k]
+					w := wa + wb
+					mx := (a.X*wa + b.X*wb) / w
+					my := (a.Y*wa + b.Y*wb) / w
+					dxs[j] += (mx - (r*wb*dx)/(d*w)) - a.X
+					dys[j] += (my - (r*wb*dy)/(d*w)) - a.Y
+					dxs[k] += (mx + (r*wa*dx)/(d*w)) - b.X
+					dys[k] += (my + (r*wa*dy)/(d*w)) - b.Y
+				}
+			}
+		}
+
+		for i := range res {
+			res[i].X += dxs[i]
+			res[i].Y += dys[i]
+		}
+		for j := range res {
+			res[j].X = round(res[j].X)
+			res[j].Y = round(res[j].Y)
+			res[j].Radius = round(res[j].Radius)
+		}
+	}
+
+	for _, e := range res {
+		if e.N == 0 {
+			continue
+		}
+		o := items[e.N]
+		o.X = e.X
+		o.Y = e.Y
+		items[e.N] = o
+	}
+}
+
+// SettleItems returns a settled copy of items without touching the input slice
+// or the global Items map. Slice positions and original item IDs are preserved.
+func SettleItems(items []Item, bounds vec4) []Item {
+	work := make(map[ID]Item, len(items))
+	var originalNs []ID
+
+	for i, item := range items {
+		originalNs = append(originalNs, item.N)
+		item.N = ID(i + 1)
+		work[item.N] = item
+	}
+
+	Settle(work, bounds)
+
+	var settled []Item
+	for i, originalN := range originalNs {
+		item := work[ID(i+1)]
+		item.N = originalN
+		settled = append(settled, item)
+	}
+	return settled
+}

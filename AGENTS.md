@@ -14,3 +14,18 @@
 
 ## HiveMind Optimization Protocol
 - Before tuning, gating, or promoting HiveMind profiles, read `galcon_bot_arena/bots/hivemind/OPTIMIZATION.md` (covers the Pooled Multi-Map Gate in `scripts/hivemind_opt/`, untouched seed ledger, strict 1-send/tick & no-hard-thresholds rules, and `<= 6` total CPU threads cap).
+
+## Galcon Playtest (g3) Bot Testing Mod (`g3_mod/`)
+- Extended copy of Waffle's `galcon_nn_mod` (`reach6` + `opl1`) living in `g3_mod/` with:
+  - **Standalone pure-VEX MiniZero Entity Transformer (`MZ ETF`)** in `g3_mod/mznet/` (re-export any checkpoint with `python -m galcon_bot_arena.g3_bridge.export_minizero_vex --model <pt> --out g3_mod/mznet --parity`, verify via `vexigo.exe test mznet`).
+  - **SQLite IPC bridge (`g3_mod/bridge/` + `galcon_bot_arena.g3_bridge`)** serving `MZ MCTS` (50-sim Entity TF MCTS), `GEN 6.5` / `GEN 6.5+` (AClaybrook), `HIVEMIND`, and `ARENA BOT` (any of the 15 `galcon-bot-arena` bots typed in the menu).
+- **Important Steam launch gotcha:** Do **not** launch `galcon.exe` directly outside Steam (it hits `SteamAPI_RestartAppIfNecessary()` and exits with code 0). Always launch Galcon Playtest (AppID `5155210`) via Steam:
+  ```powershell
+  Start-Process "C:\Program Files (x86)\Steam\steam.exe" -ArgumentList @("-applaunch", "5155210", "-mod", "C:\Users\Evan\Documents\GitHub\galcon-bot-arena\g3_mod\nnarcade")
+  ```
+- **Start the external bot bridge** (WSL2 full-C++ worker on `127.0.0.1:17420` + native Windows SQLite WAL relay watching `g3_mod\nnarcade\local.sqlite`, defaulting to `--device cpu` so GPU training runs aren't disturbed):
+  ```powershell
+  C:\Users\Evan\Documents\GitHub\galcon-bot-arena\g3_mod\start_bridge.ps1
+  ```
+  - Pass `-Local` to run natively on Windows Python without WSL2, `-Device cuda` for GPU inference, or `-MzModel <pt> -MzSims <N>` to test other MiniZero Entity Transformer checkpoints.
+  - Press **F5** inside Galcon Playtest after starting the bridge to refresh the menu indicator to `BRIDGE: ONLINE`.

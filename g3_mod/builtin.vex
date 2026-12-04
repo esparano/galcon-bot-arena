@@ -1,0 +1,262 @@
+package builtin
+
+// This file documents the Galcon-specific builtin functions available in VEX scripts.
+
+import (
+	"galcon"
+)
+
+// =============================================================================
+// MESSAGING BUILTINS
+// =============================================================================
+
+// send sends a message to the host environment.
+//
+// Messages are used to communicate with the game client, triggering UI actions,
+// state changes, or sending commands. Common message actions include:
+//   - "/reset"    : Reset the game state
+//   - "/grid"     : Display a grid UI (Value should be JSON-encoded grid.Grid;
+//     Grid.Quit optionally supplies the top-left close action)
+//   - "/state"    : Set the game state string. Optional args suggest the
+//     background for players whose matching setting is "any":
+//     "backgroundStyle=" a style name (e.g. "pillars") and
+//     "backgroundColors=" a colorway preset name or "#primary,#accent" hex pair
+//   - "/title"    : Set the play status line at the top (keep it short: the
+//     clock and at most one live status)
+//   - "/caption"  : Set the standing caption centered right under the title
+//     (progress, what is happening); "" clears it
+//   - "/tooltip"  : "ID TEXT" pins a tooltip to item ID that never fades and
+//     opens on whichever side fits clear of the other planets; "ID" alone
+//     removes it, "" removes all
+//   - "/guide"    : "TARGET [VALUE] [TEXT]" points a tooltip at play
+//     chrome: "percent N" (the slider tick or corner readout; TEXT defaults
+//     to how to pick N on the player's device), "pause", "versus [N]" (the
+//     Nth section of the versus bar from 1, or the whole bar), or "title";
+//     one at a time, "" clears it
+//   - "/selected" : "on" asks the client to report what the player selects:
+//     it sends "/selected N N ..." (the selected planets' item IDs) back
+//     whenever that changes during play, until the next "/reset"
+//   - "/chat"     : Enable/disable chat ("true"/"false")
+//   - "/exit"     : Return the current client session to the login screen
+//   - "/tell"     : "ITEM /action [value]" hands "/action value" to the
+//     script embed of the grid item named ITEM, which reads it with recv
+//   - "/shake"    : Shake the client view ("seconds pixels frequency-hz")
+//
+// Example:
+//
+//	send(galcon.Message{Action: "/reset"})
+//	send(galcon.Message{Action: "/title", Value: "Score: 100"})
+//
+// An embed in a grid the server sent has send too, when its item is enabled
+// (grid.Custom is the live cell for a game; a Button works too; a disabled
+// item, such as a Label with no Value, only draws). What it sends goes back
+// to that server as the player's own message, so a room hears from it as it
+// hears a button press. Only actions starting with "/" pass, at most 4 a
+// frame and 20 a second:
+//
+//	send(galcon.Message{Action: "/score", Value: "120"})
+func send(galcon.Message)
+
+// recv receives a message from the host environment into the provided message struct.
+// Returns true if a message was received, false if the message queue is empty.
+//
+// Messages are queued and should be processed in a loop until recv returns false.
+// An embed in a grid hears what the server sends it with "/tell" here.
+// Common incoming message actions include:
+//   - "_join"     : A player joined (XID contains player ID, Value contains name)
+//   - "/pause"    : Game pause requested
+//   - "/quit"     : Player quit
+//   - Custom actions from UI button presses (matching the button's Value field)
+//
+// Example:
+//
+//	var msg galcon.Message
+//	for recv(&msg) {
+//	    if msg.Action == "_join" {
+//	        playerID = msg.XID
+//	        playerName = msg.Value
+//	    }
+//	}
+//
+// The host registration treats msg as a writable ptr(any). Callers pass a
+// *galcon.Message.
+func recv(msg any) bool
+
+// User effect embeds may implement:
+//
+//	func particleEvent(event string, position vec2, radius float, heading float, ownerColor vec3)
+//
+// A successful call owns the event even when it emits nothing. The position
+// and radius use the embed's 256-unit draw space, so the module can retain,
+// simulate, and render its own effects from main.
+
+// srand seeds the pseudo-random generator used by rand(). Reusing the same
+// seed reproduces the same random sequence.
+func srand(seed int)
+
+// =============================================================================
+// RENDERING BUILTINS - MODE CONTROL
+// =============================================================================
+
+// zmode sets the rendering mode for subsequent drawing calls.
+// The mode string is a combination of single-character flags:
+//
+// Size flags (stackable, up to 3x for max size):
+//
+//	'l' or 'x'  : Increase line/point size (use 'xx' or 'xxx' for larger)
+//
+// Glow flags (stackable, up to 3x for max glow):
+//
+//	'g'         : Add glow effect (use 'gg' or 'ggg' for more glow)
+//
+// Blend mode flags (mutually exclusive):
+//
+//	'a'         : Additive blending (bright, luminous effects)
+//	'd'         : Diffuse blending (soft, scattered light)
+//	'o'         : Border/outline mode
+//
+// Special effect flags:
+//
+//	'b'         : Burn effect (bright color boost)
+//	'm'         : Meteor effect (trailing/motion blur style)
+//
+// Depth flag:
+//
+//	'z'         : Enable Z-depth testing
+//
+// Fill flag:
+//
+//	'f'         : ztri/ztris also draw their visible triangles as solid
+//	              fills in their colors (see ztris), below the lines.
+//	              With 'o' they are shadow fills instead: they darken what
+//	              is behind them by the shadow opacity setting, once per
+//	              pixel however many overlap, and ignore their colors
+//
+// Example:
+//
+//	zmode("agg")    // Additive blend with double glow (fireworks)
+//	zmode("zfg")    // Glowing solid faces
+//	zmode("bgx")    // Burn effect with glow and larger size
+//	zmode("xx")     // Double line thickness
+//	zmode("")       // Reset to default mode
+func zmode(mode string)
+
+// blit draws one centered textured quad in the current draw space. Size may
+// have different X/Y components for nonuniform scaling; a negative component
+// flips that axis. Rotation is in radians around position. zmode("a") selects
+// additive blending.
+func blit(name string, position vec2, size vec2, rotation float, color vec3, alpha float)
+
+// blits draws one texture as a batch. Positions determine the item count. Each
+// remaining primitive argument may be one value broadcast to every item or a
+// slice with the same length as positions.
+func blits(name string, positions []vec2, sizes any, rotations any, colors any, alphas any)
+
+// =============================================================================
+// RENDERING BUILTINS - PRIMITIVES
+// =============================================================================
+
+// line draws a line segment between two 3D points with the specified color.
+//
+// Parameters:
+//   - start: Starting point as vec3 (x, y, z)
+//   - end: Ending point as vec3 (x, y, z)
+//   - color: RGB color as vec3 (r, g, b), each component 0.0-1.0
+//   - face: (optional) Face index for culling/grouping
+//
+// The Z coordinate affects depth sorting when zmode includes 'z'.
+// For 2D rendering, use z=0 for both points.
+//
+// Example:
+//
+//	line(vec3(0, 0, 0), vec3(100, 100, 0), vec3(1, 0, 0))  // Red line
+//	line(a, b, color, 1)  // With face index
+func line(start vec3, end vec3, color vec3)
+
+// lines draws multiple line segments efficiently in a batch.
+// Each pair of consecutive points in the positions slice forms a line segment.
+//
+// Parameters:
+//   - positions: Slice of vec3 points, every 2 points = 1 line segment
+//   - colors: A single vec3 (same color for all), a slice with one color per
+//     line, or a slice with one color per point, which draws each line as a
+//     gradient from its first point's color to its second's (4 bits per channel)
+//   - faces: (optional) Either a single float or slice of face indices
+//
+// Example:
+//
+//	pts := []vec3{vec3(0,0,0), vec3(10,10,0), vec3(20,0,0), vec3(30,10,0)}
+//	lines(pts, []vec3{vec3(1,0,0)}, []float{0})  // All red, single face
+//	lines(pts, vec3(1,1,1))                       // All white, simpler form
+//	lines(pts, []vec3{c0, c1, c2, c3}, []float{0}) // Per-point gradients
+func lines(positions []vec3, colors any, faces any)
+
+// ztri creates an occluding triangle that obscures lines behind it.
+//
+// Unlike a filled triangle, ztri acts like a z-buffer region - it does not
+// render a visible surface, but instead blocks/culls lines that fall behind it
+// in z-depth. Think of it as a "black" triangle that masks geometry.
+//
+// Parameters:
+//   - a, b, c: The three vertices of the triangle as vec3
+//   - color: (optional) Horizon color as vec3. When two adjacent triangles meet,
+//     the edge between them (the "horizon") may be rendered in this color
+//     if one triangle is visible and the other is not. If both triangles
+//     are visible, the horizon edge is not drawn. Defaults to black.
+//   - face: (optional) Face index for grouping. Lines with the same face index
+//     as a triangle will NOT be culled by that triangle, even if they
+//     are geometrically behind it. This allows lines that belong to a
+//     face to remain visible regardless of z-depth.
+//
+// Example:
+//
+//	ztri(vec3(-10,0,0), vec3(10,0,0), vec3(0,20,0), vec3(0,0,1), 1)  // Face 1, blue horizon
+//	ztri(a, b, c)  // Default: no horizon color, no face
+func ztri(a vec3, b vec3, c vec3, color vec3)
+
+// ztris creates multiple occluding triangles efficiently in a batch.
+// Every 3 consecutive points in the vertices slice forms a triangle.
+//
+// Like ztri, these triangles act as z-buffer regions that obscure lines behind
+// them rather than rendering visible surfaces.
+//
+// Parameters:
+//   - vertices: Slice of vec3 points, every 3 points = 1 triangle
+//   - colors: (optional) Horizon colors. Single vec3 for all triangles, slice
+//     matching triangle count, or slice matching the vertex count. The
+//     horizon color is rendered at edges where an adjacent triangle is not
+//     visible. Defaults to black. In zmode "f" the colors instead fill the
+//     visible triangles, and per-vertex colors blend across each face as a
+//     gradient. Fills are depth tested whole, by their centroid.
+//   - faces: (optional) Face indices. Single float for all triangles, or slice
+//     matching triangle count. Lines sharing a face index with a triangle
+//     will not be culled by that triangle.
+//
+// Example:
+//
+//	tris := []vec3{a1,b1,c1, a2,b2,c2}  // 2 triangles
+//	ztris(tris, []vec3{color1, color2}, []float{1, 2})  // Different faces
+//	ztris(tris, []vec3{white}, []float{1})              // Same face for all
+//	ztris(tris)                                          // No color/face
+//	zmode("zf")
+//	ztris(tris, []vec3{c0,c1,c2, c3,c4,c5}, []float{1})  // Gradient fills
+func ztris(vertices []vec3, colors any, faces any)
+
+// =============================================================================
+// RENDERING BUILTINS - TEXT
+// =============================================================================
+
+// ztext draws text at the specified position with given size and color.
+//
+// Parameters:
+//   - pos: Position as vec2 (x, y) or vec4 (x, y, align, valign)
+//     For vec4: align (0=left, 1=center, 2=right), valign (0=top, 1=middle, 2=bottom)
+//   - text: The string to display
+//   - size: Font size in pixels
+//   - color: RGB color as vec3 (r, g, b), each component 0.0-1.0
+//
+// Example:
+//
+//	ztext(vec2(0, 100), "Score: 100", 16, vec3(1, 1, 1))     // White text at top
+//	ztext(vec4(0, 0, 1, 1), "CENTERED", 24, vec3(1, 0, 0))   // Red centered text
+func ztext(pos any, text string, size float, color vec3)

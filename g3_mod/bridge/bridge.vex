@@ -1,0 +1,308 @@
+package bridge
+
+import (
+	"galcon"
+)
+
+// SQLite IPC client for external bots (MiniZero MCTS, AClaybrook Gen 6.5, and
+// galcon-bot-arena bots) served by `python -m galcon_bot_arena.g3_bridge`.
+//
+// Each bot seat (slot 0 = red, slot 1 = blue) can have one non-blocking request
+// in flight at a time. Request() writes a compact JSON board snapshot into
+// local.sqlite (table bridge_req); Poll() checks bridge_resp each 60 Hz frame
+// and applies every returned Send/Redirect order to galcon.Items.
+
+type Snap struct {
+	Me     int         `json:"me"`
+	T      float       `json:"t"`
+	W      float       `json:"w"`
+	H      float       `json:"h"`
+	LimitS float       `json:"limit_s"`
+	Redir  int         `json:"redir"`
+	P      [][]float   `json:"p"` // [id, ownRel(1=me,2=opp,0=neut), ships, x, y, prod, rad]
+	F      [][]float   `json:"f"` // [id, ownRel, ships, x, y, srcId, tgtId, rad]
+}
+
+type Order struct {
+	K string `json:"k"` // "S" send, "R" redirect
+	S int    `json:"s"` // source planet ID
+	D int    `json:"d"` // destination planet ID
+	P int    `json:"p"` // send percent (1..100)
+	F int    `json:"f"` // fleet ID (redirect)
+}
+
+type respRow struct {
+	Orders string
+	Err    string
+	Ms     float
+}
+
+type metaRow struct {
+	Val string
+}
+
+var tablesReady bool
+var seq int
+
+// Two independent slots: 0 = red (Bot), 1 = blue (Player)
+var reqID = []int{0, 0}
+var reqMe = []int{0, 0}
+var reqAtMS = []int{0, 0}
+var reqBot = []string{"", ""}
+
+// TimeoutMS drops a pending request if the external bridge isn't running,
+// keeping the game completely responsive.
+const TimeoutMS = 2000
+
+// LastErr / LastMs expose diagnostics for logging.
+var LastErr string
+var LastMs float
+var WarnedOffline bool
+
+func EnsureTables() {
+	if tablesReady {
+		return
+	}
+	_, err := exec(`CREATE TABLE IF NOT EXISTS bridge_req (
+		id INTEGER PRIMARY KEY,
+		bot TEXT NOT NULL,
+		side INTEGER NOT NULL,
+		t REAL NOT NULL,
+		state_json TEXT NOT NULL,
+		status TEXT NOT NULL DEFAULT 'pending',
+		created_ms INTEGER NOT NULL
+	)`)
+	if !isempty(err) {
+		println("bridge: create bridge_req -", err)
+		return
+	}
+	_, err = exec(`CREATE TABLE IF NOT EXISTS bridge_resp (
+		req_id INTEGER PRIMARY KEY,
+		orders_json TEXT NOT NULL,
+		err TEXT NOT NULL DEFAULT '',
+		ms REAL NOT NULL DEFAULT 0
+	)`)
+	if !isempty(err) {
+		println("bridge: create bridge_resp -", err)
+		return
+	}
+	_, err = exec(`CREATE TABLE IF NOT EXISTS bridge_meta (
+		key TEXT PRIMARY KEY,
+		val TEXT NOT NULL
+	)`)
+	if !isempty(err) {
+		println("bridge: create bridge_meta -", err)
+		return
+	}
+	tablesReady = true
+}
+
+// Online reports whether the bridge daemon has written a heartbeat row.
+// (VEX millis() is monotonic process time rather than Unix epoch, so we check
+// whether heartbeat_ms has changed recently or exists.)
+var lastSeenHB string
+var lastHBChangeMS int
+
+func Online() bool {
+	EnsureTables()
+	var row metaRow
+	err := queryrow(&row, `SELECT val AS Val FROM bridge_meta WHERE key = 'heartbeat_ms'`)
+	if !isempty(err) || len(row.Val) == 0 {
+		return false
+	}
+	now := millis()
+	if row.Val != lastSeenHB {
+		lastSeenHB = row.Val
+		lastHBChangeMS = now
+		return true
+	}
+	// Consider online if heartbeat updated within the last 5 seconds
+	return lastHBChangeMS > 0 && (now-lastHBChangeMS) < 5000
+}
+
+func Busy(slot int) bool {
+	return reqID[slot] != 0
+}
+
+func CancelAll() {
+	reqID[0], reqID[1] = 0, 0
+	reqMe[0], reqMe[1] = 0, 0
+	reqAtMS[0], reqAtMS[1] = 0, 0
+	reqBot[0], reqBot[1] = "", ""
+	WarnedOffline = false
+}
+
+func isNeutral(owner galcon.ID) bool {
+	if owner == 0 {
+		return true
+	}
+	u := galcon.Items[owner]
+	return u.Team == 0
+}
+
+func ownRel(owner galcon.ID, me int) float {
+	if owner == galcon.ID(me) {
+		return 1
+	}
+	if isNeutral(owner) {
+		return 0
+	}
+	return 2
+}
+
+// Request serializes the current Galcon 3 board into bridge_req for `botKey`.
+func Request(slot int, botKey string, me int, t, w, h, limitS float, allowRedir bool) bool {
+	if reqID[slot] != 0 {
+		return false
+	}
+	EnsureTables()
+	if !tablesReady {
+		return false
+	}
+	owns := false
+	var snap Snap
+	snap.Me = me
+	snap.T = t
+	snap.W = w
+	snap.H = h
+	snap.LimitS = limitS
+	if allowRedir {
+		snap.Redir = 1
+	}
+	for _, o := range galcon.Items {
+		if o.Type == galcon.TypePlanet {
+			rel := ownRel(o.Owner, me)
+			if rel == 1 {
+				owns = true
+			}
+			snap.P = append(snap.P, []float{float(o.N), rel, o.Ships, o.X, o.Y, o.Production, o.Radius})
+		} else if o.Type == galcon.TypeFleet {
+			rel := ownRel(o.Owner, me)
+			snap.F = append(snap.F, []float{float(o.N), rel, o.Ships, o.X, o.Y, float(o.Source), float(o.Target), o.Radius})
+		}
+	}
+	if !owns {
+		return false
+	}
+	seq++
+	now := millis()
+	id := now*1000 + (seq % 1000)
+	if id <= 0 {
+		id = seq
+	}
+	payload := jsonenc(snap)
+	_, err := exec(
+		`INSERT INTO bridge_req (id, bot, side, t, state_json, status, created_ms) VALUES (?, ?, ?, ?, ?, 'pending', ?)`,
+		id, botKey, slot, t, payload, now,
+	)
+	if !isempty(err) {
+		LastErr = string(err)
+		println("bridge: insert req failed -", err)
+		return false
+	}
+	reqID[slot] = id
+	reqMe[slot] = me
+	reqAtMS[slot] = now
+	reqBot[slot] = botKey
+	return true
+}
+
+// Poll checks whether the bridge has replied to slot's pending request.
+// Returns (finished, appliedOrders).
+func Poll(slot int) (bool, int) {
+	id := reqID[slot]
+	if id == 0 {
+		return false, 0
+	}
+	var row respRow
+	err := queryrow(&row, `SELECT orders_json AS Orders, err AS Err, ms AS Ms FROM bridge_resp WHERE req_id = ?`, id)
+	if !isempty(err) {
+		// Not ready yet; check timeout
+		if millis()-reqAtMS[slot] > TimeoutMS {
+			if !WarnedOffline {
+				println("bridge: timeout waiting for", reqBot[slot], "- start g3_mod/start_bridge.ps1")
+				WarnedOffline = true
+			}
+			_, uerr := exec(`UPDATE bridge_req SET status = 'timeout' WHERE id = ?`, id)
+			if !isempty(uerr) {
+				LastErr = string(uerr)
+			}
+			reqID[slot] = 0
+			return true, 0
+		}
+		return false, 0
+	}
+	WarnedOffline = false
+	me := reqMe[slot]
+	reqID[slot] = 0
+	LastMs = row.Ms
+	LastErr = row.Err
+	if len(row.Err) > 0 {
+		println("bridge: bot error -", row.Err)
+		return true, 0
+	}
+	if len(row.Orders) <= 2 {
+		return true, 0
+	}
+	var orders []Order
+	derr := jsondec(row.Orders, &orders)
+	if !isempty(derr) {
+		println("bridge: decode orders failed -", derr, row.Orders)
+		return true, 0
+	}
+	return true, applyOrders(me, orders)
+}
+
+func applyOrders(me int, orders []Order) int {
+	done := 0
+	for i := 0; i < len(orders); i++ {
+		ord := orders[i]
+		if ord.K == "S" {
+			if ord.S <= 0 || ord.D <= 0 || ord.S == ord.D {
+				continue
+			}
+			p, ok := galcon.Items[galcon.ID(ord.S)]
+			if !ok || p.Type != galcon.TypePlanet || p.Owner != galcon.ID(me) {
+				continue
+			}
+			tp, tok := galcon.Items[galcon.ID(ord.D)]
+			if !tok || tp.Type != galcon.TypePlanet {
+				continue
+			}
+			pct := clamp(float(ord.P), 1.0, 100.0)
+			ships := floor(p.Ships*pct/100.0 + 0.5)
+			if ships <= 0 {
+				continue
+			}
+			p.Ships -= ships
+			galcon.Items[galcon.ID(ord.S)] = p
+			galcon.Insert(galcon.Item{
+				Type:   galcon.TypeFleet,
+				Owner:  galcon.ID(me),
+				Team:   galcon.Items[galcon.ID(me)].Team,
+				Ships:  ships,
+				Source: galcon.ID(ord.S),
+				Target: galcon.ID(ord.D),
+				X:      p.X,
+				Y:      p.Y,
+			})
+			done++
+		} else if ord.K == "R" {
+			if ord.F <= 0 || ord.D <= 0 {
+				continue
+			}
+			f, ok := galcon.Items[galcon.ID(ord.F)]
+			if !ok || f.Type != galcon.TypeFleet || f.Owner != galcon.ID(me) || f.Target == galcon.ID(ord.D) {
+				continue
+			}
+			tp, tok := galcon.Items[galcon.ID(ord.D)]
+			if !tok || tp.Type != galcon.TypePlanet {
+				continue
+			}
+			f.Target = galcon.ID(ord.D)
+			galcon.Items[galcon.ID(ord.F)] = f
+			done++
+		}
+	}
+	return done
+}

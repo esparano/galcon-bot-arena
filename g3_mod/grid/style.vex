@@ -1,0 +1,242 @@
+package grid
+
+// One look for expanding screens built from tables: a short type scale, a
+// calm palette with one accent per screen, and an even spacing scale. Screens
+// read at a glance on a phone held either way, so text never shrinks to fit;
+// tables drop columns or wrap instead.
+const (
+	DisplaySize      = 22
+	DisplaySmallSize = 17
+	HeadingSize      = 10
+	BodySize         = 8
+	CaptionSize      = 7
+
+	// Every color is flat: each channel repeats its nibble, because mixed
+	// nibbles render as a gradient across the text.
+	InkColor       = 0xddeeff
+	BodyColor      = 0xbbccdd
+	LabelColor     = 0x8899aa
+	MutedColor     = 0x445566
+	GainColor      = 0x55ff77
+	LossColor      = 0xff5544
+	WarnColor      = 0xffbb55
+	SelfFillColor  = 0x331133
+	PanelFillColor = 0x000011
+	BandFillColor  = 0x112233
+
+	// A dim dash stands in for a value that does not exist yet.
+	EmptyValue = "-"
+
+	SectionGap = 8.0
+	StackGap   = 4.0
+	ListGap    = 3.0
+	DenseGap   = 2.0
+	PanelPad   = 5.0
+	// TileGap spaces a wall of framed tiles or cards. It matches the tables'
+	// fixed column gap, so frames sit one grid gutter apart both ways and a
+	// flowing wall keeps its rhythm when the screen turns.
+	TileGap = 6.0
+
+	// Thumb-sized controls: pager buttons, toggles, and centered menus.
+	PagerWidth       = 64.0
+	ToggleCellSize   = 12.0
+	MenuButtonSize   = 14
+	MenuButtonWidth  = 160.0
+	MenuButtonHeight = 30.0
+	MenuGap          = 8.0
+)
+
+// PanelRef places a data table on a dark panel inside one glowing frame in
+// the screen's accent color: the frame carries the neon and the quiet
+// interior keeps the data readable over busy backgrounds.
+func PanelRef(name string, x int, y int, cols int, accent int) Choice {
+	return Choice{
+		Type: TableRef, Name: name, X: x, Y: y, Cols: cols,
+		Border: true, Color: accent, Fill: PanelFillColor,
+	}
+}
+
+// ModeIcon names the pictogram for a game mode, so the mode reads before
+// its name does: ships nose to nose for 1v1, two pairs for 2v2, four
+// converging for ffa, a bolt for zap, shuffled arrows for any, and a grid
+// for every mode at once. Other modes have none.
+func ModeIcon(mode string) string {
+	switch mode {
+	case "1v1", "2v2", "ffa", "zap", "any", "all":
+		return "mode-" + mode
+	}
+	return ""
+}
+
+// Text is a passive bold label at one of the type scale's sizes.
+func Text(body string, x int, y int, size int, color int) Choice {
+	return Choice{
+		Type: Label, Body: body, X: x, Y: y, Size: size, Bold: true, Color: color,
+		Disabled: true, Ignore: true,
+	}
+}
+
+// RowBand is a full-width row cell, like an HTML <tr>. It carries the row's
+// growth so spare width and height spread evenly, and fill shades it.
+func RowBand(name string, y int, cols int, fill int) Choice {
+	return Choice{
+		Type: Label, Name: name, Y: y, Cols: cols, Grow: 1, Fill: fill,
+		Disabled: true, Ignore: true,
+	}
+}
+
+// TableToggle is a checkbox sized to sit in a table cell beside its label.
+// Sharing group with the label lets the pair light up and click together.
+func TableToggle(name string, value string, group string, x int, y int, checked bool, disabled bool) Choice {
+	return Choice{
+		Type: Toggle, Name: name, Value: value, Group: group, X: x, Y: y,
+		Size: BodySize, CellWidth: ToggleCellSize, CellHeight: ToggleCellSize,
+		Checked: checked, Disabled: disabled,
+	}
+}
+
+// Pager is a table's last row: prev and next buttons at the edges with the
+// range between them. prev and next are the actions; empty disables one.
+func Pager(label string, y int, cols int, prev string, next string, accent int) []Choice {
+	return []Choice{
+		pagerButton("prev", prev, 0, y, cols, -1, accent),
+		{
+			Type: Label, Body: label, Y: y, Cols: cols, Size: BodySize, Bold: true, Color: LabelColor,
+			Disabled: true, Ignore: true, Effect: "none",
+		},
+		pagerButton("next", next, 0, y, cols, 1, accent),
+	}
+}
+
+// PageFill pads a short last page with undrawn copies of a record row, row
+// by row from y up to end, so every page of a board measures alike and paging
+// to the last page never reflows the screen. Pass the page's first record
+// row, its row band included so the blanks share spare height as records do.
+func PageFill(row []Choice, y int, end int) []Choice {
+	fill := []Choice{}
+	for ; y < end; y++ {
+		for _, cell := range row {
+			fill = append(fill, unseen(cell, y))
+		}
+	}
+	return fill
+}
+
+// ColumnSizerDepth is how many of a column's longest cells stand in for its
+// widest one.
+const ColumnSizerDepth = 3
+
+// ColumnSizers sizes each column by its longest cells on any page, so a
+// narrow screen drops the same columns on every page and paging never brings
+// a column back or takes one away. cells are the records' cells from every
+// page; the sizers go in row y, which must be a record row so they add no
+// height. Cells spanning several columns, like row bands, are skipped.
+func ColumnSizers(cells []Choice, y int) []Choice {
+	longest := [][]Choice{}
+	for _, cell := range cells {
+		if cell.Cols > 1 {
+			continue
+		}
+		for len(longest) <= cell.X {
+			longest = append(longest, []Choice{})
+		}
+		kept := append(longest[cell.X], cell)
+		if len(kept) > ColumnSizerDepth {
+			shortest := 0
+			for k := range kept {
+				if len(kept[k].Body) < len(kept[shortest].Body) {
+					shortest = k
+				}
+			}
+			kept = append(kept[:shortest], kept[shortest+1:]...)
+		}
+		longest[cell.X] = kept
+	}
+	sizers := []Choice{}
+	for _, column := range longest {
+		for _, cell := range column {
+			sizers = append(sizers, unseen(cell, y))
+		}
+	}
+	return sizers
+}
+
+// unseen copies a cell as an undrawn placeholder that measures as the cell
+// does. It has no name or action, so it is never drawn, clicked, or sent
+// with the form.
+func unseen(cell Choice, y int) Choice {
+	cell.Type, cell.Y = Hidden, y
+	cell.Name, cell.Value, cell.Tooltip = "", "", ""
+	return cell
+}
+
+func pagerButton(body string, value string, x int, y int, cols int, align int, accent int) Choice {
+	color := accent
+	if value == "" {
+		color = MutedColor
+	}
+	icon := "right"
+	if align < 0 {
+		icon = "left"
+	}
+	return Choice{
+		Type: Button, Body: body, Icon: icon, Name: "action", Value: value, X: x, Y: y, Cols: cols,
+		CellWidth: PagerWidth, CellAlign: align, Size: BodySize, Bold: true,
+		Border: true, Fill: PanelFillColor, Color: color, Disabled: value == "", Effect: "none",
+	}
+}
+
+// Card registers a clickable card under name: a framed button the size of the
+// card with content drawn over it, so the whole card is one click target.
+// Content children should be Disabled and Ignore so clicks reach the button.
+func Card(m *Grid, name string, button Choice, content Table) {
+	content.ExpandX = true
+	content.ExpandY = true
+	if content.Pad == 0 {
+		content.Pad = PanelPad
+	}
+	AddTable(m, name+"-body", content)
+	button.Type = Button
+	button.Grow = 1
+	button.Border = true
+	AddTable(m, name, Table{ExpandX: true, ExpandY: true, Items: []Choice{
+		button,
+		{Type: TableRef, Name: name + "-body"},
+	}})
+}
+
+// PageLabel describes which slice of total rows a page shows.
+func PageLabel(page int, pageSize int, total int) string {
+	if total <= 0 {
+		return "0 / 0"
+	}
+	return str(page*pageSize+1) + "-" + str(min((page+1)*pageSize, total)) + " / " + str(total)
+}
+
+// Menu is a centered stack of large, thumb-sized buttons that reads the same
+// held upright or sideways. Primary actions take the screen's attention.
+func Menu(m *Grid, name string, actions []ActionItem) {
+	menu := Table{RowGap: MenuGap}
+	for i, action := range actions {
+		value := action.Name
+		if value == "" {
+			value = "action"
+		}
+		menu.Items = append(menu.Items, Choice{
+			Type: Button, Body: action.Label, Name: value, Value: action.Value, Y: i,
+			Tooltip: action.Tooltip, Color: action.Color, Disabled: action.Disabled,
+			Size: MenuButtonSize, CellWidth: MenuButtonWidth, CellHeight: MenuButtonHeight,
+			Attention: action.Primary && !action.Disabled, MixedCase: action.MixedCase,
+		})
+	}
+	AddTable(m, name, menu)
+	m.Items = append(m.Items, Choice{Type: TableRef, Name: name, Cols: max(m.Cols, int(1)), Rows: max(m.Rows, int(1))})
+}
+
+// Trim keeps a name to limit characters so table columns stay narrow.
+func Trim(body string, limit int) string {
+	if len(body) <= limit {
+		return body
+	}
+	return body[0:limit]
+}

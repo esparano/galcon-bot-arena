@@ -1,0 +1,698 @@
+// Package nibbles is a two-player snake game that runs inside a grid cell:
+// the arcade room shows it with Choice{Embed: "nibbles"}. It runs on the
+// player's machine, so it is smooth however far away the server is, and it
+// tells the server how the game ended with send: when both snakes are out of
+// lives it sends "/nibbles-over" with its game number (the "game" in its
+// address, "nibbles?game=3") and the two scores. The client passes that on
+// to the server as if the player had sent it. A copy with no game number,
+// such as the menu's preview, plays on its own and reports nothing.
+//
+// It listens too: the room's "/tell nibbles /best 120" arrives through
+// galcon.Recv, and the best score shows above the arena.
+//
+// Player 1 steers with the arrow keys, player 2 with ESDF.
+package nibbles
+
+import (
+	"dev"
+	"galcon"
+)
+
+var POS vec4
+var DEV [4]vec4
+var ESC float
+var DTS = 1 / 60.0
+var VSD vec2
+
+const (
+	BKGR     = 0
+	WALL     = 1
+	GOAL     = 2
+	WALL0    = 3
+	TPLAYERS = 4
+)
+
+var TILES = [8]vec3{
+	vec3(0, 0, 0),
+	vec3(1, 1, 1),
+	vec3(1, 0.333, 1),
+	vec3(0.333, 0.333, 0.333),
+	vec3(0.333, 0.333, 1),
+	vec3(1.0, 0.333, 0.333),
+	vec3(1.0, 1.0, 0.333),
+	vec3(0.333, 1.0, 1.0),
+}
+
+const (
+	MW       = 60
+	MH       = 36
+	TW       = 4
+	TH       = 4
+	FPS      = 15
+	TAILSIZE = 255
+)
+
+var DIRS4 = [4]vec2{vec2(0, -1), vec2(1, 0), vec2(0, 1), vec2(-1, 0)}
+
+type Player struct {
+	N         int
+	Tile      int
+	Pos       vec2
+	State     int
+	Score     int
+	Dir       vec2
+	PDir      vec2
+	MaxLength int
+	Tail      int
+	Timer     int
+	Lives     int
+	Active    bool
+}
+
+func makeTails(players, tailSize int) [][]vec2 {
+	tails := make([][]vec2, players)
+	for n := range players {
+		tails[n] = make([]vec2, tailSize)
+	}
+	return tails
+}
+
+func makeMap(rows, cols int) [][]float {
+	m := make([][]float, rows)
+	for y := range rows {
+		m[y] = make([]float, cols)
+	}
+	return m
+}
+
+var T float
+
+var PLAYERS [2]Player
+
+var TAILS = makeTails(4, TAILSIZE)
+
+var MAP = makeMap(MH, MW)
+
+var STATE = 0
+
+var ORDERS []int
+
+var NIB int
+
+var NIBBLE vec2
+
+var ROUND int
+
+var SHAKE float
+
+var NIBPARTS [24]nibPart
+
+var HIGH int
+
+// OVER is set once both players are out of lives and the scores were sent.
+var OVER bool
+
+// BEST is the best score the server told this game, or zero.
+var BEST int
+
+// STEERED marks the players who have pressed a key this game. A snake nobody
+// steers still plays, but its score is reported as -1, so in a one-player
+// game the idle second snake can't set the best.
+var STEERED [2]bool
+
+// Hear answers a message the server sent this embed with /tell.
+func Hear(msg galcon.Message) {
+	if msg.Action == "/best" {
+		BEST = atoi(msg.Value)
+	}
+}
+
+type nibPart struct {
+	NibPos    vec3
+	NibVel    vec3
+	NibTarget vec3
+}
+
+const (
+	StateLive    = 1
+	StateWait    = 2
+	StateRespawn = 3
+)
+
+func push(n int, p Player) Player {
+	MAP[p.Pos.y][p.Pos.x] = float(p.Tile)
+	TAILS[n][p.Tail] = p.Pos
+	p.Tail++
+	return p
+}
+
+const newLives = 3
+
+func init() {
+	Reset()
+}
+
+func Reset() {
+	// _srand(12345)
+	ROUND = 0
+	OVER = false
+	STEERED = [2]bool{}
+	for i := 0; i < 2; i++ {
+		p := PLAYERS[i]
+		p.Lives = newLives
+		p.Score = 0
+		PLAYERS[i] = p
+	}
+	next()
+}
+func next() {
+	for y := range MH {
+		copy(MAP[y], MAPS[ROUND%16][y])
+	}
+	numPlayers := 2
+	op := PLAYERS
+	ORDERS = ORDERS[:0]
+	for n := range numPlayers {
+		var p Player
+		p.N = n
+		p.Tile = TPLAYERS + n
+		if op[n].Lives > 0 {
+			p.Active = true
+			p.Pos = newpos(8)
+			p.Timer = 0
+			p.State = StateLive
+			p.Tail = 0
+			p.MaxLength = 5
+			p.Score = op[n].Score
+			p.Lives = op[n].Lives
+			p.Dir = bestdir(p.Pos)
+			p.PDir = p.Dir
+		}
+		ORDERS = append(ORDERS, n)
+
+		if p.Active {
+			p = push(n, p)
+		}
+		PLAYERS[n] = p
+	}
+
+	// for i := range 256 {
+	// 	p := newpos()
+	// 	MAP[p.y][p.x] = 1
+	// }
+
+	shuffle(ORDERS)
+	NIB = 7
+	newnib()
+}
+
+func newpos(d float) vec2 {
+	for range 16 {
+		pos := vec2(random(d, MW-d), random(d, MH-d))
+		ok := true
+		for dy := -d; dy <= d; dy++ {
+			for dx := -d; dx <= d; dx++ {
+				if MAP[pos.y+dy][pos.x+dx] != 0 {
+					ok = false
+				}
+			}
+		}
+		if ok {
+			return pos
+		}
+	}
+	return newpos(d - 1)
+}
+
+func newnib() {
+	pos := newpos(8)
+	MAP[pos.y][pos.x] = GOAL
+	NIBBLE = pos
+
+	for i, v := range NIBPARTS {
+		a := rand() * 2 * 3.14159
+		vel := (rand() + 0.5) * 8
+		v.NibVel = vec3(cos(a)*vel, sin(a)*vel, 0)
+		NIBPARTS[i] = v
+	}
+}
+
+func bestdir(pos vec2) vec2 {
+	bk := vec2(0, 0)
+	bv := -1
+	for _, k := range DIRS4 {
+		p := vec2(pos.x+k.x, pos.y+k.y)
+		v := 0
+		for p.x > 0 && p.y > 0 && p.x < MW-1.0 && p.y < MH-1.0 && MAP[p.y][p.x] == 0 {
+			p = vec2(p.x+k.x, p.y+k.y)
+			v = v + 1
+			if v > bv {
+				bk = k
+				bv = v
+			}
+		}
+	}
+	return bk
+}
+
+func event() {
+	for n, p := range PLAYERS {
+		dir := DEV[n].xy
+		dir.y = -dir.y
+		if p.Tail > 0 && dir.x == -p.PDir.x {
+			dir.x = 0
+		}
+		if p.Tail > 0 && dir.y == -p.PDir.y {
+			dir.y = 0
+		}
+		if DEV[n].x != 0 || DEV[n].y != 0 {
+			STEERED[n] = true
+		}
+		if dir.x != 0 && dir.y != 0 {
+			dir.y = 0
+		}
+		if dir.x != 0 || dir.y != 0 {
+			p.Dir = dir
+		}
+		PLAYERS[n] = p
+	}
+}
+
+// main allows this module to run standalone
+func main() {
+	Main()
+}
+
+func Main() {
+	ESC = dev.Escape
+	VSD = dev.Display
+	DEV = dev.Devices
+	POS = dev.Position
+	var msg galcon.Message
+	for galcon.Recv(&msg) {
+		Hear(msg)
+	}
+
+	if ESC == 1 {
+		Reset()
+	}
+
+	t := T
+	T += DTS
+	event()
+	if floor(t*FPS) != floor(T*FPS) {
+		tick()
+	}
+
+	zmode("bgx")
+	cp := PTX * vec3(NIBBLE.x, NIBBLE.y, 1)
+	for i, nib := range NIBPARTS {
+		prev := nib.NibPos
+		nib.NibTarget = cp
+		nib.NibPos += nib.NibVel
+		nib.NibVel *= 0.9
+		nib.NibPos = nib.NibPos*0.9 + nib.NibTarget*0.1
+		line(prev, nib.NibPos, TILES[GOAL])
+		NIBPARTS[i] = nib
+	}
+
+	// NIBPARTS.NibPos = NIBPARTS.NibPos + NINPARTS.NibVel
+	// NIBPARTS.NibVel = NIBPARTS.NibVel * 0.9
+	// NIBPARTS.NibPos = NIBPARTS.NibPos*0.9 + (PTX * vec3(NIBBLE.x, NIBBLE.y, 1) * 0.1)
+
+	paint(1.0, 1.0)
+	// paint(1/16, 15/16)
+}
+
+func tick() {
+	for _, n := range ORDERS {
+		p := PLAYERS[n]
+		if !p.Active {
+			continue
+		}
+		if p.Tail > p.MaxLength {
+			pos := TAILS[n][0]
+			MAP[pos.y][pos.x] = 0
+			copy(TAILS[n][0:p.Tail], TAILS[n][1:p.Tail+1])
+			p.Tail--
+		}
+		if p.State == StateLive {
+			p.PDir = p.Dir
+			p.Pos = vec2(p.Pos.x+p.Dir.x, p.Pos.y+p.Dir.y)
+			if p.Pos.x < 0 {
+				p.Pos.x = MW - 1.0
+			}
+			if p.Pos.x >= MW {
+				p.Pos.x = 0
+			}
+			if p.Pos.y < 0 {
+				p.Pos.y = MH - 1.0
+			}
+			if p.Pos.y >= MH {
+				p.Pos.y = 0
+			}
+			v := MAP[p.Pos.y][p.Pos.x]
+			if v == GOAL {
+				NIB--
+				p.Score += p.MaxLength
+				p.MaxLength += 16
+				newnib()
+				// cuz.sample_play("nibbles-grow")
+			} else if v != 0 {
+				p.State = StateWait
+				p.Lives--
+				p.MaxLength = 0
+				SHAKE += 4
+				// cuz.sample_play("nibbles-crash")
+			}
+		}
+		if p.State == StateLive {
+			p = push(n, p)
+		} else if p.State == StateWait {
+			if p.Tail == 0 && p.Lives > 0 {
+				p.State = StateRespawn
+				p.Timer = 10
+				p.MaxLength = 1
+				p.Pos = newpos(8)
+				p = push(n, p)
+			}
+		} else if p.State == StateRespawn {
+			p.Timer--
+			if p.Timer <= 0 {
+				p.State = StateLive
+				p.MaxLength = 5
+				p.Dir = bestdir(p.Pos)
+			}
+		}
+		PLAYERS[n] = p
+	}
+
+	if NIB == 0 {
+		ROUND++
+		next()
+	}
+	if !OVER && GameOver() {
+		OVER = true
+		if game := getenv("game", ""); game != "" {
+			send(galcon.Message{Action: "/nibbles-over", Value: game + " " + Reported(0) + " " + Reported(1)})
+		}
+	}
+}
+
+// Reported is player n's score as the game reports it: -1 if nobody
+// steered that snake.
+func Reported(n int) string {
+	if !STEERED[n] {
+		return "-1"
+	}
+	return str(PLAYERS[n].Score)
+}
+
+// GameOver reports whether every player is out of lives.
+func GameOver() bool {
+	for _, p := range PLAYERS {
+		if p.Lives > 0 {
+			return false
+		}
+	}
+	return true
+}
+
+var PTX mat3
+
+// BAND is the strip above the arena, in embed units, for the scores, lives
+// and keys; the arena takes the rest of the cell.
+const BAND = 20.0
+
+func paint(alpha, scale float) {
+	// Two cells of margin at the sides, one above and below.
+	ii := min(VSD.x/(MW+4.0), (VSD.y-BAND)/(MH+1.0))
+	// The arena sits below the band, which takes the space above it.
+	oy := (MH/2-0.5)*ii - BAND/2
+	MAXY := (MH)/2.0*ii - BAND/2
+	ty := MAXY + BAND/2
+	ox := -(MW/2 - 0.5) * ii
+	MAXX := (MW / 2.0) * ii
+	SHAKE *= 0.95
+	tx := mat3(scale, 0, 0,
+		0, scale, 0,
+		(rand()-0.5)*SHAKE*2, (rand()-0.5)*SHAKE*2, 1,
+	)
+	PTX = mat3(ii, 0, 0,
+		0, -ii, 0,
+		ox, oy, 1)
+	a, b, c, d := vec3(-ii, -ii, 0)/3, vec3(ii, -ii, 0)/3, vec3(ii, ii, 0)/3, vec3(-ii, ii, 0)/3
+
+	for n, p := range PLAYERS {
+		var prev vec2
+		cc := alpha * TILES[p.Tile]
+		for i := range p.Tail {
+			next := TAILS[n][i]
+			if i > 0 {
+				xx, yy := ox+prev.x*ii, oy-prev.y*ii
+				if next.y < prev.y {
+					aa := tx * vec3(xx, yy, 1)
+					bb := tx * vec3(xx, yy+ii, 1)
+					line(aa, bb, cc)
+				} else if next.y > prev.y {
+					aa := tx * vec3(xx, yy, 1)
+					bb := tx * vec3(xx, yy-ii, 1)
+					line(aa, bb, cc)
+				} else if next.x < prev.x {
+					aa := tx * vec3(xx, yy, 1)
+					bb := tx * vec3(xx-ii, yy, 1)
+					line(aa, bb, cc)
+				} else if next.x > prev.x {
+					aa := tx * vec3(xx, yy, 1)
+					bb := tx * vec3(xx+ii, yy, 1)
+					line(aa, bb, cc)
+				}
+
+			}
+			prev = next
+
+		}
+		if p.Tail == 1 {
+			xx, yy := ox+prev.x*ii, oy-prev.y*ii
+			pp := tx * vec3(xx, yy, 0)
+			line(pp+a, pp+c, cc)
+			line(pp+b, pp+d, cc)
+		}
+
+	}
+
+	ztext(scale*vec2(-64, ty), str(PLAYERS[0].Score), scale*12, alpha*TILES[TPLAYERS+0])
+	ztext(scale*vec2(64, ty), str(PLAYERS[1].Score), scale*12, alpha*TILES[TPLAYERS+1])
+
+	for _, p := range PLAYERS {
+		HIGH = max(HIGH, p.Score)
+	}
+
+	ztext(scale*vec2(-MAXX+4, ty), str(PLAYERS[0].Lives), scale*6, alpha*TILES[TPLAYERS+0])
+	ztext(scale*vec2(MAXX-4, ty), str(PLAYERS[1].Lives), scale*6, alpha*TILES[TPLAYERS+1])
+	if BEST > 0 {
+		ztext(scale*vec2(0, ty), "BEST "+str(BEST), scale*6, alpha*vec3(0.8, 0.8, 0.8))
+	}
+	// Who steers with what: 1P the arrow keys, 2P ESDF.
+	ztext(scale*vec2(-MAXX+30, ty), "ARROWS", scale*5, alpha*TILES[TPLAYERS+0])
+	ztext(scale*vec2(MAXX-24, ty), "ESDF", scale*5, alpha*TILES[TPLAYERS+1])
+
+	zmode("")
+
+	for y := range MH {
+		yy := oy - ii*float(y)
+		for x, v := range truthy(MAP[y]) {
+			xx := ox + ii*float(x)
+			if v == WALL {
+				if y > 0 && MAP[y-1][x] == WALL {
+					aa := tx * vec3(xx, yy, 1)
+					bb := tx * vec3(xx, yy+ii/2, 1)
+					line(aa, bb, alpha*TILES[v])
+				}
+				if y < MH-1 && MAP[y+1][x] == WALL {
+					aa := tx * vec3(xx, yy, 1)
+					bb := tx * vec3(xx, yy-ii/2, 1)
+					line(aa, bb, alpha*TILES[v])
+				}
+				if x > 0 && MAP[y][x-1] == WALL {
+					aa := tx * vec3(xx, yy, 1)
+					bb := tx * vec3(xx-ii/2, yy, 1)
+					line(aa, bb, alpha*TILES[v])
+				}
+				if x < MW-1 && MAP[y][x+1] == WALL {
+					aa := tx * vec3(xx, yy, 1)
+					bb := tx * vec3(xx+ii/2, yy, 1)
+					line(aa, bb, alpha*TILES[v])
+				}
+			} else if v == GOAL {
+				zmode("bgx")
+				p := tx * vec3(xx, yy, 1)
+				line(p+a, p+c, alpha*TILES[v])
+				line(p+b, p+d, alpha*TILES[v])
+				zmode("")
+			}
+		}
+	}
+
+	// drawNumeric(alpha*vec3(1, 1, 1), scale*vec2(0, -MAXY-12), scale*16, HIGH)
+}
+
+// var _RSED, _RIDX float
+
+// func _srand(seed float) {
+// 	_RSED, _RIDX = seed, 0
+// }
+// func _rand() float {
+// 	_RIDX++
+// 	return fract(sin(dot(vec2(_RSED, _RIDX), vec2(12.9898, 78.233))) * 43758.5453)
+// }
+// func random(a, b float) float {
+// 	return a + floor(_rand()*(b-a))
+// }
+
+func random(a, b float) float {
+	return a + floor(rand()*(b-a))
+}
+
+// shuffle is provided as a built-in function
+
+var data = []float{
+	1, 1, -1, 60, 1, 0, -1, 57, -60, 1982, -1, 120, -1140, 970, -1008, 48,
+	-2160, 1160, -199, 40, -60, 761, -40, 20, -60, 439, -521, 22, -60, 740,
+	-2160, 138, -2880, 533, -12, 10, -577, 25, -47, 13, -60, 22, -787, 37,
+	-60, 803, -900, 50, -1500, 529, -2160, 508, -89, 30, -60, 1290, -2160,
+	840, -60, 163, -4080, 670, -60, 290, -1500, 529, -2160, 660, -569, 58,
+	-2760, 553, -60, 318, -1500, 600, -2160, 119, -1620, 60, -60, 600, -1080,
+	294, -1117, 38, -1560, 388, -1380, 632, -1, 59, 1, 3, -1, 3, -56, 56,
+	-60, 5, -836, 51, -60, 124, -1324, 55, -1380, 265, -1659, 39, -2040, 304,
+	-58, 57, -119, 58, -1, 182, -300, 60, -2280, 320, -1020, 281, -1620, 59,
+	-1860, 180, -2100, 60, -572, 16, -48, 28, -32, 17, -2322, 15, -192, 27,
+	-32, 16, -60, 72, -3420, 378, -1200, 59, -12, 16, -60, 37, -2950, 38,
+	-60, 141, -660, 420, -720, 61, -660, 179, -900, 60, -660, 411, -1920,
+	110, -2100, 60, -44, 60, -164, 42, -360, 44, -60, 60, -1500, 473, -60,
+	184, -815, 35, -27, 25, -3149, 9, -3211, 26, -179, 25, -60, 33, -959, 27,
+	-120, 35, -3329, 34, -60, 87, -300, 57, -385, 31, -420, 33, -1140, 683,
+	-1920, 97, -2144, 68, -937, 4, -13, 48, -1004, 11, -160, 9, -13, 38, -60,
+	70, -1057, 12, -13, 38, -1020, 622, -660, 26, -60, 35, -780, 25, -60, 21,
+	-93, 13, -60, 27, -780, 20, -34, 3, -60, 38, -960, 22, -60, 58, -180, 59,
+	-300, 60, -420, 73, -1080, 587, -1740, 60, -1920, 113, -2100, 60, -2220,
+	60, -2340, 46, -15, 12, -60, 88, -3588, 32, -60, 336, -527, 24, -60, 37,
+	-960, 59, -60, 206, -62, 34, -4020, 25, -468, 47, -1284, 38, -995, 37,
+	-108, 69, -60, 49, -2064, 24, -214, 37, -120, 58, -60, 192, -468, 48,
+	-60, 13, -1920, 59, -60, 376, -1860, 20, -60, 74, -2100, 60, -2160, 75,
+	-196, 16, -212, 28, -60, 87, -920, 32, -60, 378, -600, 27, -360, 332,
+	-3660, 240, -900, 660, -60, 131, -1920, 94, -2160, 87, -2193, 37, -1260,
+	251, -60, 111, -374, 38, -38, 14, -8, 9, 1, 3, -1, 5, -60, 32, -38, 13,
+	-60, 204, -69, 12, -12, 10, -60, 83, -420, 15, -60, 23, -420, 21, -1120,
+	28, -261, 24, -60, 308, -420, 60, -600, 121, -960, 240, -1260, 59, -1680,
+	354, -2127, 91, -2160, 40, -192, 15, -2340, 16, -864, 17, -60, 87, -1164,
+	33, -60, 73, -782, 30, -287, 17, -3360, 201, -236, 34, -720, 25, -60, 20,
+	-780, 40, -60, 121, -221, 14, -503, 24, -524, 25, -3112, 27, -84, 12,
+	-60, 54, -3059, 61, -1, 182, -300, 60, -420, 61, -540, 79, -780, 176,
+	-1020, 60, -1260, 176, -1500, 60, -1680, 121, -1920, 108, -2100, 59,
+}
+
+func decompress(enc []float) []float {
+	var dec []float
+	i := 0
+	for i < len(enc) {
+		c := enc[i]
+		i++
+		if c < 0 {
+			n := len(dec) + int(trunc(c))
+			length := int(trunc(enc[i]))
+			i++
+			for range length {
+				dec = append(dec, dec[n])
+				n++
+			}
+		} else {
+			length := int(trunc(c))
+			for range length {
+				dec = append(dec, enc[i])
+				i++
+			}
+		}
+	}
+	return dec
+}
+
+func unflatten(in []float) [][][]float {
+	out := make([][][]float, 16)
+	i := 0
+	for z := range 16 {
+		out[z] = makeMap(MH, MW)
+		for y := range MH {
+			for x := range MW {
+				out[z][y][x] = in[i]
+				i++
+			}
+		}
+	}
+	return out
+}
+
+var MAPS = unflatten(decompress(data))
+
+// func flatten(m [][][]float) []float {
+// 	out := make([]float, 0, 16*36*60)
+// 	for z := 0; z < 16; z++ {
+// 		for y := 0; y < 36; y++ {
+// 			for x := 0; x < 60; x++ {
+// 				out = append(out, m[z][y][x])
+// 			}
+// 		}
+// 	}
+// 	return out
+// }
+
+// const (
+// 	windowSize = 4096
+// 	minMatch   = 3
+// )
+
+// func flush(raw, enc []float) []float {
+// 	if len(raw) > 0 {
+// 		enc = append(enc, float(len(raw)))
+// 		enc = append(enc, raw...)
+// 	}
+// 	return enc
+// }
+
+// func match(data []float, pos float) (off, length float) {
+// 	end := len(data)
+// 	bestLen, bestOff := 0, 0
+// 	limit := min(pos, windowSize)
+// 	for dist := 1; dist <= limit; dist++ {
+// 		i := 0
+// 		for pos+i < end {
+// 			if data[pos+i] != data[pos-dist+i] {
+// 				break
+// 			}
+// 			i++
+// 		}
+// 		if i > bestLen {
+// 			bestLen = i
+// 			bestOff = dist
+// 		}
+// 	}
+// 	return bestOff, bestLen
+// }
+
+// func compress(data []float) []float {
+// 	var enc, raw []float
+// 	i := 0
+// 	for i < len(data) {
+// 		off, ln := match(data, i)
+// 		if ln >= minMatch {
+// 			enc = flush(raw, enc)
+// 			raw = raw[:0]
+// 			enc = append(enc, -float(off), float(ln))
+// 			i += ln
+// 		} else {
+// 			raw = append(raw, data[i])
+// 			i++
+// 		}
+// 	}
+// 	return flush(raw, enc)
+// }

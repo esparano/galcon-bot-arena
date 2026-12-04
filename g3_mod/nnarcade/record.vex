@@ -1,0 +1,180 @@
+package nnarcade
+
+import (
+	"galcon"
+)
+
+// Recording of every match a human plays against the net (not WATCH games),
+// saved in this mod's local.sqlite (table nn_recordings, one JSON row per
+// match), so lost games can be rebuilt in the trainer's simulator
+// (data/bots/rl/recordings.py exports them; genv.load_map loads a map).
+//
+// Coordinates are the simulator's: x + W/2, y + H/2 on a W x H field.
+// Planets are listed by item number, the order the net sees them; owner and
+// side are -1 neutral, 0 the human, 1 the net. Times are match seconds.
+type Recording struct {
+	V         int         `json:"v"`
+	Maps      string      `json:"maps"`
+	NPlanets  int         `json:"nplanets"`
+	LimitMin  int         `json:"limit_min"`
+	ShowShips bool        `json:"show_ships"`
+	W         float       `json:"w"`
+	H         float       `json:"h"`
+	Start     [][]float   `json:"start"`  // x, y, production, ships, owner at the clock start
+	Events    [][]float   `json:"events"` // t, side, kind (0 send, 1 redirect), source planet (-1), target planet, ships
+	Snaps     []RecSnap   `json:"snaps"`  // the board every RecEvery seconds
+	Result    string      `json:"result"` // "human", "net" or "draw"
+	TimedOut  bool        `json:"timed_out"`
+	Seconds   float       `json:"seconds"`
+	Prod      []int       `json:"prod"` // human, net production at the end
+	TakeOver  float       `json:"takeover"` // second the human handed their side to a net (0: never)
+	Gen       []int       `json:"gen"`      // map generator: neutral production min, max, cost min, max, blue home ships, then red home ships, NN APM, frenzy 0/1, spacing %, map size %, wide %, cost by production 0/1, opening net 0/1 (1 only in a two-net build with the box on) (missing: 15, 100, 0, 50, 100, = blue, 240, 0, 100, 100, 100, 0, 0)
+	Opponent  string      `json:"opponent"` // who played red: "net", "waffle" or "sparky" (older recordings: missing = net)
+}
+
+type RecSnap struct {
+	T float     `json:"t"`
+	P [][]float `json:"p"` // per planet: owner, ships
+	F [][]float `json:"f"` // per fleet: side, ships, x, y, target planet, source planet, fleet_r
+}
+
+// RecEvery is the snapshot interval in seconds.
+const RecEvery = 2.0
+
+var Rec Recording
+var recOn bool
+var recW, recH float
+var recIdx map[galcon.ID]int        // planet item -> index in Start
+var recSeen map[galcon.ID]galcon.ID // fleet item -> last target seen
+var recNext float
+var recPending bool
+
+func recSide(owner galcon.ID) float {
+	if owner == Player || owner == HoldPlayer {
+		return 0
+	}
+	if owner == Bot || owner == HoldBot {
+		return 1
+	}
+	return -1
+}
+
+func recPlanet(id galcon.ID) float {
+	if i, ok := recIdx[id]; ok {
+		return float(i)
+	}
+	return -1
+}
+
+// recStart begins a recording at the clock start (homes handed over).
+func recStart() {
+	recOn = !R.Watch
+	if !recOn {
+		return
+	}
+	var ns []int
+	for id, o := range galcon.Items {
+		if o.Type == galcon.TypePlanet {
+			ns = append(ns, int(id))
+		}
+	}
+	for i := 1; i < len(ns); i++ {
+		for j := i; j > 0 && ns[j] < ns[j-1]; j-- {
+			ns[j], ns[j-1] = ns[j-1], ns[j]
+		}
+	}
+	maps := "sym"
+	if R.Classic {
+		maps = "classic"
+	}
+	Rec = Recording{V: 1, Maps: maps, NPlanets: R.NPlanets,
+		LimitMin: R.LimitMin, ShowShips: R.ShowShips, W: recW, H: recH, Opponent: SideKey(R.Red),
+		Gen: []int{R.ProdMin, R.ProdMax, R.CostMin, R.CostMax, R.HomeShips, R.RedHome, R.NetAPM, b2i(R.Frenzy),
+		R.SpacingPct, R.SizePct, R.WidePct, b2i(R.CostByProd), b2i(openNetOn())}}
+	recIdx = make(map[galcon.ID]int)
+	recSeen = make(map[galcon.ID]galcon.ID)
+	for i := 0; i < len(ns); i++ {
+		o := galcon.Items[galcon.ID(ns[i])]
+		recIdx[galcon.ID(ns[i])] = i
+		Rec.Start = append(Rec.Start, []float{o.X + recW/2, o.Y + recH/2, o.Production, o.Ships, recSide(o.Owner)})
+	}
+	recNext = 0
+}
+
+// recTick logs new fleets (sends) and changed targets (redirects), and a
+// snapshot every RecEvery seconds.
+func recTick(t float) {
+	if !recOn {
+		return
+	}
+	for id, o := range galcon.Items {
+		if o.Type != galcon.TypeFleet {
+			continue
+		}
+		prev, seen := recSeen[id]
+		if !seen {
+			Rec.Events = append(Rec.Events, []float{t, recSide(o.Owner), 0, recPlanet(o.Source), recPlanet(o.Target), o.Ships})
+		} else if prev != o.Target {
+			Rec.Events = append(Rec.Events, []float{t, recSide(o.Owner), 1, -1, recPlanet(o.Target), o.Ships})
+		}
+		recSeen[id] = o.Target
+	}
+	if t < recNext {
+		return
+	}
+	recNext = t + RecEvery
+	s := RecSnap{T: t}
+	s.P = make([][]float, len(Rec.Start))
+	for id, i := range recIdx {
+		o := galcon.Items[id]
+		s.P[i] = []float{recSide(o.Owner), o.Ships}
+	}
+	for _, o := range galcon.Items {
+		if o.Type == galcon.TypeFleet {
+			s.F = append(s.F, []float{recSide(o.Owner), o.Ships, o.X + recW/2, o.Y + recH/2, recPlanet(o.Target), recPlanet(o.Source), o.Radius})
+		}
+	}
+	Rec.Snaps = append(Rec.Snaps, s)
+}
+
+// recTakeOver notes when the human handed their side to a net.
+func recTakeOver(t float) {
+	if recOn {
+		Rec.TakeOver = t
+	}
+}
+
+// recFinish saves the recording with the match's result.
+func recFinish(seconds float) {
+	if !recOn {
+		return
+	}
+	recOn = false
+	Rec.Result = "net"
+	if R.Draw {
+		Rec.Result = "draw"
+	} else if R.Won {
+		Rec.Result = "human"
+	}
+	Rec.TimedOut, Rec.Seconds = R.TimedOut, seconds
+	Rec.Prod = []int{Prod(Player), Prod(Bot)}
+	if R.TimedOut {
+		Rec.Prod = []int{R.ProdP, R.ProdB}
+	}
+	_, err := exec(`CREATE TABLE IF NOT EXISTS nn_recordings (id INTEGER PRIMARY KEY AUTOINCREMENT,
+		result TEXT, seconds REAL, maps TEXT, nplanets INTEGER, data TEXT)`)
+	if isempty(err) {
+		_, err = exec(`INSERT INTO nn_recordings (result, seconds, maps, nplanets, data) VALUES (?, ?, ?, ?, ?)`,
+			Rec.Result, seconds, Rec.Maps, Rec.NPlanets, jsonenc(Rec))
+	}
+	if !isempty(err) {
+		println("nnarcade: save recording -", err)
+	}
+}
+
+func b2i(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}

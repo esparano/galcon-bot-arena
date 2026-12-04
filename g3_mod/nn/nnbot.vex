@@ -1,0 +1,659 @@
+package nn
+
+import (
+	"galcon"
+)
+
+// Game glue for the network: galcon.Items -> observation (the exact features
+// of observe_one in data/bots/rl/galcon_env.cpp) -> Forward -> one command.
+//
+// Coordinates: the network was trained on a 480x320 map with the homes at
+// (60,160) and (420,160). The mod lays its map out the same way, centred on
+// the origin, so sim x = X + 240 and sim y = Y + 160. The observation is
+// ego-centric: a bot whose home is on the right sees the map mirrored in x.
+
+// feature normalisation (fixed: the training map scale)
+const MAPW = 480.0
+const MAPH = 320.0
+
+// the current map: sim coordinates are (X + OX, Y + OY) on a W x H field and a
+// bot whose home is on the right sees x mirrored about W/2. Set by SetMap.
+var OX = 240.0
+var OY = 160.0
+var MirrorW = 480.0
+
+func SetMap(w, h float) {
+	OX = w / 2
+	OY = h / 2
+	MirrorW = w
+}
+const SPEED = 40.0
+const UNITR = 6.0
+const SHAPEK = 1.75
+
+var HORIZON = []float{1, 3, 8}
+
+func landedBy(h, e0, e1 float) float {
+	if e1-e0 < 0.001 {
+		if h >= e0 {
+			return 1
+		}
+		return 0
+	}
+	return min(1, max(0, (h-e0)/(e1-e0)))
+}
+// Fleet reach (tokens 32..37, nets with TF >= 38): reach_dij and the block
+// after the fleet slots in observe_one (data/bots/rl/galcon_env.cpp).
+const HOP = 0.25
+
+// reachDij: reverse Dijkstra to target j over np planets. G[a*np+b] is the
+// gap time a -> b; rel: 0 mine, 1 enemy, 2 neutral; sd: the side routing.
+// T: fastest time to j; C: garrisons paid relaying through planets not sd's.
+func reachDij(np int, G []float, rel []float, shp []float, j int, sd float, ownOnly bool, T []float, C []float) {
+	done := make([]float, np)
+	for i := 0; i < np; i++ {
+		T[i] = 1e9
+		C[i] = 0
+	}
+	T[j] = 0
+	for it := 0; it < np; it++ {
+		u := -1
+		for i := 0; i < np; i++ {
+			if done[i] == 0 && T[i] < 1e8 {
+				if u < 0 {
+					u = i
+				} else if T[i] < T[u] {
+					u = i
+				}
+			}
+		}
+		if u < 0 {
+			break
+		}
+		done[u] = 1
+		relayOwn := rel[u] == sd
+		if u != j && ownOnly && !relayOwn {
+			continue
+		}
+		hop := HOP
+		if u == j {
+			hop = 0
+		}
+		cu := C[u]
+		if u != j && !relayOwn {
+			cu = cu + shp[u]
+		}
+		for v := 0; v < np; v++ {
+			if done[v] != 0 {
+				continue
+			}
+			t := G[v*np+u] + hop + T[u]
+			if t < T[v] {
+				T[v] = t
+				C[v] = cu
+			}
+		}
+	}
+}
+
+// reachAdd: ships a source adds by time b (own-only route in time: all of
+// them; else the any-planet route, less the garrisons it pays).
+func reachAdd(s, to, ta, ca, b float) float {
+	if to <= b {
+		return s
+	}
+	if ta <= b {
+		return max(0, s-ca)
+	}
+	return 0
+}
+
+const MAXP = 200 // the net has no weights tied to it (training: 32, transfer tests: 64)
+const MAXF = 64
+
+var Mirror bool
+
+// per-call observation buffers
+var obsP int
+var obsF int
+var obsTok []float
+var obsFtgt []float
+var obsSelok []float
+var obsGlob []float
+var slotN []float  // planet slot -> item N
+var fleetN []float // fleet token -> item N
+
+func ex(x float) float {
+	if Mirror {
+		return MirrorW - x
+	}
+	return x
+}
+
+// radius is the planet radius the net was trained with: Galcon 3's
+// galcon.ProductionToRadius when the exported net says G3R = 1, else Galcon 2's.
+func radius(prod float) float {
+	if G3R == 1 {
+		return 8.0 + prod*0.16
+	}
+	return (prod + 70.0) * 12.0 / 85.0
+}
+
+func isNeutral(owner galcon.ID) bool {
+	if owner == 0 {
+		return true
+	}
+	u := galcon.Items[owner]
+	return u.Team == 0
+}
+
+func log1p(x float) float {
+	return log(1 + x)
+}
+
+// insertion sort of item numbers (small lists)
+func sortN(a []float) {
+	for i := 1; i < len(a); i++ {
+		v := a[i]
+		j := i - 1
+		for j >= 0 && a[j] > v {
+			a[j+1] = a[j]
+			j--
+		}
+		a[j+1] = v
+	}
+}
+
+// Observe builds the network input for user `me` at game time t (seconds).
+func Observe(me int, t float) {
+	var pl []float
+	var fl []float
+	for _, o := range galcon.Items {
+		if o.Type == galcon.TypePlanet {
+			pl = append(pl, float(o.N))
+		} else if o.Type == galcon.TypeFleet {
+			fl = append(fl, float(o.N))
+		}
+	}
+	sortN(pl)
+	sortN(fl)
+	P := len(pl)
+	if P > MAXP {
+		P = MAXP // TODO: rank planets and drop the least valuable neutrals
+	}
+	slotN = make([]float, P)
+	slotOf := make(map[int]int, P)
+	for i := 0; i < P; i++ {
+		slotN[i] = pl[i]
+		slotOf[int(pl[i])] = i + 1 // 0 = not a slot
+	}
+
+	// aggregate fleets: owner, target slot, ships, position, remaining distance
+	nfa := len(fl)
+	fOwn := make([]float, nfa)
+	fTgt := make([]float, nfa)
+	fShips := make([]float, nfa)
+	fX := make([]float, nfa)
+	fY := make([]float, nfa)
+	fD := make([]float, nfa)
+	fR := make([]float, nfa)
+	nf := 0
+	for k := 0; k < nfa; k++ {
+		o := galcon.Items[galcon.ID(fl[k])]
+		s := slotOf[int(o.Target)]
+		if s == 0 {
+			continue
+		}
+		tp := galcon.Items[galcon.ID(o.Target)]
+		x, y := o.X+OX, o.Y+OY
+		tx, ty := tp.X+OX, tp.Y+OY
+		d := sqrt((tx-x)*(tx-x)+(ty-y)*(ty-y)) - radius(tp.Production) - UNITR
+		if d < 0 {
+			d = 0
+		}
+		fl[nf] = fl[k]
+		fOwn[nf] = float(o.Owner)
+		fTgt[nf] = float(s - 1)
+		fShips[nf] = o.Ships
+		fX[nf] = x
+		fY[nf] = y
+		fD[nf] = d
+		fR[nf] = o.Radius // the host keeps a fleet's Radius = fleet_r, (bbox w + bbox h) / 5
+		nf++
+	}
+
+	inc0 := make([]float, P)
+	inc1 := make([]float, P)
+	eta0 := make([]float, P)
+	eta1 := make([]float, P)
+	for i := 0; i < P; i++ {
+		eta0[i] = 1e9
+		eta1[i] = 1e9
+	}
+	// arrival timeline: ships assumed to land uniformly over the window
+	// [d - 1.75 r, d + 1.75 r] / speed; arr[i*6 + side*3 + h] = ships landed
+	// by 1, 3, 8 s (side 0 mine, 1 enemy)
+	arr := make([]float, P*6)
+	fE0 := make([]float, nf)
+	fE1 := make([]float, nf)
+	for k := 0; k < nf; k++ {
+		fE0[k] = max(0, fD[k]-SHAPEK*fR[k]) / SPEED
+		fE1[k] = max(0, fD[k]+SHAPEK*fR[k]) / SPEED
+		side := 3
+		if fOwn[k] == float(me) {
+			side = 0
+		}
+		ti := int(fTgt[k])
+		for h := 0; h < 3; h++ {
+			arr[ti*6+side+h] += fShips[k] * landedBy(HORIZON[h], fE0[k], fE1[k])
+		}
+	}
+	myShips, enShips, myProd, enProd, myN, enN := 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+	for k := 0; k < nf; k++ {
+		ti := int(fTgt[k])
+		e := fD[k] / SPEED
+		if fOwn[k] == float(me) {
+			inc0[ti] += fShips[k]
+			eta0[ti] = min(eta0[ti], e)
+			myShips += fShips[k]
+		} else {
+			inc1[ti] += fShips[k]
+			eta1[ti] = min(eta1[ti], e)
+			enShips += fShips[k]
+		}
+	}
+	for i := 0; i < P; i++ {
+		p := galcon.Items[galcon.ID(slotN[i])]
+		if p.Owner == galcon.ID(me) {
+			myShips += p.Ships
+			myProd += p.Production
+			myN++
+		} else if !isNeutral(p.Owner) {
+			enShips += p.Ships
+			enProd += p.Production
+			enN++
+		}
+	}
+
+	// fleet slots: own first, then enemy, each by item number
+	F := 0
+	pick := make([]float, 0, MAXF)
+	for pass := 0; pass < 2; pass++ {
+		for k := 0; k < nf; k++ {
+			mine := fOwn[k] == float(me)
+			if (pass == 0) != mine {
+				continue
+			}
+			if len(pick) < MAXF {
+				pick = append(pick, float(k))
+			}
+		}
+	}
+	F = len(pick)
+
+	n := P + F
+	obsP = P
+	obsF = F
+	obsTok = make([]float, n*TF)
+	obsFtgt = make([]float, n)
+	obsSelok = make([]float, n)
+	fleetN = make([]float, F)
+	for i := 0; i < P; i++ {
+		obsFtgt[i] = -1
+		p := galcon.Items[galcon.ID(slotN[i])]
+		px, py := p.X+OX, p.Y+OY
+		mine := p.Owner == galcon.ID(me)
+		neut := isNeutral(p.Owner)
+		enemy := !mine && !neut
+		dmy, den := 1e9, 1e9
+		for j := 0; j < P; j++ {
+			if j == i {
+				continue
+			}
+			q := galcon.Items[galcon.ID(slotN[j])]
+			d := sqrt((q.X-p.X)*(q.X-p.X) + (q.Y-p.Y)*(q.Y-p.Y))
+			if q.Owner == galcon.ID(me) {
+				dmy = min(dmy, d)
+			} else if !isNeutral(q.Owner) {
+				den = min(den, d)
+			}
+		}
+		bal := -p.Ships
+		if mine {
+			bal = p.Ships
+		}
+		bal = bal + inc0[i] - inc1[i]
+		o := i * TF
+		obsTok[o+0] = 1
+		if mine {
+			obsTok[o+2] = 1
+		}
+		if enemy {
+			obsTok[o+3] = 1
+		}
+		if neut {
+			obsTok[o+4] = 1
+		}
+		obsTok[o+5] = ex(px) / MAPW
+		obsTok[o+6] = py / MAPH
+		obsTok[o+7] = p.Production / 100
+		obsTok[o+8] = p.Ships / 100
+		obsTok[o+9] = log1p(p.Ships) / 5
+		obsTok[o+10] = radius(p.Production) / 30
+		obsTok[o+11] = inc0[i] / 100
+		obsTok[o+12] = inc1[i] / 100
+		obsTok[o+13] = min(eta0[i], 20) / 20
+		obsTok[o+14] = min(eta1[i], 20) / 20
+		obsTok[o+15] = bal / 100
+		obsTok[o+16] = min(dmy, MAPW) / MAPW
+		obsTok[o+17] = min(den, MAPW) / MAPW
+		if TF >= 32 {
+			for h := 0; h < 6; h++ {
+				obsTok[o+24+h] = arr[i*6+h] / 100
+			}
+		}
+		if mine && floor(p.Ships+0.5) > 0 {
+			obsSelok[i] = 1
+		}
+	}
+	for k := 0; k < F; k++ {
+		f := int(pick[k])
+		fleetN[k] = fl[f]
+		ti := int(fTgt[f])
+		tp := galcon.Items[galcon.ID(slotN[ti])]
+		mine := fOwn[f] == float(me)
+		o := (P + k) * TF
+		obsTok[o+1] = 1
+		if mine {
+			obsTok[o+2] = 1
+			obsSelok[P+k] = 1
+		} else {
+			obsTok[o+3] = 1
+		}
+		obsTok[o+5] = ex(fX[f]) / MAPW
+		obsTok[o+6] = fY[f] / MAPH
+		obsTok[o+8] = fShips[f] / 100
+		obsTok[o+9] = log1p(fShips[f]) / 5
+		obsTok[o+18] = ex(tp.X+OX) / MAPW
+		obsTok[o+19] = (tp.Y + OY) / MAPH
+		obsTok[o+20] = min(fD[f]/SPEED, 20) / 20
+		if tp.Owner == galcon.ID(me) {
+			obsTok[o+21] = 1
+		} else if !isNeutral(tp.Owner) {
+			obsTok[o+21] = -1
+		}
+		obsTok[o+22] = tp.Ships / 100
+		obsFtgt[P+k] = float(ti)
+		if TF >= 32 {
+			obsTok[o+23] = fR[f] / 30
+			obsTok[o+30] = min(fE0[f], 20) / 20
+			obsTok[o+31] = min(fE1[f], 20) / 20
+		}
+	}
+	if TF >= 38 && F > 0 {
+		rel := make([]float, P)
+		shp := make([]float, P)
+		rad := make([]float, P)
+		px := make([]float, P)
+		py := make([]float, P)
+		for i := 0; i < P; i++ {
+			p := galcon.Items[galcon.ID(slotN[i])]
+			px[i] = p.X + OX
+			py[i] = p.Y + OY
+			shp[i] = p.Ships
+			rad[i] = radius(p.Production)
+			if p.Owner == galcon.ID(me) {
+				rel[i] = 0
+			} else if isNeutral(p.Owner) {
+				rel[i] = 2
+			} else {
+				rel[i] = 1
+			}
+		}
+		G := make([]float, P*P)
+		for a := 0; a < P; a++ {
+			for b := 0; b < P; b++ {
+				if a != b {
+					dx := px[b] - px[a]
+					dy := py[b] - py[a]
+					G[a*P+b] = max(0, sqrt(dx*dx+dy*dy)-rad[a]-rad[b]) / SPEED
+				}
+			}
+		}
+		To0 := make([]float, P)
+		Ta0 := make([]float, P)
+		Ca0 := make([]float, P)
+		To1 := make([]float, P)
+		Ta1 := make([]float, P)
+		Ca1 := make([]float, P)
+		tmp := make([]float, P)
+		cur := -1
+		for k := 0; k < F; k++ {
+			f := int(pick[k])
+			j := int(fTgt[f])
+			if j != cur {
+				cur = j
+				reachDij(P, G, rel, shp, j, 0, true, To0, tmp)
+				reachDij(P, G, rel, shp, j, 0, false, Ta0, Ca0)
+				reachDij(P, G, rel, shp, j, 1, true, To1, tmp)
+				reachDij(P, G, rel, shp, j, 1, false, Ta1, Ca1)
+			}
+			b0 := fE0[f]
+			b1 := fD[f] / SPEED
+			b2 := fE1[f]
+			o := (P + k) * TF
+			for sd := 0; sd < 2; sd++ {
+				To := To0
+				Ta := Ta0
+				Ca := Ca0
+				if sd == 1 {
+					To = To1
+					Ta = Ta1
+					Ca = Ca1
+				}
+				r0 := 0.0
+				r1 := 0.0
+				r2 := 0.0
+				for i := 0; i < P; i++ {
+					if i == j || rel[i] != float(sd) {
+						continue
+					}
+					r0 += reachAdd(shp[i], To[i], Ta[i], Ca[i], b0)
+					r1 += reachAdd(shp[i], To[i], Ta[i], Ca[i], b1)
+					r2 += reachAdd(shp[i], To[i], Ta[i], Ca[i], b2)
+				}
+				for q := 0; q < nf; q++ {
+					if q == f {
+						continue
+					}
+					qs := 1.0
+					if fOwn[q] == float(me) {
+						qs = 0
+					}
+					if qs != float(sd) {
+						continue
+					}
+					to := 1e9
+					ta := 1e9
+					ca := 0.0
+					for u := 0; u < P; u++ {
+						dx := px[u] - fX[q]
+						dy := py[u] - fY[q]
+						gap := max(0, sqrt(dx*dx+dy*dy)-rad[u]-UNITR) / SPEED
+						own := rel[u] == float(sd)
+						hop := HOP
+						if u == j {
+							hop = 0
+						}
+						if u == j || own {
+							to = min(to, gap+hop+To[u])
+						}
+						tt := gap + hop + Ta[u]
+						if tt < ta {
+							ta = tt
+							ca = Ca[u]
+							if u != j && !own {
+								ca = ca + shp[u]
+							}
+						}
+					}
+					r0 += reachAdd(fShips[q], to, ta, ca, b0)
+					r1 += reachAdd(fShips[q], to, ta, ca, b1)
+					r2 += reachAdd(fShips[q], to, ta, ca, b2)
+				}
+				obsTok[o+32+sd*3] = r0 / 100
+				obsTok[o+33+sd*3] = r1 / 100
+				obsTok[o+34+sd*3] = r2 / 100
+			}
+		}
+	}
+	obsGlob = make([]float, 10)
+	obsGlob[0] = t / 300
+	obsGlob[1] = myShips / 500
+	obsGlob[2] = enShips / 500
+	obsGlob[3] = myProd / 500
+	obsGlob[4] = enProd / 500
+	obsGlob[5] = myN / 20
+	obsGlob[6] = enN / 20
+	obsGlob[7] = (myShips + 1) / (myShips + enShips + 2)
+	obsGlob[8] = (myProd + 1) / (myProd + enProd + 2)
+	obsGlob[9] = float(F) / MAXF
+}
+
+// A move is observe, decide (the network's forward pass), apply. Start
+// observes and sets the pass up; Advance runs the pass's stages up to a
+// budget (in StageCost units, ~1 us each in the VM) and applies the command
+// when the pass is done, so a host can spread one move over several frames.
+// One move at a time: moves share the package's buffers. Act does it all at
+// once.
+var moveMe int
+var moving bool
+
+// Busy reports whether a move is in progress.
+func Busy() bool { return moving }
+
+// Cancel drops a move in progress (a new match starts).
+func Cancel() { moving = false }
+
+// Start begins a move for user me at game time t; false if there is nothing
+// to decide (no planets left, or the network is not loaded).
+func Start(me int, t float) bool {
+	if !ready || moving {
+		return false
+	}
+	// with no planets left the game is lost: let the last fleets land rather
+	// than redirect them around the map to drag the game out
+	owns := false
+	for _, o := range galcon.Items {
+		if o.Type == galcon.TypePlanet && o.Owner == galcon.ID(me) {
+			owns = true
+			break
+		}
+	}
+	if !owns {
+		return false
+	}
+	Observe(me, t)
+	if obsP == 0 {
+		return false
+	}
+	Use(NetFor(t)) // two-net builds: the opening net until SWAPT, then the main net
+	Begin(obsP, obsF, obsTok, obsFtgt, obsSelok, obsGlob)
+	moveMe, moving = me, true
+	return true
+}
+
+// Advance runs stages of the move in progress, at least one, until the next
+// would pass budget. When the pass finishes it applies the command and
+// returns true. The command is checked against the board as it is now:
+// sources the player no longer owns and fleets that have landed are skipped,
+// and percentages apply to the ships there now.
+func Advance(budget int) bool {
+	if !moving {
+		return false
+	}
+	used := 0
+	for {
+		c := StageCost(fStage)
+		if used > 0 && used+c > budget {
+			return false
+		}
+		used += c
+		if Step() {
+			moving = false
+			Applied = apply(moveMe, Res)
+			return true
+		}
+	}
+	return false
+}
+
+// Applied is the number of planets launched + fleets redirected by the last
+// move (0 = hold).
+var Applied int
+
+// Act: observe, decide, and apply one command for user `me` at once.
+// Returns the number of planets launched + fleets redirected (0 = hold).
+func Act(me int, t float) int {
+	if !Start(me, t) {
+		return 0
+	}
+	for !Advance(1 << 30) {
+	}
+	return Applied
+}
+
+func apply(me int, r Result) int {
+	if r.Tgt < 0 {
+		return 0
+	}
+	tn := int(slotN[int(r.Tgt)])
+	done := 0
+	for i := 0; i < obsP; i++ {
+		if r.Sel[i] == 0 {
+			continue
+		}
+		pn := int(slotN[i])
+		p := galcon.Items[galcon.ID(pn)]
+		if p.Owner != galcon.ID(me) || pn == tn {
+			continue
+		}
+		ships := floor(p.Ships*r.Pct/100 + 0.5)
+		if ships <= 0 {
+			continue
+		}
+		p.Ships -= ships
+		galcon.Items[galcon.ID(pn)] = p
+		galcon.Insert(galcon.Item{
+			Type:   galcon.TypeFleet,
+			Owner:  galcon.ID(me),
+			Team:   galcon.Items[galcon.ID(me)].Team,
+			Ships:  ships,
+			Source: galcon.ID(pn),
+			Target: galcon.ID(tn),
+			X:      p.X,
+			Y:      p.Y,
+		})
+		done++
+	}
+	for k := 0; k < obsF; k++ {
+		if r.Sel[obsP+k] == 0 {
+			continue
+		}
+		f := galcon.Items[galcon.ID(fleetN[k])]
+		if f.Owner == galcon.ID(me) && f.Target != galcon.ID(tn) {
+			f.Target = galcon.ID(tn)
+			galcon.Items[galcon.ID(fleetN[k])] = f
+			done++
+		}
+	}
+	return done
+}
+
+// Observation accessors, for the parity harness (g3mods/parity2).
+func ObsP() int         { return obsP }
+func ObsF() int         { return obsF }
+func ObsTok() []float   { return obsTok }
+func ObsSelok() []float { return obsSelok }
+func ObsFtgt() []float  { return obsFtgt }
+func ObsGlob() []float  { return obsGlob }

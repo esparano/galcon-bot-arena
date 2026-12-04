@@ -1,0 +1,214 @@
+package classic
+
+import (
+	"galcon"
+)
+
+// Game glue: a Waffle or Sparky playing one user in a Galcon room. The room
+// keeps a Player per bot-controlled side, calls Move four times a second
+// (the bots' cadence in the simulator), and starts a fresh Player per match.
+
+const (
+	KindWaffle  = 1
+	KindSparky  = 2
+	KindSparkyN = 3 // native Sparky: every command of its turn, exact sends (sparkyn.vex)
+)
+
+type Player struct {
+	Kind int
+	User galcon.ID
+	WM   WaffleMem
+	SM   SparkyMem
+	NM   SparkyNMem
+}
+
+func NewPlayer(kind int, user galcon.ID) Player {
+	var p Player
+	p.Kind, p.User = kind, user
+	p.WM = NewWaffleMem()
+	p.SM = NewSparkyMem()
+	p.NM = NewSparkyNMem()
+	return p
+}
+
+// item N of each board planet / fleet, for applying the command
+var gluePlanetN []float
+var glueFleetN []float
+
+// isNeutral: users on team 0 are the neutrals.
+func glueNeutral(owner galcon.ID) bool {
+	u, ok := galcon.Items[owner]
+	return !ok || u.Team == 0
+}
+
+// glueBoard is the board as user me sees it: planets and fleets in item order
+// (N ascending: a fleet's N grows with launch order, as the simulator's fleet
+// ids do), owners as seats (me = 0, any other player = 1, neutral = -1).
+func glueBoard(me galcon.ID) Board {
+	var b Board
+	gluePlanetN = gluePlanetN[:0]
+	glueFleetN = glueFleetN[:0]
+	for id, o := range galcon.Items {
+		if o.Type == galcon.TypePlanet {
+			gluePlanetN = append(gluePlanetN, float(id))
+		} else if o.Type == galcon.TypeFleet {
+			glueFleetN = append(glueFleetN, float(id))
+		}
+	}
+	sort(gluePlanetN)
+	sort(glueFleetN)
+	slot := make(map[galcon.ID]int, len(gluePlanetN))
+	for i, n := range gluePlanetN {
+		o := galcon.Items[galcon.ID(n)]
+		slot[galcon.ID(n)] = i
+		b.PX = append(b.PX, o.X)
+		b.PY = append(b.PY, o.Y)
+		b.PProd = append(b.PProd, o.Production)
+		b.PShips = append(b.PShips, o.Ships)
+		b.POwner = append(b.POwner, glueSeat(o.Owner, me))
+	}
+	b.NP = len(gluePlanetN)
+	kept := []float{}
+	for _, n := range glueFleetN {
+		o := galcon.Items[galcon.ID(n)]
+		t, ok := slot[o.Target]
+		if !ok {
+			continue
+		}
+		kept = append(kept, n)
+		b.FId = append(b.FId, n)
+		b.FX = append(b.FX, o.X)
+		b.FY = append(b.FY, o.Y)
+		b.FShips = append(b.FShips, o.Ships)
+		b.FTarget = append(b.FTarget, float(t))
+		b.FOwner = append(b.FOwner, glueSeat(o.Owner, me))
+	}
+	glueFleetN = kept
+	b.NF = len(kept)
+	return b
+}
+
+func glueSeat(owner, me galcon.ID) float {
+	if owner == me {
+		return 0
+	}
+	if glueNeutral(owner) {
+		return -1
+	}
+	return 1
+}
+
+// Move makes one decision for p and applies it; it returns the number of
+// planets launched + fleets redirected (0 = hold).
+func Move(p *Player) int {
+	b := glueBoard(p.User)
+	if b.NP == 0 {
+		return 0
+	}
+	if p.Kind == KindSparkyN {
+		return moveNative(p, b)
+	}
+	var c Cmd
+	if p.Kind == KindWaffle {
+		c = Waffle(b, 0, &p.WM)
+	} else {
+		c = Sparky(b, 0, &p.SM)
+	}
+	if c.Target < 0 || c.Target >= b.NP {
+		return 0
+	}
+	tn := galcon.ID(gluePlanetN[c.Target])
+	team := galcon.Items[p.User].Team
+	pct := EnginePercent(c.Pct)
+	done := 0
+	for _, s := range c.Src {
+		if s < 0 || s >= b.NP {
+			continue
+		}
+		pn := galcon.ID(gluePlanetN[s])
+		o := galcon.Items[pn]
+		if o.Owner != p.User || pn == tn {
+			continue
+		}
+		// whole ships only, and no more than the planet has: the game makes no
+		// units from a fraction of a ship, so a 0.9-ship fleet would vanish
+		ships := min(SendSize(o.Ships, pct), floor(o.Ships))
+		if ships < 1 {
+			continue
+		}
+		o.Ships -= ships
+		galcon.Items[pn] = o
+		galcon.Insert(galcon.Item{
+			Type: galcon.TypeFleet, Owner: p.User, Team: team,
+			Ships: ships, Source: pn, Target: tn, X: o.X, Y: o.Y,
+		})
+		done++
+	}
+	for _, fid := range c.Redir {
+		f, ok := galcon.Items[galcon.ID(fid)]
+		if ok && f.Type == galcon.TypeFleet && f.Owner == p.User && f.Target != tn {
+			f.Target = tn
+			galcon.Items[galcon.ID(fid)] = f
+			done++
+		}
+	}
+	return done
+}
+
+// moveNative applies a native Sparky turn: every command in order, sends of
+// exactly Ships ships (no 5% steps), redirects of board fleets or of fleets
+// launched earlier in the same turn (Fleet = -(j+1)).
+func moveNative(p *Player, b Board) int {
+	cmds := SparkyN(b, 0, &p.NM)
+	team := galcon.Items[p.User].Team
+	created := make([]float, len(cmds))
+	done := 0
+	for j, c := range cmds {
+		created[j] = -1
+		if c.Target < 0 || c.Target >= b.NP {
+			continue
+		}
+		tn := galcon.ID(gluePlanetN[c.Target])
+		if c.Kind == 0 {
+			if c.Src < 0 || c.Src >= b.NP || c.Src == c.Target {
+				continue
+			}
+			pn := galcon.ID(gluePlanetN[c.Src])
+			o := galcon.Items[pn]
+			// whole ships only, at most what the planet has (a planet showing 1
+			// may hold 0.9: a fractional fleet makes no units and its ships
+			// would just vanish)
+			ships := min(floor(c.Ships+0.5), floor(o.Ships))
+			if o.Owner != p.User || ships < 1 {
+				continue
+			}
+			o.Ships -= ships
+			galcon.Items[pn] = o
+			id := galcon.Insert(galcon.Item{
+				Type: galcon.TypeFleet, Owner: p.User, Team: team,
+				Ships: ships, Source: pn, Target: tn, X: o.X, Y: o.Y,
+			})
+			created[j] = float(id)
+			done++
+		} else {
+			fid := c.Fleet
+			if fid < 0 {
+				k := int(-fid) - 1
+				if k < 0 || k >= j {
+					continue
+				}
+				fid = created[k]
+			}
+			if fid < 0 {
+				continue
+			}
+			f, ok := galcon.Items[galcon.ID(fid)]
+			if ok && f.Type == galcon.TypeFleet && f.Owner == p.User && f.Target != tn {
+				f.Target = tn
+				galcon.Items[galcon.ID(fid)] = f
+				done++
+			}
+		}
+	}
+	return done
+}

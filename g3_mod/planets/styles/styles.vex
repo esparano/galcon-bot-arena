@@ -1,0 +1,115 @@
+// Package styles is the VEX authority for planet appearance. It emits shader
+// specifications for grids and gameplay from the same catalog and builder.
+package styles
+
+type Style struct {
+	ID string
+	Name string
+	Shader string
+	Texture string
+	Overlay string
+	Style float
+	Tint float
+	OverlayAlpha float
+	Additive bool
+}
+
+var Catalog = []Style{
+	{ID: "classic", Name: "Classic", Shader: "planet", Style: 0},
+	{ID: "burning", Name: "Burning", Shader: "planet", Style: 1},
+	{ID: "rings", Name: "Rings", Shader: "planet", Style: 2},
+	{ID: "storm", Name: "Storm", Shader: "planet", Style: 3},
+	{ID: "plasma", Name: "Plasma", Shader: "planet", Style: 4},
+	{ID: "cities", Name: "Cities", Shader: "planet", Style: 5},
+	{ID: "toxic", Name: "Toxic", Shader: "planet", Style: 6},
+	{ID: "void", Name: "Void", Shader: "planet", Style: 7},
+	{ID: "crystal", Name: "Crystal", Shader: "planet", Style: 8},
+	{ID: "normal", Name: "Normal", Shader: "planet_textured", Texture: "normal.jpg", Style: 0, Tint: 0.3},
+	{ID: "terrestrial", Name: "Terrestrial", Shader: "planet_textured", Texture: "terrestrial.jpg", Overlay: "terrestrial-overlay.jpg", Style: 16, Tint: 0.0},
+	{ID: "ice", Name: "Ice", Shader: "planet", Style: 8},
+	{ID: "gaseous", Name: "Gaseous", Shader: "planet_textured", Texture: "gaseous.jpg", Style: 3, Tint: 0.3},
+	{ID: "lava", Name: "Lava", Shader: "planet_textured", Texture: "normal.jpg", Overlay: "lava-overlay.jpg", Style: 1, Tint: 0.28, OverlayAlpha: 0.9, Additive: true},
+	{ID: "disco", Name: "Disco", Shader: "planet", Style: 9},
+	{ID: "swirls", Name: "Swirls", Shader: "planet_textured", Texture: "swirls.jpg", Style: 3, Tint: 0.3},
+	{ID: "snow-caps", Name: "Snow Caps", Shader: "planet_textured", Texture: "snow-caps.jpg", Overlay: "gaseous.jpg", Style: 8, Tint: 0.34, OverlayAlpha: 0.35, Additive: true},
+	{ID: "pools", Name: "Pools", Shader: "planet_textured", Texture: "pools.jpg", Overlay: "pools-overlay.jpg", Style: 4, Tint: 0.3, OverlayAlpha: 0.85, Additive: true},
+	{ID: "craters", Name: "Craters", Shader: "planet_textured", Texture: "craters.jpg", Overlay: "craters-overlay.jpg", Style: 0, Tint: 0.32, OverlayAlpha: 0.5, Additive: true},
+	{ID: "honeycomb", Name: "Honeycomb", Shader: "planet_textured", Texture: "honeycomb.jpg", Style: 6, Tint: 0.32},
+	{ID: "dragonic", Name: "Dragonic", Shader: "planet_textured", Texture: "dragonic.jpg", Style: 1, Tint: 0.32},
+	{ID: "clovers", Name: "Clovers", Shader: "planet_textured", Texture: "clovers.jpg", Style: 10, Tint: 0.3},
+	{ID: "faberge", Name: "Faberge", Shader: "planet_textured", Texture: "faberge.jpg", Overlay: "craters-overlay.jpg", Style: 8, Tint: 0.32, OverlayAlpha: 0.45, Additive: true},
+	{ID: "cow", Name: "Cow", Shader: "planet_textured", Texture: "cow.jpg", Style: 0, Tint: 0.28},
+	{ID: "snake", Name: "Snake", Shader: "planet_textured", Texture: "snake.jpg", Overlay: "gaseous.jpg", Style: 6, Tint: 0.3, OverlayAlpha: 0.35, Additive: true},
+	// Campaign identities use authored animation branches while keeping the
+	// same renderer-supplied color, seed, neutral, and scale contract.
+	{ID: "carapace", Name: "Carapace", Shader: "planet", Style: 11},
+	{ID: "hearts", Name: "Royal Hearts", Shader: "planet", Style: 12},
+	{ID: "machine", Name: "Machine World", Shader: "planet", Style: 13},
+	{ID: "phase", Name: "Phase Void", Shader: "planet", Style: 14},
+	{ID: "treasure", Name: "Magpie Treasure", Shader: "planet_textured", Texture: "faberge.jpg", Style: 15, Tint: 0.24},
+}
+
+func Lookup(id string) Style {
+	for _, style := range Catalog {
+		if style.ID == id {
+			return style
+		}
+	}
+	return Catalog[0]
+}
+
+func GameEmbed(id string, color vec3) string {
+	return RenderEmbed(Lookup(id), color, 0, false, 1, false, false)
+}
+
+func PreviewEmbed(style Style, color vec3, seed int, scale float) string {
+	return RenderEmbed(style, color, seed, false, scale, true, true)
+}
+
+// StarterEmbed is called by the pre-account client VM, keeping even that Go
+// grid free of a compiled-in planet style mapping.
+func StarterEmbed(id string, color string) string {
+	return PreviewEmbed(Lookup(id), atoc(color), 23, 0.68)
+}
+
+func RenderEmbed(style Style, color vec3, seed int, neutral bool, scale float, aura bool, includeInstance bool) string {
+	embed := "shader:" + style.Shader + "?"
+	if isempty(style.Texture) {
+		embed += "Style=" + str(style.Style)
+	} else {
+		embed += "Texture=" + style.Texture + "&Tint=" + str(style.Tint)
+		if style.Style >= 15 {
+			embed += "&Style=" + str(style.Style)
+		}
+	}
+	if !isempty(style.Overlay) {
+		embed += "&Overlay=" + style.Overlay + "&OverlayAlpha=" + str(style.OverlayAlpha) + "&Additive=" + boolString(style.Additive)
+	}
+	if includeInstance {
+		embedColor := colorHex(color)
+		embed += "&Color=" + embedColor + "&Seed=" + str(seed) + "&Neutral=" + boolString(neutral) + "&Scale=" + str(scale)
+		if aura {
+			embed += "&Aura=true&AuraColor=" + embedColor
+		}
+	}
+	return embed
+}
+
+func boolString(value bool) string {
+	if value {
+		return "true"
+	}
+	return "false"
+}
+
+func colorHex(color vec3) string {
+	r := int(trunc(color.x * 255))
+	g := int(trunc(color.y * 255))
+	b := int(trunc(color.z * 255))
+	value := r*65536 + g*256 + b
+	s := hex(value)
+	for len(s) < 6 {
+		s = "0" + s
+	}
+	return "#" + s
+}

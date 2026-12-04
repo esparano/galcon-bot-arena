@@ -1,0 +1,686 @@
+package classic
+
+// SparkyN: native (unrestricted) Sparky v1.6, a line-for-line port of
+// galbots::act_sparky_native (data/bots/sim/bots.hpp), itself a
+// transliteration of data/bots/sparkyn.lua. Unlike Sparky (one Cmd per call
+// from a FIFO), SparkyN returns EVERY command of its turn, in order, as NCmds
+// with exact ship counts, and plays them against its own view of the board
+// as it goes: a send drops the source planet's ships at once and adds the new
+// fleet to the fleet list, and a redirect retargets the fleet, so later
+// decisions in the same call see the result of earlier ones -- as the native
+// Galcon 2 bot does, where fleet_send / fleet_redirect execute immediately.
+//
+// PORT notes (VEX side; see bots.hpp PORT N1-N5 for the C++ ones):
+//  - Iteration order is the C++ one: planets by index, fleets in Board order
+//    (id ascending) followed by the fleets launched this call, in launch
+//    order; closest-planet lists by a stable insertion sort.
+//  - No init delay: the first call initialises and plays (PORT N2).
+//  - Send sizes (PORT N3): sending everything (the planet holds less than
+//    asked) launches SendSize(ships, 100); a partial send launches
+//    floor(ships + 0.5), computed without the float rounding of the sum.
+//    A send that would launch 0 ships emits nothing.
+//  - A fleet launched this call has no item id yet. It gets the placeholder
+//    id -(j+1), j = the index in the returned slice of the send that launched
+//    it; a redirect of such a fleet carries that placeholder in Fleet (the
+//    glue maps it to the id the launch got). Its position for the rest of the
+//    call is the nominal launch point src + u*(Radius(src)+6) (PORT N4).
+//  - Tunnel-request capacity is the C++ one (2*64) up to 64 planets, 2*NP
+//    above (the C++ refuses maps above 64 planets).
+//  - VEX floats are 32-bit where the C++ uses doubles.
+//  - Every package-level name starts with n / SparkyN (shared package).
+
+type SparkyNMem struct {
+	Init     bool
+	First    bool
+	Home     int
+	EHome    int
+	Enemy    int
+	Horizon  float
+	NP       int
+	CP       []int // NP rows of NP-1: every other planet by distance
+	IsTarget []bool
+	FrontSet []bool // tri-state front: unset / false / true
+	FrontVal []bool
+	Tgt      []int // -1 == nil
+	Worth    []float
+	ReqF     []int // outstanding expansion tunnel requests
+	ReqO     []int
+	ReqA     []float
+}
+
+func NewSparkyNMem() SparkyNMem {
+	var m SparkyNMem
+	m.Home = -1
+	m.EHome = -1
+	m.Enemy = -1
+	return m
+}
+
+const nHuge = 1e30
+
+// per-call scratch (calls are sequential, so one set is shared by all seats)
+var nShips []float // live planet ships
+var nNet []float
+var nUA []bool
+var nFId []float // live fleet list: board fleets, then this call's launches
+var nFX []float
+var nFY []float
+var nFShips []float
+var nFTarget []int
+var nFOwner []int
+var nIF []int // incoming fleets of one planet, sorted by distance
+var nID []float
+var nFP []int
+var nOut []NCmd
+
+func nOwner(b Board, n int) int {
+	return int(b.POwner[n])
+}
+
+func nD(b Board, a, c int) float {
+	return Dist(b.PX[a], b.PY[a], b.PX[c], b.PY[c])
+}
+
+func nReqCap(np int) int {
+	if np <= 64 {
+		return 128
+	}
+	return 2 * np
+}
+
+func nBuildCP(b Board, m *SparkyNMem) {
+	np := b.NP
+	w := np - 1
+	m.NP = np
+	m.CP = make([]int, np*w)
+	ds := make([]float, np)
+	for n := 0; n < np; n++ {
+		base := n * w
+		k := 0
+		for q := 0; q < np; q++ {
+			if q != n {
+				ds[q] = nD(b, n, q)
+				j := k - 1
+				for j >= 0 && ds[m.CP[base+j]] > ds[q] {
+					m.CP[base+j+1] = m.CP[base+j]
+					j--
+				}
+				m.CP[base+j+1] = q
+				k++
+			}
+		}
+	}
+	m.IsTarget = make([]bool, np)
+	m.FrontSet = make([]bool, np)
+	m.FrontVal = make([]bool, np)
+	m.Worth = make([]float, np)
+	m.Tgt = make([]int, np)
+	for n := 0; n < np; n++ {
+		m.Tgt[n] = -1
+	}
+	m.ReqF = m.ReqF[:0]
+	m.ReqO = m.ReqO[:0]
+	m.ReqA = m.ReqA[:0]
+}
+
+func nFutureShips(b Board, n int, time float) float {
+	t := nShips[n]
+	if nOwner(b, n) >= 0 {
+		t += time * b.PProd[n] * 0.02
+	}
+	return t
+}
+
+func nAmountToSend(b Board, to, from int) float {
+	d := nD(b, to, from)
+	t := nFutureShips(b, to, d*0.025) + 1.5
+	if nOwner(b, to) >= 0 {
+		t += 0.00012 * b.PProd[to] * d
+	}
+	return t
+}
+
+func nWorthInitially(b Board, n int, time float, home int) bool {
+	ships := nShips[n]
+	prod := b.PProd[n]
+	return (-ships+(time-nD(b, n, home)*0.025)*prod*0.02)/(ships+0.1) > 0.3 && prod/(ships+0.1) > 3
+}
+
+func nWorthEver(b Board, n int) bool {
+	ships := nShips[n]
+	return b.PProd[n]/(ships+0.1) > 6 && ships < 7
+}
+
+func nTunnelRequest(b Board, m *SparkyNMem, from, to int, amount float, depth int) {
+	if depth > 64 {
+		return
+	}
+	w := b.NP - 1
+	for i := 0; i < w; i++ {
+		q := m.CP[from*w+i]
+		if q != to {
+			if m.IsTarget[q] {
+				d1, d2, d3 := nD(b, from, q), nD(b, q, to), nD(b, from, to)
+				if d2 < d3 && d1 < d3 && d1+d2 < d3*1.25 {
+					nTunnelRequest(b, m, from, q, amount, depth+1)
+					nTunnelRequest(b, m, q, to, amount, depth+1)
+					return
+				}
+			}
+		} else {
+			if len(m.ReqF) >= nReqCap(b.NP) {
+				return
+			}
+			m.ReqF = append(m.ReqF, from)
+			m.ReqO = append(m.ReqO, to)
+			m.ReqA = append(m.ReqA, amount)
+			return
+		}
+	}
+}
+
+func nTargetTunnel(b Board, m *SparkyNMem, from, to int, depth int) {
+	if depth > 64 {
+		return
+	}
+	w := b.NP - 1
+	for i := 0; i < w; i++ {
+		q := m.CP[from*w+i]
+		if q != to {
+			if m.IsTarget[q] {
+				d1, d2, d3 := nD(b, from, q), nD(b, q, to), nD(b, from, to)
+				if d2 < d3 && d1 < d3 && d1+d2 < d3*1.25 {
+					nTargetTunnel(b, m, from, q, depth+1)
+					nTargetTunnel(b, m, q, to, depth+1)
+					return
+				}
+			}
+		} else {
+			m.Tgt[from] = to
+			return
+		}
+	}
+}
+
+// nFleetSend executes one fleet_send on the view: all = 100% of the planet,
+// else a partial send of `ships` (PORT N3, N4).
+func nFleetSend(b Board, me int, from, to int, all bool, ships float) {
+	n := 0.0
+	if all {
+		n = SendSize(nShips[from], 100)
+	} else {
+		// floor(ships + 0.5) as the C++ computes it in double. In 32-bit
+		// floats ships + 0.5 rounds up to the next integer when ships sits
+		// just under a .5 (0.49999997 + 0.5 == 1), so split off the exact
+		// fractional part and compare that instead.
+		n = floor(ships)
+		if ships-n >= 0.5 {
+			n += 1
+		}
+	}
+	if n <= 0 {
+		return
+	}
+	nShips[from] -= n
+	var c NCmd
+	c.Kind = 0
+	c.Src = from
+	c.Fleet = -1
+	c.Target = to
+	c.Ships = n
+	nOut = append(nOut, c)
+	dx, dy := b.PX[to]-b.PX[from], b.PY[to]-b.PY[from]
+	cl := sqrt(dx*dx + dy*dy)
+	k := Radius(b.PProd[from]) + 6
+	x, y := b.PX[from], b.PY[from]
+	if cl > 0 {
+		x += dx / cl * k
+		y += dy / cl * k
+	}
+	nFId = append(nFId, -float(len(nOut)))
+	nFX = append(nFX, x)
+	nFY = append(nFY, y)
+	nFShips = append(nFShips, n)
+	nFTarget = append(nFTarget, to)
+	nFOwner = append(nFOwner, me)
+}
+
+// nSendExact is sparkyn.lua's bot.send_exact: returns what the caller books
+// as sent.
+func nSendExact(b Board, me int, from, to int, ships float) float {
+	sv := nShips[from]
+	if sv < ships {
+		nFleetSend(b, me, from, to, true, 0)
+		return sv
+	}
+	if !(sv > 0) {
+		return ships
+	}
+	nFleetSend(b, me, from, to, false, ships)
+	return ships
+}
+
+// nRedirect executes one fleet_redirect of live fleet fi on the view.
+func nRedirect(fi int, to int) {
+	var c NCmd
+	c.Kind = 1
+	c.Src = -1
+	c.Fleet = nFId[fi]
+	c.Target = to
+	c.Ships = 0
+	nOut = append(nOut, c)
+	nFTarget[fi] = to
+}
+
+func nPlanetWorth(b Board, to int, fx, fy float) float {
+	return -Dist(b.PX[to], b.PY[to], fx, fy)*0.09091 - 2.2*nShips[to] + b.PProd[to]*0.2
+}
+
+// nInit is the first call's setup; false = nothing to plan on yet.
+func nInit(b Board, me int, m *SparkyNMem) bool {
+	np := b.NP
+	en, home, ehome := -1, -1, -1
+	for i := 0; i < np; i++ {
+		ow := nOwner(b, i)
+		if ow >= 0 && ow != me {
+			en = ow
+		}
+	}
+	if en < 0 {
+		return false
+	}
+	for i := 0; i < np && home < 0; i++ {
+		if nOwner(b, i) == me {
+			home = i
+		}
+	}
+	for i := 0; i < np && ehome < 0; i++ {
+		if nOwner(b, i) == en {
+			ehome = i
+		}
+	}
+	if home < 0 || ehome < 0 {
+		return false
+	}
+	nBuildCP(b, m)
+	m.Init = true
+	m.Home, m.EHome, m.Enemy = home, ehome, en
+	m.Horizon = nD(b, home, ehome) * 0.025
+	w := np - 1
+	for n := 0; n < np; n++ {
+		wt := 1.0
+		for j := 0; j < w; j++ {
+			q := m.CP[n*w+j]
+			v := -nShips[q] + b.PProd[q]*(m.Horizon-nD(b, q, n)*0.025)
+			if v > 0 {
+				wt += v
+			}
+		}
+		m.Worth[n] = wt
+	}
+	hToE := nD(b, home, ehome)
+	for i := 0; i < w; i++ {
+		n := m.CP[home*w+i]
+		if nOwner(b, n) >= 0 {
+			continue
+		}
+		hToN := nD(b, home, n)
+		if (hToN < hToE && nWorthEver(b, n)) || nWorthInitially(b, n, m.Horizon*1.15, home) {
+			nTunnelRequest(b, m, home, n, nAmountToSend(b, n, home), 0)
+			m.IsTarget[n] = true
+		}
+	}
+	m.First = true
+	return true
+}
+
+func SparkyN(b Board, me int, m *SparkyNMem) []NCmd {
+	nOut = nOut[:0]
+	np := b.NP
+	if np < 2 {
+		return nOut
+	}
+	// the live view of the board
+	nShips = nShips[:0]
+	for n := 0; n < np; n++ {
+		nShips = append(nShips, b.PShips[n])
+	}
+	nFId, nFX, nFY, nFShips = nFId[:0], nFX[:0], nFY[:0], nFShips[:0]
+	nFTarget, nFOwner = nFTarget[:0], nFOwner[:0]
+	for i := 0; i < b.NF; i++ {
+		nFId = append(nFId, b.FId[i])
+		nFX = append(nFX, b.FX[i])
+		nFY = append(nFY, b.FY[i])
+		nFShips = append(nFShips, b.FShips[i])
+		nFTarget = append(nFTarget, int(b.FTarget[i]))
+		nFOwner = append(nFOwner, int(b.FOwner[i]))
+	}
+
+	if !m.Init || np != m.NP {
+		if !nInit(b, me, m) {
+			return nOut
+		}
+	}
+	EN := m.Enemy
+	w := np - 1
+	if len(nNet) < np {
+		nNet = make([]float, np)
+		nUA = make([]bool, np)
+	}
+
+	// 1. refresh target set, reset per-turn net ships / under-attack
+	for n := 0; n < np; n++ {
+		ow := nOwner(b, n)
+		if ow == me || ow == EN {
+			m.IsTarget[n] = true
+		}
+		nNet[n] = nShips[n]
+		nUA[n] = false
+	}
+
+	// 2. classify front planets, set forward targets
+	for n := 0; n < np; n++ {
+		if !m.IsTarget[n] {
+			continue
+		}
+		if nOwner(b, n) != EN {
+			ce := -1
+			for j := 0; j < w; j++ {
+				q := m.CP[n*w+j]
+				if nOwner(b, q) == EN {
+					ce = q
+					break
+				}
+			}
+			if ce < 0 {
+				continue
+			}
+			target := -1
+			for k := 0; k < w; k++ {
+				q := m.CP[ce*w+k]
+				if !m.IsTarget[q] {
+					continue
+				}
+				sToT, sToC, tToC := nD(b, n, q), nD(b, n, ce), nD(b, ce, q)
+				if sToT < sToC && sToT+tToC < sToC*1.25 {
+					target = q
+					break
+				}
+			}
+			if target == n || target < 0 {
+				m.FrontSet[n] = true
+				m.FrontVal[n] = true
+			} else {
+				m.FrontSet[n] = true
+				m.FrontVal[n] = false
+				nTargetTunnel(b, m, n, target, 0)
+			}
+		} else {
+			m.FrontSet[n] = false
+			m.FrontVal[n] = false
+			m.Tgt[n] = -1
+		}
+	}
+
+	// 3. feed outstanding expansion tunnels (sends execute now)
+	ti := 0
+	for ti < len(m.ReqF) {
+		rf := m.ReqF[ti]
+		drop := false
+		if nOwner(b, rf) == me && nNet[rf] > 0 {
+			amt := m.ReqA[ti]
+			if amt > nNet[rf] {
+				amt = nNet[rf]
+			}
+			sent := nSendExact(b, me, rf, m.ReqO[ti], amt)
+			m.ReqA[ti] = m.ReqA[ti] - sent
+			nNet[rf] -= sent
+			drop = m.ReqA[ti] <= 0
+		}
+		if drop {
+			m.ReqF = append(m.ReqF[:ti], m.ReqF[ti+1:]...)
+			m.ReqO = append(m.ReqO[:ti], m.ReqO[ti+1:]...)
+			m.ReqA = append(m.ReqA[:ti], m.ReqA[ti+1:]...)
+		} else {
+			ti++
+		}
+	}
+
+	// 4. first turn only: split home among the planets that have a target
+	if m.First {
+		m.First = false
+		nFP = nFP[:0]
+		tw := 0.0
+		for n := 0; n < np; n++ {
+			if m.IsTarget[n] && m.Tgt[n] >= 0 {
+				nFP = append(nFP, n)
+				tw += m.Worth[n]
+			}
+		}
+		for _, n := range nFP {
+			// home's ships are live: each send shrinks the next share
+			nSendExact(b, me, m.Home, n, nShips[m.Home]*m.Worth[n]/tw)
+		}
+	}
+
+	// 5. account inbound fleets into net ships; flag planets under attack
+	//    (per target planet by index, its fleets in list order)
+	nf := len(nFId)
+	for tn := 0; tn < np; tn++ {
+		tow := nOwner(b, tn)
+		for fi := 0; fi < nf; fi++ {
+			if nFTarget[fi] != tn {
+				continue
+			}
+			fx, fy, fs := nFX[fi], nFY[fi], nFShips[fi]
+			sign := -1.0
+			if tow == nFOwner[fi] {
+				sign = 1
+			}
+			if tow == me && sign == -1 {
+				d := Dist(fx, fy, b.PX[tn], b.PY[tn])
+				cf := -1
+				cd := nHuge
+				for q := 0; q < np; q++ {
+					if m.IsTarget[q] && nOwner(b, q) == me {
+						dd := Dist(fx, fy, b.PX[q], b.PY[q])
+						if dd < cd {
+							cd = dd
+							cf = q
+						}
+					}
+				}
+				if cf >= 0 {
+					rsv := fs - (cd*0.025-3)*b.PProd[cf]*0.02 + 1
+					if rsv < 0 {
+						rsv = 0
+					}
+					nNet[cf] -= rsv * 0.3
+				}
+				rsv := fs - (d*0.025-3)*b.PProd[tn]*0.02 + 1
+				if rsv < 0 {
+					rsv = 0
+				}
+				nNet[tn] -= rsv * 0.7
+				nUA[tn] = true
+			} else {
+				nNet[tn] += sign * fs
+			}
+		}
+	}
+
+	// 6. abandon contested expensive neutrals (redirect executes now). The
+	//    incoming lists are the step-5 ones: a fleet redirected here goes to
+	//    an enemy planet, which this step never visits, so building each
+	//    neutral's list on the spot from the live targets is the same thing.
+	if len(nIF) < nf {
+		nIF = make([]int, nf)
+		nID = make([]float, nf)
+	}
+	for n := 0; n < np; n++ {
+		if !m.IsTarget[n] {
+			continue
+		}
+		if nOwner(b, n) >= 0 || !(nShips[n] > 6) {
+			continue
+		}
+		cnt := 0
+		for fi := 0; fi < nf; fi++ {
+			if nFTarget[fi] != n {
+				continue
+			}
+			d := Dist(nFX[fi], nFY[fi], b.PX[n], b.PY[n])
+			j := cnt - 1
+			for j >= 0 && nID[j] > d {
+				nID[j+1] = nID[j]
+				nIF[j+1] = nIF[j]
+				j--
+			}
+			nID[j+1] = d
+			nIF[j+1] = fi
+			cnt++
+		}
+		if cnt < 2 {
+			continue
+		}
+		f1, f2 := nIF[0], nIF[1]
+		if nFOwner[f1] != me || nFOwner[f2] != EN {
+			continue
+		}
+		t1, t2 := nID[0]*0.025, nID[1]*0.025
+		ps, pp := nShips[n], b.PProd[n]
+		if (-ps+nFShips[f1])+(t2-t1)*pp*0.02 < nFShips[f2] || (t2-t1-2)*pp*0.02 < ps {
+			ce := -1
+			for j := 0; j < w; j++ {
+				q := m.CP[n*w+j]
+				if nOwner(b, q) == EN {
+					ce = q
+					break
+				}
+			}
+			if ce >= 0 {
+				nRedirect(f1, ce)
+				nNet[n] += nFShips[f1]
+				nNet[ce] -= nFShips[f1]
+			}
+		}
+	}
+
+	// 7. planet-to-planet support for planets in the red
+	for sn := 0; sn < np; sn++ {
+		if !m.IsTarget[sn] || nOwner(b, sn) != me {
+			continue
+		}
+		if !(nNet[sn] < 0 || (nUA[sn] && nNet[sn] < 2)) {
+			continue
+		}
+		for rep := 0; rep < 4; rep++ {
+			for j := 0; j < w; j++ {
+				hn := m.CP[sn*w+j]
+				// the original's `else break`: stop at the first failing neighbour
+				if nD(b, sn, hn) < 250 && nNet[sn] < 0 && nNet[hn] > 0 {
+					if nOwner(b, hn) == me {
+						need := -nNet[sn]
+						if need > nNet[hn]*0.3333+1 {
+							need = nNet[hn]*0.3333 + 1
+						}
+						if !(nUA[hn] && nNet[hn]-need < 2) {
+							sent := nSendExact(b, me, hn, sn, need)
+							nNet[hn] -= sent
+							nNet[sn] += sent
+						}
+					}
+				} else {
+					break
+				}
+			}
+		}
+	}
+
+	// 8. offensive / efficiency fleet redirects over the live fleet list
+	nf = len(nFId)
+	for fi := 0; fi < nf; fi++ {
+		if nFOwner[fi] != me {
+			continue
+		}
+		tn := nFTarget[fi]
+		if tn < 0 || tn >= np {
+			continue
+		}
+		fx, fy, fs := nFX[fi], nFY[fi], nFShips[fi]
+		tow := nOwner(b, tn)
+		if tow == EN {
+			if nNet[tn] > 0 || nNet[tn]+fs < 0 {
+				tworth := nPlanetWorth(b, tn, fx, fy) - 1
+				best := tn
+				for j := 0; j < w; j++ {
+					q := m.CP[tn*w+j]
+					if Dist(b.PX[q], b.PY[q], fx, fy) < 300 && nOwner(b, q) == EN {
+						wq := nPlanetWorth(b, q, fx, fy)
+						if wq > tworth && nNet[q] < nNet[tn] {
+							tworth = wq
+							best = q
+						}
+					}
+				}
+				if best != tn {
+					nRedirect(fi, best)
+					nNet[tn] += fs
+					nNet[best] += -1.0 * fs
+				}
+			}
+		} else if tow == me {
+			if nNet[tn]-fs > 0 && m.Tgt[tn] >= 0 {
+				fw := m.Tgt[tn]
+				d1 := Dist(fx, fy, b.PX[tn], b.PY[tn])
+				d2 := nD(b, tn, fw)
+				d3 := Dist(fx, fy, b.PX[fw], b.PY[fw])
+				if !(d2 < d3 && d1 < d3 && d1+d2 < d3*1.25) {
+					nRedirect(fi, fw)
+					nNet[fw] -= fs
+					nNet[tn] -= fs
+				}
+			}
+		}
+	}
+
+	// 9. spend what's left: forward from rear planets, attack from the front
+	for sn := 0; sn < np; sn++ {
+		if !m.IsTarget[sn] || nOwner(b, sn) != me {
+			continue
+		}
+		if m.FrontSet[sn] && !m.FrontVal[sn] {
+			if nNet[sn] > 0 && m.Tgt[sn] >= 0 {
+				nSendExact(b, me, sn, m.Tgt[sn], nNet[sn])
+				nNet[sn] = 0
+			}
+		} else {
+			for j := 0; j < w; j++ {
+				en := m.CP[sn*w+j]
+				if nOwner(b, en) != EN {
+					continue
+				}
+				m.Tgt[sn] = en
+				need := nAmountToSend(b, en, sn)
+				if need > nNet[sn] {
+					if nNet[sn] > 0 {
+						nSendExact(b, me, sn, en, nNet[sn])
+						nNet[sn] = 0
+					}
+					break
+				} else {
+					d := nD(b, en, sn)
+					time := d/40 + 1.5 + 0.00012*b.PProd[en]*d
+					amt := nNet[en] + time*b.PProd[en]/50.0
+					if amt < 0 {
+						amt = 0
+					}
+					sent := nSendExact(b, me, sn, en, amt)
+					nNet[sn] -= sent
+					nNet[en] -= sent
+				}
+			}
+		}
+	}
+	return nOut
+}

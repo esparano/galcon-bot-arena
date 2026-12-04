@@ -1,0 +1,8 @@
+# What players' machines receive from this mod (see README.md). A grid
+# embed runs on the player's machine, so its package, and every package it
+# imports, must be listed here. Server-only code (the rooms) stays off.
+vex vex.mod
+vex dev
+vex galcon
+vex nibbles
+vex planets

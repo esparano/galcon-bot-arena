@@ -1,0 +1,18 @@
+package dev
+
+// All variables in this package are synchronized from the host environment.
+// Button states are != 0 when pressed, and specifically 1 when just pressed down this frame.
+// Position (x,y,z) and Display (x,y) are the only values that are certain to exist on all
+// platforms.  (Touch devices likely will not have keyboard or gamepad input.)
+
+// Position is the current motion position (x,y) and states (z,w).
+var Position vec4
+
+// Escape is set the current state of the escape key.
+var Escape float
+
+// Display gives the width, height of the current display.  It will be (256,256) at a minimum.
+var Display vec2
+
+// Devices is a list of 4 input devices (keyboards, gamepads) each with the (x,y) indicating the axis and (z,w) indicating button states.
+var Devices [4]vec4
