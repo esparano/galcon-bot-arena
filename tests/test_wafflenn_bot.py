@@ -110,3 +110,27 @@ def test_wafflenn_returns_empty_when_no_planets_owned() -> None:
     sim = GalconSim(planets, [], max_ticks=40)
     bot = WaffleNNBot()
     assert bot.act(sim, player=1) == []
+
+
+def test_wafflenn_mirror_latches_across_reconstructed_sim_snapshots() -> None:
+    planets = generate_galcon_map(seed=1002, num_planets=16, width=480.0, height=320.0, symmetric=True)
+    sim0 = GalconSim(planets, [], width=480.0, height=320.0, tick=0, max_ticks=240)
+    bot = WaffleNNBot()
+
+    pids0 = sorted(sim0.planets.keys())
+    initial_mirror_p1 = bot._get_mirror(sim0, 1, pids0)
+
+    # Reconstruct a brand-new GalconSim at tick=20 where P1 lost its starting home
+    # and now only owns a planet on the opposite half of the map.
+    sim_later = sim0.clone()
+    sim_later.tick = 20
+    opp_half = [p for p in sim_later.planets.values() if (p.x > 240.0) != initial_mirror_p1]
+    assert opp_half
+    for p in sim_later.planets.values():
+        if p.owner == 1:
+            p.owner = 2
+    opp_half[0].owner = 1
+    opp_half[0].ships = 50.0
+
+    # Mirror must stay latched to the starting side despite the new GalconSim object
+    assert bot._get_mirror(sim_later, 1, sorted(sim_later.planets.keys())) == initial_mirror_p1

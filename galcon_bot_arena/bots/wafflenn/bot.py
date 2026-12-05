@@ -110,15 +110,42 @@ class WaffleNNBot:
         self.swap_t = None if swap_t is None else float(swap_t)
         self.version = WAFFLENN_VERSION if self.use_opening_net else WAFFLENN_MAIN_ONLY_VERSION
         self._model: WaffleNNModel = load_waffle_nn_model(self.weights_path)
-        self._mirror_cache: Dict[Tuple[int, int], bool] = {}
+        self._mirror_cache: Dict[Tuple[object, ...], bool] = {}
 
     def reset(self) -> None:
         self._mirror_cache.clear()
 
     def _get_mirror(self, sim: GalconSim, player: int, planet_ids: Sequence[int]) -> bool:
-        """Latch ego-centric x-mirror per ``(sim, player)`` from starting home / top-prod planet."""
-        key = (id(sim), int(player))
-        if sim.tick == 0 or key not in self._mirror_cache:
+        """Latch ego-centric x-mirror per ``(map_geometry, player)`` from starting home / top-prod planet.
+
+        Keying on immutable map geometry (rather than ``id(sim)``) ensures callers that
+        reconstruct a fresh ``GalconSim`` snapshot each tick (e.g. MiniZero's eval bridge)
+        latch the starting side reliably even if the home planet is later lost, and avoids
+        stale cache hits from Python ``id(sim)`` reuse across games.
+        """
+        if planet_ids:
+            p0 = sim.planets[planet_ids[0]]
+            p1 = sim.planets[planet_ids[1]] if len(planet_ids) > 1 else p0
+            pl = sim.planets[planet_ids[-1]]
+            geom_key: Tuple[object, ...] = (
+                round(float(sim.width), 2),
+                round(float(sim.height), 2),
+                len(planet_ids),
+                int(p0.id),
+                round(float(p0.x), 2),
+                round(float(p0.y), 2),
+                int(p1.id),
+                round(float(p1.x), 2),
+                round(float(p1.y), 2),
+                int(pl.id),
+                round(float(pl.x), 2),
+                round(float(pl.y), 2),
+                int(player),
+            )
+        else:
+            geom_key = (id(sim), int(player))
+
+        if sim.tick == 0 or geom_key not in self._mirror_cache:
             best_prod = -1.0
             best_x = 0.0
             for pid in planet_ids:
@@ -127,11 +154,11 @@ class WaffleNNBot:
                     best_prod = float(p.production)
                     best_x = float(p.x)
             mirror = best_x > (float(sim.width) * 0.5)
-            self._mirror_cache[key] = mirror
+            self._mirror_cache[geom_key] = mirror
             # Bound cache size in case a caller reuses one bot across thousands of sims without reset()
             if len(self._mirror_cache) > 64:
-                self._mirror_cache = {key: mirror}
-        return self._mirror_cache[key]
+                self._mirror_cache = {geom_key: mirror}
+        return self._mirror_cache[geom_key]
 
     def observe(
         self,
