@@ -2067,5 +2067,22 @@
       }
     },
     "eval_history": []
-  }
+  },
+  "checkpoints": [
+    {
+      "player_id": "ref:etf_4l80_redir_pct5_450k",
+      "kind": "minizero",
+      "elo": 1465.61,
+      "elo_std": 45.14,
+      "bot_type": null,
+      "model_path": "checkpoints/g2_200x200_6p_sym_ns0-10_np15-100_t100_redir/ref_etf_4l80_redir_pct5_450k.pt",
+      "config_path": "checkpoints/g2_200x200_6p_sym_ns0-10_np15-100_t100_redir/ref_etf_4l80_redir_pct5_450k.cfg",
+      "simulations": 50,
+      "version": "minizero:50sims",
+      "notes": "Entity Transformer 4L x d=80 (580k, redir+pct5, 450k steps) - +122 Elo over 64ch CNN GlobalPool in 1,560g H2H",
+      "active": true,
+      "is_anchor": false,
+      "games": 0
+    }
+  ]
 }
