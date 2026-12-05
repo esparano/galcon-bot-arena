@@ -88,7 +88,11 @@ class G3BotDispatcher:
         self.mz_sims = int(mz_sims)
         self.aclaybrook_root = aclaybrook_root or _default_aclaybrook_root()
         self.device = str(device)
-        self._cache: Dict[str, Any] = {}
+        # Keyed by (bot_key, seat_or_None): stateless neural models share one
+        # loaded model (seat=None), while arena bots get one instance per seat
+        # so mirror matches (e.g. wafflenn vs wafflenn) never share state.
+        self._cache: Dict[Any, Any] = {}
+        self._last_t: Dict[Any, float] = {}
         self._aclaybrook_added = False
 
         try:
@@ -216,11 +220,17 @@ class G3BotDispatcher:
             physics_substeps=5,
         )
 
-    def _get_bot(self, key: str) -> Any:
-        if key in self._cache:
-            return self._cache[key]
-
+    def _get_bot(self, key: str, seat: Optional[int] = None) -> Any:
         k = key.strip().lower()
+        is_stateless_neural = (
+            k in ("mz_mcts", "mz_raw", "gen6_pure", "gen6_search", "gen6")
+            or k.startswith("mz_mcts:")
+            or k.startswith("ac:")
+        )
+        cache_key = (key, None) if is_stateless_neural else (key, seat)
+        if cache_key in self._cache:
+            return self._cache[cache_key]
+
         if k in ("mz_mcts", "mz_raw") or k.startswith("mz_mcts:"):
             from galcon_bot_arena.g3_bridge.mcts_player import MiniZeroEntityMCTSPlayer
 
@@ -228,8 +238,8 @@ class G3BotDispatcher:
             if k.startswith("mz_mcts:"):
                 sims = int(k.split(":", 1)[1])
             player = MiniZeroEntityMCTSPlayer(self.mz_model, simulations=sims, device=self.device)
-            self._cache[key] = ("mz", player)
-            return self._cache[key]
+            self._cache[cache_key] = ("mz", player)
+            return self._cache[cache_key]
 
         if k in ("gen6_pure", "gen6_search", "gen6") or k.startswith("ac:"):
             self._ensure_aclaybrook()
@@ -238,16 +248,16 @@ class G3BotDispatcher:
             alias = k[3:] if k.startswith("ac:") else k
             ckpt = str(Path(self.aclaybrook_root) / "checkpoints" / "galcon_gen6_pure.pt") if alias.startswith("gen6") else None
             fn = load_ac_bot(alias, checkpoint=ckpt)
-            self._cache[key] = ("ac", fn)
-            return self._cache[key]
+            self._cache[cache_key] = ("ac", fn)
+            return self._cache[cache_key]
 
-        # galcon-bot-arena bot (with or without "arena:" prefix)
+        # galcon-bot-arena bot (with or without "arena:" prefix) — one instance per seat
         from galcon_bot_arena.bots import make_bot
 
         arena_name = k[6:] if k.startswith("arena:") else k
         bot = make_bot(arena_name)
-        self._cache[key] = ("arena", bot)
-        return self._cache[key]
+        self._cache[cache_key] = ("arena", bot)
+        return self._cache[cache_key]
 
     def available_bots(self) -> List[str]:
         from galcon_bot_arena.bots import list_bots
@@ -256,8 +266,22 @@ class G3BotDispatcher:
         bots.extend(f"arena:{b}" for b in list_bots())
         return bots
 
-    def decide(self, bot_key: str, state: Dict[str, Any]) -> List[Dict[str, Any]]:
-        kind, impl = self._get_bot(bot_key)
+    def decide(
+        self,
+        bot_key: str,
+        state: Dict[str, Any],
+        *,
+        side: Optional[int] = None,
+    ) -> List[Dict[str, Any]]:
+        seat: Optional[int] = None
+        if side is not None:
+            seat = int(side)
+        elif "_side" in state and state["_side"] is not None:
+            seat = int(state["_side"])
+        elif "me" in state and state["me"] is not None:
+            seat = int(state["me"])
+
+        kind, impl = self._get_bot(bot_key, seat=seat)
         if kind == "mz":
             sim = self._build_arena_sim(state)
             limit_s = float(state.get("limit_s", 0.0))
@@ -267,7 +291,13 @@ class G3BotDispatcher:
             sim = self._build_aclaybrook_sim(state)
             orders = impl(sim, 1)
             return self._encode_orders(orders)
-        # arena bot
+        # arena bot: reset seat instance when a new match starts (t went backwards)
+        t_cur = float(state.get("t", 0.0))
+        seat_key = (bot_key, seat)
+        prev_t = self._last_t.get(seat_key)
+        if prev_t is not None and t_cur < prev_t - 1e-6 and hasattr(impl, "reset"):
+            impl.reset()
+        self._last_t[seat_key] = t_cur
         sim = self._build_arena_sim(state)
         orders = impl.act(sim, 1)
         return self._encode_orders(orders)
@@ -350,7 +380,7 @@ def _serve_sqlite_loop(
 
             try:
                 rows = conn.execute(
-                    "SELECT id, bot, state_json FROM bridge_req WHERE status='pending' ORDER BY id ASC LIMIT 8"
+                    "SELECT id, bot, side, state_json FROM bridge_req WHERE status='pending' ORDER BY id ASC LIMIT 8"
                 ).fetchall()
             except sqlite3.OperationalError:
                 time.sleep(poll_s)
@@ -360,12 +390,14 @@ def _serve_sqlite_loop(
                 time.sleep(poll_s)
                 continue
 
-            for req_id, bot_key, state_json in rows:
+            for req_id, bot_key, req_side, state_json in rows:
                 t0 = time.perf_counter()
                 err_msg = ""
                 orders: List[Dict[str, Any]] = []
                 try:
                     st = json.loads(state_json)
+                    if isinstance(st, dict) and "_side" not in st:
+                        st["_side"] = int(req_side)
                     orders = handler(str(bot_key), st)
                 except Exception as exc:
                     err_msg = f"{type(exc).__name__}: {exc}"

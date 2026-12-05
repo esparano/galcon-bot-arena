@@ -167,9 +167,20 @@ def test_hivemind_redirects_away_from_doomed_contested_neutral() -> None:
         unit_headings=[[-1.0, 0.0]],
     )
     sim = GalconSim(planets, [my_fl, en_fl], allow_redirect=True, use_cpp=True)
-    bot = HiveMindBot()
-    orders = bot.act(sim, player=1)
+    # Default-param HiveMind executes the counter-snipe redirect directly.
+    bot_base = HiveMindBot(params=HiveMindParams())
+    orders = bot_base.act(sim, player=1)
     assert any(isinstance(o, RedirOrder) and o.fleet_id == 101 and o.dst_id == 3 for o in orders)
+
+    # Tuned preset (v1.0.13+) still proposes the anti-snipe redirect candidate
+    # (even when Attack/Pressure from the 40-ship home scores higher on this board).
+    bot_tuned = HiveMindBot(record_trace=True)
+    bot_tuned.act(sim, player=1)
+    assert bot_tuned.last_decision_trace is not None
+    assert any(
+        c.action_type == "redirect" and 101 in c.fleet_ids and c.target_id == 3
+        for c in bot_tuned.last_decision_trace.candidates
+    )
 
 
 def test_propose_and_grade_architecture_and_grader_only_minds() -> None:

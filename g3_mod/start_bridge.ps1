@@ -29,11 +29,50 @@ $RepoRoot = Split-Path -Parent $PSScriptRoot
 $DbPath = Join-Path $PSScriptRoot "nnarcade\local.sqlite"
 $env:PYTHONPATH = "$RepoRoot;\\wsl.localhost\Ubuntu\home\evan\AClaybrook-galcon"
 
+function Resolve-WindowsPython {
+    # Windows 10/11 ships a 0-byte Microsoft Store stub at
+    # %LOCALAPPDATA%\Microsoft\WindowsApps\python.exe that often precedes real
+    # Python installs on PATH and hangs/fails when invoked from scripts.
+    $candidates = New-Object System.Collections.Generic.List[string]
+    foreach ($cmdName in @("python", "python3")) {
+        foreach ($cmd in (Get-Command $cmdName -All -ErrorAction SilentlyContinue)) {
+            $src = $cmd.Source
+            if ($src -and ($src -notlike "*\Microsoft\WindowsApps\*") -and (Test-Path -LiteralPath $src)) {
+                if (-not $candidates.Contains($src)) { $candidates.Add($src) }
+            }
+        }
+    }
+    foreach ($fallback in @(
+        (Join-Path $env:LOCALAPPDATA "Python\bin\python.exe"),
+        (Join-Path $env:LOCALAPPDATA "Programs\Python\Launcher\py.exe")
+    )) {
+        if ((Test-Path -LiteralPath $fallback) -and (-not $candidates.Contains($fallback))) {
+            $candidates.Add($fallback)
+        }
+    }
+    foreach ($cand in $candidates) {
+        try {
+            $resolved = (& $cand -c "import sys; print(sys.executable)" 2>$null | Select-Object -First 1)
+            if ($resolved) {
+                $resolved = $resolved.Trim()
+                if ($resolved -and (Test-Path -LiteralPath $resolved)) {
+                    return $resolved
+                }
+            }
+        } catch {
+            continue
+        }
+    }
+    throw "Could not find a real Windows Python executable (only Microsoft\WindowsApps stub found on PATH)."
+}
+
+$PyExe = Resolve-WindowsPython
+
 if ($Local) {
-    Write-Host "[start_bridge] Running native Windows local bridge -> $DbPath" -ForegroundColor Cyan
+    Write-Host "[start_bridge] Running native Windows local bridge ($PyExe) -> $DbPath" -ForegroundColor Cyan
     $argsList = @("-m", "galcon_bot_arena.g3_bridge", "--mode", "local", "--db", $DbPath, "--mz-sims", $MzSims, "--device", $Device, "--preload", $Preload)
     if ($MzModel -ne "") { $argsList += @("--mz-model", $MzModel) }
-    & python @argsList
+    & $PyExe @argsList
     exit $LASTEXITCODE
 }
 
@@ -56,10 +95,8 @@ if ($MzModel -ne "") { $WslArgs += @("--mz-model", $MzModel) }
 $workerProc = Start-Process -FilePath "wsl.exe" -ArgumentList $WslArgs -PassThru -WindowStyle Hidden -RedirectStandardOutput $WorkerLog -RedirectStandardError ($WorkerLog + ".err")
 
 try {
-    Write-Host "[start_bridge] Starting native Windows SQLite WAL relay -> $DbPath" -ForegroundColor Green
+    Write-Host "[start_bridge] Starting native Windows SQLite WAL relay ($PyExe) -> $DbPath" -ForegroundColor Green
     $env:PYTHONPATH = "$RepoRoot"
-    $PyExe = (& python -c "import sys; print(sys.executable)").Trim()
-    if (-not $PyExe) { $PyExe = "python" }
     & $PyExe -u -m galcon_bot_arena.g3_bridge --mode relay --db $DbPath --host 127.0.0.1 --port $Port
 }
 finally {

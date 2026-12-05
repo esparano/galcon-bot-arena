@@ -166,3 +166,37 @@ def test_sqlite_tcp_worker_relay_roundtrip(tmp_path: Path) -> None:
         conn.close()
         stop_ev.set()
         relay_th.join(timeout=3.0)
+
+
+def test_dispatcher_mirror_match_isolates_seats() -> None:
+    """Two seats running the same stateful bot (e.g. wafflenn vs wafflenn) must not share mirror state."""
+    disp = G3BotDispatcher(mz_sims=8, device="cpu")
+    st_blue = _sample_g3_state(6)
+    st_blue["me"] = 2  # Blue owns planet 10 at x=-70 (left -> mirror=False)
+    st_blue["_side"] = 1
+
+    # Same board from Red's perspective: swap ownRel 1 <-> 2
+    st_red = _sample_g3_state(6)
+    st_red["me"] = 3  # Red owns planet 11 at x=+70 (right -> mirror=True)
+    st_red["_side"] = 0
+    st_red["p"] = [
+        [row[0], (2 if row[1] == 1 else (1 if row[1] == 2 else 0)), *row[2:]]
+        for row in st_red["p"]
+    ]
+    st_red["f"] = [
+        [row[0], (2 if row[1] == 1 else (1 if row[1] == 2 else 0)), *row[2:]]
+        for row in st_red["f"]
+    ]
+
+    orders_b = disp.decide("arena:wafflenn", st_blue)
+    orders_r = disp.decide("arena:wafflenn", st_red)
+    _validate_orders(orders_b, st_blue)
+    _validate_orders(orders_r, st_red)
+
+    # Distinct bot instances per seat with opposite latched mirrors (and shared model weights)
+    _, bot_b = disp._get_bot("arena:wafflenn", seat=1)
+    _, bot_r = disp._get_bot("arena:wafflenn", seat=0)
+    assert bot_b is not bot_r
+    assert bot_b._model is bot_r._model
+    assert list(bot_b._mirror_cache.values()) == [False]
+    assert list(bot_r._mirror_cache.values()) == [True]
