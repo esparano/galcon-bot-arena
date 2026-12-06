@@ -146,9 +146,11 @@ def test_curate_benchmark_rungs_deduplicates_all_canonical_ladders():
         assert "bot:sparky" in ids
         assert "bot:waffleopt" in ids or "bot:waffle" in ids
         assert "bot:wafflenn" in ids
+        if canon.sim_config.get("allow_redirect", False):
+            assert "bot:wafflenn_im5" in ids
         assert "bot:wafflenn_main" not in ids
         assert "bot:pass" not in ids
-        assert 5 <= len(bots) <= 9
+        assert 5 <= len(bots) <= 10
 
         # playable_bot_names() inherits curated roster by default (curate=True)
         default_names = canon.playable_bot_names(include_pass=False, include_mcts=True)

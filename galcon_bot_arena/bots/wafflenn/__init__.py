@@ -1,8 +1,12 @@
-"""Waffle's Galcon neural network bot (``reach6`` + opening net ``opl1``)."""
+"""Waffle's Galcon neural network bots (``reach6+opl1`` and ``im5_ctl``)."""
 
 from .bot import WaffleNNBot
 from .model import (
     DEFAULT_WEIGHTS_PATH,
+    IM5_CTL_WEIGHTS_PATH,
+    WAFFLENN_IM5_MOD_BUILD,
+    WAFFLENN_IM5_MODEL_VERSION,
+    WAFFLENN_IM5_VERSION,
     WAFFLENN_MAIN_ONLY_VERSION,
     WAFFLENN_MAIN_VERSION,
     WAFFLENN_MOD_BUILD,
@@ -15,7 +19,11 @@ from .model import (
 
 __all__ = [
     "DEFAULT_WEIGHTS_PATH",
+    "IM5_CTL_WEIGHTS_PATH",
     "ForwardResult",
+    "WAFFLENN_IM5_MOD_BUILD",
+    "WAFFLENN_IM5_MODEL_VERSION",
+    "WAFFLENN_IM5_VERSION",
     "WAFFLENN_MAIN_ONLY_VERSION",
     "WAFFLENN_MAIN_VERSION",
     "WAFFLENN_MOD_BUILD",

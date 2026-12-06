@@ -16,7 +16,7 @@
 - Before tuning, gating, or promoting HiveMind profiles, read `galcon_bot_arena/bots/hivemind/OPTIMIZATION.md` (covers the Pooled Multi-Map Gate in `scripts/hivemind_opt/`, untouched seed ledger, strict 1-send/tick & no-hard-thresholds rules, and `<= 6` total CPU threads cap).
 
 ## Galcon Playtest (g3) Bot Testing Mod (`g3_mod/`)
-- Extended copy of Waffle's `galcon_nn_mod` (`reach6` + `opl1`) living in `g3_mod/` with:
+- Extended copy of Waffle's `galcon_nn_mod` (`im5_ctl`, mod v0.0.53) living in `g3_mod/` with:
   - **Standalone pure-VEX MiniZero Entity Transformer (`MZ ETF`)** in `g3_mod/mznet/` (re-export any checkpoint with `python -m galcon_bot_arena.g3_bridge.export_minizero_vex --model <pt> --out g3_mod/mznet --parity`, verify via `vexigo.exe test mznet`).
   - **SQLite IPC bridge (`g3_mod/bridge/` + `galcon_bot_arena.g3_bridge`)** serving `MZ MCTS` (50-sim Entity TF MCTS), `GEN 6.5` / `GEN 6.5+` (AClaybrook), `HIVEMIND`, and `ARENA BOT` (any of the 15 `galcon-bot-arena` bots typed in the menu).
 - **Important Steam launch gotcha:** Do **not** launch `galcon.exe` directly outside Steam (it hits `SteamAPI_RestartAppIfNecessary()` and exits with code 0). Always launch Galcon Playtest (AppID `5155210`) via Steam:

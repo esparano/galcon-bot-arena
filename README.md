@@ -18,7 +18,7 @@ galcon_bot_arena/
     cpp/          Auto-compiled C++17 benchmark bots (Waffle, WaffleOpt, Sparky,
                   SparkyN, Greedy, Expand, Pressure, Arcade, Counter)
     hivemind/     HiveMind bot (Python port & evolution targeting Galcon 3 / Vex)
-    wafflenn/     Waffle's Transformer RL neural network bot (reach6 + opl1 opening net)
+    wafflenn/     Waffle's Transformer RL neural network bots (reach6+opl1 and im5_ctl)
     registry.py   Unified make_bot() & SimArena make_bot_spec() factory
 tests/      Full pytest suite covering sim, Elo, replay viewer, arena, probes, and all bots
 ```

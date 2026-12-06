@@ -32,7 +32,8 @@
       "waffle",
       "waffleopt",
       "wafflenn",
-      "wafflenn_main"
+      "wafflenn_main",
+      "wafflenn_im5"
     ],
     "anchor_id": "bot:random",
     "anchor_elo": 0.0,
@@ -362,6 +363,19 @@
         "active": true,
         "created_at": 1796202618.0278533,
         "version": "reach6 (mod v0.0.51)"
+      },
+      "bot:wafflenn_im5": {
+        "player_id": "bot:wafflenn_im5",
+        "kind": "bot",
+        "ckpt_path": null,
+        "config_path": null,
+        "bot_type": "wafflenn_im5",
+        "train_iter": null,
+        "envstep": null,
+        "is_anchor": false,
+        "active": true,
+        "created_at": 1796550987.8101666,
+        "version": "im5_ctl (mod v0.0.53)"
       }
     },
     "matches": [
@@ -3732,6 +3746,70 @@
           "n_seeds": 100,
           "kind": "calibrate"
         }
+      },
+      {
+        "player_a": "bot:wafflenn_im5",
+        "player_b": "bot:wafflenn",
+        "wins_a": 54,
+        "draws": 7,
+        "losses_a": 19,
+        "timestamp": 1796550987.8101666,
+        "metadata": {
+          "seeds": [
+            2000,
+            2039
+          ],
+          "n_seeds": 40,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:wafflenn_im5",
+        "player_b": "bot:wafflenn_main",
+        "wins_a": 54,
+        "draws": 4,
+        "losses_a": 22,
+        "timestamp": 1796550987.8101666,
+        "metadata": {
+          "seeds": [
+            2000,
+            2039
+          ],
+          "n_seeds": 40,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:wafflenn_im5",
+        "player_b": "bot:waffleopt",
+        "wins_a": 76,
+        "draws": 0,
+        "losses_a": 4,
+        "timestamp": 1796550987.8101666,
+        "metadata": {
+          "seeds": [
+            2000,
+            2039
+          ],
+          "n_seeds": 40,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:wafflenn_im5",
+        "player_b": "bot:sparkyn",
+        "wins_a": 76,
+        "draws": 0,
+        "losses_a": 4,
+        "timestamp": 1796550987.8101666,
+        "metadata": {
+          "seeds": [
+            2000,
+            2039
+          ],
+          "n_seeds": 40,
+          "kind": "calibrate_fixed_anchor"
+        }
       }
     ],
     "estimates": {
@@ -3959,6 +4037,15 @@
         "wins": 1037,
         "draws": 1,
         "losses": 162
+      },
+      "bot:wafflenn_im5": {
+        "player_id": "bot:wafflenn_im5",
+        "elo": 1806.1647923785606,
+        "elo_std": 28.056956379586644,
+        "games": 320,
+        "wins": 260,
+        "draws": 11,
+        "losses": 49
       }
     },
     "eval_history": [

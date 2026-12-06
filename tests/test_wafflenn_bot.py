@@ -13,6 +13,7 @@ from galcon_bot_arena.bots import (
     make_bot,
     make_bot_spec,
 )
+from galcon_bot_arena.bots.wafflenn import IM5_CTL_WEIGHTS_PATH
 from galcon_bot_arena.sim import GalconSim, RedirOrder, SendOrder, generate_galcon_map
 
 
@@ -32,11 +33,22 @@ def test_wafflenn_weights_metadata_and_net_selection() -> None:
     assert model.net_index_for(30.0, use_opening_net=True) == 0
     assert model.net_index_for(0.0, use_opening_net=False) == 0
 
+    im5_model = WaffleNNModel(IM5_CTL_WEIGHTS_PATH)
+    assert im5_model.d_model == 96
+    assert im5_model.heads == 4
+    assert im5_model.n_layers == 2
+    assert im5_model.tf == 38
+    assert im5_model.num_nets == 1
+    assert im5_model.swap_t == 0.0
+    assert im5_model.net_index_for(0.0, use_opening_net=True) == 0
+    assert im5_model.net_index_for(30.0, use_opening_net=False) == 0
+
 
 def test_wafflenn_registered_as_default_bot() -> None:
     bots = list_bots()
     assert "wafflenn" in bots
     assert "wafflenn_main" in bots
+    assert "wafflenn_im5" in bots
 
     b_default = make_bot("wafflenn")
     assert isinstance(b_default, WaffleNNBot)
@@ -50,8 +62,20 @@ def test_wafflenn_registered_as_default_bot() -> None:
     assert isinstance(b_main_alias, WaffleNNBot)
     assert b_main_alias.use_opening_net is False
 
+    b_im5 = make_bot("wafflenn_im5")
+    assert isinstance(b_im5, WaffleNNBot)
+    assert b_im5.use_opening_net is False
+    assert b_im5.weights_path.resolve() == IM5_CTL_WEIGHTS_PATH.resolve()
+    assert "im5_ctl" in b_im5.version
+
+    b_im5_alias = make_bot("im5_ctl")
+    assert isinstance(b_im5_alias, WaffleNNBot)
+    assert b_im5_alias.weights_path.resolve() == IM5_CTL_WEIGHTS_PATH.resolve()
+
     assert "reach6+opl1" in get_bot_version("wafflenn")
     assert "reach6" in get_bot_version("wafflenn_main")
+    assert "im5_ctl" in get_bot_version("wafflenn_im5")
+    assert "im5_ctl" in get_bot_version("im5_ctl")
     assert "1.6" in get_bot_version("sparky")
     assert "1.6" in get_bot_version("sparkyn")
 
@@ -92,14 +116,15 @@ def test_wafflenn_observe_and_redirect_masking() -> None:
 def test_wafflenn_plays_cleanly_and_beats_baseline_in_arena() -> None:
     arena = SimArena(num_planets=16, max_ticks=240, allow_redirect=True, max_workers=1)
     res = arena.run_round_robin(
-        [make_bot_spec("random"), make_bot_spec("wafflenn")],
+        [make_bot_spec("random"), make_bot_spec("wafflenn"), make_bot_spec("wafflenn_im5")],
         seeds=[100, 101],
         anchor_name="random",
     )
-    est = res.estimates["wafflenn"]
-    assert est.wins == 4
-    assert est.losses == 0
-    assert est.elo > 200.0
+    assert res.estimates["wafflenn"].elo > 200.0
+    assert res.estimates["wafflenn_im5"].elo > 200.0
+    h2h_random = {(o.player_a, o.player_b): (o.wins_a, o.losses_a) for o in res.outcomes}
+    assert h2h_random[("random", "wafflenn")] == (0, 4)
+    assert h2h_random[("random", "wafflenn_im5")] == (0, 4)
 
 
 def test_wafflenn_returns_empty_when_no_planets_owned() -> None:

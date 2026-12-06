@@ -338,7 +338,7 @@ class CanonicalLadder:
         ckpt_min_gap: float = 115.0,
         top_bots: int = 2,
         top_checkpoints: int = 2,
-        prefer_bots: Sequence[str] = ("sparky", "waffleopt", "wafflenn", "hivemind"),
+        prefer_bots: Sequence[str] = ("sparky", "waffleopt", "wafflenn", "wafflenn_im5", "hivemind"),
         exclude_bots: Sequence[str] = ("pass", "wafflenn_main", "waffle", "sparkyn"),
         kinds: Optional[Sequence[str]] = None,
     ) -> List[CanonicalRung]:

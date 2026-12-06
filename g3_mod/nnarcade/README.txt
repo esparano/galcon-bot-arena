@@ -90,10 +90,6 @@ and stay set until the game closes):
   COST BY PRODUCTION: checkbox, off by default; on scales each neutral's
   garrison by its production / the middle of PROD MIN-MAX, so big planets
   cost more (COST MIN-MAX is then the range for a middle-production planet).
-- OPENING NET: checkbox, on by default. On: a second net, trained only on
-  the opening, plays the net's first 10 seconds of each match and the main
-  net takes over from there (see "The bot"). Off: the main net plays the
-  whole match. Each recording stores which it was (the last number of "gen").
   A crowded setting (high spacing on a small map) deals fewer planets than
   PLANETS asks for, when no room is left: e.g. 28 asked, 18 dealt at size 50%,
   6 at size 50% with spacing 300%.
@@ -117,29 +113,29 @@ exports them and replays a recorded map in the trainer's simulator
 (genv.load_map, galcon_env_c3.dll). Source: nnarcade/record.vex.
 
 The bot
-- nn/ holds two networks of the same shape (d96, 4 heads, 2 layers, int8
-  with per-4x4 block scales, 38 token features: the 32 of the previous net
-  plus six "reach" columns, the ships each side could land on a fleet's
-  target in time):
-  - the main net, reach6 (nn/nnw.vex): trained in the replica simulator with
-    per-unit fleet physics, on symmetric and classic maps, against a league
-    of exploiter nets (nets trained only to beat it);
-  - the opening net, opl1 (nn/nnw2.vex): the same net trained further on the
-    first ~10 seconds only (the main net played both sides afterwards, so
-    only the opening decided the result), against the main net's own
-    opening, two openings trained to beat it, and recorded human openings.
-    It expands more and sends less at the enemy home early.
-  With OPENING NET on, the opening net decides until 10 s of match time
-  (nn.SwapT) and the main net from then on (nn.NetFor, nn.Use; the swap is
-  between moves). Both hold only when at least 50% sure (nn.MarginHold).
-- Sim strength of the two together (300 mirrored pairs, symmetric / classic
-  maps): 91% / 81% vs Waffle, 95% / 88% vs Sparky+, 67% / 57% vs the previous
-  net main6. The main net alone scores about 59% / 53% vs main6; an opening
-  trained only to beat the main net's opening (not shipped) gained 12 / 9
-  points over it, this more rounded one 10 / 5.
-  int8 export: 97.9% (main) and 97.7% (opening) of decisions identical to
-  the fp32 nets; VEX parity 30/30 for each (worst logit diff 0.009 / 0.029);
-  featuriser parity on 42 sim states exact on the reach columns.
+- nn/ holds one network, im5_ctl (nn/nnw.vex; d96, 4 heads, 2 layers, 324k
+  weights, int8 with per-4x4 block scales, 38 token features: the 32 of the
+  older nets plus six "reach" columns, the ships each side could land on a
+  fleet's target in time). It plays the whole match; the earlier build's
+  second net for the opening and its OPENING NET box are gone (a recording's
+  last "gen" number, which stored that box, is now always 0).
+  How it was made: a new net of the same shape first learned to imitate a
+  two-net player one step above the earlier build's (those two nets trained
+  further, the main one on moves a rollout search confirmed), in the replica
+  simulator with per-unit fleet physics on symmetric and classic maps. Then,
+  three times over: several copies trained on separately in a league, their
+  move probabilities were averaged with the parent's, and one new net
+  learned to imitate that average. It holds only when at least 50% sure
+  (nn.MarginHold).
+- Sim strength (mirrored pairs, symmetric / classic maps): 95.6% / 80.2% vs
+  Waffle and 96.4% / 89.5% vs Sparky+ (300 pairs), 74.2% / 58.4% vs the
+  earlier build's two nets, reach6 + opl1 (500 pairs).
+  int8 export: 98.2% of decisions identical to the fp32 net, and the int8
+  weights score 49.7% / 50.3% against the fp32 net (1000 pairs per map), so
+  the rounding costs no strength; it is for file size and the VM's memory,
+  not speed (the weights are unpacked to floats at load). VEX parity 30/30
+  (worst logit diff 0.005); featuriser parity on 42 sim states exact on the
+  reach columns.
 - Four decisions per second; one command each (target, percent, planets and
   fleets to send/redirect). The forward pass (nn/nn.vex) runs on the VM's
   neural-net builtins (matmul, softmax, layernorm, erf; golite v0.0.134, game
@@ -169,11 +165,11 @@ Self-test: set Auto = true in nnarcade.vex; the example bot then plays the
 player's side (or AutoWatch = true: net vs net), games restart
 automatically, results and each map's smallest gap print to stdout. Run it
 under a timeout and kill galcon.exe after: /exit does not end the process.
-Parity: ./vexigo run parity (both networks, fixture from export_vex.py
+Parity: ./vexigo run parity (the network, fixture from export_vex.py
 --parity) and ./vexigo run parity2 (featuriser on raw sim states,
 rl/vex_fixture4.py). vexigo.exe here is the game's own (mods/vexigo.exe,
-v0.0.51), which has the neural-net builtins.
-Rebuild weights: rl/export_vex.py runs/<main>/last.pt --open
-runs/<opening>/last.pt --swap 10 --out g3mods/nn --parity g3mods/parity
-(without --open it writes a one-net build: nnw2.vex becomes a stub and the
-OPENING NET box disappears). Zip: rl/build_mod_zip.py.
+v0.0.53), which has the neural-net builtins.
+Rebuild weights: rl/export_vex.py runs/<net>/last.pt --out g3mods/nn
+--parity g3mods/parity (nnw2.vex is then a stub). The nn package can still
+hold a second net for the opening (--open runs/<opening>/last.pt --swap 10,
+nn.NetFor); the arcade no longer has a menu box for it. Zip: rl/build_mod_zip.py.

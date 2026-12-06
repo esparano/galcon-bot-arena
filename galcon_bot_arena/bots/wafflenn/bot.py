@@ -15,6 +15,8 @@ from galcon_bot_arena.sim import GalconSim, Order, RedirOrder, SendOrder
 
 from .model import (
     DEFAULT_WEIGHTS_PATH,
+    IM5_CTL_WEIGHTS_PATH,
+    WAFFLENN_IM5_VERSION,
     WAFFLENN_MAIN_ONLY_VERSION,
     WAFFLENN_VERSION,
     ForwardResult,
@@ -103,12 +105,18 @@ class WaffleNNBot:
         use_opening_net: bool = True,
         margin_hold: bool = True,
         swap_t: Optional[float] = None,
+        version: Optional[str] = None,
     ) -> None:
         self.weights_path = Path(weights_path)
         self.use_opening_net = bool(use_opening_net)
         self.margin_hold = bool(margin_hold)
         self.swap_t = None if swap_t is None else float(swap_t)
-        self.version = WAFFLENN_VERSION if self.use_opening_net else WAFFLENN_MAIN_ONLY_VERSION
+        if version is not None:
+            self.version = str(version)
+        elif self.weights_path.resolve() == IM5_CTL_WEIGHTS_PATH.resolve():
+            self.version = WAFFLENN_IM5_VERSION
+        else:
+            self.version = WAFFLENN_VERSION if self.use_opening_net else WAFFLENN_MAIN_ONLY_VERSION
         self._model: WaffleNNModel = load_waffle_nn_model(self.weights_path)
         self._mirror_cache: Dict[Tuple[object, ...], bool] = {}
 

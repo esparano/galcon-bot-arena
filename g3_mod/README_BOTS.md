@@ -1,6 +1,6 @@
 # Galcon Playtest (g3) Bot Testing Mod — Extended Edition
 
-Based on Waffle's `galcon_nn_mod` (`reach6` + `opl1` opening net), extended with:
+Based on Waffle's `galcon_nn_mod` (`im5_ctl`, mod v0.0.53), extended with:
 
 1. **Standalone Pure-VEX MiniZero Entity Transformer (`MZ ETF`)**
    - Package: `mznet/` (`mznet.vex`, `mzbot.vex`, `mzw.vex`)
@@ -10,7 +10,7 @@ Based on Waffle's `galcon_nn_mod` (`reach6` + `opl1` opening net), extended with
    - **`MZ MCTS`**: MiniZero Entity Transformer with full **50-sim Sampled Gumbel MCTS** (hot-swappable checkpoints via `--mz-model` and `--mz-sims`).
    - **`GEN 6.5` / `GEN 6.5+`**: AClaybrook Gen 6.5 Pure and Gen 6.5 Search (`AClaybrook-galcon/checkpoints/galcon_gen6_pure.pt`).
    - **`HIVEMIND`**: `galcon-bot-arena` HiveMind bot.
-   - **`ARENA BOT`**: Type **any** `galcon-bot-arena` bot name right in the menu (`waffleopt`, `counter`, `pressure`, `expand`, `greedy`, `arcade`, `wafflenn`, `wafflenn_main`, `waffle`, `sparky`, `sparkyn`, `mcts`, `random`, `pass`, or `mz_raw`, `mz_mcts:100`, `ac:w31_search`).
+   - **`ARENA BOT`**: Type **any** `galcon-bot-arena` bot name right in the menu (`waffleopt`, `counter`, `pressure`, `expand`, `greedy`, `arcade`, `wafflenn_im5`, `wafflenn`, `wafflenn_main`, `waffle`, `sparky`, `sparkyn`, `mcts`, `random`, `pass`, or `mz_raw`, `mz_mcts:100`, `ac:w31_search`).
 
 ## Quick Start
 
