@@ -546,8 +546,8 @@ func MenuGrid(bestTime, bestNibbles float) grid.Grid {
 			Color: grid.ColorGamma, Disabled: true,
 		},
 		grid.Choice{
-			Type: grid.Input, Name: "arenabot", Value: arenaVal, X: 8, Y: 10, Cols: 4, Rows: 1,
-			Color: grid.ColorGamma, Border: true,
+			Type: grid.Input, Name: "arenabot", Value: arenaVal, Length: 24, X: 8, Y: 10, Cols: 4, Rows: 1,
+			Color: grid.ColorGamma, Border: true, Fill: grid.PanelFillColor,
 		},
 	)
 	items = append(items,
@@ -601,16 +601,17 @@ func MenuGrid(bestTime, bestNibbles float) grid.Grid {
 	}
 	items = append(items,
 		grid.Choice{
-			Type: grid.Label, Body: bridgeStatus, NoWrap: true, Ellipsis: true, X: 0, Y: 20, Cols: 6, Rows: 1,
+			Type: grid.Label, Body: bridgeStatus, NoWrap: true, Ellipsis: true, X: 0, Y: 20, Cols: 5, Rows: 2,
 			Color: grid.ColorGamma, Disabled: true,
 		},
 		grid.Choice{
-			Type: grid.Label, Body: "SEED:", NoWrap: true, X: 6, Y: 20, Cols: 2, Rows: 1,
+			Type: grid.Label, Body: "SEED:", Align: 1, NoWrap: true, Size: 14, X: 5, Y: 20, Cols: 2, Rows: 2,
 			Color: grid.ColorGamma, Disabled: true,
 		},
 		grid.Choice{
-			Type: grid.Input, Name: "seed", Value: R.SeedInput, X: 8, Y: 20, Cols: 4, Rows: 1,
-			Color: grid.ColorGamma, Border: true,
+			Type: grid.Input, Name: "seed", Value: R.SeedInput, Length: 16, Size: 16,
+			X: 7, Y: 20, Cols: 5, Rows: 2,
+			Color: grid.ColorGamma, Border: true, Fill: grid.PanelFillColor,
 		},
 	)
 	// The items above are laid out on 12 columns. The screen is drawn on 24
@@ -620,7 +621,7 @@ func MenuGrid(bestTime, bestNibbles float) grid.Grid {
 	return grid.Grid{
 		Name: "menu", Title: "GALCON BOT ARENA", Effect: "zoomRow",
 		Quit: "/quit", QuitKind: "back", QuitLabel: "EXIT",
-		Cols: 24, Rows: 21,
+		Cols: 24, Rows: 22,
 		Items: WidenMenu(items),
 	}
 }
@@ -896,23 +897,23 @@ func GalconResultsGrid(title, body, best string, seed int) grid.Grid {
 		Quit: "/menu", QuitKind: "back", QuitLabel: "MENU",
 		Cols: 12, Rows: 12,
 		Items: []grid.Choice{
-			{Type: grid.Label, X: 0, Y: 1, Cols: 12, Rows: 4, Body: body, Size: 48},
-			Caption(best, 5),
+			{Type: grid.Label, X: 0, Y: 1, Cols: 12, Rows: 3, Body: body, Size: 48},
+			Caption(best, 4),
 			{
-				Type: grid.Label, Body: "SEED:", Align: 1, NoWrap: true,
-				X: 2, Y: 6, Cols: 2, Rows: 1, Color: grid.ColorGamma, Disabled: true,
+				Type: grid.Label, Body: "SEED:", Align: 1, NoWrap: true, Size: 16,
+				X: 1, Y: 6, Cols: 2, Rows: 2, Color: grid.ColorGamma, Disabled: true,
 			},
 			{
-				Type: grid.Input, Name: "seed", Value: str(seed),
-				X: 4, Y: 6, Cols: 6, Rows: 1, Color: grid.ColorGamma, Border: true,
+				Type: grid.Input, Name: "seed", Value: str(seed), Length: 16, Size: 18,
+				X: 3, Y: 6, Cols: 8, Rows: 2, Color: grid.ColorGamma, Border: true, Fill: grid.PanelFillColor,
 			},
 			{
-				Type: grid.Button, X: 1, Y: 8, Cols: 5, Rows: 2,
+				Type: grid.Button, X: 1, Y: 9, Cols: 5, Rows: 2,
 				Name: "action", Value: "/retry", Body: "RETRY SEED", Footer: "PLAYS SEED ABOVE",
 				Color: grid.ColorBeta, Border: true,
 			},
 			{
-				Type: grid.Button, X: 6, Y: 8, Cols: 5, Rows: 2,
+				Type: grid.Button, X: 6, Y: 9, Cols: 5, Rows: 2,
 				Name: "action", Value: "/newseed", Body: "NEW SEED", Icon: "play",
 				Color: grid.ColorAlpha, Border: true, Attention: true,
 			},
