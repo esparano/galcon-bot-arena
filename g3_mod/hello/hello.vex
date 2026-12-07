@@ -2,8 +2,8 @@
 // and counts the taps on its button. Open this folder with the diskette on
 // the sign-in screen, then change it while it runs: the room reloads on save.
 //
-// The arcade also offers it from its menu: a room can host another by
-// importing its package and passing it messages, as arcade does with Show
+// The main room also offers it from its menu: a room can host another by
+// importing its package and passing it messages, as main does with Show
 // and Handle.
 package hello
 
@@ -49,26 +49,22 @@ func Handle(msg galcon.Message) bool {
 	return false
 }
 
-// Screen is the room's one grid.
+// Screen is the room's one grid. Its body is a table, a column of rows
+// centered on the screen, so it fits any phone or window.
 func Screen(name string, taps int) grid.Grid {
-	return grid.Grid{
+	g := grid.Grid{
 		Name: "hello", Title: "HELLO, " + name, Effect: "zoomRow",
 		Quit: "/quit", QuitKind: "back", QuitLabel: "BACK",
 		Cols: 12, Rows: 12,
-		Items: []grid.Choice{
-			Caption("TAPS: "+str(taps), 3),
-			{
-				Type: grid.Button, X: 3, Y: 6, Cols: 6, Rows: 2,
-				Name: "action", Value: "/tap", Body: "TAP ME",
-				Color: grid.ColorAlpha, Border: true,
-			},
-		},
 	}
-}
-
-// Caption is a line of quiet text across the whole 12-column row y.
-func Caption(body string, y int) grid.Choice {
-	c := grid.Text(body, 0, y, 0, grid.ColorGamma)
-	c.Cols, c.Rows = 12, 1
-	return c
+	grid.AddTable(&g, "hello", grid.Table{RowGap: grid.SectionGap, Items: []grid.Choice{
+		grid.Text("TAPS: "+str(taps), 0, 0, 0, grid.ColorGamma),
+		{
+			Type: grid.Button, Y: 1, Name: "action", Value: "/tap", Body: "TAP ME",
+			Color: grid.ColorAlpha, Border: true,
+			Size: grid.MenuButtonSize, MinWidth: grid.MenuButtonWidth, MinHeight: grid.MenuButtonHeight,
+		},
+	}})
+	g.Items = append(g.Items, grid.Choice{Type: grid.TableRef, Name: "hello", Cols: g.Cols, Rows: g.Rows})
+	return g
 }

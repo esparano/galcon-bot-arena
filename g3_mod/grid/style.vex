@@ -56,6 +56,18 @@ func PanelRef(name string, x int, y int, cols int, accent int) Choice {
 	}
 }
 
+// WashColor is a faint, flat fill in color's hue: the face of a panel that
+// belongs to a side, such as a team's, so the side reads at a glance while
+// the colors drawn on it still stand out. Each channel keeps a quarter of
+// its strength, rounded down to a repeated nibble so the fill stays flat.
+func WashColor(color int) int {
+	wash := 0
+	for shift := 0; shift < 24; shift += 8 {
+		wash |= int(((color>>shift)&0xff)*4/0xff) * 0x11 << shift
+	}
+	return wash
+}
+
 // ModeIcon names the pictogram for a game mode, so the mode reads before
 // its name does: ships nose to nose for 1v1, two pairs for 2v2, four
 // converging for ffa, a bolt for zap, shuffled arrows for any, and a grid
@@ -90,7 +102,7 @@ func RowBand(name string, y int, cols int, fill int) Choice {
 func TableToggle(name string, value string, group string, x int, y int, checked bool, disabled bool) Choice {
 	return Choice{
 		Type: Toggle, Name: name, Value: value, Group: group, X: x, Y: y,
-		Size: BodySize, CellWidth: ToggleCellSize, CellHeight: ToggleCellSize,
+		Size: BodySize, MinWidth: ToggleCellSize, MinHeight: ToggleCellSize,
 		Checked: checked, Disabled: disabled,
 	}
 }
@@ -181,7 +193,7 @@ func pagerButton(body string, value string, x int, y int, cols int, align int, a
 	}
 	return Choice{
 		Type: Button, Body: body, Icon: icon, Name: "action", Value: value, X: x, Y: y, Cols: cols,
-		CellWidth: PagerWidth, CellAlign: align, Size: BodySize, Bold: true,
+		MinWidth: PagerWidth, CellAlign: align, Size: BodySize, Bold: true,
 		Border: true, Fill: PanelFillColor, Color: color, Disabled: value == "", Effect: "none",
 	}
 }
@@ -223,9 +235,9 @@ func Menu(m *Grid, name string, actions []ActionItem) {
 			value = "action"
 		}
 		menu.Items = append(menu.Items, Choice{
-			Type: Button, Body: action.Label, Name: value, Value: action.Value, Y: i,
+			Type: Button, Body: action.Label, Icon: action.Icon, Name: value, Value: action.Value, Y: i,
 			Tooltip: action.Tooltip, Color: action.Color, Disabled: action.Disabled,
-			Size: MenuButtonSize, CellWidth: MenuButtonWidth, CellHeight: MenuButtonHeight,
+			Size: MenuButtonSize, MinWidth: MenuButtonWidth, MinHeight: MenuButtonHeight,
 			Attention: action.Primary && !action.Disabled, MixedCase: action.MixedCase,
 		})
 	}

@@ -77,22 +77,21 @@ def _extract_layers(sd: Dict[str, torch.Tensor]) -> Tuple[
     embed_dim = int(sd["send_src_proj.weight"].shape[0])
     pass_hidden = int(sd["pass_fc1.weight"].shape[0])
 
+    # Support both standard BipartiteEntityLayer (layers.*) and FastBipartiteTrunk (fast_trunk.*)
+    is_fast = "fast_trunk.pp_bias_proj.weight" in sd
+    layer_prefix = "fast_trunk.layers" if is_fast else "layers"
+
     num_layers = 0
-    while f"layers.{num_layers}.attn_p2p.out_proj.weight" in sd:
+    while f"{layer_prefix}.{num_layers}.attn_p2p.out_proj.weight" in sd:
         num_layers += 1
     assert num_layers > 0, "Could not detect any transformer layers in state_dict"
 
-    # Support both standard EdgeBiasedAttention and PrecomputedBiasAttention (fast bipartite)
-    is_fast = f"layers.0.attn_p2p.edge_bias.weight" not in sd
     if is_fast:
-        raise ValueError(
-            "Precomputed-bias fast checkpoint detected; standard BipartiteEntityLayer is currently exported. "
-            "Use exp_6p_entity_tf_64d_redir_pct5 or extend _extract_layers for fast bipartite."
-        )
-
-    num_heads = int(sd["layers.0.attn_p2p.edge_bias.weight"].shape[0])
+        num_heads = int(sd["fast_trunk.pp_dist_slope"].shape[2])
+    else:
+        num_heads = int(sd["layers.0.attn_p2p.edge_bias.weight"].shape[0])
     head_dim = d_model // num_heads
-    ffn_dim = int(sd["layers.0.ffn_p.fc1.weight"].shape[0])
+    ffn_dim = int(sd[f"{layer_prefix}.0.ffn_p.fc1.weight"].shape[0])
     q_scale = 1.0 / math.sqrt(float(head_dim))
 
     has_pct_head = "pct_head.out_fc.weight" in sd
@@ -119,21 +118,24 @@ def _extract_layers(sd: Dict[str, torch.Tensor]) -> Tuple[
 
     linears: List[Tuple[np.ndarray, np.ndarray]] = []
 
-    def add_lin(w_key: str, b_key: Optional[str], scale_cols: Optional[Tuple[int, int, float]] = None) -> None:
-        w_oi = sd[w_key].detach().cpu().float().numpy()  # [out, in]
+    def add_lin_arr(w_oi: np.ndarray, b_arr: Optional[np.ndarray] = None, scale_cols: Optional[Tuple[int, int, float]] = None) -> None:
         w_io = np.ascontiguousarray(w_oi.T, dtype=np.float32)  # [in, out]
         if scale_cols is not None:
             c0, c1, s = scale_cols
             w_io[:, c0:c1] *= float(s)
-        if b_key is not None and b_key in sd:
-            b = sd[b_key].detach().cpu().float().numpy().astype(np.float32)
+        if b_arr is not None:
+            b = b_arr.astype(np.float32, copy=True)
             if scale_cols is not None:
                 c0, c1, s = scale_cols
-                b = b.copy()
                 b[c0:c1] *= float(s)
         else:
             b = np.zeros(w_io.shape[1], dtype=np.float32)
         linears.append((w_io, b))
+
+    def add_lin(w_key: str, b_key: Optional[str], scale_cols: Optional[Tuple[int, int, float]] = None) -> None:
+        w_oi = sd[w_key].detach().cpu().float().numpy()  # [out, in]
+        b_arr = sd[b_key].detach().cpu().float().numpy() if (b_key is not None and b_key in sd) else None
+        add_lin_arr(w_oi, b_arr, scale_cols=scale_cols)
 
     # 0..5: input & edge encoders
     add_lin("planet_in.0.weight", "planet_in.0.bias")
@@ -143,34 +145,56 @@ def _extract_layers(sd: Dict[str, torch.Tensor]) -> Tuple[
     add_lin("pp_edge_enc.0.weight", "pp_edge_enc.0.bias")
     add_lin("fp_edge_enc.0.weight", "fp_edge_enc.0.bias")
 
-    # 6 + l*15: 4 BipartiteEntityLayers (15 linears each)
+    # 6 + l*15: BipartiteEntityLayers (15 linears each; FastBipartiteTrunk slices precomputed bias proj per layer)
     slopes: List[float] = []
+    if is_fast:
+        pp_bias_all = sd["fast_trunk.pp_bias_proj.weight"].detach().cpu().float().numpy()  # (L*H, EH)
+        fp_bias_all = sd["fast_trunk.fp_bias_proj.weight"].detach().cpu().float().numpy()  # (2*L*H, EH)
+        lh = num_layers * num_heads
+        pf_slopes_all = F.softplus(sd["fast_trunk.pf_dist_slope"].detach().cpu().float())  # (1, L, H, 1, 1)
+        pp_slopes_all = F.softplus(sd["fast_trunk.pp_dist_slope"].detach().cpu().float())
+        fp_slopes_all = F.softplus(sd["fast_trunk.fp_dist_slope"].detach().cpu().float())
+
     for l in range(num_layers):
-        p = f"layers.{l}"
-        # attn_f2p
+        p = f"{layer_prefix}.{l}"
+        # attn_f2p (Fleets -> Planets, uses b_pf = second half of fp_bias_proj)
         add_lin(f"{p}.attn_f2p.q_proj.weight", None, scale_cols=(0, d_model, q_scale))
         add_lin(f"{p}.attn_f2p.kv_proj.weight", None)
-        add_lin(f"{p}.attn_f2p.edge_bias.weight", None)
+        if is_fast:
+            add_lin_arr(fp_bias_all[lh + l * num_heads : lh + (l + 1) * num_heads])
+        else:
+            add_lin(f"{p}.attn_f2p.edge_bias.weight", None)
         add_lin(f"{p}.attn_f2p.out_proj.weight", f"{p}.attn_f2p.out_proj.bias")
-        # attn_p2p
+        # attn_p2p (Planets <-> Planets)
         add_lin(f"{p}.attn_p2p.qkv.weight", None, scale_cols=(0, d_model, q_scale))
-        add_lin(f"{p}.attn_p2p.edge_bias.weight", None)
+        if is_fast:
+            add_lin_arr(pp_bias_all[l * num_heads : (l + 1) * num_heads])
+        else:
+            add_lin(f"{p}.attn_p2p.edge_bias.weight", None)
         add_lin(f"{p}.attn_p2p.out_proj.weight", f"{p}.attn_p2p.out_proj.bias")
         # ffn_p
         add_lin(f"{p}.ffn_p.fc1.weight", f"{p}.ffn_p.fc1.bias")
         add_lin(f"{p}.ffn_p.fc2.weight", f"{p}.ffn_p.fc2.bias")
-        # attn_p2f
+        # attn_p2f (Planets -> Fleets, uses b_fp = first half of fp_bias_proj)
         add_lin(f"{p}.attn_p2f.q_proj.weight", None, scale_cols=(0, d_model, q_scale))
         add_lin(f"{p}.attn_p2f.kv_proj.weight", None)
-        add_lin(f"{p}.attn_p2f.edge_bias.weight", None)
+        if is_fast:
+            add_lin_arr(fp_bias_all[l * num_heads : (l + 1) * num_heads])
+        else:
+            add_lin(f"{p}.attn_p2f.edge_bias.weight", None)
         add_lin(f"{p}.attn_p2f.out_proj.weight", f"{p}.attn_p2f.out_proj.bias")
         # ffn_f
         add_lin(f"{p}.ffn_f.fc1.weight", f"{p}.ffn_f.fc1.bias")
         add_lin(f"{p}.ffn_f.fc2.weight", f"{p}.ffn_f.fc2.bias")
 
-        for sub in ("attn_f2p", "attn_p2p", "attn_p2f"):
-            sl = F.softplus(sd[f"{p}.{sub}.dist_slope"].detach().cpu().float()).reshape(-1).tolist()
-            slopes.extend(sl)
+        if is_fast:
+            slopes.extend(pf_slopes_all[0, l, :, 0, 0].reshape(-1).tolist())
+            slopes.extend(pp_slopes_all[0, l, :, 0, 0].reshape(-1).tolist())
+            slopes.extend(fp_slopes_all[0, l, :, 0, 0].reshape(-1).tolist())
+        else:
+            for sub in ("attn_f2p", "attn_p2p", "attn_p2f"):
+                sl = F.softplus(sd[f"{p}.{sub}.dist_slope"].detach().cpu().float()).reshape(-1).tolist()
+                slopes.extend(sl)
 
     # Policy & pct heads (base KH = 6 + num_layers * 15)
     add_lin("p_policy_proj.weight", "p_policy_proj.bias")
@@ -205,7 +229,7 @@ def _extract_layers(sd: Dict[str, torch.Tensor]) -> Tuple[
     add_ln("planet_in.1")
     add_ln("fleet_in.1")
     for l in range(num_layers):
-        p = f"layers.{l}"
+        p = f"{layer_prefix}.{l}"
         add_ln(f"{p}.norm_p_f2p")
         add_ln(f"{p}.norm_f_f2p")
         add_ln(f"{p}.norm_p_self")
@@ -316,17 +340,26 @@ def export_model_to_vex(
 def _write_parity_test(model: torch.jit.ScriptModule, meta: Dict[str, int], test_path: Path) -> None:
     """Generate deterministic PyTorch golden fixtures and a vexigo test verifying exact VEX parity."""
     # Build a dequantized clone matching the exact int8 group-quantized weights stored in mzw.vex
+    def _dq_mat(w_oi: np.ndarray) -> np.ndarray:
+        w_io = np.ascontiguousarray(w_oi.T, dtype=np.float32)
+        q_u8, sc = _quantize_groups(w_io.reshape(-1), GROUP_SIZE)
+        dq = np.zeros_like(w_io.reshape(-1))
+        for g in range(len(sc)):
+            i0 = g * GROUP_SIZE
+            i1 = min(dq.size, i0 + GROUP_SIZE)
+            dq[i0:i1] = (q_u8[i0:i1].astype(np.float32) - 128.0) * sc[g]
+        return dq.reshape(w_io.shape).T.copy()
+
     q_sd = {k: v.clone() for k, v in model.state_dict().items()}
     for k, v in list(q_sd.items()):
         if v.ndim == 2 and k.endswith(".weight"):
-            w_io = np.ascontiguousarray(v.detach().cpu().float().numpy().T, dtype=np.float32)
-            q_u8, sc = _quantize_groups(w_io.reshape(-1), GROUP_SIZE)
-            dq = np.zeros_like(w_io.reshape(-1))
-            for g in range(len(sc)):
-                i0 = g * GROUP_SIZE
-                i1 = min(dq.size, i0 + GROUP_SIZE)
-                dq[i0:i1] = (q_u8[i0:i1].astype(np.float32) - 128.0) * sc[g]
-            q_sd[k] = torch.from_numpy(dq.reshape(w_io.shape).T.copy())
+            w_np = v.detach().cpu().float().numpy()
+            if k in ("fast_trunk.pp_bias_proj.weight", "fast_trunk.fp_bias_proj.weight"):
+                h = meta["HEADS"]
+                dq_chunks = [_dq_mat(w_np[i : i + h]) for i in range(0, w_np.shape[0], h)]
+                q_sd[k] = torch.from_numpy(np.concatenate(dq_chunks, axis=0))
+            else:
+                q_sd[k] = torch.from_numpy(_dq_mat(w_np))
 
     import io
     buf = io.BytesIO()

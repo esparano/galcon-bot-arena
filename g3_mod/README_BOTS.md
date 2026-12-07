@@ -4,7 +4,7 @@ Based on Waffle's `galcon_nn_mod` (`im5_ctl`, mod v0.0.53), extended with:
 
 1. **Standalone Pure-VEX MiniZero Entity Transformer (`MZ ETF`)**
    - Package: `mznet/` (`mznet.vex`, `mzbot.vex`, `mzw.vex`)
-   - Exported from `exp_6p_entity_tf_64d_redir_pct5/model/weight_iter_450000.pt` (`4L × 80d` Bipartite Entity Transformer, 5%..100% conditional send-percentage head + fleet redirection).
+   - Exported from `exp_20p_etf_4l80_sim025_vs010_aux` (`4L × 80d` Fast Bipartite Entity Transformer, 10 landing ETA buckets, 5%..100% conditional send-percentage head + fleet redirection).
    - Runs **100% inside Galcon Playtest** in **2–4 ms/move** with zero external daemon (`< 1e-5` float32 parity with PyTorch).
 2. **External SQLite IPC Bridge (`bridge/` + `galcon_bot_arena.g3_bridge`)**
    - **`MZ MCTS`**: MiniZero Entity Transformer with full **50-sim Sampled Gumbel MCTS** (hot-swappable checkpoints via `--mz-model` and `--mz-sims`).

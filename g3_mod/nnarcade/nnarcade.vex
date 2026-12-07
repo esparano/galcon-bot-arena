@@ -299,10 +299,6 @@ type Room struct {
 	// to the middle of PROD MIN-MAX, so big planets cost more (the cost range
 	// is then the range for a planet of middle production).
 	CostByProd bool
-	// OpenNet: in a two-net build the opening net plays the first
-	// nn.SwapT() seconds of each match and the main net the rest (the menu's
-	// OPENING NET box, on by default); off, the main net plays throughout.
-	OpenNet bool
 	// Frenzy is Galcon 2's frenzy mode: no neutrals and no homes; every
 	// planet starts owned, half each (mirrored pairs on symmetric maps), with
 	// its cost as ships.
@@ -402,7 +398,6 @@ func Handle(msg galcon.Message) {
 			R.RedHome = 100
 			R.NetAPM = 240
 			R.SpacingPct, R.SizePct, R.WidePct = 100, 100, 100
-			R.OpenNet = true
 			R.ArenaBot = "waffleopt"
 		}
 		send(galcon.Message{Action: "/chat", Value: "false"})
@@ -533,7 +528,7 @@ func MenuGrid(bestTime, bestNibbles float) grid.Grid {
 			Checked: !R.Classic,
 		},
 		grid.Choice{
-			Type: grid.Label, Body: "SHOW ENEMY SHIPS", Short: "ENEMY SHIPS", X: 6, Y: 11, Cols: 5, Rows: 1,
+			Type: grid.Label, Body: Label("SHOW ENEMY SHIPS", "ENEMY SHIPS"), NoWrap: true, Ellipsis: true, X: 6, Y: 11, Cols: 5, Rows: 1,
 			Color: grid.ColorGamma, Group: "ships",
 		},
 		grid.Choice{
@@ -577,30 +572,18 @@ func MenuGrid(bestTime, bestNibbles float) grid.Grid {
 	}
 	items = append(items,
 		grid.Choice{
-			Type: grid.Label, Body: bridgeStatus, Short: bridgeStatus, X: 0, Y: 20, Cols: 6, Rows: 1,
+			Type: grid.Label, Body: bridgeStatus, NoWrap: true, Ellipsis: true, X: 0, Y: 20, Cols: 12, Rows: 1,
 			Color: grid.ColorGamma, Disabled: true,
 		},
 	)
-	if nn.Nets() > 1 {
-		items = append(items,
-			grid.Choice{
-				Type: grid.Label, Body: "OPENING NET", Short: "OPENING", X: 6, Y: 20, Cols: 5, Rows: 1,
-				Color: grid.ColorGamma, Group: "opening",
-			},
-			grid.Choice{
-				Type: grid.Toggle, Name: "opening", Value: "1", Group: "opening", X: 11, Y: 20, Cols: 1, Rows: 1,
-				Checked: R.OpenNet,
-			},
-		)
-	}
 	// The items above are laid out on 12 columns. The screen is drawn on 24
-	// half-columns and may grow sideways into a wide window (Expand), and
+	// half-columns, which stretch to fill a wide window (v0.0.53 on), and
 	// each slider takes one half-column from its name: 7 of 24 against 3 of
 	// 12, and wider again on a wide screen.
 	return grid.Grid{
 		Name: "menu", Title: "GALCON BOT ARENA", Effect: "zoomRow",
 		Quit: "/quit", QuitKind: "back", QuitLabel: "EXIT",
-		Cols: 24, Rows: 21, Expand: true,
+		Cols: 24, Rows: 21,
 		Items: WidenMenu(items),
 	}
 }
@@ -632,7 +615,7 @@ func WidenMenu(items []grid.Choice) []grid.Choice {
 func SideButton(action, side string, who, x int) grid.Choice {
 	return grid.Choice{
 		Type: grid.Button, Name: "action", Value: action, X: x, Y: 4, Cols: 6, Rows: 1,
-		Body: side + ": " + SideLabel(who), Short: side + ": " + SideShort(who),
+		Body: Label(side+": "+SideLabel(who), side+": "+SideShort(who)), NoWrap: true, Ellipsis: true,
 		Color: grid.ColorGamma, Border: true,
 	}
 }
@@ -642,7 +625,7 @@ func SideButton(action, side string, who, x int) grid.Choice {
 func SliderPair(text, short, name string, value, lo, hi, step, x, y int) []grid.Choice {
 	return []grid.Choice{
 		{
-			Type: grid.Label, Body: text, Short: short, X: x, Y: y, Cols: 3, Rows: 1,
+			Type: grid.Label, Body: Label(text, short), NoWrap: true, Ellipsis: true, X: x, Y: y, Cols: 3, Rows: 1,
 			Color: grid.ColorGamma, Disabled: true,
 		},
 		{
@@ -688,6 +671,19 @@ func Choice(name, value, text string, x, y, cols int, checked bool) []grid.Choic
 	}
 }
 
+// ShortLabels: Galcon v0.0.53 dropped the grid's Short text (a terser body drawn when the full one did not
+// fit). The menu's labels now stay on one line and end in an ellipsis when cut; set this to true to use
+// the terse names everywhere instead.
+var ShortLabels = false
+
+// Label is a menu label's text: the full name, or the terse one with ShortLabels.
+func Label(text, short string) string {
+	if ShortLabels {
+		return short
+	}
+	return text
+}
+
 // SideShort is a side's name on the menu's choices.
 func SideShort(side int) string {
 	if side == SideNet {
@@ -699,14 +695,9 @@ func SideShort(side int) string {
 // The menu's options sit in rows under the tiles: a name on the left, the
 // control on the right. They send nothing themselves: their values come with
 // the play buttons' messages (readOptions).
-// openNetOn: the opening net plays the first seconds of this match.
-func openNetOn() bool {
-	return R.OpenNet && nn.Nets() > 1
-}
-
 func OptionLabel(text, short string, y int, group string) grid.Choice {
 	return grid.Choice{
-		Type: grid.Label, Body: text, Short: short, X: 0, Y: y, Cols: 4, Rows: 1,
+		Type: grid.Label, Body: Label(text, short), NoWrap: true, Ellipsis: true, X: 0, Y: y, Cols: 4, Rows: 1,
 		Color: grid.ColorGamma, Group: group, Disabled: group == "",
 	}
 }
@@ -752,8 +743,6 @@ func readOptions(form string) {
 		R.WidePct = clampi(atoi(f["wide"]), 25, 400)
 	}
 	R.CostByProd = f["costprod"] != ""
-	R.OpenNet = f["opening"] != ""
-	nn.Opening = R.OpenNet
 	// each pair is the two ends of a range: a MIN above its MAX swaps (the
 	// sliders cannot hold each other back), and the menu shows them sorted
 	if R.ProdMin > R.ProdMax {
@@ -788,6 +777,37 @@ func LimitSecs() float {
 	return float(R.LimitMin) * 60
 }
 
+// BodyActions is the grid package's helper of the same name, which Galcon v0.0.53 removed: the actions as a
+// centered stack of ordinary body buttons.
+func BodyActions(actions []grid.ActionItem, cols int, rows int) []grid.Choice {
+	items := []grid.Choice{}
+	if len(actions) == 0 || cols <= 0 || rows <= 0 {
+		return items
+	}
+	buttonCols := min(cols, int(8))
+	buttonRows := min(rows, int(2))
+	y := max((rows-len(actions)*buttonRows)/2, int(0))
+	x := (cols - buttonCols) / 2
+	for _, action := range actions {
+		if y >= rows {
+			break
+		}
+		name := action.Name
+		if name == "" {
+			name = "action"
+		}
+		itemRows := min(buttonRows, rows-y)
+		items = append(items, grid.Choice{
+			Type: grid.Button, Body: action.Label, Name: name, Value: action.Value,
+			Tooltip: action.Tooltip, Color: action.Color, Disabled: action.Disabled,
+			X: x, Y: y, Cols: buttonCols, Rows: itemRows, Size: 16,
+			Attention: action.Primary && !action.Disabled, MixedCase: action.MixedCase,
+		})
+		y += buttonRows
+	}
+	return items
+}
+
 func pauseGrid() grid.Grid {
 	items := []grid.ActionItem{
 		{Label: "resume", Icon: "play", Value: "\\", Color: grid.ColorGamma, Primary: true},
@@ -802,7 +822,7 @@ func pauseGrid() grid.Grid {
 		Name: "pause", Effect: "zoomRow", Fade: true,
 		Cols: 12, Rows: 12,
 		Quit: "\\menu", QuitResume: "\\", QuitKind: "back", QuitLabel: "MENU",
-		Items: grid.BodyActions(items, 12, 12),
+		Items: BodyActions(items, 12, 12),
 	}
 }
 

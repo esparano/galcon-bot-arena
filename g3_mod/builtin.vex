@@ -27,15 +27,22 @@ import (
 //     (progress, what is happening); "" clears it
 //   - "/tooltip"  : "ID TEXT" pins a tooltip to item ID that never fades and
 //     opens on whichever side fits clear of the other planets; "ID" alone
-//     removes it, "" removes all
-//   - "/guide"    : "TARGET [VALUE] [TEXT]" points a tooltip at play
+//     removes it, "" removes all. "ID @IMAGE TEXT" is said by whoever
+//     IMAGE shows: any image name (lower case letters, digits, dashes and
+//     underscores, such as mentor-buck), drawn half over the note's edge
+//   - "/guide"    : "[alert ]TARGET [VALUE] [TEXT]" points a tooltip at play
 //     chrome: "percent N" (the slider tick or corner readout; TEXT defaults
 //     to how to pick N on the player's device), "pause", "versus [N]" (the
 //     Nth section of the versus bar from 1, or the whole bar), or "title";
-//     one at a time, "" clears it
-//   - "/selected" : "on" asks the client to report what the player selects:
-//     it sends "/selected N N ..." (the selected planets' item IDs) back
-//     whenever that changes during play, until the next "/reset"
+//     a leading "alert" makes it pulse and flash; one at a time, "" clears it
+//   - "/versus"   : "[guides ]#RRGGBB,LABEL,SHIPS[,PRODUCTION][,rocking];..."
+//     shows the versus bar, one region per side; "" hides it. A leading
+//     "guides" says "/guide versus" tips will point at it, so the map keeps
+//     room above the bar for them instead of planets
+//   - "/trackui"  : "on" asks the client to report what the player selects
+//     and the send percent: it sends "/selected N N ..." (the selected
+//     planets' item IDs) and "/percent N" back now and whenever either
+//     changes during play, until the next "/reset"
 //   - "/chat"     : Enable/disable chat ("true"/"false")
 //   - "/exit"     : Return the current client session to the login screen
 //   - "/tell"     : "ITEM /action [value]" hands "/action value" to the

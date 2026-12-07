@@ -1,5 +1,5 @@
 // Package nibbles is a two-player snake game that runs inside a grid cell:
-// the arcade room shows it with Choice{Embed: "nibbles"}. It runs on the
+// the main room shows it with Choice{Embed: "nibbles"}. It runs on the
 // player's machine, so it is smooth however far away the server is, and it
 // tells the server how the game ended with send: when both snakes are out of
 // lives it sends "/nibbles-over" with its game number (the "game" in its

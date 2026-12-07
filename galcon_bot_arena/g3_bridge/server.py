@@ -49,7 +49,32 @@ CREATE TABLE IF NOT EXISTS bridge_meta (
 """
 
 
+def _latest_weight_in(model_dir: Path) -> Optional[Path]:
+    if not model_dir.is_dir():
+        return None
+    best_step = -1
+    best_path: Optional[Path] = None
+    for p in model_dir.glob("weight_iter_*.pt"):
+        stem = p.stem
+        try:
+            step = int(stem.rsplit("_", 1)[-1])
+        except ValueError:
+            continue
+        if step > best_step:
+            best_step = step
+            best_path = p
+    return best_path
+
+
 def _default_mz_model() -> str:
+    run_dirs = [
+        Path("/home/evan/minizero_runs/exp_20p_etf_4l80_sim025_vs010_aux/model"),
+        Path(r"\\wsl.localhost\Ubuntu\home\evan\minizero_runs\exp_20p_etf_4l80_sim025_vs010_aux\model"),
+    ]
+    for d in run_dirs:
+        latest = _latest_weight_in(d)
+        if latest is not None:
+            return str(latest)
     candidates = [
         Path("/home/evan/minizero_runs/exp_6p_entity_tf_64d_redir_pct5/model/weight_iter_450000.pt"),
         Path(

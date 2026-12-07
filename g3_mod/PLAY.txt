@@ -1,5 +1,5 @@
-Galcon vs Neural Net -- a Galcon Playtest mod (nets: reach6 + opening net opl1)
-Needs Galcon Playtest v0.0.51 or later (older copies of this mod no longer load there).
+Galcon vs Neural Net -- a Galcon Playtest mod (net: im5_ctl)
+Needs Galcon Playtest v0.0.53 or later (older copies of this mod no longer load there).
 
 1. Unzip this folder anywhere you can write to (the mod saves its data beside itself).
 2. Start Galcon Playtest. On the sign-in screen, tap the diskette at the top right
@@ -18,9 +18,6 @@ Needs Galcon Playtest v0.0.51 or later (older copies of this mod no longer load 
    Handicaps: NN APM caps the net's moves per minute (240 = full strength;
    about 120 = strong, 60 = roughly Waffle, 30 = weaker than Waffle), and
    BLUE HOME / RED HOME set each side's starting ships.
-   OPENING NET (on by default): a second net, trained only on openings, plays
-   the net's first 10 seconds and the main net takes over. Untick it to play
-   the main net alone and compare.
 
 Your games are recorded in nnarcade/local.sqlite. If you beat
 it, sending that file (with local.sqlite-wal / -shm if present, game closed)
