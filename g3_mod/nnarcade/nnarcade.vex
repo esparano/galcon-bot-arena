@@ -342,6 +342,8 @@ type Room struct {
 	// TakeOver is the match second at which the player handed their side to
 	// a second net (pause menu, "net plays"); 0 while the player plays.
 	TakeOver float
+	// Paused is true while the in-game pause menu is open.
+	Paused bool
 }
 
 var R Room
@@ -362,7 +364,9 @@ func main() {
 
 // Tick advances the room by dt seconds and answers every message waiting.
 func Tick(dt float) {
-	R.T += dt
+	if !R.Paused {
+		R.T += dt
+	}
 	if !NNReady {
 		// unpack Waffle's network weights a few blocks per tick (~13 ticks)
 		NNReady = nn.Init(400)
@@ -381,7 +385,7 @@ func Tick(dt float) {
 	for galcon.Recv(&msg) {
 		Handle(msg)
 	}
-	if R.State == StateGalcon {
+	if R.State == StateGalcon && !R.Paused {
 		tickGalcon()
 	}
 }
@@ -463,17 +467,28 @@ func Handle(msg galcon.Message) {
 		}
 	case "/pause":
 		if R.State == StateGalcon {
+			setPaused(true)
 			send(galcon.Message{Action: "/grid", Value: jsonenc(pauseGrid())})
+		}
+	case "/resume":
+		if R.State == StateGalcon {
+			setPaused(false)
 		}
 	case "/takeover":
 		// the player hands their side to a second net for the rest of the
 		// match (their own commands still work)
+		if R.State == StateGalcon {
+			setPaused(false)
+		}
 		if R.State == StateGalcon && !R.Watch && R.Blue == SideYou && R.TakeOver == 0 && R.Ending == 0 && R.T >= R.Start {
 			R.TakeOver = R.T - R.Start
 			R.Bot2T = R.T
 			recTakeOver(R.TakeOver)
 		}
 	case "/surrender":
+		if R.State == StateGalcon {
+			setPaused(false)
+		}
 		if R.State == StateGalcon && R.Watch {
 			showMenu()
 		} else if R.State == StateGalcon {
@@ -493,8 +508,10 @@ func Handle(msg galcon.Message) {
 
 func showMenu() {
 	R.State = StateMenu
+	R.Paused = false
 	galcon.Reset()
 	send(galcon.Message{Action: "/reset"})
+	send(galcon.Message{Action: "/simspeed", Value: "1"})
 	send(galcon.Message{Action: "/state", Value: "_"})
 	send(galcon.Message{Action: "/grid", Value: jsonenc(MenuGrid(BestTime(), BestNibbles()))})
 }
@@ -855,7 +872,7 @@ func BodyActions(actions []grid.ActionItem, cols int, rows int) []grid.Choice {
 func pauseGrid() grid.Grid {
 	items := []grid.Choice{
 		{
-			Type: grid.Button, Body: "resume", Icon: "play", Name: "action", Value: "\\",
+			Type: grid.Button, Body: "resume", Icon: "play", Name: "action", Value: "\\resume",
 			Color: grid.ColorGamma, Attention: true,
 			X: 2, Y: 0, Cols: 8, Rows: 2, Size: 16,
 		},
@@ -902,7 +919,7 @@ func pauseGrid() grid.Grid {
 	return grid.Grid{
 		Name: "pause", Effect: "zoomRow", Fade: true,
 		Cols: 12, Rows: 12,
-		Quit: "\\menu", QuitResume: "\\", QuitKind: "back", QuitLabel: "MENU",
+		Quit: "\\menu", QuitResume: "\\resume", QuitKind: "back", QuitLabel: "MENU",
 		Items: items,
 	}
 }
@@ -1094,6 +1111,7 @@ var Neutral, Player, Bot galcon.ID
 
 func startGalcon() {
 	R.State = StateGalcon
+	R.Paused = false
 	planetsLocked = false
 	prodFrozen = false
 	R.NetReadyBot, R.NetReadyPlayer = 0, 0
@@ -1739,6 +1757,38 @@ func setUserProd(id galcon.ID, prod float) {
 	if o, ok := galcon.Items[id]; ok {
 		o.Production = prod
 		galcon.Items[id] = o
+	}
+}
+
+func setUserSpeed(id galcon.ID, v float) {
+	if o, ok := galcon.Items[id]; ok {
+		o.V = v
+		galcon.Items[id] = o
+	}
+}
+
+func setPaused(on bool) {
+	if R.Paused == on {
+		return
+	}
+	R.Paused = on
+	if on {
+		bridge.CancelAll()
+		setProduction(false)
+		setUserSpeed(Player, 0)
+		setUserSpeed(Bot, 0)
+		setUserSpeed(HoldPlayer, 0)
+		setUserSpeed(HoldBot, 0)
+		send(galcon.Message{Action: "/simspeed", Value: "0"})
+	} else {
+		setUserSpeed(Player, 1)
+		setUserSpeed(Bot, 1)
+		setUserSpeed(HoldPlayer, 1)
+		setUserSpeed(HoldBot, 1)
+		if R.T >= R.Start {
+			setProduction(true)
+		}
+		send(galcon.Message{Action: "/simspeed", Value: str(R.Speed)})
 	}
 }
 

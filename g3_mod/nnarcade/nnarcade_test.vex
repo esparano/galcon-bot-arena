@@ -268,3 +268,78 @@ func testParseSeedAndFlows() {
 		panic("GalconResultsGrid missing seed input or retry/newseed buttons")
 	}
 }
+
+func testPauseFreezesGameAndResumes() {
+	initTestRoom()
+	R.NextSeed, R.HasNextSeed = 12345, true
+	startGalcon()
+
+	// Advance past countdown into active play
+	R.T = R.Start + 5.0
+	tickGalcon()
+	if galcon.Items[Player].Production != 1 || galcon.Items[Player].V != 1 {
+		panic("expected active play Production=1, V=1")
+	}
+
+	// Open pause menu: game must freeze clock, production, and fleet speed
+	tBefore := R.T
+	Handle(galcon.Message{Action: "/pause"})
+	if !R.Paused {
+		panic("expected R.Paused=true after /pause")
+	}
+	if galcon.Items[Player].Production != 0 || galcon.Items[Bot].Production != 0 {
+		panic("expected user production=0 while paused")
+	}
+	if galcon.Items[Player].V != 0 || galcon.Items[Bot].V != 0 {
+		panic("expected user speed V=0 while paused")
+	}
+	Tick(1.5)
+	if R.T != tBefore {
+		panic("expected R.T to stay frozen while paused")
+	}
+
+	// Resume: restores production=1, V=1, and clock advances
+	Handle(galcon.Message{Action: "/resume"})
+	if R.Paused {
+		panic("expected R.Paused=false after /resume")
+	}
+	if galcon.Items[Player].Production != 1 || galcon.Items[Bot].Production != 1 {
+		panic("expected user production=1 after /resume in active play")
+	}
+	if galcon.Items[Player].V != 1 || galcon.Items[Bot].V != 1 {
+		panic("expected user speed V=1 after /resume")
+	}
+	Tick(0.5)
+	if abs(R.T-(tBefore+0.5)) > 1e-6 {
+		panic("expected R.T to advance after /resume")
+	}
+
+	// Pause & resume during countdown must keep production=0 until countdown ends
+	initTestRoom()
+	R.NextSeed, R.HasNextSeed = 12345, true
+	startGalcon()
+	R.T = R.Start - 1.5
+	Handle(galcon.Message{Action: "/pause"})
+	Handle(galcon.Message{Action: "/resume"})
+	if galcon.Items[Player].Production != 0 || galcon.Items[Bot].Production != 0 {
+		panic("resuming during countdown must keep production=0")
+	}
+	if galcon.Items[Player].V != 1 || galcon.Items[Bot].V != 1 {
+		panic("resuming during countdown must restore V=1")
+	}
+
+	// Pause menu QuitResume and resume button must send /resume
+	pg := pauseGrid()
+	if pg.QuitResume != "\\resume" {
+		panic("pauseGrid QuitResume must be \\resume")
+	}
+	foundResumeBtn := false
+	for _, c := range pg.Items {
+		if c.Type == grid.Button && c.Value == "\\resume" {
+			foundResumeBtn = true
+		}
+	}
+	if !foundResumeBtn {
+		panic("pauseGrid missing \\resume button")
+	}
+}
