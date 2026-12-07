@@ -196,7 +196,20 @@ func testParseSeedAndFlows() {
 		panic("expected /newseed to pick a fresh seed distinct from 888")
 	}
 
-	// Verify MenuGrid has editable seed/arenabot inputs and GalconResultsGrid has editable seed input + /retry + /newseed
+	// In-game pause menu -> retry same seed / custom seed / new seed
+	R.State = StateGalcon
+	Handle(galcon.Message{Action: "/retry", Value: "seed=777"})
+	if R.LastSeed != 777 {
+		panic("expected in-game /retry to set LastSeed=777, got " + str(R.LastSeed))
+	}
+	assertSnapshotsEqual(snap777, snapshotPlanets(), "in-game retry same seed")
+
+	Handle(galcon.Message{Action: "/newseed", Value: "seed=777"})
+	if R.LastSeed == 777 {
+		panic("expected in-game /newseed to pick a fresh seed distinct from 777")
+	}
+
+	// Verify MenuGrid, pauseGrid, and GalconResultsGrid have editable seed inputs and no "PLAYS SEED ABOVE" footer
 	mg := MenuGrid(0, 0)
 	foundMenuSeed := false
 	for _, c := range mg.Items {
@@ -211,11 +224,35 @@ func testParseSeedAndFlows() {
 		panic("MenuGrid missing sized seed input")
 	}
 
+	R.LastSeed = 777
+	pg := pauseGrid()
+	foundPauseSeed, foundPauseRetry, foundPauseNew := false, false, false
+	for _, c := range pg.Items {
+		if c.Type == grid.Input && c.Length <= 0 {
+			panic("pauseGrid input " + c.Name + " must set Length > 0")
+		}
+		if c.Type == grid.Input && c.Name == "seed" && c.Value == "777" && c.Rows >= 2 {
+			foundPauseSeed = true
+		}
+		if c.Type == grid.Button && c.Value == "\\retry" {
+			foundPauseRetry = true
+		}
+		if c.Type == grid.Button && c.Value == "\\newseed" {
+			foundPauseNew = true
+		}
+	}
+	if !foundPauseSeed || !foundPauseRetry || !foundPauseNew {
+		panic("pauseGrid missing seed input or retry/newseed buttons")
+	}
+
 	rg := GalconResultsGrid("YOU WON", "25.00", "", 777)
 	foundResSeed, foundRetry, foundNew := false, false, false
 	for _, c := range rg.Items {
 		if c.Type == grid.Input && c.Length <= 0 {
 			panic("GalconResultsGrid input " + c.Name + " must set Length > 0")
+		}
+		if c.Footer == "PLAYS SEED ABOVE" {
+			panic("GalconResultsGrid should not show PLAYS SEED ABOVE footer")
 		}
 		if c.Type == grid.Input && c.Name == "seed" && c.Value == "777" && c.Rows >= 2 {
 			foundResSeed = true

@@ -425,9 +425,9 @@ func Handle(msg galcon.Message) {
 			startGalcon()
 		}
 	case "/retry":
-		// Replay the seed in the results screen's seed box (pre-filled with
-		// R.LastSeed, or whatever initial seed the user typed after the game).
-		if R.State == StateResults || R.State == StateMenu {
+		// Replay the seed in the seed box (pre-filled with R.LastSeed, or
+		// whatever initial seed the user typed in the results or pause menu).
+		if R.State == StateResults || R.State == StateMenu || R.State == StateGalcon {
 			f := urldec(msg.Value)
 			if s, ok := parseSeed(f["seed"]); ok {
 				R.NextSeed, R.HasNextSeed = s, true
@@ -440,7 +440,7 @@ func Handle(msg galcon.Message) {
 		}
 	case "/newseed":
 		// Start a new match with a fresh random seed.
-		if R.State == StateResults || R.State == StateMenu {
+		if R.State == StateResults || R.State == StateMenu || R.State == StateGalcon {
 			R.SeedInput = ""
 			R.HasNextSeed = false
 			startGalcon()
@@ -853,20 +853,57 @@ func BodyActions(actions []grid.ActionItem, cols int, rows int) []grid.Choice {
 }
 
 func pauseGrid() grid.Grid {
-	items := []grid.ActionItem{
-		{Label: "resume", Icon: "play", Value: "\\", Color: grid.ColorGamma, Primary: true},
+	items := []grid.Choice{
+		{
+			Type: grid.Button, Body: "resume", Icon: "play", Name: "action", Value: "\\",
+			Color: grid.ColorGamma, Attention: true,
+			X: 2, Y: 0, Cols: 8, Rows: 2, Size: 16,
+		},
+		{
+			Type: grid.Label, Body: "SEED:", Align: 1, NoWrap: true, Size: 16,
+			X: 1, Y: 2, Cols: 2, Rows: 2, Color: grid.ColorGamma, Disabled: true,
+		},
+		{
+			Type: grid.Input, Name: "seed", Value: str(R.LastSeed), Length: 16, Size: 18,
+			X: 3, Y: 2, Cols: 8, Rows: 2, Color: grid.ColorGamma, Border: true, Fill: grid.PanelFillColor,
+		},
+		{
+			Type: grid.Button, Body: "RETRY SEED", Name: "action", Value: "\\retry",
+			Color: grid.ColorBeta, Border: true,
+			X: 1, Y: 4, Cols: 5, Rows: 2, Size: 14,
+		},
+		{
+			Type: grid.Button, Body: "NEW SEED", Icon: "play", Name: "action", Value: "\\newseed",
+			Color: grid.ColorAlpha, Border: true,
+			X: 6, Y: 4, Cols: 5, Rows: 2, Size: 14,
+		},
 	}
+	y := 6
 	if !R.Watch {
-		items = append(items, grid.ActionItem{Label: "net plays", Value: "\\takeover", Color: grid.ColorBeta})
+		items = append(items, grid.Choice{
+			Type: grid.Button, Body: "net plays", Name: "action", Value: "\\takeover",
+			Color: grid.ColorBeta,
+			X: 2, Y: y, Cols: 8, Rows: 2, Size: 16,
+		})
+		y += 2
 	}
 	items = append(items,
-		grid.ActionItem{Label: "surrender", Icon: "exit", Value: "\\surrender", Color: grid.ColorAlpha},
-		grid.ActionItem{Label: "menu", Icon: "list", Value: "\\menu", Color: grid.ColorGamma})
+		grid.Choice{
+			Type: grid.Button, Body: "surrender", Icon: "exit", Name: "action", Value: "\\surrender",
+			Color: grid.ColorAlpha,
+			X: 2, Y: y, Cols: 8, Rows: 2, Size: 16,
+		},
+		grid.Choice{
+			Type: grid.Button, Body: "menu", Icon: "list", Name: "action", Value: "\\menu",
+			Color: grid.ColorGamma,
+			X: 2, Y: y + 2, Cols: 8, Rows: 2, Size: 16,
+		},
+	)
 	return grid.Grid{
 		Name: "pause", Effect: "zoomRow", Fade: true,
 		Cols: 12, Rows: 12,
 		Quit: "\\menu", QuitResume: "\\", QuitKind: "back", QuitLabel: "MENU",
-		Items: BodyActions(items, 12, 12),
+		Items: items,
 	}
 }
 
@@ -909,7 +946,7 @@ func GalconResultsGrid(title, body, best string, seed int) grid.Grid {
 			},
 			{
 				Type: grid.Button, X: 1, Y: 9, Cols: 5, Rows: 2,
-				Name: "action", Value: "/retry", Body: "RETRY SEED", Footer: "PLAYS SEED ABOVE",
+				Name: "action", Value: "/retry", Body: "RETRY SEED",
 				Color: grid.ColorBeta, Border: true,
 			},
 			{
