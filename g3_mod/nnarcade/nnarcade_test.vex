@@ -1,0 +1,227 @@
+package nnarcade
+
+import (
+	"galcon"
+	"grid"
+)
+
+func initTestRoom() {
+	R = Room{}
+	R.Set = true
+	R.NPlanets = 20
+	R.LimitMin = 3
+	R.Blue = SideYou
+	R.Red = SideNet
+	R.Speed = 1
+	R.Countdown = 3
+	R.ProdMin, R.ProdMax = 15, 100
+	R.CostMin, R.CostMax = 0, 50
+	R.HomeShips, R.RedHome = 100, 100
+	R.NetAPM = 240
+	R.SpacingPct, R.SizePct, R.WidePct = 100, 100, 100
+	R.Classic = false
+	R.Frenzy = false
+	R.T = 10.0
+}
+
+func snapshotPlanets() []float {
+	ns := sortedPlanetNs()
+	out := make([]float, 0, len(ns)*5)
+	for _, n := range ns {
+		o := galcon.Items[galcon.ID(n)]
+		own := 0.0
+		if o.Owner == Player {
+			own = 1.0
+		} else if o.Owner == Bot {
+			own = 2.0
+		}
+		out = append(out, o.X, o.Y, o.Production, o.Ships, own)
+	}
+	return out
+}
+
+func assertSnapshotsEqual(a, b []float, label string) {
+	if len(a) != len(b) {
+		panic(label + ": planet count mismatch " + str(len(a)) + " vs " + str(len(b)))
+	}
+	for i := 0; i < len(a); i++ {
+		if abs(a[i]-b[i]) > 1e-6 {
+			panic(label + ": mismatch at index " + str(i) + ": " + str(a[i]) + " vs " + str(b[i]))
+		}
+	}
+}
+
+func assertSnapshotsDiffer(a, b []float, label string) {
+	if len(a) != len(b) {
+		return
+	}
+	for i := 0; i < len(a); i++ {
+		if abs(a[i]-b[i]) > 1e-6 {
+			return
+		}
+	}
+	panic(label + ": expected different boards")
+}
+
+func testCountdownFreezesProduction() {
+	initTestRoom()
+	R.NextSeed, R.HasNextSeed = 12345, true
+	startGalcon()
+
+	if galcon.Items[Player].Production != 0 || galcon.Items[Bot].Production != 0 {
+		panic("production should be 0 immediately after startGalcon during countdown")
+	}
+
+	// Mid-countdown (locked): simulate stray ship increment and verify restoreInitShips resets it
+	R.T = R.Start - 1.5
+	for id, o := range galcon.Items {
+		if o.Type == galcon.TypePlanet && o.Owner == Player {
+			o.Ships += 5.0
+			galcon.Items[id] = o
+		}
+	}
+	tickGalcon()
+	if galcon.Items[Player].Production != 0 || galcon.Items[Bot].Production != 0 {
+		panic("production should stay 0 during countdown")
+	}
+	for _, o := range galcon.Items {
+		if o.Type == galcon.TypePlanet && o.Owner == Player {
+			if abs(o.Ships-float(R.HomeShips)) > 1e-6 {
+				panic("player home ships drifted during countdown: " + str(o.Ships))
+			}
+		}
+	}
+
+	// Last 0.25s unlock window: planets unlocked, production still 0
+	R.T = R.Start - 0.1
+	tickGalcon()
+	if galcon.Items[Player].Production != 0 || galcon.Items[Bot].Production != 0 {
+		panic("production should remain 0 during final 0.25s before clock start")
+	}
+
+	// Clock starts (elapsed >= 0): production must re-enable to 1
+	R.T = R.Start + 0.05
+	tickGalcon()
+	if galcon.Items[Player].Production != 1 || galcon.Items[Bot].Production != 1 {
+		panic("production should be restored to 1 once countdown finishes")
+	}
+}
+
+func testSeedDeterminismSymmetric() {
+	initTestRoom()
+	R.NextSeed, R.HasNextSeed = 424242, true
+	startGalcon()
+	s1 := snapshotPlanets()
+
+	R.NextSeed, R.HasNextSeed = 99999, true
+	startGalcon()
+	sOther := snapshotPlanets()
+	assertSnapshotsDiffer(s1, sOther, "symmetric different seeds")
+
+	R.NextSeed, R.HasNextSeed = 424242, true
+	startGalcon()
+	s2 := snapshotPlanets()
+	assertSnapshotsEqual(s1, s2, "symmetric same seed")
+}
+
+func testSeedDeterminismClassic() {
+	initTestRoom()
+	R.Classic = true
+	R.NextSeed, R.HasNextSeed = 1337, true
+	startGalcon()
+	s1 := snapshotPlanets()
+
+	R.NextSeed, R.HasNextSeed = 54321, true
+	startGalcon()
+	sOther := snapshotPlanets()
+	assertSnapshotsDiffer(s1, sOther, "classic different seeds")
+
+	R.NextSeed, R.HasNextSeed = 1337, true
+	startGalcon()
+	s2 := snapshotPlanets()
+	assertSnapshotsEqual(s1, s2, "classic same seed")
+}
+
+func testParseSeedAndFlows() {
+	if _, ok := parseSeed(""); ok {
+		panic("blank seed should return ok=false")
+	}
+	if _, ok := parseSeed("   "); ok {
+		panic("whitespace seed should return ok=false")
+	}
+	if s, ok := parseSeed("0"); !ok || s != 0 {
+		panic("seed 0 should parse as 0")
+	}
+	if s, ok := parseSeed(" 777 "); !ok || s != 777 {
+		panic("seed ' 777 ' should parse as 777")
+	}
+	sa, oka := parseSeed("my-seed")
+	sb, okb := parseSeed("my-seed")
+	if !oka || !okb || sa != sb || sa <= 0 {
+		panic("text seed should hash deterministically to positive int")
+	}
+
+	// Main menu form with explicit seed
+	initTestRoom()
+	R.State = StateMenu
+	Handle(galcon.Message{
+		Action: "/galcon",
+		Value:  "sym=1&planets=20&limit=3&speed=100&countdown=3&prodmin=15&prodmax=100&costmin=0&costmax=50&homeships=100&redhome=100&apm=240&spacing=100&size=100&wide=100&blue=you&red=mzvex&seed=777",
+	})
+	if R.LastSeed != 777 {
+		panic("expected LastSeed=777 from menu, got " + str(R.LastSeed))
+	}
+	snap777 := snapshotPlanets()
+
+	// Results screen -> retry same seed
+	R.State = StateResults
+	Handle(galcon.Message{Action: "/retry", Value: "seed=777"})
+	if R.LastSeed != 777 {
+		panic("expected LastSeed=777 on retry, got " + str(R.LastSeed))
+	}
+	assertSnapshotsEqual(snap777, snapshotPlanets(), "retry same seed")
+
+	// Results screen -> enter a different initial seed
+	R.State = StateResults
+	Handle(galcon.Message{Action: "/retry", Value: "seed=888"})
+	if R.LastSeed != 888 {
+		panic("expected LastSeed=888 on custom results seed, got " + str(R.LastSeed))
+	}
+	assertSnapshotsDiffer(snap777, snapshotPlanets(), "custom seed on results")
+
+	// Results screen -> new random seed
+	R.State = StateResults
+	Handle(galcon.Message{Action: "/newseed", Value: "seed=888"})
+	if R.LastSeed == 888 {
+		panic("expected /newseed to pick a fresh seed distinct from 888")
+	}
+
+	// Verify MenuGrid has seed input and GalconResultsGrid has seed input + /retry + /newseed
+	mg := MenuGrid(0, 0)
+	foundMenuSeed := false
+	for _, c := range mg.Items {
+		if c.Type == grid.Input && c.Name == "seed" {
+			foundMenuSeed = true
+		}
+	}
+	if !foundMenuSeed {
+		panic("MenuGrid missing seed input")
+	}
+
+	rg := GalconResultsGrid("YOU WON", "25.00", "", 777)
+	foundResSeed, foundRetry, foundNew := false, false, false
+	for _, c := range rg.Items {
+		if c.Type == grid.Input && c.Name == "seed" && c.Value == "777" {
+			foundResSeed = true
+		}
+		if c.Type == grid.Button && c.Value == "/retry" {
+			foundRetry = true
+		}
+		if c.Type == grid.Button && c.Value == "/newseed" {
+			foundNew = true
+		}
+	}
+	if !foundResSeed || !foundRetry || !foundNew {
+		panic("GalconResultsGrid missing seed input or retry/newseed buttons")
+	}
+}

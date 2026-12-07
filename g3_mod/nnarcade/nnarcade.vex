@@ -316,6 +316,14 @@ type Room struct {
 	// ArenaBot is the galcon-bot-arena bot name used when SideArena is chosen
 	// (e.g. "waffleopt", "counter", "pressure", "expand", "mcts", "mz_raw").
 	ArenaBot string
+	// SeedInput is the seed entered on the main menu (empty = random each game).
+	// LastSeed is the exact integer seed used to deal the current/last map.
+	// HasNextSeed / NextSeed specify an explicit seed for the next startGalcon.
+	SeedInput   string
+	LastSeed    int
+	SeedSet     bool
+	HasNextSeed bool
+	NextSeed    int
 	// Menu options: Classic maps (Galcon 2's generator, not symmetric)
 	// instead of the symmetric ones; NPlanets planets per map (4-32);
 	// LimitMin is the time limit in minutes, 0 = play to elimination. Set
@@ -414,6 +422,27 @@ func Handle(msg galcon.Message) {
 		// the form
 		if R.State == StateMenu || R.State == StateResults {
 			readOptions(msg.Value)
+			startGalcon()
+		}
+	case "/retry":
+		// Replay the seed in the results screen's seed box (pre-filled with
+		// R.LastSeed, or whatever initial seed the user typed after the game).
+		if R.State == StateResults || R.State == StateMenu {
+			f := urldec(msg.Value)
+			if s, ok := parseSeed(f["seed"]); ok {
+				R.NextSeed, R.HasNextSeed = s, true
+			} else if R.SeedSet {
+				R.NextSeed, R.HasNextSeed = R.LastSeed, true
+			} else {
+				R.HasNextSeed = false
+			}
+			startGalcon()
+		}
+	case "/newseed":
+		// Start a new match with a fresh random seed.
+		if R.State == StateResults || R.State == StateMenu {
+			R.SeedInput = ""
+			R.HasNextSeed = false
 			startGalcon()
 		}
 	case "/nibbles":
@@ -572,8 +601,16 @@ func MenuGrid(bestTime, bestNibbles float) grid.Grid {
 	}
 	items = append(items,
 		grid.Choice{
-			Type: grid.Label, Body: bridgeStatus, NoWrap: true, Ellipsis: true, X: 0, Y: 20, Cols: 12, Rows: 1,
+			Type: grid.Label, Body: bridgeStatus, NoWrap: true, Ellipsis: true, X: 0, Y: 20, Cols: 6, Rows: 1,
 			Color: grid.ColorGamma, Disabled: true,
+		},
+		grid.Choice{
+			Type: grid.Label, Body: "SEED:", NoWrap: true, X: 6, Y: 20, Cols: 2, Rows: 1,
+			Color: grid.ColorGamma, Disabled: true,
+		},
+		grid.Choice{
+			Type: grid.Input, Name: "seed", Value: R.SeedInput, X: 8, Y: 20, Cols: 4, Rows: 1,
+			Color: grid.ColorGamma, Border: true,
 		},
 	)
 	// The items above are laid out on 12 columns. The screen is drawn on 24
@@ -759,6 +796,12 @@ func readOptions(form string) {
 	if len(f["arenabot"]) > 0 {
 		R.ArenaBot = f["arenabot"]
 	}
+	R.SeedInput = trimSpaces(f["seed"])
+	if s, ok := parseSeed(R.SeedInput); ok {
+		R.NextSeed, R.HasNextSeed = s, true
+	} else {
+		R.HasNextSeed = false
+	}
 }
 
 func clampi(n, lo, hi int) int {
@@ -844,6 +887,103 @@ func ResultsGrid(title, body, best, again string) grid.Grid {
 	}
 }
 
+// GalconResultsGrid shows how a 1v1 Galcon match ended, with an editable map
+// seed box (pre-filled with the map just played) and buttons to retry/play
+// that seed or start a fresh random seed.
+func GalconResultsGrid(title, body, best string, seed int) grid.Grid {
+	return grid.Grid{
+		Name: "results", Title: title, Effect: "zoomRow",
+		Quit: "/menu", QuitKind: "back", QuitLabel: "MENU",
+		Cols: 12, Rows: 12,
+		Items: []grid.Choice{
+			{Type: grid.Label, X: 0, Y: 1, Cols: 12, Rows: 4, Body: body, Size: 48},
+			Caption(best, 5),
+			{
+				Type: grid.Label, Body: "SEED:", Align: 1, NoWrap: true,
+				X: 2, Y: 6, Cols: 2, Rows: 1, Color: grid.ColorGamma, Disabled: true,
+			},
+			{
+				Type: grid.Input, Name: "seed", Value: str(seed),
+				X: 4, Y: 6, Cols: 6, Rows: 1, Color: grid.ColorGamma, Border: true,
+			},
+			{
+				Type: grid.Button, X: 1, Y: 8, Cols: 5, Rows: 2,
+				Name: "action", Value: "/retry", Body: "RETRY SEED", Footer: "PLAYS SEED ABOVE",
+				Color: grid.ColorBeta, Border: true,
+			},
+			{
+				Type: grid.Button, X: 6, Y: 8, Cols: 5, Rows: 2,
+				Name: "action", Value: "/newseed", Body: "NEW SEED", Icon: "play",
+				Color: grid.ColorAlpha, Border: true, Attention: true,
+			},
+		},
+	}
+}
+
+// --- seed helpers ------------------------------------------------------------
+
+// seedSalt is drawn once at startup before any srand() call so random seeds
+// vary across runs even if a fixed seed was played previously.
+var seedSalt = int(rand()*99999998) + 1
+var seedNonce int
+
+func nextRandomSeed() int {
+	seedNonce++
+	// Keep intermediate values safely within 32-bit signed range.
+	a := (seedSalt + seedNonce*104729) % 99999998
+	b := (millis() % 99999998)
+	c := (int(R.T*1000) % 99999998)
+	s := (a*31 + b*17 + c*13 + seedNonce*7919) % 99999998
+	if s < 0 {
+		s = -s
+	}
+	s += 1
+	if s == R.LastSeed {
+		s = (s % 99999998) + 1
+	}
+	return s
+}
+
+func trimSpaces(s string) string {
+	a := 0
+	for a < len(s) && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n') {
+		a++
+	}
+	b := len(s)
+	for b > a && (s[b-1] == ' ' || s[b-1] == '\t' || s[b-1] == '\r' || s[b-1] == '\n') {
+		b--
+	}
+	return s[a:b]
+}
+
+// parseSeed parses a user-entered seed string. Blank returns (0, false) for
+// random selection; pure non-negative integers up to 9 digits parse directly;
+// any other non-empty text hashes deterministically into [1, 99999998].
+func parseSeed(raw string) (int, bool) {
+	s := trimSpaces(raw)
+	if len(s) == 0 {
+		return 0, false
+	}
+	allDigits := true
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			allDigits = false
+			break
+		}
+	}
+	if allDigits && len(s) <= 9 {
+		return atoi(s), true
+	}
+	h := 5381
+	for i := 0; i < len(s); i++ {
+		h = (h*131 + int(s[i])) % 99999998
+	}
+	if h <= 0 {
+		h = 1
+	}
+	return h, true
+}
+
 // --- nibbles ---------------------------------------------------------------
 
 func startNibbles() {
@@ -917,6 +1057,7 @@ var Neutral, Player, Bot galcon.ID
 func startGalcon() {
 	R.State = StateGalcon
 	planetsLocked = false
+	prodFrozen = false
 	R.NetReadyBot, R.NetReadyPlayer = 0, 0
 	R.Start, R.Ending = R.T+float(R.Countdown), 0
 	R.BotT = R.Start + BotDelay
@@ -929,7 +1070,17 @@ func startGalcon() {
 	recOn, recPending = false, true
 	R.Bot2T = R.Start + BotDelay + BotInterval/2
 	R.Watch = R.Blue != SideYou
+	if R.HasNextSeed {
+		R.LastSeed = R.NextSeed
+		R.HasNextSeed = false
+	} else {
+		R.LastSeed = nextRandomSeed()
+	}
+	R.SeedSet = true
 	Deal(R.XID, R.Name)
+	if R.Countdown > 0 {
+		setProduction(false)
+	}
 	BluePlayer = classic.NewPlayer(classicKind(R.Blue), Player)
 	RedPlayer = classic.NewPlayer(classicKind(R.Red), Bot)
 	send(galcon.Message{Action: "/reset"})
@@ -947,7 +1098,13 @@ func startGalcon() {
 const Gap = 17.4
 
 func Deal(xid galcon.XID, name string) {
+	if !R.SeedSet {
+		R.LastSeed = nextRandomSeed()
+		R.SeedSet = true
+	}
+	srand(R.LastSeed)
 	galcon.Reset()
+	initShips = make(map[galcon.ID]float)
 	classic.G3Radius = nn.G3R == 1 // the classic bots size planets as dealt
 	// Team 0 is neutral: its planets never grow and show their ships.
 	Neutral = addUser(galcon.NeutralColor, "neutral", 0, 0, "classic", "")
@@ -1244,6 +1401,7 @@ func addPlanet(owner galcon.ID, at vec2, production, ships float) {
 	}
 	o.Radius = netRadius(production)
 	galcon.Insert(o)
+	initShips[o.N] = ships
 }
 
 // randomIn picks a point inside bounds (x, y, width, height).
@@ -1255,6 +1413,7 @@ func tickGalcon() {
 	elapsed := R.T - R.Start
 	if R.Ending == 0 {
 		if elapsed < 0 {
+			setProduction(false)
 			if Auto && int(R.T*60)%30 == 0 {
 				println("preview", elapsed)
 			}
@@ -1264,11 +1423,16 @@ func tickGalcon() {
 			if elapsed < -0.25 {
 				lockPlanets(true)
 				cancelFleets(Player)
+				restoreInitShips()
 			} else {
 				lockPlanets(false)
+				if !hasAnyFleet() {
+					restoreInitShips()
+				}
 			}
 			return
 		}
+		setProduction(true)
 		lockPlanets(false)
 		giveAll(HoldPlayer, Player)
 		giveAll(HoldBot, Bot)
@@ -1440,7 +1604,7 @@ func tickGalcon() {
 		} else if won {
 			title = "BLUE " + SideLabel(R.Blue) + " WON"
 		}
-		send(galcon.Message{Action: "/grid", Value: jsonenc(ResultsGrid(title, body, note, "/galcon"))})
+		send(galcon.Message{Action: "/grid", Value: jsonenc(GalconResultsGrid(title, body, note, R.LastSeed))})
 		return
 	}
 	title := "YOU LOST"
@@ -1459,7 +1623,7 @@ func tickGalcon() {
 	if best == "" && BestTime() > 0 {
 		best = "BEST " + FormatSeconds(BestTime())
 	}
-	send(galcon.Message{Action: "/grid", Value: jsonenc(ResultsGrid(title, body, best, "/galcon"))})
+	send(galcon.Message{Action: "/grid", Value: jsonenc(GalconResultsGrid(title, body, best, R.LastSeed))})
 }
 
 // Planets counts the planets a user owns.
@@ -1524,6 +1688,54 @@ func cancelFleets(user galcon.ID) {
 
 // netForBot: the network move in progress is the red bot's (else blue's).
 var netForBot bool
+
+// prodFrozen freezes user production multipliers during the countdown so
+// neither side grows ships before the clock starts.
+var prodFrozen bool
+
+// initShips records each planet's starting ship count when dealt, used as a
+// backstop during the locked countdown window.
+var initShips map[galcon.ID]float
+
+func setUserProd(id galcon.ID, prod float) {
+	if o, ok := galcon.Items[id]; ok {
+		o.Production = prod
+		galcon.Items[id] = o
+	}
+}
+
+func setProduction(on bool) {
+	if on == !prodFrozen {
+		return
+	}
+	prodFrozen = !on
+	p := 0.0
+	if on {
+		p = 1.0
+	}
+	setUserProd(Player, p)
+	setUserProd(Bot, p)
+	setUserProd(HoldPlayer, p)
+	setUserProd(HoldBot, p)
+}
+
+func hasAnyFleet() bool {
+	for _, o := range galcon.Items {
+		if o.Type == galcon.TypeFleet {
+			return true
+		}
+	}
+	return false
+}
+
+func restoreInitShips() {
+	for id, ships := range initShips {
+		if o, ok := galcon.Items[id]; ok && o.Type == galcon.TypePlanet && o.Ships != ships {
+			o.Ships = ships
+			galcon.Items[id] = o
+		}
+	}
+}
 
 // planetsLocked: the planets ignore the pointer (FlagNoHover), so during the
 // countdown the player can't select or target anything; cancelFleets stays as
