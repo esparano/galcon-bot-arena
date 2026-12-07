@@ -115,12 +115,23 @@ func rankFleets(ids []int, ships, eta []float) []int {
 	return out
 }
 
-// Per-observation buffers
+func growInt(s []int, n int) []int {
+	if len(s) < n {
+		return make([]int, n)
+	}
+	return s
+}
+
+// Per-observation buffers (reused across ticks to keep Observe allocation-free)
 var obsP, obsFown, obsFene int
 var obsSlotN []int
 var obsOwnFleetN []int
+var obsSlotOf map[int]int
 var obsPx, obsPy, obsPr, obsPMine, obsPShips, obsPFeat []float
 var obsFx, obsFy, obsFvx, obsFvy, obsFtgt, obsFFeat []float
+var obsPRawX, obsPRawY, obsPRawR, obsPProd []float
+var obsPOwn []int
+var obsIncFr, obsIncEn []float
 
 func Observe(me int, t float) {
 	var pl []int
@@ -140,23 +151,34 @@ func Observe(me int, t float) {
 		P = MAX_PLANETS
 	}
 	obsP = P
-	obsSlotN = make([]int, P)
-	slotOf := make(map[int]int, P)
+	obsSlotN = growInt(obsSlotN, P)
+	if len(obsSlotOf) == 0 {
+		obsSlotOf = make(map[int]int, P)
+	} else {
+		clear(obsSlotOf)
+	}
+	slotOf := obsSlotOf
 	for i := 0; i < P; i++ {
 		obsSlotN[i] = pl[i]
 		slotOf[pl[i]] = i + 1
 	}
 
-	obsPx = make([]float, P)
-	obsPy = make([]float, P)
-	obsPr = make([]float, P)
-	obsPMine = make([]float, P)
-	obsPShips = make([]float, P)
-	pRawX := make([]float, P)
-	pRawY := make([]float, P)
-	pRawR := make([]float, P)
-	pOwn := make([]int, P) // 1=mine, 2=enemy, 0=neutral
-	pProd := make([]float, P)
+	obsPx = grow(obsPx, P)
+	obsPy = grow(obsPy, P)
+	obsPr = grow(obsPr, P)
+	obsPMine = grow(obsPMine, P)
+	clear(obsPMine[0:P])
+	obsPShips = grow(obsPShips, P)
+	obsPRawX = grow(obsPRawX, P)
+	obsPRawY = grow(obsPRawY, P)
+	obsPRawR = grow(obsPRawR, P)
+	obsPOwn = growInt(obsPOwn, P)
+	obsPProd = grow(obsPProd, P)
+	pRawX := obsPRawX[0:P]
+	pRawY := obsPRawY[0:P]
+	pRawR := obsPRawR[0:P]
+	pOwn := obsPOwn[0:P] // 1=mine, 2=enemy, 0=neutral
+	pProd := obsPProd[0:P]
 
 	totalAllShips, totalMyShips, totalEnShips := 0.0, 0.0, 0.0
 	totalAllProd, totalMyProd, totalEnProd := 0.0, 0.0, 0.0
@@ -198,8 +220,12 @@ func Observe(me int, t float) {
 		bLo = BKT_LO_10
 		bHi = BKT_HI_10
 	}
-	incFr := make([]float, P*BUCKETS)
-	incEn := make([]float, P*BUCKETS)
+	obsIncFr = grow(obsIncFr, P*BUCKETS)
+	obsIncEn = grow(obsIncEn, P*BUCKETS)
+	incFr := obsIncFr[0 : P*BUCKETS]
+	incEn := obsIncEn[0 : P*BUCKETS]
+	clear(incFr)
+	clear(incEn)
 
 	var frIDs, enIDs []int
 	var frShips, frX, frY, frR, frEta []float
@@ -264,7 +290,8 @@ func Observe(me int, t float) {
 	stepFrac := clamp(t/max(1.0, horizon), 0.0, 1.0)
 	numPlanetsLog := log(float(max(2, P))) / log(64.0)
 
-	obsPFeat = make([]float, P*PF)
+	obsPFeat = grow(obsPFeat, P*PF)
+	clear(obsPFeat[0 : P*PF])
 	for i := 0; i < P; i++ {
 		o := i * PF
 		if pOwn[i] == 1 {
@@ -297,13 +324,18 @@ func Observe(me int, t float) {
 	obsFene = len(enOrder)
 	F := obsFown + obsFene
 
-	obsOwnFleetN = make([]int, obsFown)
-	obsFx = make([]float, F)
-	obsFy = make([]float, F)
-	obsFvx = make([]float, F)
-	obsFvy = make([]float, F)
-	obsFtgt = make([]float, F)
-	obsFFeat = make([]float, F*FF)
+	obsOwnFleetN = growInt(obsOwnFleetN, obsFown)
+	obsFx = grow(obsFx, F)
+	obsFy = grow(obsFy, F)
+	obsFvx = grow(obsFvx, F)
+	obsFvy = grow(obsFvy, F)
+	obsFtgt = grow(obsFtgt, F)
+	obsFFeat = grow(obsFFeat, F*FF)
+	if F > 0 {
+		clear(obsFvx[0:F])
+		clear(obsFvy[0:F])
+		clear(obsFFeat[0 : F*FF])
+	}
 
 	for s := 0; s < obsFown; s++ {
 		idx := frOrder[s]

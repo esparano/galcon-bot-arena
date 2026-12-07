@@ -6,8 +6,10 @@ package mznet
 // Uses VEX's native neural-net builtins (matmul, transpose, layernorm, softmax, erf)
 // and zero-allocation scratch buffers so moves run smoothly in real time.
 
-var WF []float   // all linear weights unpacked in [in][out] row-major order
-var WQKV []float // per-layer, per-attn (0=f2p, 1=p2p, 2=p2f), per-part (0=q,1=k,2=v), per-head [D][dh]
+var WF []float      // all linear weights unpacked in [in][out] row-major order
+var WQKV []float    // per-layer, per-attn (0=f2p, 1=p2p, 2=p2f), per-part (0=q,1=k,2=v), per-head [D][dh]
+var WPPBIAS []float // fused p2p edge bias weights [EH][LAYERS*HEADS]
+var WFPBIAS []float // fused p2f + f2p edge bias weights [EH][2*LAYERS*HEADS]
 var ONES []float
 var ready bool
 var initGrp int
@@ -99,17 +101,30 @@ func qkvOff(l, attnKind, part, hd int) int {
 
 func arrange() {
 	dh := int(D / HEADS)
+	lh := LAYERS * HEADS
 	WQKV = make([]float, LAYERS*3*3*HEADS*D*dh)
+	WPPBIAS = make([]float, EH*lh)
+	WFPBIAS = make([]float, EH*2*lh)
 	for l := 0; l < LAYERS; l++ {
 		kb := 6 + l*15
-		// 0: attn_f2p (q_proj=kb+0 [D,D], kv_proj=kb+1 [D,2D])
+		// 0: attn_f2p (q_proj=kb+0 [D,D], kv_proj=kb+1 [D,2D], eb=kb+2 [EH,HEADS])
 		copySplitHeads(WF[wOff(kb):wOff(kb)+D*D], D, 1, l, 0, 0)
 		copySplitHeads(WF[wOff(kb+1):wOff(kb+1)+D*2*D], 2*D, 2, l, 0, 1)
-		// 1: attn_p2p (qkv=kb+4 [D,3D])
+		// 1: attn_p2p (qkv=kb+4 [D,3D], eb=kb+5 [EH,HEADS])
 		copySplitHeads(WF[wOff(kb+4):wOff(kb+4)+D*3*D], 3*D, 3, l, 1, 0)
-		// 2: attn_p2f (q_proj=kb+9 [D,D], kv_proj=kb+10 [D,2D])
+		// 2: attn_p2f (q_proj=kb+9 [D,D], kv_proj=kb+10 [D,2D], eb=kb+11 [EH,HEADS])
 		copySplitHeads(WF[wOff(kb+9):wOff(kb+9)+D*D], D, 1, l, 2, 0)
 		copySplitHeads(WF[wOff(kb+10):wOff(kb+10)+D*2*D], 2*D, 2, l, 2, 1)
+
+		// Pack fused edge bias weights: WPPBIAS[r, l*H+hd], WFPBIAS[r, p2f:l*H+hd | f2p:(L+l)*H+hd]
+		wpp := wOff(kb + 5)
+		wp2f := wOff(kb + 11)
+		wf2p := wOff(kb + 2)
+		for r := 0; r < EH; r++ {
+			copy(WPPBIAS[r*lh+l*HEADS:r*lh+(l+1)*HEADS], WF[wpp+r*HEADS:wpp+(r+1)*HEADS])
+			copy(WFPBIAS[r*2*lh+l*HEADS:r*2*lh+(l+1)*HEADS], WF[wp2f+r*HEADS:wp2f+(r+1)*HEADS])
+			copy(WFPBIAS[r*2*lh+(LAYERS+l)*HEADS:r*2*lh+(LAYERS+l+1)*HEADS], WF[wf2p+r*HEADS:wf2p+(r+1)*HEADS])
+		}
 	}
 }
 
@@ -200,7 +215,15 @@ var DPP []float
 var EFP []float
 var EFPH []float
 var DFP []float
-var EBBUF []float
+var DPF []float
+var BPP []float
+var BFP []float
+var SOAPP []float
+var SOAFP []float
+var TMPP1 []float
+var TMPP2 []float
+var TMPF1 []float
+var TMPF2 []float
 var PPOL []float
 var FPOL []float
 var USEND []float
@@ -212,6 +235,18 @@ var REDL []float
 var SB1 []float
 var SB2 []float
 var SB3 []float
+var RSB1 []float
+var RSB2 []float
+var RSB3 []float
+var PASSIN []float
+var PASSHB []float
+var PASSOUT []float
+var PCTH1 []float
+var PCTH2 []float
+var PCTH3 []float
+var PCTH4 []float
+var PCTEDGE []float
+var PCTOUT []float
 
 // Forward runs the full pass at once (used by parity tests).
 func Forward(
@@ -292,44 +327,58 @@ func fwdPrep() {
 	linear(1, hp, hpn, P)
 
 	// Pairwise planet-planet edge features e_pp (P x P x 8)
-	EPP = grow(EPP, P*P*8)
-	EPPH = grow(EPPH, P*P*EH)
-	DPP = grow(DPP, P*P)
-	epp := EPP[0 : P*P*8]
-	dpp := DPP[0 : P*P]
+	totP := P * P
+	lh := LAYERS * HEADS
+	EPP = grow(EPP, totP*8)
+	EPPH = grow(EPPH, totP*EH)
+	DPP = grow(DPP, totP)
+	BPP = grow(BPP, totP*lh)
+	SOAPP = grow(SOAPP, 8*totP)
+	TMPP1 = grow(TMPP1, totP)
+	TMPP2 = grow(TMPP2, totP)
+	epp := EPP[0 : totP*8]
+	dpp := DPP[0:totP]
+	soaP := SOAPP[0 : 8*totP]
+	xm := TMPP1[0:totP]
+	rm := TMPP2[0:totP]
+
+	copy(xm, matmul(fPx[0:P], ONES[0:P], P, 1, P))
+	copy(soaP[0:totP], transpose(xm, P, P)-xm)
+	copy(xm, matmul(fPy[0:P], ONES[0:P], P, 1, P))
+	copy(soaP[totP:2*totP], transpose(xm, P, P)-xm)
+	distP := soaP[2*totP : 3*totP]
+	copy(distP, sqrt(soaP[0:totP]*soaP[0:totP]+soaP[totP:2*totP]*soaP[totP:2*totP]+1e-8))
+
 	mapDiam := 0.001
-	for i := 0; i < P; i++ {
-		for j := 0; j < P; j++ {
-			dx := fPx[j] - fPx[i]
-			dy := fPy[j] - fPy[i]
-			dist := sqrt(dx*dx + dy*dy + 1e-8)
-			if dist > mapDiam {
-				mapDiam = dist
-			}
-			fl := max(0.0, 4.0*dist-fPr[i]-fPr[j])
-			o := (i*P + j) * 8
-			epp[o+0] = dx
-			epp[o+1] = dy
-			epp[o+2] = dist
-			epp[o+3] = log(1.0+fl) / 3.0
-			epp[o+4] = 1.0 / (1.0 + 0.5*fl)
-			epp[o+5] = dist // divided by mapDiam below
-			if i == j {
-				epp[o+6] = 1.0
-			} else {
-				epp[o+6] = 0.0
-			}
-			epp[o+7] = 1.0
-			dpp[i*P+j] = 0.25 * fl
+	for idx := 0; idx < totP; idx++ {
+		if distP[idx] > mapDiam {
+			mapDiam = distP[idx]
 		}
 	}
 	invDiam := 1.0 / mapDiam
-	for idx := 0; idx < P*P; idx++ {
-		epp[idx*8+5] *= invDiam
+
+	copy(rm, matmul(fPr[0:P], ONES[0:P], P, 1, P))
+	flP := TMPP1[0:totP]
+	copy(flP, max(4.0*distP-rm-transpose(rm, P, P), 0.0))
+	copy(soaP[3*totP:4*totP], log(1.0+flP)/3.0)
+	copy(soaP[4*totP:5*totP], 1.0+0.5*flP)
+	copy(soaP[4*totP:5*totP], 1.0/soaP[4*totP:5*totP])
+	copy(TMPP2[0:totP], distP*invDiam)
+	copy(soaP[5*totP:6*totP], TMPP2[0:totP])
+	eyeP := soaP[6*totP : 7*totP]
+	clear(eyeP)
+	for i := 0; i < P; i++ {
+		eyeP[i*P+i] = 1.0
 	}
-	epph := EPPH[0 : P*P*EH]
-	linear(4, epph, epp, P*P)
+	fill(soaP[7*totP:8*totP], 1.0)
+	copy(dpp, 0.25*flP)
+	copy(epp, transpose(soaP, 8, totP))
+
+	epph := EPPH[0 : totP*EH]
+	linear(4, epph, epp, totP)
 	silu(epph)
+	// Precompute all L x H planet-planet edge attention biases: [L*H, P*P]
+	copy(BPP[0:totP*lh], transpose(matmul(epph, WPPBIAS, totP, EH, lh), totP, lh))
 
 	if F > 0 {
 		HF = grow(HF, F*D)
@@ -341,55 +390,69 @@ func fwdPrep() {
 		gelu(hfn)
 		linear(3, hf, hfn, F)
 
-		EFP = grow(EFP, F*P*9)
-		EFPH = grow(EFPH, F*P*EH)
-		DFP = grow(DFP, F*P)
-		efp := EFP[0 : F*P*9]
-		dfp := DFP[0 : F*P]
+		totFP := F * P
+		EFP = grow(EFP, totFP*9)
+		EFPH = grow(EFPH, totFP*EH)
+		DFP = grow(DFP, totFP)
+		DPF = grow(DPF, totFP)
+		BFP = grow(BFP, totFP*2*lh)
+		SOAFP = grow(SOAFP, 9*totFP)
+		TMPF1 = grow(TMPF1, totFP)
+		TMPF2 = grow(TMPF2, totFP)
+		efp := EFP[0 : totFP*9]
+		dfp := DFP[0:totFP]
+		soaF := SOAFP[0 : 9*totFP]
+
+		copy(soaF[0:totFP], matmul(ONES[0:F], fPx[0:P], F, 1, P)-matmul(fFx[0:F], ONES[0:P], F, 1, P))
+		copy(soaF[totFP:2*totFP], matmul(ONES[0:F], fPy[0:P], F, 1, P)-matmul(fFy[0:F], ONES[0:P], F, 1, P))
+		distF := soaF[2*totFP : 3*totFP]
+		copy(distF, sqrt(soaF[0:totFP]*soaF[0:totFP]+soaF[totFP:2*totFP]*soaF[totFP:2*totFP]+1e-8))
+		ux := TMPF1[0:totFP]
+		uy := TMPF2[0:totFP]
+		copy(ux, soaF[0:totFP]/distF)
+		copy(uy, soaF[totFP:2*totFP]/distF)
+		fvxM := soaF[3*totFP : 4*totFP]
+		fvyM := soaF[4*totFP : 5*totFP]
+		copy(fvxM, matmul(fFvx[0:F], ONES[0:P], F, 1, P))
+		copy(fvyM, matmul(fFvy[0:F], ONES[0:P], F, 1, P))
+		copy(soaF[6*totFP:7*totFP], fvxM*ux+fvyM*uy)
+		copy(soaF[7*totFP:8*totFP], fvxM*uy-fvyM*ux)
+
+		flF := TMPF1[0:totFP]
+		copy(flF, max(4.0*distF-matmul(ONES[0:F], fPr[0:P], F, 1, P)-0.15, 0.0))
+		copy(soaF[3*totFP:4*totFP], log(1.0+flF)/3.0)
+		copy(soaF[4*totFP:5*totFP], 1.0+0.5*flF)
+		copy(soaF[4*totFP:5*totFP], 1.0/soaF[4*totFP:5*totFP])
+		copy(TMPF2[0:totFP], distF*invDiam)
+		copy(soaF[5*totFP:6*totFP], TMPF2[0:totFP])
+		tgtF := soaF[8*totFP : 9*totFP]
+		clear(tgtF)
 		for f := 0; f < F; f++ {
 			tSlot := int(fFtgt[f] + 0.5)
-			for p := 0; p < P; p++ {
-				dx := fPx[p] - fFx[f]
-				dy := fPy[p] - fFy[f]
-				dist := sqrt(dx*dx + dy*dy + 1e-8)
-				ux := dx / dist
-				uy := dy / dist
-				fl := max(0.0, 4.0*dist-fPr[p]-0.15)
-				o := (f*P + p) * 9
-				efp[o+0] = dx
-				efp[o+1] = dy
-				efp[o+2] = dist
-				efp[o+3] = log(1.0+fl) / 3.0
-				efp[o+4] = 1.0 / (1.0 + 0.5*fl)
-				efp[o+5] = dist * invDiam
-				efp[o+6] = fFvx[f]*ux + fFvy[f]*uy
-				efp[o+7] = fFvx[f]*uy - fFvy[f]*ux
-				if p == tSlot {
-					efp[o+8] = 1.0
-				} else {
-					efp[o+8] = 0.0
-				}
-				dfp[f*P+p] = 0.25 * fl
+			if tSlot >= 0 && tSlot < P {
+				tgtF[f*P+tSlot] = 1.0
 			}
 		}
-		efph := EFPH[0 : F*P*EH]
-		linear(5, efph, efp, F*P)
+		copy(dfp, 0.25*flF)
+		copy(DPF[0:totFP], transpose(dfp, F, P))
+		copy(efp, transpose(soaF, 9, totFP))
+
+		efph := EFPH[0 : totFP*EH]
+		linear(5, efph, efp, totFP)
 		silu(efph)
+		// Precompute all 2*L*H fleet-planet edge attention biases: [2*L*H, F*P]
+		copy(BFP[0:totFP*2*lh], transpose(matmul(efph, WFPBIAS, totFP, EH, 2*lh), totFP, 2*lh))
 	}
 }
 
-func runAttn(l, attnKind, outLinIdx, ebLinIdx, nq, nk int, qIn, kvIn, eHid, dist []float, transposeEdge bool) {
+func runAttn(l, attnKind, outLinIdx, nq, nk int, qIn, kvIn, biasHeads, dist []float, transposeEdge bool) {
 	dh := int(D / HEADS)
+	tot := nq * nk
 	att := ATT[0 : nq*D]
 	q := QBUF[0 : nq*dh]
 	k := KBUF[0 : nk*dh]
 	v := VBUF[0 : nk*dh]
-	s := SBUF[0 : nq*nk]
-
-	// Edge bias projection for all heads at once: (nq*nk, EH) @ (EH, HEADS) -> (nq*nk, HEADS)
-	EBBUF = grow(EBBUF, nq*nk*HEADS)
-	eb := EBBUF[0 : nq*nk*HEADS]
-	linearNoBias(ebLinIdx, eb, eHid, nq*nk)
+	s := SBUF[0:tot]
 
 	// Start with out_proj bias broadcast across nq rows
 	copy(att, matmul(ONES[0:nq], WB[bOff(outLinIdx):bOff(outLinIdx)+D], nq, 1, D))
@@ -404,22 +467,13 @@ func runAttn(l, attnKind, outLinIdx, ebLinIdx, nq, nk int, qIn, kvIn, eHid, dist
 		copy(k, matmul(kvIn, WQKV[ak:ak+D*dh], nk, D, dh))
 		copy(v, matmul(kvIn, WQKV[av:av+D*dh], nk, D, dh))
 
-		copy(s, matmul(q, transpose(k, nk, dh), nq, dh, nk))
 		sl := WSLOPE[slopeBase+hd]
+		ebH := biasHeads[hd*tot : (hd+1)*tot]
 		if transposeEdge {
-			// eHid/dist indexed as [key(f)*nq + query(i)]
-			for i := 0; i < nq; i++ {
-				row := i * nk
-				for f := 0; f < nk; f++ {
-					fpIdx := f*nq + i
-					s[row+f] += eb[fpIdx*HEADS+hd] - sl*dist[fpIdx]
-				}
-			}
+			// ebH is [nk, nq], dist is already transposed [nq, nk] (DPF)
+			copy(s, matmul(q, transpose(k, nk, dh), nq, dh, nk)+(transpose(ebH, nk, nq)-sl*dist))
 		} else {
-			tot := nq * nk
-			for idx := 0; idx < tot; idx++ {
-				s[idx] += eb[idx*HEADS+hd] - sl*dist[idx]
-			}
+			copy(s, matmul(q, transpose(k, nk, dh), nq, dh, nk)+(ebH-sl*dist))
 		}
 		copy(s, softmax(s, nq, nk))
 		wo := woBase + hd*dh*D
@@ -432,27 +486,29 @@ func fwdLayer(l int) {
 	F := fFown + fFene
 	kb := 6 + l*15
 	lnb := 2 + l*7
+	totP := P * P
+	totFP := F * P
 
 	hp := HP[0 : P*D]
 	hpn := HPN[0 : P*D]
-	epph := EPPH[0 : P*P*EH]
-	dpp := DPP[0 : P*P]
+	dpp := DPP[0:totP]
+	bppL := BPP[l*HEADS*totP : (l+1)*HEADS*totP]
 
 	// 1. Fleets -> Planets cross-attention (P x F)
 	if F > 0 {
 		hf := HF[0 : F*D]
 		hfn := HFN[0 : F*D]
-		efph := EFPH[0 : F*P*EH]
-		dfp := DFP[0 : F*P]
+		dpf := DPF[0:totFP]
+		bf2pL := BFP[(LAYERS+l)*HEADS*totFP : (LAYERS+l+1)*HEADS*totFP]
 		layernormInto(lnb+0, hpn, hp, P)
 		layernormInto(lnb+1, hfn, hf, F)
-		runAttn(l, 0, kb+3, kb+2, P, F, hpn, hfn, efph, dfp, true)
+		runAttn(l, 0, kb+3, P, F, hpn, hfn, bf2pL, dpf, true)
 		copy(hp, hp+ATT[0:P*D])
 	}
 
 	// 2. Planets <-> Planets self-attention (P x P)
 	layernormInto(lnb+2, hpn, hp, P)
-	runAttn(l, 1, kb+6, kb+5, P, P, hpn, hpn, epph, dpp, false)
+	runAttn(l, 1, kb+6, P, P, hpn, hpn, bppL, dpp, false)
 	copy(hp, hp+ATT[0:P*D])
 
 	// 3. Planet FFN
@@ -467,11 +523,11 @@ func fwdLayer(l int) {
 	if F > 0 {
 		hf := HF[0 : F*D]
 		hfn := HFN[0 : F*D]
-		efph := EFPH[0 : F*P*EH]
-		dfp := DFP[0 : F*P]
+		dfp := DFP[0:totFP]
+		bp2fL := BFP[l*HEADS*totFP : (l+1)*HEADS*totFP]
 		layernormInto(lnb+4, hfn, hf, F)
 		layernormInto(lnb+5, hpn, hp, P)
-		runAttn(l, 2, kb+12, kb+11, F, P, hfn, hpn, efph, dfp, false)
+		runAttn(l, 2, kb+12, F, P, hfn, hpn, bp2fL, dfp, false)
 		copy(hf, hf+ATT[0:F*D])
 
 		layernormInto(lnb+6, hfn, hf, F)
@@ -522,7 +578,9 @@ func fwdHeads() Result {
 	layernormInto(lnh+2, ppol, ppol, P)
 	relu(ppol)
 
-	passIn := make([]float, 4*PCH)
+	PASSIN = grow(PASSIN, 4*PCH)
+	passIn := PASSIN[0 : 4*PCH]
+	clear(passIn)
 	meanMaxPool(passIn[0:PCH], passIn[PCH:2*PCH], ppol, P, PCH)
 
 	var fpol []float
@@ -539,11 +597,13 @@ func fwdHeads() Result {
 	}
 
 	// PASS logit
-	passH := make([]float, PASSH)
+	PASSHB = grow(PASSHB, PASSH)
+	passH := PASSHB[0:PASSH]
 	linear(kh+12, passH, passIn, 1)
 	layernormInto(lnh+4, passH, passH, 1)
 	relu(passH)
-	passOut := make([]float, 1)
+	PASSOUT = grow(PASSOUT, 1)
+	passOut := PASSOUT[0:1]
 	linear(kh+13, passOut, passH, 1)
 	passLogit := passOut[0]
 
@@ -599,9 +659,12 @@ func fwdHeads() Result {
 		URED = grow(URED, Fown*EMB)
 		VRED = grow(VRED, P*EMB)
 		REDL = grow(REDL, Fown*P)
-		rSrcB := make([]float, Fown)
-		rDstB := make([]float, P)
-		rEdgeL := make([]float, Fown*P)
+		RSB1 = grow(RSB1, Fown)
+		RSB2 = grow(RSB2, P)
+		RSB3 = grow(RSB3, Fown*P)
+		rSrcB := RSB1[0:Fown]
+		rDstB := RSB2[0:P]
+		rEdgeL := RSB3[0 : Fown*P]
 		uRed := URED[0 : Fown*EMB]
 		vRed := VRED[0 : P*EMB]
 		redL := REDL[0 : Fown*P]
@@ -643,12 +706,19 @@ func fwdHeads() Result {
 		dy := fPy[bestDst] - fPy[bestSrc]
 		dist := sqrt(dx*dx + dy*dy + 1e-12)
 		fl := max(0.0, 4.0*dist-fPr[bestSrc]-fPr[bestDst])
-		edgeVec := []float{log(1.0+fl) / 3.0, 1.0 / (1.0 + 0.5*fl)}
+		PCTEDGE = grow(PCTEDGE, 2)
+		edgeVec := PCTEDGE[0:2]
+		edgeVec[0] = log(1.0+fl) / 3.0
+		edgeVec[1] = 1.0 / (1.0 + 0.5*fl)
 
-		h1 := make([]float, PCTH)
-		h2 := make([]float, PCTH)
-		h3 := make([]float, PCTH)
-		h4 := make([]float, PCTH)
+		PCTH1 = grow(PCTH1, PCTH)
+		PCTH2 = grow(PCTH2, PCTH)
+		PCTH3 = grow(PCTH3, PCTH)
+		PCTH4 = grow(PCTH4, PCTH)
+		h1 := PCTH1[0:PCTH]
+		h2 := PCTH2[0:PCTH]
+		h3 := PCTH3[0:PCTH]
+		h4 := PCTH4[0:PCTH]
 		linearNoBias(kh+14, h1, pSrc, 1)
 		linearNoBias(kh+15, h2, pDst, 1)
 		linear(kh+16, h3, globIn, 1)
@@ -656,7 +726,8 @@ func fwdHeads() Result {
 		copy(h1, h1+h2+h3+h4)
 		relu(h1)
 
-		pctLogits := make([]float, NPCT)
+		PCTOUT = grow(PCTOUT, NPCT)
+		pctLogits := PCTOUT[0:NPCT]
 		linear(kh+18, pctLogits, h1, 1)
 
 		ships := fPShips[bestSrc]
