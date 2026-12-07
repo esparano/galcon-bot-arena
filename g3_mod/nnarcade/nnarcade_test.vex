@@ -105,6 +105,26 @@ func testCountdownFreezesProduction() {
 	if galcon.Items[Player].Production != 1 || galcon.Items[Bot].Production != 1 {
 		panic("production should be restored to 1 once countdown finishes")
 	}
+
+	// Bot vs bot (Watch) caps countdown at 1s without changing R.Countdown
+	initTestRoom()
+	R.Blue = SideMzVex
+	R.Red = SideNet
+	R.Countdown = 3
+	R.NextSeed, R.HasNextSeed = 12345, true
+	startGalcon()
+	if !R.Watch {
+		panic("expected R.Watch=true for bot vs bot")
+	}
+	if abs((R.Start-R.T)-1.0) > 1e-6 {
+		panic("expected 1s countdown for bot vs bot, got " + str(R.Start-R.T))
+	}
+	if R.Countdown != 3 {
+		panic("R.Countdown setting should remain 3")
+	}
+	if galcon.Items[Player].Production != 0 || galcon.Items[Bot].Production != 0 {
+		panic("production should be frozen during 1s bot vs bot countdown")
+	}
 }
 
 func testSeedDeterminismSymmetric() {

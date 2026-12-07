@@ -1115,7 +1115,12 @@ func startGalcon() {
 	planetsLocked = false
 	prodFrozen = false
 	R.NetReadyBot, R.NetReadyPlayer = 0, 0
-	R.Start, R.Ending = R.T+float(R.Countdown), 0
+	R.Watch = R.Blue != SideYou
+	cd := R.Countdown
+	if R.Watch && cd > 1 {
+		cd = 1
+	}
+	R.Start, R.Ending = R.T+float(cd), 0
 	R.BotT = R.Start + BotDelay
 	R.WantBot, R.WantPlayer = false, false
 	R.WantMzBot, R.WantMzPlayer = false, false
@@ -1125,7 +1130,6 @@ func startGalcon() {
 	bridge.CancelAll()
 	recOn, recPending = false, true
 	R.Bot2T = R.Start + BotDelay + BotInterval/2
-	R.Watch = R.Blue != SideYou
 	if R.HasNextSeed {
 		R.LastSeed = R.NextSeed
 		R.HasNextSeed = false
@@ -1134,7 +1138,7 @@ func startGalcon() {
 	}
 	R.SeedSet = true
 	Deal(R.XID, R.Name)
-	if R.Countdown > 0 {
+	if cd > 0 {
 		setProduction(false)
 	}
 	BluePlayer = classic.NewPlayer(classicKind(R.Blue), Player)
