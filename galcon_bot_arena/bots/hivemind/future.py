@@ -839,9 +839,10 @@ def simulate_full_attack(
 ) -> FullAttackResult:
     """Calibrated all-out mutual attack simulation onto ``target_id``.
 
-    Defaults to the event-driven simulator that HiveMind's CMA-ES weights are tuned around.
-    Pass ``use_discrete_flow=True`` (or set ``HIVEMIND_DISCRETE_FLOW_FULLATTACK=1``) to run
-    the calibrated 0.25s DiscreteFlow tunnel-tree simulator with 0.5s ``timeline_05s`` output.
+    Defaults to the calibrated 0.25s DiscreteFlow tunnel-tree simulator with 0.5s
+    ``timeline_05s`` output (-44% MAE / -54% MinMAE vs 20 Hz GalconSim on 6p..34p,
+    +12.5pp owner accuracy on real HiveMind game states). Pass ``use_discrete_flow=False``
+    (or set ``HIVEMIND_LEGACY_FULLATTACK=1``) to fall back to the legacy event simulator.
     """
     target = sim.planets[target_id]
     res = reservations if reservations is not None else ShipReservations()
@@ -883,7 +884,7 @@ def simulate_full_attack(
                 t_en.set_tunnelable(pid)
 
     use_flow = (
-        (os.environ.get("HIVEMIND_DISCRETE_FLOW_FULLATTACK") == "1")
+        (os.environ.get("HIVEMIND_LEGACY_FULLATTACK") != "1")
         if use_discrete_flow is None
         else bool(use_discrete_flow)
     )

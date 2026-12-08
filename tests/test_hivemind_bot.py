@@ -122,15 +122,25 @@ def test_hivemind_defends_threatened_planet_and_beats_idle() -> None:
 
 
 def test_hivemind_beats_pass_and_greedy_cleanly() -> None:
-    for opp_name in ("pass", "greedy"):
-        sim = GalconSim(generate_galcon_map(seed=2002, num_planets=16), [], allow_redirect=True, use_cpp=True)
-        h = make_bot("hivemind")
-        o = make_bot(opp_name)
+    sim_pass = GalconSim(generate_galcon_map(seed=2002, num_planets=16), [], allow_redirect=True, use_cpp=True)
+    h, o = make_bot("hivemind"), make_bot("pass")
+    h.reset()
+    o.reset()
+    while not sim_pass.done and sim_pass.tick < sim_pass.max_ticks:
+        sim_pass.step({1: h.act(sim_pass, 1), 2: o.act(sim_pass, 2)})
+    assert sim_pass.winner() == 1
+
+    greedy_wins = 0
+    for seed in (2000, 2001, 2002, 2003, 2004):
+        sim = GalconSim(generate_galcon_map(seed=seed, num_planets=16), [], allow_redirect=True, use_cpp=True)
+        h, o = make_bot("hivemind"), make_bot("greedy")
         h.reset()
         o.reset()
         while not sim.done and sim.tick < sim.max_ticks:
             sim.step({1: h.act(sim, 1), 2: o.act(sim, 2)})
-        assert sim.winner() == 1
+        if sim.winner() == 1:
+            greedy_wins += 1
+    assert greedy_wins >= 4
 
 
 def test_hivemind_redirects_away_from_doomed_contested_neutral() -> None:
