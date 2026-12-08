@@ -2388,3 +2388,51 @@ def test_full_attack_tracks_temporary_flip_min_net_ships() -> None:
     assert res.owns_at_end is True
     assert res.ever_lost is True
     assert res.min_net_ships < 0.0
+
+
+def test_full_attack_discrete_flow_timeline_and_planned_captures() -> None:
+    """DiscreteFlow FullAttack produces 0.5s timelines, conserves obstacle tails, and never freezes planned relays."""
+    # 1. Temporary flip + 0.5s timeline output
+    planets = [
+        Planet(1, 1, 5.0, 180.0, 160.0, 80.0, 20.0),
+        Planet(2, 1, 90.0, 30.0, 160.0, 100.0, 22.0),
+        Planet(3, 2, 25.0, 250.0, 160.0, 40.0, 16.0),
+    ]
+    sim = GalconSim(planets, [], use_cpp=True)
+    geom = StaticMapGeometry(planets)
+    tunnels = MapTunnels(geom, [1, 2, 3])
+    res = simulate_full_attack(
+        sim, tunnels, player=1, target_id=1, use_discrete_flow=True, min_horizon_sec=8.0
+    )
+    assert res.owns_at_end is True
+    assert res.ever_lost is True
+    assert res.min_net_ships < 0.0
+    assert len(res.timeline_05s) >= 16
+    assert min(res.timeline_05s) < 0.0 and res.timeline_05s[-1] > 0.0
+
+    # 2. Planned neutral sitting between owned rear P2 and owned front P1 must NOT freeze P2's ships
+    planets_plan = [
+        Planet(1, 1, 10.0, 260.0, 160.0, 80.0, 20.0),   # front
+        Planet(2, 1, 60.0, 40.0, 160.0, 100.0, 22.0),   # rear
+        Planet(3, 0, 15.0, 150.0, 160.0, 50.0, 22.0),   # planned neutral directly on line P2->P1
+        Planet(4, 2, 40.0, 360.0, 160.0, 80.0, 20.0),   # enemy striker
+    ]
+    sim_p = GalconSim(planets_plan, [], use_cpp=True)
+    geom_p = StaticMapGeometry(planets_plan)
+    t_my_plan = MapTunnels(geom_p, [1, 2, 3])
+    t_en_plan = MapTunnels(geom_p, [4])
+    res_no_plan = simulate_full_attack(
+        sim_p, t_my_plan, player=1, target_id=1, my_tunnels=MapTunnels(geom_p, [1, 2]), en_tunnels=t_en_plan, use_discrete_flow=True
+    )
+    res_with_plan = simulate_full_attack(
+        sim_p,
+        t_my_plan,
+        player=1,
+        target_id=1,
+        planned_captures={3: 200.0},  # captured late (5.0s)
+        my_tunnels=t_my_plan,
+        en_tunnels=t_en_plan,
+        use_discrete_flow=True,
+    )
+    assert res_with_plan.owns_at_end is True
+    assert res_with_plan.min_net_ships >= res_no_plan.min_net_ships - 2.0

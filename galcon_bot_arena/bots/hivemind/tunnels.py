@@ -348,6 +348,7 @@ class StaticMapGeometry:
         "cluster_prod",
         "map_center",
         "map_radius",
+        "_flow_small_dist",
     )
 
     def __init__(self, planets: Sequence[Planet]) -> None:
@@ -437,6 +438,7 @@ class StaticMapGeometry:
         self.corridor_obs = corridor_obs
         self.direct_dist = direct_dist
         self.small_dist = small_dist
+        self._flow_small_dist: Optional[List[List[float]]] = None
         # Pure obstacle detour ratio (excludes launch lag since already-flying fleets have launched).
         self.avg_congestion_ratio: float = (sum_obs_corr / sum_dist) if sum_dist > 1e-9 else 0.0
 
