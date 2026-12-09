@@ -51,6 +51,7 @@
           <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:#4A9EFF"></span>
           <span id="hudP1Name" class="font-semibold truncate text-[var(--foreground,#e2e8f0)]">P1</span>
           <span id="hudP1Stats" class="font-mono tabular-nums text-[var(--muted-foreground,#94a3b8)]"></span>
+          <span id="hudP1Val" class="hidden px-1.5 py-0.5 rounded font-mono tabular-nums text-[11px] font-semibold border"></span>
         </div>
         <div class="flex items-center gap-2 font-mono tabular-nums text-[var(--foreground,#e2e8f0)] font-medium">
           <span id="hudStep">Step 0 / 100</span>
@@ -59,6 +60,7 @@
           <span id="hudLastAction" class="hidden sm:inline px-2 py-0.5 rounded bg-[var(--background,#0b0f19)] border border-[var(--border,#1e293b)] text-[var(--muted-foreground,#94a3b8)]"></span>
         </div>
         <div class="flex items-center gap-2 min-w-0">
+          <span id="hudP2Val" class="hidden px-1.5 py-0.5 rounded font-mono tabular-nums text-[11px] font-semibold border"></span>
           <span id="hudP2Stats" class="font-mono tabular-nums text-[var(--muted-foreground,#94a3b8)]"></span>
           <span id="hudP2Name" class="font-semibold truncate text-[var(--foreground,#e2e8f0)]">P2</span>
           <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:#FF5C5C"></span>
@@ -83,6 +85,17 @@
           </div>
           <div class="relative rounded-lg overflow-hidden border border-[var(--border,#1e293b)] bg-[var(--background,#0b0f19)] cursor-pointer">
             <canvas id="sparkCanvas" class="w-full h-14"></canvas>
+          </div>
+        </div>
+
+        <!-- Estimated Value Sparkline (shown when replay includes per-side value estimates) -->
+        <div id="valueSparkWrap" class="hidden space-y-1">
+          <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--muted-foreground,#94a3b8)]">
+            <span id="valueSparkTitle">Estimated Value by Both Sides (own POV, [-1, +1])</span>
+            <span id="hudValReadout" class="font-mono tabular-nums"></span>
+          </div>
+          <div class="relative rounded-lg overflow-hidden border border-[var(--border,#1e293b)] bg-[var(--background,#0b0f19)] cursor-pointer">
+            <canvas id="valueSparkCanvas" class="w-full h-16"></canvas>
           </div>
         </div>
 
@@ -218,11 +231,19 @@
     let speed = 1.0;
     let lastTs = null;
     let draggingSpark = false;
+    let draggingValueSpark = false;
 
     const canvasAfter = document.getElementById('canvasAfter');
     const ctxAfter = canvasAfter.getContext('2d');
     const sparkCanvas = document.getElementById('sparkCanvas');
     const sparkCtx = sparkCanvas.getContext('2d');
+    const valueSparkWrap = document.getElementById('valueSparkWrap');
+    const valueSparkCanvas = document.getElementById('valueSparkCanvas');
+    const valueSparkCtx = valueSparkCanvas.getContext('2d');
+    const elHudP1Val = document.getElementById('hudP1Val');
+    const elHudP2Val = document.getElementById('hudP2Val');
+    const elValueSparkTitle = document.getElementById('valueSparkTitle');
+    const elHudValReadout = document.getElementById('hudValReadout');
 
     const elTabs = document.getElementById('matchTabs');
     const elScrubber = document.getElementById('scrubber');
@@ -311,8 +332,80 @@
         r.winner === 2 ? `${r.p2_name} wins` : 'Draw';
 
       bakeSmoothedVelocityAngles(r, currentIdx);
+      const hasVals = replayHasValues(r);
+      if (valueSparkWrap) valueSparkWrap.classList.toggle('hidden', !hasVals);
+      if (elHudP1Val) elHudP1Val.classList.toggle('hidden', !hasVals);
+      if (elHudP2Val) elHudP2Val.classList.toggle('hidden', !hasVals);
+      if (elValueSparkTitle) {
+        const thr = getResignThreshold(r);
+        elValueSparkTitle.textContent = r.value_label || `Estimated Value by Both Sides (own POV, [-1, +1] • resign ≤ ${thr.toFixed(2)})`;
+      }
       buildTabs();
       renderAll();
+    }
+
+    function getResignThreshold(r) {
+      return (r && typeof r.resign_threshold === 'number') ? r.resign_threshold : -0.95;
+    }
+
+    function replayHasValues(r) {
+      if (!r || !r.frames) return false;
+      if (typeof r._hasValues === 'boolean') return r._hasValues;
+      let found = false;
+      for (let i = 0; i < r.frames.length; i++) {
+        const v = r.frames[i].v;
+        if (v && (v[0] !== null && v[0] !== undefined || v[1] !== null && v[1] !== undefined)) {
+          found = true;
+          break;
+        }
+      }
+      r._hasValues = found;
+      return found;
+    }
+
+    function getFrameValues(r, idx) {
+      if (!r || !r.frames || !r.frames.length) return [null, null];
+      for (let i = Math.min(idx, r.frames.length - 1); i >= 0; i--) {
+        const v = r.frames[i].v;
+        if (v && (v[0] !== null && v[0] !== undefined || v[1] !== null && v[1] !== undefined)) {
+          return [
+            (v[0] !== null && v[0] !== undefined) ? v[0] * 0.001 : null,
+            (v[1] !== null && v[1] !== undefined) ? v[1] * 0.001 : null,
+          ];
+        }
+      }
+      return [null, null];
+    }
+
+    function formatSignedVal(v) {
+      if (v === null || v === undefined || Number.isNaN(v)) return '—';
+      return `${v >= 0 ? '+' : ''}${v.toFixed(2)}`;
+    }
+
+    function styleValueBadge(el, v, player, thr) {
+      if (!el) return;
+      if (v === null || v === undefined || Number.isNaN(v)) {
+        el.textContent = 'V —';
+        el.style.background = 'rgba(100,116,139,0.14)';
+        el.style.borderColor = 'rgba(100,116,139,0.35)';
+        el.style.color = '#94a3b8';
+        return;
+      }
+      const isResignZone = v <= thr;
+      el.textContent = `V ${formatSignedVal(v)}${isResignZone ? ' ⚠' : ''}`;
+      if (isResignZone) {
+        el.style.background = 'rgba(244, 63, 94, 0.25)';
+        el.style.borderColor = '#fb7185';
+        el.style.color = '#fda4af';
+      } else if (player === 1) {
+        el.style.background = 'rgba(74, 158, 255, 0.14)';
+        el.style.borderColor = 'rgba(74, 158, 255, 0.40)';
+        el.style.color = '#7cc0ff';
+      } else {
+        el.style.background = 'rgba(255, 92, 92, 0.14)';
+        el.style.borderColor = 'rgba(255, 92, 92, 0.40)';
+        el.style.color = '#ff8a8a';
+      }
     }
 
     function resizeCanvasToDisplaySize(canvas) {
@@ -958,6 +1051,22 @@
       const s0 = f0.s;
       document.getElementById('hudP1Stats').textContent = `${s0[0]} ships • +${s0[2]}`;
       document.getElementById('hudP2Stats').textContent = `${s0[1]} ships • +${s0[3]}`;
+      if (replayHasValues(r)) {
+        const [v1, v2] = getFrameValues(r, f0Idx);
+        const thr = getResignThreshold(r);
+        styleValueBadge(elHudP1Val, v1, 1, thr);
+        styleValueBadge(elHudP2Val, v2, 2, thr);
+        if (elHudValReadout) {
+          const p1Warn = (v1 !== null && v1 <= thr) ? ' ⚠' : '';
+          const p2Warn = (v2 !== null && v2 <= thr) ? ' ⚠' : '';
+          elHudValReadout.innerHTML =
+            `<span style="color:${COLOR_P1}">P1: ${formatSignedVal(v1)}${p1Warn}</span>` +
+            ` <span style="opacity:0.45">•</span> ` +
+            `<span style="color:${COLOR_P2}">P2: ${formatSignedVal(v2)}${p2Warn}</span>` +
+            ` <span style="opacity:0.45">•</span> ` +
+            `<span style="color:#fb7185">thresh ${thr.toFixed(2)}</span>`;
+        }
+      }
       document.getElementById('hudStep').textContent = `Step ${f0.k} / ${maxTick}`;
       document.getElementById('hudTime').textContent = `${(playFrame * r.sub_dt).toFixed(2)}s`;
       document.getElementById('hudFlockUnits').textContent = `${liveUnits} physical ships in flight`;
@@ -1040,9 +1149,125 @@
       ctx.stroke();
     }
 
+    function renderValueSparkline() {
+      const r = REPLAYS[currentIdx];
+      if (!r || !replayHasValues(r) || !valueSparkCanvas) return;
+      const { w, h, dpr } = resizeCanvasToDisplaySize(valueSparkCanvas);
+      const ctx = valueSparkCtx;
+      ctx.clearRect(0, 0, w, h);
+
+      const isLight = document.documentElement.classList.contains('light');
+      const frames = r.frames;
+      const n = frames.length;
+      if (n < 2) return;
+
+      const thr = getResignThreshold(r);
+      const padL = 28 * dpr;
+      const padR = 8 * dpr;
+      const padY = 6 * dpr;
+      const plotW = Math.max(1, w - padL - padR);
+      const plotH = Math.max(1, h - 2 * padY);
+
+      const xFor = i => padL + (i / (n - 1)) * plotW;
+      const yFor = val => padY + plotH * (1 - (Math.max(-1.02, Math.min(1.02, val)) + 1.02) / 2.04);
+
+      // Subtle resign danger zone [-1.0, thr]
+      const yThr = yFor(thr);
+      const yMin = yFor(-1.02);
+      ctx.fillStyle = 'rgba(244, 63, 94, 0.14)';
+      ctx.fillRect(padL, yThr, plotW, Math.max(1, yMin - yThr));
+
+      // Horizontal reference lines (+1, 0, -1)
+      ctx.strokeStyle = isLight ? 'rgba(0,0,0,0.08)' : 'rgba(255,255,255,0.08)';
+      ctx.lineWidth = 1 * dpr;
+      [1.0, 0.0, -1.0].forEach(refVal => {
+        const y = yFor(refVal);
+        ctx.beginPath();
+        ctx.moveTo(padL, y);
+        ctx.lineTo(w - padR, y);
+        ctx.stroke();
+      });
+
+      // Y-axis reference labels
+      ctx.fillStyle = isLight ? 'rgba(15,23,42,0.55)' : 'rgba(148,163,184,0.75)';
+      ctx.font = `600 ${Math.round(8.5 * dpr)}px ui-monospace, monospace`;
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('+1', padL - 4 * dpr, yFor(1.0));
+      ctx.fillText('0', padL - 4 * dpr, yFor(0.0));
+      ctx.fillStyle = '#fb7185';
+      ctx.fillText(thr.toFixed(2), padL - 3 * dpr, yThr);
+
+      // Dashed resign threshold line at -0.95
+      ctx.save();
+      ctx.strokeStyle = 'rgba(251, 113, 133, 0.85)';
+      ctx.lineWidth = 1.2 * dpr;
+      ctx.setLineDash([4 * dpr, 3 * dpr]);
+      ctx.beginPath();
+      ctx.moveTo(padL, yThr);
+      ctx.lineTo(w - padR, yThr);
+      ctx.stroke();
+      ctx.restore();
+
+      function drawValSeries(idx, color) {
+        ctx.beginPath();
+        let started = false;
+        let firstCrossX = null;
+        let firstCrossY = null;
+        for (let i = 0; i < n; i++) {
+          const vf = frames[i].v;
+          const raw = (vf && vf[idx] !== null && vf[idx] !== undefined) ? vf[idx] * 0.001 : null;
+          if (raw === null) {
+            started = false;
+            continue;
+          }
+          const x = xFor(i);
+          const y = yFor(raw);
+          if (!started) {
+            ctx.moveTo(x, y);
+            started = true;
+          } else {
+            ctx.lineTo(x, y);
+          }
+          if (firstCrossX === null && i > 0 && raw <= thr) {
+            firstCrossX = x;
+            firstCrossY = y;
+          }
+        }
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 2 * dpr;
+        ctx.stroke();
+
+        // Highlight first crossing <= resign_threshold
+        if (firstCrossX !== null) {
+          ctx.save();
+          ctx.fillStyle = '#fb7185';
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 1.5 * dpr;
+          ctx.beginPath();
+          ctx.arc(firstCrossX, firstCrossY, 3.2 * dpr, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+      drawValSeries(0, COLOR_P1);
+      drawValSeries(1, COLOR_P2);
+
+      // Playhead cursor
+      const px = xFor(playFrame);
+      ctx.strokeStyle = isLight ? '#0f172a' : '#f8fafc';
+      ctx.lineWidth = 1.5 * dpr;
+      ctx.beginPath();
+      ctx.moveTo(px, 0);
+      ctx.lineTo(px, h);
+      ctx.stroke();
+    }
+
     function renderAll() {
       renderArenas();
       renderSparkline();
+      renderValueSparkline();
     }
 
     function loop(ts) {
@@ -1113,20 +1338,27 @@
       speed = parseFloat(elSpeed.value) || 1.0;
     };
 
-    function scrubSparkFromEvent(e) {
+    function scrubCanvasFromEvent(e, targetCanvas, padLeftPx = 0, padRightPx = 0) {
       const r = REPLAYS[currentIdx];
-      if (!r) return;
-      const rect = sparkCanvas.getBoundingClientRect();
-      const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+      if (!r || !targetCanvas) return;
+      const rect = targetCanvas.getBoundingClientRect();
+      const usableW = Math.max(1, rect.width - padLeftPx - padRightPx);
+      const frac = Math.max(0, Math.min(1, (e.clientX - rect.left - padLeftPx) / usableW));
       playing = false;
       elBtnPlay.textContent = 'Play';
       playFrame = frac * (r.frames.length - 1);
       elScrubber.value = String(playFrame);
       renderAll();
     }
-    sparkCanvas.addEventListener('mousedown', e => { draggingSpark = true; scrubSparkFromEvent(e); });
-    window.addEventListener('mousemove', e => { if (draggingSpark) scrubSparkFromEvent(e); });
-    window.addEventListener('mouseup', () => { draggingSpark = false; });
+    sparkCanvas.addEventListener('mousedown', e => { draggingSpark = true; scrubCanvasFromEvent(e, sparkCanvas, 6, 6); });
+    if (valueSparkCanvas) {
+      valueSparkCanvas.addEventListener('mousedown', e => { draggingValueSpark = true; scrubCanvasFromEvent(e, valueSparkCanvas, 28, 8); });
+    }
+    window.addEventListener('mousemove', e => {
+      if (draggingSpark) scrubCanvasFromEvent(e, sparkCanvas, 6, 6);
+      else if (draggingValueSpark) scrubCanvasFromEvent(e, valueSparkCanvas, 28, 8);
+    });
+    window.addEventListener('mouseup', () => { draggingSpark = false; draggingValueSpark = false; });
 
     window.addEventListener('keydown', e => {
       if (e.target && ['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName)) return;

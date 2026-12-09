@@ -267,6 +267,7 @@ def build_compact_snapshot(
     hits: Optional[List[List[int]]] = None,
     all_sends: Optional[List[List[int]]] = None,
     redir_recs: Optional[List[List[int]]] = None,
+    est_values: Optional[Sequence[Optional[float]]] = None,
 ) -> Dict[str, Any]:
     """Build one compact 20 Hz replay frame matching ``replay_viewer_template.html``."""
     p_dyn = [[int(p.owner), int(round(float(p.ships) * 10))] for p in planets]
@@ -312,6 +313,13 @@ def build_compact_snapshot(
         rec["r"] = redir_recs
     if hits:
         rec["h"] = hits
+    if est_values is not None and len(est_values) >= 2:
+        v0, v1 = est_values[0], est_values[1]
+        if v0 is not None or v1 is not None:
+            rec["v"] = [
+                int(round(max(-1.0, min(1.0, float(v0))) * 1000)) if v0 is not None else None,
+                int(round(max(-1.0, min(1.0, float(v1))) * 1000)) if v1 is not None else None,
+            ]
     return rec
 
 
@@ -393,6 +401,7 @@ def _sim_compact_snapshot(
     hits: Optional[List[List[int]]],
     all_sends: Optional[List[List[int]]] = None,
     redir_recs: Optional[List[List[int]]] = None,
+    est_values: Optional[Sequence[Optional[float]]] = None,
 ) -> Dict[str, Any]:
     return build_compact_snapshot(
         [sim.planets[pid] for pid in planet_ids],
@@ -414,6 +423,7 @@ def _sim_compact_snapshot(
         hits=hits,
         all_sends=all_sends,
         redir_recs=redir_recs,
+        est_values=est_values,
     )
 
 
@@ -446,6 +456,9 @@ def record_sim_match_20hz(
     category: str = "Sim Match",
     title: str = "",
     subtitle: str = "",
+    value_fn: Optional[Callable[[GalconSim], Sequence[Optional[float]]]] = None,
+    resign_threshold: float = -0.95,
+    value_label: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Record a simultaneous-tick ``GalconSim`` match at exact 20 Hz substep resolution."""
     resolved_w, resolved_h = resolve_map_dimensions(
@@ -500,9 +513,40 @@ def record_sim_match_20hz(
     sub_dt = float(tick_dt) / float(substeps)
     sub_step_dist = float(fleet_speed) * sub_dt
 
+    def _read_tick_values() -> Optional[Tuple[Optional[float], Optional[float]]]:
+        if value_fn is not None:
+            vals = value_fn(sim)
+            if vals is not None and len(vals) >= 2 and (vals[0] is not None or vals[1] is not None):
+                return (
+                    float(vals[0]) if vals[0] is not None else None,
+                    float(vals[1]) if vals[1] is not None else None,
+                )
+        v1 = getattr(bot1_fn, "last_value", None)
+        v2 = getattr(bot2_fn, "last_value", None)
+        if v1 is None and hasattr(bot1_fn, "__self__"):
+            v1 = getattr(bot1_fn.__self__, "last_value", None)
+        if v2 is None and hasattr(bot2_fn, "__self__"):
+            v2 = getattr(bot2_fn.__self__, "last_value", None)
+        if v1 is not None or v2 is not None:
+            return (
+                float(v1) if v1 is not None else None,
+                float(v2) if v2 is not None else None,
+            )
+        return None
+
     frames: List[Dict[str, Any]] = [
         _sim_compact_snapshot(
-            sim, planet_ids, pid_to_idx, ox, oy, step_idx=0, sub_idx=0, t_sec=0.0, act_rec=None, hits=None
+            sim,
+            planet_ids,
+            pid_to_idx,
+            ox,
+            oy,
+            step_idx=0,
+            sub_idx=0,
+            t_sec=0.0,
+            act_rec=None,
+            hits=None,
+            est_values=_read_tick_values(),
         )
     ]
     sends = {1: 0, 2: 0}
@@ -512,6 +556,7 @@ def record_sim_match_20hz(
     while not sim.done and sim.tick < sim.max_ticks:
         o1 = list(bot1_fn(sim, 1) or ())
         o2 = list(bot2_fn(sim, 2) or ())
+        tick_vals = _read_tick_values()
 
         act_rec: Optional[List[int]] = None
         all_sends: List[List[int]] = []
@@ -588,6 +633,7 @@ def record_sim_match_20hz(
                 hits=hits if hits else None,
                 all_sends=all_sends if (sb == 1 and all_sends) else None,
                 redir_recs=redir_recs if (sb == 1 and redir_recs) else None,
+                est_values=tick_vals,
             )
             max_units = max(max_units, snap["u"])
             frames.append(snap)
@@ -620,6 +666,8 @@ def record_sim_match_20hz(
         "sends": [sends[1], sends[2]],
         "redirects": [redirects[1], redirects[2]],
         "max_units": int(max_units),
+        "resign_threshold": float(resign_threshold),
+        **({"value_label": str(value_label)} if value_label else {}),
         "planets": planets_static,
         "frames": frames,
     }

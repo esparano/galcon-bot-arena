@@ -814,3 +814,31 @@ def test_cli_ladder_no_save_checkpoints_and_pruning(tmp_path, capsys) -> None:
     capsys.readouterr()
     assert cli_main(["ladder", "show", "--file", str(ephemeral_ladder)]) == 0
     assert "[unsaved]" in capsys.readouterr().out
+
+
+def test_replay_estimated_values_and_resign_threshold() -> None:
+    from galcon_bot_arena.replay import record_sim_match_20hz, render_replay_html
+
+    def _val_fn(sim):
+        s1 = max(1.0, float(sim.total_ships(1)))
+        s2 = max(1.0, float(sim.total_ships(2)))
+        adv = (s1 - s2) / (s1 + s2)
+        return (adv, -adv)
+
+    rep = record_sim_match_20hz(
+        lambda sim, p: [],
+        lambda sim, p: [],
+        seed=42,
+        num_planets=6,
+        max_ticks=8,
+        value_fn=_val_fn,
+        resign_threshold=-0.95,
+        value_label="Test Value Curve",
+    )
+    assert rep["resign_threshold"] == -0.95
+    assert rep["value_label"] == "Test Value Curve"
+    assert all("v" in fr and len(fr["v"]) == 2 for fr in rep["frames"])
+    html = render_replay_html([rep])
+    assert "valueSparkCanvas" in html
+    assert "hudP1Val" in html and "hudP2Val" in html
+    assert "Test Value Curve" in html
