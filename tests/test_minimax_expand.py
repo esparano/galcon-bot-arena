@@ -1658,59 +1658,96 @@ def test_minimax_bug11_multi_target_abort_sorts_soonest_first() -> None:
 
 
 def test_minimax_bug13_no_double_reserve_deduction_in_full_attack() -> None:
-    """Bug #13: Full-Attack must NOT subtract reserved_by_idx[i] from helper planets
-    (since enemy fleets are already simulated in full in Full-Attack; deducting reserves
-    double-penalizes the defender while _apply_expand still protects reserves during expansion)."""
+    """Bug #13:
+    - Under Redirects ON: Full-Attack must NOT subtract reserved_by_idx from helper planets
+      (since enemy fleets can redirect straight to target_idx in full).
+    - Under Redirects OFF: Helper planets with locked-on incoming enemy fleets keep their
+      reserved garrison at home AND absorb those enemy fleets (in arrival order) so only
+      surviving enemy ships tunnel onward to target_idx (zero double penalty, zero fake early spike).
+    - Planets with no incoming enemy fleets (e.g., SnipeMind reserves) are not penalized in Full-Attack,
+      while _apply_expand still protects reserved ships during expansion.
+    """
     from galcon_bot_arena.bots.hivemind.core import HiveContext
     from galcon_bot_arena.bots.hivemind.expand.combat import _simulate_full_attack_state
     from galcon_bot_arena.bots.hivemind.expand.state import _apply_expand
     from galcon_bot_arena.bots.hivemind.minimax_expand import MinimaxExpandMind
     from galcon_bot_arena.bots.hivemind.tunnels import StaticMapGeometry, TunnelCache
 
-    planets = [
-        Planet(1, 1, 60.0, 100.0, 200.0, 100.0, 24.0),  # Helper planet with 30 reserved ships
-        Planet(3, 0, 15.0, 220.0, 200.0, 100.0, 22.0),  # Planned neutral target
-        Planet(2, 2, 40.0, 480.0, 200.0, 100.0, 24.0),  # Enemy home
-    ]
-    fl_en = Fleet(id=801, owner=2, ships=28.0, x=300.0, y=200.0, source=2, target=1, radius=5.0, num_units=10)
+    def _mk_ctx(planets_list, fleets_list, *, allow_redir: bool, res_map: dict):
+        sim = GalconSim(planets_list, fleets_list, width=560.0, height=360.0, allow_redirect=allow_redir, use_cpp=True)
+        tc = TunnelCache(StaticMapGeometry(planets_list))
+        my_live = {p.id: float(p.ships) for p in planets_list if p.owner == 1}
+        my_tot = sum(my_live.values()) + sum(f.ships for f in fleets_list if f.owner == 1)
+        en_tot = sum(p.ships for p in planets_list if p.owner == 2) + sum(f.ships for f in fleets_list if f.owner == 2)
+        my_pids = [p.id for p in planets_list if p.owner == 1]
+        en_pids = [p.id for p in planets_list if p.owner == 2]
+        return HiveContext(
+            sim=sim, player=1, opp=2, tunnels=tc.get(my_pids + en_pids),
+            timelines=build_planet_timelines(sim, 1), reservations=ShipReservations(res_map),
+            live_ships=my_live, my_tunnels=tc.get(my_pids), en_tunnels=tc.get(en_pids), tunnel_cache=tc,
+            my_total_ships=my_tot, en_total_ships=en_tot, my_total_prod=100.0, en_total_prod=100.0,
+        )
+
     mm = MinimaxExpandMind()
 
-    for allow_redir in (True, False):
-        sim = GalconSim(planets, [fl_en], width=560.0, height=360.0, allow_redirect=allow_redir, use_cpp=True)
-        tc = TunnelCache(StaticMapGeometry(planets))
-        res_empty = ShipReservations()
-        res_30 = ShipReservations({1: 30.0})
-        ctx_no_res = HiveContext(
-            sim=sim, player=1, opp=2, tunnels=tc.get([1, 2]),
-            timelines=build_planet_timelines(sim, 1), reservations=res_empty,
-            live_ships={1: 60.0}, my_tunnels=tc.get([1]), en_tunnels=tc.get([2]), tunnel_cache=tc,
-            my_total_ships=60.0, en_total_ships=68.0, my_total_prod=100.0, en_total_prod=100.0,
-        )
-        ctx_with_res = HiveContext(
-            sim=sim, player=1, opp=2, tunnels=tc.get([1, 2]),
-            timelines=build_planet_timelines(sim, 1), reservations=res_30,
-            live_ships={1: 60.0}, my_tunnels=tc.get([1]), en_tunnels=tc.get([2]), tunnel_cache=tc,
-            my_total_ships=60.0, en_total_ships=68.0, my_total_prod=100.0, en_total_prod=100.0,
-        )
-        tctx0, root0 = mm._build_state(ctx_no_res)
-        tctx1, root1 = mm._build_state(ctx_with_res)
-        p3_i = tctx0.id_to_idx[3]
-        st0, _ = _apply_expand(tctx0, root0, 1, 1, p3_i)
-        st1, _ = _apply_expand(tctx1, root1, 1, 1, p3_i)
-        # Full-Attack on neutral P3 must NOT double-penalize by subtracting the 30-ship reserve from P1!
-        r0 = _simulate_full_attack_state(tctx0, st0, defender=1, target_idx=p3_i, root_player=1)
-        r1 = _simulate_full_attack_state(tctx1, st1, defender=1, target_idx=p3_i, root_player=1)
-        assert abs(r0[1] - r1[1]) < 1e-6, (
-            f"Bug #13 (allow_redirect={allow_redir}): Full-Attack double-penalized reserved ships: {r0[1]:.2f} vs {r1[1]:.2f}"
-        )
-        # Meanwhile, _apply_expand must still respect reservations so expansion cannot spend reserved defense ships.
-        ctx_tight_res = HiveContext(
-            sim=sim, player=1, opp=2, tunnels=tc.get([1, 2]),
-            timelines=build_planet_timelines(sim, 1), reservations=ShipReservations({1: 50.0}),
-            live_ships={1: 60.0}, my_tunnels=tc.get([1]), en_tunnels=tc.get([2]), tunnel_cache=tc,
-            my_total_ships=60.0, en_total_ships=68.0, my_total_prod=100.0, en_total_prod=100.0,
-        )
-        tctx_t, root_t = mm._build_state(ctx_tight_res)
-        assert _apply_expand(tctx_t, root_t, 1, 1, tctx_t.id_to_idx[3]) is None, (
-            "Bug #13: _apply_expand must still protect reserved ships on P1"
-        )
+    # 1. Redirects ON: reservations must NOT be subtracted in Full-Attack
+    planets_base = [
+        Planet(1, 1, 60.0, 100.0, 200.0, 100.0, 24.0),
+        Planet(3, 0, 15.0, 220.0, 200.0, 100.0, 22.0),
+        Planet(2, 2, 40.0, 480.0, 200.0, 100.0, 24.0),
+    ]
+    fl_28 = Fleet(id=801, owner=2, ships=28.0, x=300.0, y=200.0, source=2, target=1, radius=5.0, num_units=10)
+    tctx0, root0 = mm._build_state(_mk_ctx(planets_base, [fl_28], allow_redir=True, res_map={}))
+    tctx1, root1 = mm._build_state(_mk_ctx(planets_base, [fl_28], allow_redir=True, res_map={1: 30.0}))
+    p3_i = tctx0.id_to_idx[3]
+    st0, _ = _apply_expand(tctx0, root0, 1, 1, p3_i)
+    st1, _ = _apply_expand(tctx1, root1, 1, 1, p3_i)
+    r0 = _simulate_full_attack_state(tctx0, st0, defender=1, target_idx=p3_i, root_player=1)
+    r1 = _simulate_full_attack_state(tctx1, st1, defender=1, target_idx=p3_i, root_player=1)
+    assert abs(r0[1] - r1[1]) < 1e-6, f"Bug #13 (redir=ON): Full-Attack altered by reserve: {r0[1]:.2f} vs {r1[1]:.2f}"
+
+    # 2. Redirects OFF, enemy fleet (28) <= reserved (30) on P1:
+    #    P1 keeps 30 at home and destroys all 28 enemy ships -> identical to P1 having 30 ships & 0 enemy fleet!
+    planets_owned = [
+        Planet(1, 1, 60.0, 100.0, 200.0, 100.0, 24.0),  # Helper with 30 reserved
+        Planet(3, 1, 20.0, 220.0, 200.0, 100.0, 22.0),  # Target owned planet
+        Planet(2, 2, 40.0, 480.0, 200.0, 100.0, 24.0),
+    ]
+    planets_eq_30 = [
+        Planet(1, 1, 30.0, 100.0, 200.0, 100.0, 24.0),
+        Planet(3, 1, 20.0, 220.0, 200.0, 100.0, 22.0),
+        Planet(2, 2, 40.0, 480.0, 200.0, 100.0, 24.0),
+    ]
+    tc_abs, rt_abs = mm._build_state(_mk_ctx(planets_owned, [fl_28], allow_redir=False, res_map={1: 30.0}))
+    tc_ref, rt_ref = mm._build_state(_mk_ctx(planets_eq_30, [], allow_redir=False, res_map={}))
+    ra = _simulate_full_attack_state(tc_abs, rt_abs, defender=1, target_idx=tc_abs.id_to_idx[3], root_player=1)
+    rr = _simulate_full_attack_state(tc_ref, rt_ref, defender=1, target_idx=tc_ref.id_to_idx[3], root_player=1)
+    assert abs(ra[1] - rr[1]) < 1e-6 and abs(ra[2] - rr[2]) < 1e-6, (
+        f"Bug #13 (redir=OFF, fl<=res): expected exact absorption match, got {ra[1:3]} vs {rr[1:3]}"
+    )
+
+    # 3. Redirects OFF, enemy fleet (50) > reserved (30) on P1:
+    #    30 enemy ships absorbed on P1, surviving 20 tunnel onward -> matches (P1=30, fl_en=20)!
+    fl_50 = Fleet(id=802, owner=2, ships=50.0, x=300.0, y=200.0, source=2, target=1, radius=5.0, num_units=10)
+    fl_20 = Fleet(id=803, owner=2, ships=20.0, x=300.0, y=200.0, source=2, target=1, radius=5.0, num_units=10)
+    tc_ov, rt_ov = mm._build_state(_mk_ctx(planets_owned, [fl_50], allow_redir=False, res_map={1: 30.0}))
+    tc_ov_ref, rt_ov_ref = mm._build_state(_mk_ctx(planets_eq_30, [fl_20], allow_redir=False, res_map={}))
+    ro = _simulate_full_attack_state(tc_ov, rt_ov, defender=1, target_idx=tc_ov.id_to_idx[3], root_player=1)
+    ror = _simulate_full_attack_state(tc_ov_ref, rt_ov_ref, defender=1, target_idx=tc_ov_ref.id_to_idx[3], root_player=1)
+    assert abs(ro[1] - ror[1]) < 1e-4 and abs(ro[2] - ror[2]) < 1e-4, (
+        f"Bug #13 (redir=OFF, fl>res): expected surviving 20 ships to tunnel, got {ro[1:3]} vs {ror[1:3]}"
+    )
+
+    # 4. Redirects OFF, reserve on P1 with NO incoming enemy fleet (e.g., SnipeMind) does NOT penalize Full-Attack,
+    #    while _apply_expand STILL protects reserved ships during expansion.
+    tc_nr0, rt_nr0 = mm._build_state(_mk_ctx(planets_owned, [], allow_redir=False, res_map={}))
+    tc_nr1, rt_nr1 = mm._build_state(_mk_ctx(planets_owned, [], allow_redir=False, res_map={1: 30.0}))
+    rn0 = _simulate_full_attack_state(tc_nr0, rt_nr0, defender=1, target_idx=tc_nr0.id_to_idx[3], root_player=1)
+    rn1 = _simulate_full_attack_state(tc_nr1, rt_nr1, defender=1, target_idx=tc_nr1.id_to_idx[3], root_player=1)
+    assert abs(rn0[1] - rn1[1]) < 1e-6, (
+        f"Bug #13 (redir=OFF, no inc enemy): unrelated reserve penalized Full-Attack: {rn0[1]:.2f} vs {rn1[1]:.2f}"
+    )
+    tc_tight, rt_tight = mm._build_state(_mk_ctx(planets_base, [fl_28], allow_redir=False, res_map={1: 50.0}))
+    assert _apply_expand(tc_tight, rt_tight, 1, 1, tc_tight.id_to_idx[3]) is None, (
+        "Bug #13: _apply_expand must still protect reserved ships on P1"
+    )

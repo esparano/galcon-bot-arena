@@ -144,6 +144,25 @@ def _simulate_full_attack_state(
     target_planned_wave = 0.0
     target_planned_cap_d = 0.0
 
+    # Under Redirects OFF, defender helper planets with locked-on incoming enemy fleets keep their
+    # reserved garrison at home and absorb those enemy fleets before any survivors can tunnel onward.
+    rem_res: Optional[Dict[int, float]] = None
+    if not tctx.allow_redirect and defender == root_player and tctx.fleets:
+        res_arr = tctx.reserved_by_idx
+        for pf in tctx.fleets:
+            if pf.owner != defender:
+                tp_i = pf.orig_tp_idx
+                if (
+                    tp_i != target_idx
+                    and owners[tp_i] == defender
+                    and cap_d_arr[tp_i] <= 1e-6
+                    and res_arr[tp_i] > 1e-4
+                ):
+                    if rem_res is None:
+                        rem_res = {}
+                    if tp_i not in rem_res:
+                        rem_res[tp_i] = min(max(0.0, ships_arr[tp_i]), res_arr[tp_i])
+
     for i in range(n):
         ow = owners[i]
         p_prod_tick[i] = max(0.0, prod[i]) * prod_per_tick
@@ -152,6 +171,8 @@ def _simulate_full_attack_state(
         is_def = ow == defender
         p_own[i] = 1 if is_def else -1
         sh_i = ships_arr[i]
+        if rem_res is not None and i in rem_res:
+            sh_i = max(0.0, sh_i - rem_res[i])
         cd = cap_d_arr[i]
 
         if i == target_idx:
@@ -249,7 +270,12 @@ def _simulate_full_attack_state(
                     rem_deduct = {}
                 rem_deduct[idx_i] = used
 
-        for pf in tctx.fleets:
+        fleets_iter = (
+            sorted(tctx.fleets, key=lambda f: f.orig_eta[0])
+            if (rem_res is not None and len(tctx.fleets) > 1)
+            else tctx.fleets
+        )
+        for pf in fleets_iter:
             fl_ships = pf.ships
             if rem_deduct is not None and pf.orig_tp_idx in rem_deduct and pf.owner == pf.orig_tp_owner:
                 ded = min(fl_ships, rem_deduct[pf.orig_tp_idx])
@@ -355,6 +381,12 @@ def _simulate_full_attack_state(
                     if d_tot > max_d:
                         max_d = d_tot
                 else:
+                    if not is_def and rem_res is not None and tp_i in rem_res:
+                        absorbed = min(fl_ships, rem_res[tp_i])
+                        fl_ships -= absorbed
+                        rem_res[tp_i] -= absorbed
+                        if fl_ships <= 1e-4:
+                            continue
                     d_tp, hf_d, ht_d = pf.orig_eta
                     d_rest = t_own.dist_for_ships_with_relay_by_idx(tp_i, target_idx, fl_ships, relay_dist)
                     d_mid = d_tp + d_rest + relay_dist
