@@ -13,7 +13,14 @@ from galcon_bot_arena.bots import (
     make_bot,
     make_bot_spec,
 )
-from galcon_bot_arena.bots.wafflenn import IM5_CTL_WEIGHTS_PATH
+from galcon_bot_arena.bots.wafflenn import (
+    AV1_S5_WEIGHTS_PATH,
+    EXPAND1_WEIGHTS_PATH,
+    IM5_CTL_WEIGHTS_PATH,
+    IM7_CTL_WEIGHTS_PATH,
+    NS1_WEIGHTS_PATH,
+    TUN2_WEIGHTS_PATH,
+)
 from galcon_bot_arena.sim import GalconSim, RedirOrder, SendOrder, generate_galcon_map
 
 
@@ -49,6 +56,9 @@ def test_wafflenn_registered_as_default_bot() -> None:
     assert "wafflenn" in bots
     assert "wafflenn_main" in bots
     assert "wafflenn_im5" in bots
+    assert "wafflenn_im7" in bots
+    assert "wafflenn_tun2" in bots
+    assert "wafflenn_ns1" in bots
 
     b_default = make_bot("wafflenn")
     assert isinstance(b_default, WaffleNNBot)
@@ -76,8 +86,29 @@ def test_wafflenn_registered_as_default_bot() -> None:
     assert "reach6" in get_bot_version("wafflenn_main")
     assert "im5_ctl" in get_bot_version("wafflenn_im5")
     assert "im5_ctl" in get_bot_version("im5_ctl")
+    assert "im7_ctl" in get_bot_version("wafflenn_im7")
+    assert "tun2" in get_bot_version("wafflenn_tun2")
+    assert "ns1" in get_bot_version("wafflenn_ns1")
     assert "1.6" in get_bot_version("sparky")
     assert "1.6" in get_bot_version("sparkyn")
+
+
+def test_wafflenn_im7_tun2_ns1_behavior() -> None:
+    for path in (IM7_CTL_WEIGHTS_PATH, TUN2_WEIGHTS_PATH, NS1_WEIGHTS_PATH):
+        m = WaffleNNModel(path)
+        assert m.d_model == 96 and m.heads == 4 and m.n_layers == 2 and m.tf == 38 and m.num_nets == 1
+
+    b_tun = make_bot("wafflenn_tun2")
+    assert b_tun.limited is True
+    sim = GalconSim(generate_galcon_map(seed=42, num_planets=20, width=542.0, height=361.0, symmetric=True), [], width=542.0, height=361.0, max_ticks=60, allow_redirect=True)
+    opp = make_bot("waffle")
+    for _ in range(30):
+        o1 = b_tun.act(sim, 1)
+        assert len(o1) <= 1
+        assert all(isinstance(o, SendOrder) for o in o1)
+        sim.step({1: o1, 2: opp.act(sim, 2)})
+        if sim.done:
+            break
 
 
 def test_wafflenn_observe_and_redirect_masking() -> None:
@@ -159,3 +190,50 @@ def test_wafflenn_mirror_latches_across_reconstructed_sim_snapshots() -> None:
 
     # Mirror must stay latched to the starting side despite the new GalconSim object
     assert bot._get_mirror(sim_later, 1, sorted(sim_later.planets.keys())) == initial_mirror_p1
+
+
+def test_wafflenn_av1_s5_and_expand1_metadata_and_behavior() -> None:
+    bots = list_bots()
+    assert "wafflenn_av1_s5" in bots
+    assert "wafflenn_expand1" in bots
+
+    m_av1 = WaffleNNModel(AV1_S5_WEIGHTS_PATH)
+    assert m_av1.d_model == 96
+    assert m_av1.heads == 4
+    assert m_av1.n_layers == 2
+    assert m_av1.tf == 73
+    assert m_av1.gf == 21
+    assert m_av1.num_nets == 1
+
+    m_exp = WaffleNNModel(EXPAND1_WEIGHTS_PATH)
+    assert m_exp.tf == 73
+    assert m_exp.gf == 21
+
+    b_av1 = make_bot("wafflenn_av1_s5")
+    b_exp = make_bot("wafflenn_expand1")
+    assert b_av1.locked is False
+    assert b_exp.locked is True
+    assert "av1_s5" in get_bot_version("wafflenn_av1_s5")
+    assert "expand1" in get_bot_version("wafflenn_expand1")
+
+    planets = generate_galcon_map(seed=42, num_planets=20, width=542.0, height=361.0, symmetric=True)
+    sim = GalconSim(planets, [], width=542.0, height=361.0, max_ticks=60, allow_redirect=True)
+    b_av1.reset()
+    b_exp.reset()
+    pids, fids, tok, ftgt, selok, glob = b_av1.observe(sim, 1)
+    assert tok.shape == (20, 73)
+    assert glob.shape == (21,)
+    assert glob[18] == 1.0  # no planet lost yet & neutrals remain
+
+    # Verify expand1 lead-lock masks enemy planets when leading in ships with neutrals present
+    sim_lead = sim.clone()
+    for p in sim_lead.planets.values():
+        if p.owner == 1:
+            p.ships = 150.0
+    pids_e, fids_e, tok_e, ftgt_e, selok_e, glob_e = b_exp.observe(sim_lead, 1)
+    assert glob_e[18] == 1.0
+    res_e = b_exp._model.forward(len(pids_e), len(fids_e), tok_e, ftgt_e, selok_e, glob_e, locked=True)
+    for idx, pid in enumerate(pids_e):
+        if sim_lead.planets[pid].owner == 2:
+            assert res_e.target_logits[idx] <= -1e8
+

@@ -1,0 +1,28 @@
+package nn
+
+// Standalone single-net stubs for wafflenn_im7_ctl (main net only).
+const NETS = 1
+const SWAPT = 0.0
+var WSC2 = []float{}
+var WB2 = []float{}
+var WLN2 = []float{}
+var WSLOPE2 = []float{}
+var WREL2 = []float{}
+var WP2 = []float{}
+
+const TUNNET = ""
+const TUNRULES = 0
+var WSCT = []float{}
+var WBT = []float{}
+var WLNT = []float{}
+var WSLOPET = []float{}
+var WRELT = []float{}
+var WPT = []float{}
+
+const NSNET = ""
+var WSCN = []float{}
+var WBN = []float{}
+var WLNN = []float{}
+var WSLOPEN = []float{}
+var WRELN = []float{}
+var WPN = []float{}

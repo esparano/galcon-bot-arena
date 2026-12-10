@@ -12,9 +12,19 @@ from galcon_bot_arena.bots.cpp import CPP_BOT_KINDS, CPP_BOT_TYPES, GalconSimCpp
 from galcon_bot_arena.bots.hivemind import HIVEMIND_VERSION_OFF, HIVEMIND_VERSION_ON, HiveMindBot
 from galcon_bot_arena.bots.mcts import GalconSimMCTSBot
 from galcon_bot_arena.bots.wafflenn import (
+    AV1_S5_WEIGHTS_PATH,
+    EXPAND1_WEIGHTS_PATH,
     IM5_CTL_WEIGHTS_PATH,
+    IM7_CTL_WEIGHTS_PATH,
+    NS1_WEIGHTS_PATH,
+    TUN2_WEIGHTS_PATH,
+    WAFFLENN_AV1_S5_VERSION,
+    WAFFLENN_EXPAND1_VERSION,
     WAFFLENN_IM5_VERSION,
+    WAFFLENN_IM7_VERSION,
     WAFFLENN_MAIN_ONLY_VERSION,
+    WAFFLENN_NS1_VERSION,
+    WAFFLENN_TUN2_VERSION,
     WAFFLENN_VERSION,
     WaffleNNBot,
 )
@@ -27,6 +37,11 @@ BOT_VERSIONS: Dict[str, str] = {
     "wafflenn": WAFFLENN_VERSION,
     "wafflenn_main": WAFFLENN_MAIN_ONLY_VERSION,
     "wafflenn_im5": WAFFLENN_IM5_VERSION,
+    "wafflenn_im7": WAFFLENN_IM7_VERSION,
+    "wafflenn_av1_s5": WAFFLENN_AV1_S5_VERSION,
+    "wafflenn_expand1": WAFFLENN_EXPAND1_VERSION,
+    "wafflenn_tun2": WAFFLENN_TUN2_VERSION,
+    "wafflenn_ns1": WAFFLENN_NS1_VERSION,
     "gen8_pure": GEN8_PURE_VERSION,
     "gen8_search": GEN8_SEARCH_VERSION,
     "waffle": "waffle3z (waffle.lua)",
@@ -50,11 +65,41 @@ def get_bot_version(name: str) -> str:
         return WAFFLENN_VERSION
     if key in ("wafflenn-main", "wafflenn:main"):
         return WAFFLENN_MAIN_ONLY_VERSION
-    if key in ("wafflenn-im5", "wafflenn:im5", "im5_ctl"):
+    if key in ("wafflenn-im5", "wafflenn:im5", "wafflenn_im5_ctl", "im5_ctl"):
         return WAFFLENN_IM5_VERSION
-    if key in ("gen8", "gen8-pure", "gen8:pure", "aclaybrook_gen8", "aclaybrook-gen8", "aclaybrook_gen8_pure"):
+    if key in ("wafflenn-im7", "wafflenn:im7", "wafflenn_im7_ctl", "im7_ctl"):
+        return WAFFLENN_IM7_VERSION
+    if key in ("wafflenn-av1-s5", "wafflenn:av1_s5", "av1_s5", "av1-s5"):
+        return WAFFLENN_AV1_S5_VERSION
+    if key in ("wafflenn-expand1", "wafflenn:expand1", "expand1", "expanding_net"):
+        return WAFFLENN_EXPAND1_VERSION
+    if key in ("wafflenn-tun2", "wafflenn:tun2", "tun2", "limited_net"):
+        return WAFFLENN_TUN2_VERSION
+    if key in ("wafflenn-ns1", "wafflenn:ns1", "ns1", "nocounts_net"):
+        return WAFFLENN_NS1_VERSION
+    if key in (
+        "gen8",
+        "gen8-pure",
+        "gen8:pure",
+        "gen8_5_pure",
+        "gen8_5_lean_v3_pure",
+        "aclaybrook_gen8",
+        "aclaybrook-gen8",
+        "aclaybrook_gen8_pure",
+        "aclaybrook_gen8_5_lean_v3_pure",
+    ):
         return GEN8_PURE_VERSION
-    if key in ("gen8-search", "gen8:search", "aclaybrook_gen8_search", "aclaybrook-gen8-search"):
+    if key in (
+        "gen8-search",
+        "gen8:search",
+        "gen8_5_search",
+        "gen8_5_lean_v3_search",
+        "gen8_5_lean_v3_search_v3_clean",
+        "aclaybrook_gen8_search",
+        "aclaybrook-gen8-search",
+        "aclaybrook_gen8_5_lean_v3_search",
+        "aclaybrook_gen8_5_lean_v3_search_v3_clean",
+    ):
         return GEN8_SEARCH_VERSION
     if key.startswith("mcts:") or (key.startswith("mcts") and key[4:].isdigit()):
         sims_str = key.split(":", 1)[1] if ":" in key else key[4:]
@@ -73,6 +118,11 @@ def list_bots() -> List[str]:
         "wafflenn",
         "wafflenn_main",
         "wafflenn_im5",
+        "wafflenn_im7",
+        "wafflenn_av1_s5",
+        "wafflenn_expand1",
+        "wafflenn_tun2",
+        "wafflenn_ns1",
         "gen8_pure",
         "gen8_search",
         *CPP_BOT_TYPES,
@@ -80,7 +130,7 @@ def list_bots() -> List[str]:
 
 
 def make_bot(name: str, **kwargs: Any) -> Any:
-    """Instantiate a ``GalconSim`` bot by name (e.g. ``'waffle'``, ``'wafflenn'``, ``'wafflenn_im5'``, ``'mcts:16'``)."""
+    """Instantiate a ``GalconSim`` bot by name (e.g. ``'waffle'``, ``'wafflenn'``, ``'wafflenn_im7'``, ``'mcts:16'``)."""
     key = str(name).strip().lower()
     if key == "pass":
         return PassBot(**kwargs)
@@ -94,16 +144,65 @@ def make_bot(name: str, **kwargs: Any) -> Any:
         kw = dict(kwargs)
         kw.setdefault("use_opening_net", False)
         return WaffleNNBot(**kw)
-    if key in ("wafflenn_im5", "wafflenn-im5", "wafflenn:im5", "im5_ctl"):
+    if key in ("wafflenn_im5", "wafflenn-im5", "wafflenn:im5", "wafflenn_im5_ctl", "im5_ctl"):
         kw = dict(kwargs)
         kw.setdefault("weights_path", IM5_CTL_WEIGHTS_PATH)
         kw.setdefault("use_opening_net", False)
         return WaffleNNBot(**kw)
-    if key in ("gen8_pure", "gen8", "gen8-pure", "gen8:pure", "aclaybrook_gen8", "aclaybrook-gen8", "aclaybrook_gen8_pure"):
+    if key in ("wafflenn_im7", "wafflenn-im7", "wafflenn:im7", "wafflenn_im7_ctl", "im7_ctl"):
+        kw = dict(kwargs)
+        kw.setdefault("weights_path", IM7_CTL_WEIGHTS_PATH)
+        kw.setdefault("use_opening_net", False)
+        return WaffleNNBot(**kw)
+    if key in ("wafflenn_av1_s5", "wafflenn-av1-s5", "wafflenn:av1_s5", "av1_s5", "av1-s5"):
+        kw = dict(kwargs)
+        kw.setdefault("weights_path", AV1_S5_WEIGHTS_PATH)
+        kw.setdefault("use_opening_net", False)
+        return WaffleNNBot(**kw)
+    if key in ("wafflenn_expand1", "wafflenn-expand1", "wafflenn:expand1", "expand1", "expanding_net"):
+        kw = dict(kwargs)
+        kw.setdefault("weights_path", EXPAND1_WEIGHTS_PATH)
+        kw.setdefault("use_opening_net", False)
+        kw.setdefault("locked", True)
+        return WaffleNNBot(**kw)
+    if key in ("wafflenn_tun2", "wafflenn-tun2", "wafflenn:tun2", "tun2", "limited_net"):
+        kw = dict(kwargs)
+        kw.setdefault("weights_path", TUN2_WEIGHTS_PATH)
+        kw.setdefault("use_opening_net", False)
+        kw.setdefault("limited", True)
+        return WaffleNNBot(**kw)
+    if key in ("wafflenn_ns1", "wafflenn-ns1", "wafflenn:ns1", "ns1", "nocounts_net"):
+        kw = dict(kwargs)
+        kw.setdefault("weights_path", NS1_WEIGHTS_PATH)
+        kw.setdefault("use_opening_net", False)
+        return WaffleNNBot(**kw)
+    if key in (
+        "gen8_pure",
+        "gen8",
+        "gen8-pure",
+        "gen8:pure",
+        "gen8_5_pure",
+        "gen8_5_lean_v3_pure",
+        "aclaybrook_gen8",
+        "aclaybrook-gen8",
+        "aclaybrook_gen8_pure",
+        "aclaybrook_gen8_5_lean_v3_pure",
+    ):
         kw = dict(kwargs)
         kw.setdefault("mode", "pure")
         return AClaybrookGen8Bot(**kw)
-    if key in ("gen8_search", "gen8-search", "gen8:search", "aclaybrook_gen8_search", "aclaybrook-gen8-search"):
+    if key in (
+        "gen8_search",
+        "gen8-search",
+        "gen8:search",
+        "gen8_5_search",
+        "gen8_5_lean_v3_search",
+        "gen8_5_lean_v3_search_v3_clean",
+        "aclaybrook_gen8_search",
+        "aclaybrook-gen8-search",
+        "aclaybrook_gen8_5_lean_v3_search",
+        "aclaybrook_gen8_5_lean_v3_search_v3_clean",
+    ):
         kw = dict(kwargs)
         kw.setdefault("mode", "search")
         return AClaybrookGen8Bot(**kw)

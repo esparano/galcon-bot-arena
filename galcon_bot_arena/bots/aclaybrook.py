@@ -16,8 +16,8 @@ from typing import Any, List, Optional, Sequence, Tuple
 
 from galcon_bot_arena.sim import GalconSim, Order, RedirOrder, SendOrder
 
-GEN8_PURE_VERSION = "gen8.5_lean_v3 pure (AClaybrook, 409K)"
-GEN8_SEARCH_VERSION = "gen8.5_lean_v3 search_v3 (AClaybrook, 409K)"
+GEN8_PURE_VERSION = "aclaybrook_gen8.5_lean_v3_pure (099e192, 409K)"
+GEN8_SEARCH_VERSION = "aclaybrook_gen8.5_lean_v3_search_v3_clean (099e192, 409K)"
 GEN8_MAX_PLANETS = 32
 
 

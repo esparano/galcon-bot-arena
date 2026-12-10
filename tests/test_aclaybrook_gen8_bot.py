@@ -32,10 +32,14 @@ def test_gen8_registered_in_bot_registry():
     bots = list_bots()
     assert "gen8_pure" in bots
     assert "gen8_search" in bots
-    assert "gen8.5" in get_bot_version("gen8_pure")
-    assert "gen8.5" in get_bot_version("gen8_search")
+    assert "gen8.5_lean_v3_pure" in get_bot_version("gen8_pure")
+    assert "099e192" in get_bot_version("gen8_pure")
+    assert "gen8.5_lean_v3_search_v3_clean" in get_bot_version("gen8_search")
+    assert "099e192" in get_bot_version("gen8_search")
     assert get_bot_version("aclaybrook_gen8") == get_bot_version("gen8_pure")
+    assert get_bot_version("aclaybrook_gen8_5_lean_v3_pure") == get_bot_version("gen8_pure")
     assert get_bot_version("aclaybrook_gen8_search") == get_bot_version("gen8_search")
+    assert get_bot_version("aclaybrook_gen8_5_lean_v3_search_v3_clean") == get_bot_version("gen8_search")
 
 
 @pytest.mark.skipif(not _has_aclaybrook_gen8(), reason="AClaybrook/galcon checkpoint or PyTorch unavailable")

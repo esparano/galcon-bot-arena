@@ -1,0 +1,1214 @@
+package mznet
+
+// Pure-VEX forward pass for MiniZero's GalconEntityTransformerNetwork
+// (4-layer Bipartite Planet/Fleet Entity Transformer + Conditional 5%..100% Send-Percentage Head).
+//
+// Uses VEX's native neural-net builtins (matmul, transpose, layernorm, softmax, erf)
+// and zero-allocation scratch buffers so moves run smoothly in real time.
+
+var WF []float      // all linear weights unpacked in [in][out] row-major order
+var WQKV []float    // per-layer, per-attn (0=f2p, 1=p2p, 2=p2f), per-part (0=q,1=k,2=v), per-head [D][dh]
+var WPPBIAS []float // fused p2p edge bias weights [EH][LAYERS*HEADS]
+var WFPBIAS []float // fused p2f + f2p edge bias weights [EH][2*LAYERS*HEADS]
+var ONES []float
+var ready bool
+var initGrp int
+
+func Ready() bool { return ready }
+
+func nLinear() int { return len(WLT) / 4 }
+func nIn(k int) int { return int(WLT[k*4]) }
+func nOut(k int) int { return int(WLT[k*4+1]) }
+func wOff(k int) int { return int(WLT[k*4+2]) }
+func bOff(k int) int { return int(WLT[k*4+3]) }
+
+// Init unpacks up to `budget` 16-weight quantization groups per call; returns true when ready.
+func Init(budget int) bool {
+	if ready {
+		return true
+	}
+	if len(WF) == 0 {
+		WF = make([]float, WTOTAL)
+		initGrp = 0
+	}
+	nLayers := nLinear()
+	// Find current layer/group cursor via total groups processed
+	done := 0
+	// Walk layers once on first call or use cursor
+	if len(grpLayer) == 0 {
+		grpLayer = make([]int, len(WSC))
+		grpBase = make([]int, len(WSC))
+		grpLen = make([]int, len(WSC))
+		g := 0
+		for k := 0; k < nLayers; k++ {
+			ni, no := nIn(k), nOut(k)
+			cnt := ni * no
+			wo := wOff(k)
+			ng := (cnt + GSIZE - 1) / GSIZE
+			for b := 0; b < ng; b++ {
+				grpLayer[g] = k
+				grpBase[g] = wo + b*GSIZE
+				rem := cnt - b*GSIZE
+				if rem > GSIZE {
+					rem = GSIZE
+				}
+				grpLen[g] = rem
+				g++
+			}
+		}
+	}
+	totalG := len(WSC)
+	for initGrp < totalG && done < budget {
+		sc := WSC[initGrp]
+		base := grpBase[initGrp]
+		cnt := grpLen[initGrp]
+		for e := 0; e < cnt; e++ {
+			idx := base + e
+			p := WP[int(idx/3)]
+			r := idx % 3
+			v := 0.0
+			if r == 0 {
+				v = p % 256
+			} else if r == 1 {
+				v = floor(p/256) % 256
+			} else {
+				v = floor(p / 65536)
+			}
+			WF[idx] = (v - 128) * sc
+		}
+		initGrp++
+		done++
+	}
+	if initGrp >= totalG {
+		arrange()
+		WP = []float{}
+		grpLayer = []int{}
+		grpBase = []int{}
+		grpLen = []int{}
+		ready = true
+	}
+	return ready
+}
+
+var grpLayer []int
+var grpBase []int
+var grpLen []int
+
+func qkvOff(l, attnKind, part, hd int) int {
+	dh := int(D / HEADS)
+	return (((l*3+attnKind)*3+part)*HEADS + hd) * D * dh
+}
+
+func arrange() {
+	dh := int(D / HEADS)
+	lh := LAYERS * HEADS
+	WQKV = make([]float, LAYERS*3*3*HEADS*D*dh)
+	WPPBIAS = make([]float, EH*lh)
+	WFPBIAS = make([]float, EH*2*lh)
+	for l := 0; l < LAYERS; l++ {
+		kb := 6 + l*15
+		// 0: attn_f2p (q_proj=kb+0 [D,D], kv_proj=kb+1 [D,2D], eb=kb+2 [EH,HEADS])
+		copySplitHeads(WF[wOff(kb):wOff(kb)+D*D], D, 1, l, 0, 0)
+		copySplitHeads(WF[wOff(kb+1):wOff(kb+1)+D*2*D], 2*D, 2, l, 0, 1)
+		// 1: attn_p2p (qkv=kb+4 [D,3D], eb=kb+5 [EH,HEADS])
+		copySplitHeads(WF[wOff(kb+4):wOff(kb+4)+D*3*D], 3*D, 3, l, 1, 0)
+		// 2: attn_p2f (q_proj=kb+9 [D,D], kv_proj=kb+10 [D,2D], eb=kb+11 [EH,HEADS])
+		copySplitHeads(WF[wOff(kb+9):wOff(kb+9)+D*D], D, 1, l, 2, 0)
+		copySplitHeads(WF[wOff(kb+10):wOff(kb+10)+D*2*D], 2*D, 2, l, 2, 1)
+
+		// Pack fused edge bias weights: WPPBIAS[r, l*H+hd], WFPBIAS[r, p2f:l*H+hd | f2p:(L+l)*H+hd]
+		wpp := wOff(kb + 5)
+		wp2f := wOff(kb + 11)
+		wf2p := wOff(kb + 2)
+		for r := 0; r < EH; r++ {
+			copy(WPPBIAS[r*lh+l*HEADS:r*lh+(l+1)*HEADS], WF[wpp+r*HEADS:wpp+(r+1)*HEADS])
+			copy(WFPBIAS[r*2*lh+l*HEADS:r*2*lh+(l+1)*HEADS], WF[wp2f+r*HEADS:wp2f+(r+1)*HEADS])
+			copy(WFPBIAS[r*2*lh+(LAYERS+l)*HEADS:r*2*lh+(LAYERS+l+1)*HEADS], WF[wf2p+r*HEADS:wf2p+(r+1)*HEADS])
+		}
+	}
+}
+
+func copySplitHeads(w []float, totalOut, nParts, l, attnKind, partBase int) {
+	dh := int(D / HEADS)
+	for p := 0; p < nParts; p++ {
+		for hd := 0; hd < HEADS; hd++ {
+			at := qkvOff(l, attnKind, partBase+p, hd)
+			for i := 0; i < D; i++ {
+				c := i*totalOut + p*D + hd*dh
+				copy(WQKV[at+i*dh:at+i*dh+dh], w[c:c+dh])
+			}
+		}
+	}
+}
+
+// ---------------------------------------------------------------- primitives
+
+func grow(s []float, n int) []float {
+	if len(s) < n {
+		return make([]float, n)
+	}
+	return s
+}
+
+func ones(n int) {
+	if len(ONES) < n {
+		ONES = make([]float, n)
+		copy(ONES, ONES+1)
+	}
+}
+
+func linear(k int, y, x []float, n int) {
+	ni, no := nIn(k), nOut(k)
+	copy(y, matmul(x, WF[wOff(k):wOff(k)+ni*no], n, ni, no)+matmul(ONES[0:n], WB[bOff(k):bOff(k)+no], n, 1, no))
+}
+
+func linearNoBias(k int, y, x []float, n int) {
+	ni, no := nIn(k), nOut(k)
+	copy(y, matmul(x, WF[wOff(k):wOff(k)+ni*no], n, ni, no))
+}
+
+func layernormInto(lnIdx int, y, x []float, rows int) {
+	dim := int(LNT[lnIdx*2])
+	off := int(LNT[lnIdx*2+1])
+	copy(y, layernorm(x, WLN[off:off+dim], WLN[off+dim:off+2*dim], rows, dim, 0.00001))
+}
+
+func gelu(x []float) {
+	copy(x, 0.5*x*(1+erf(x*0.70710678118654752)))
+}
+
+func silu(x []float) {
+	copy(x, x/(1+exp(-x)))
+}
+
+func relu(x []float) {
+	copy(x, max(x, 0.0))
+}
+
+// ------------------------------------------------------------------ forward
+
+// Result holds a policy decision and state value estimate (in the observed player's perspective).
+// Kind: 0 = pass, 1 = send planet Src -> Dst at Pct%, 2 = redirect own fleet Src -> planet Dst,
+// 3 = multi-select (send SrcPlanets at Pct% and/or redirect SrcFleets -> planet Dst).
+type Result struct {
+	Kind       int
+	Src        int
+	Dst        int
+	Pct        int
+	SrcPlanets []int
+	SrcFleets  []int
+	PassLogit  float
+	BestLogit  float
+	Value      float
+}
+
+// Persistent scratch buffers
+var HP []float
+var HF []float
+var HPN []float
+var HFN []float
+var ATT []float
+var MLP []float
+var QBUF []float
+var KBUF []float
+var VBUF []float
+var SBUF []float
+var EPP []float
+var EPPH []float
+var DPP []float
+var EFP []float
+var EFPH []float
+var DFP []float
+var DPF []float
+var BPP []float
+var BFP []float
+var SOAPP []float
+var SOAFP []float
+var TMPP1 []float
+var TMPP2 []float
+var TMPF1 []float
+var TMPF2 []float
+var PPOL []float
+var FPOL []float
+var USEND []float
+var VSEND []float
+var SENDL []float
+var URED []float
+var VRED []float
+var REDL []float
+var SB1 []float
+var SB2 []float
+var SB3 []float
+var RSB1 []float
+var RSB2 []float
+var RSB3 []float
+var PASSIN []float
+var PASSHB []float
+var PASSOUT []float
+var PCTH1 []float
+var PCTH2 []float
+var PCTH3 []float
+var PCTH4 []float
+var PCTEDGE []float
+var PCTOUT []float
+var MSVALIN []float
+var MSGLOB []float
+var MSTMPH1 []float
+var MSTMPH2 []float
+var MSTMPH3 []float
+var MSPASSOUT []float
+var MSTGTH []float
+var MSTGTL []float
+var MSENT []float
+var MSENTPROD []float
+var MSEXTRA []float
+var MSSELH []float
+var MSSELH2 []float
+var MSSELH3 []float
+var MSSELL []float
+var MSHSEL []float
+var MSSELBASE []float
+var VALHBUF []float
+var VALOUT []float
+
+// Forward runs the full pass at once (used by parity tests).
+func Forward(
+	P, Fown, Fene int,
+	px, py, pr, pMine, pShips, pFeat []float,
+	fx, fy, fvx, fvy, ftgt, fFeat []float,
+) Result {
+	Begin(P, Fown, Fene, px, py, pr, pMine, pShips, pFeat, fx, fy, fvx, fvy, ftgt, fFeat)
+	for !Step() {
+	}
+	return Res
+}
+
+// ForwardTopK runs a full pass and returns up to k legal candidates sorted desc by target logit.
+func ForwardTopK(
+	k, P, Fown, Fene int,
+	px, py, pr, pMine, pShips, pFeat []float,
+	fx, fy, fvx, fvy, ftgt, fFeat []float,
+) []Result {
+	BeginTopK(k, P, Fown, Fene, px, py, pr, pMine, pShips, pFeat, fx, fy, fvx, fvy, ftgt, fFeat)
+	for !Step() {
+	}
+	return TopKRes
+}
+
+// ForwardValue runs the trunk + value head only (skips policy heads) and returns V in [-1, 1]
+// in the observed player's perspective.
+func ForwardValue(
+	P, Fown, Fene int,
+	px, py, pr, pMine, pShips, pFeat []float,
+	fx, fy, fvx, fvy, ftgt, fFeat []float,
+) float {
+	BeginValue(P, Fown, Fene, px, py, pr, pMine, pShips, pFeat, fx, fy, fvx, fvy, ftgt, fFeat)
+	for !Step() {
+	}
+	return ResValue
+}
+
+// Staged execution state (same pattern as Waffle's nn.Begin/Step/StageCost)
+var Res Result
+var ResValue float
+var TopKRes []Result
+var fStage int
+var fMode int // 0 = single policy+value, 1 = top-K policy+value, 2 = value-only
+var fTopK int
+var fP, fFown, fFene int
+var fPx, fPy, fPr, fPMine, fPShips, fPFeat []float
+var fFx, fFy, fFvx, fFvy, fFtgt, fFFeat []float
+
+func Stages() int { return LAYERS + 2 }
+
+func StageCost(k int) int {
+	T := fP + fFown + fFene
+	return 12 + T*T/60 + 0*k
+}
+
+func Begin(
+	P, Fown, Fene int,
+	px, py, pr, pMine, pShips, pFeat []float,
+	fx, fy, fvx, fvy, ftgt, fFeat []float,
+) {
+	fP, fFown, fFene = P, Fown, Fene
+	fPx, fPy, fPr, fPMine, fPShips, fPFeat = px, py, pr, pMine, pShips, pFeat
+	fFx, fFy, fFvx, fFvy, fFtgt, fFFeat = fx, fy, fvx, fvy, ftgt, fFeat
+	fMode = 0
+	fTopK = 1
+	fStage = 0
+}
+
+func BeginTopK(
+	k, P, Fown, Fene int,
+	px, py, pr, pMine, pShips, pFeat []float,
+	fx, fy, fvx, fvy, ftgt, fFeat []float,
+) {
+	fP, fFown, fFene = P, Fown, Fene
+	fPx, fPy, fPr, fPMine, fPShips, fPFeat = px, py, pr, pMine, pShips, pFeat
+	fFx, fFy, fFvx, fFvy, fFtgt, fFFeat = fx, fy, fvx, fvy, ftgt, fFeat
+	fMode = 1
+	if k < 1 {
+		k = 1
+	}
+	fTopK = k
+	fStage = 0
+}
+
+func BeginValue(
+	P, Fown, Fene int,
+	px, py, pr, pMine, pShips, pFeat []float,
+	fx, fy, fvx, fvy, ftgt, fFeat []float,
+) {
+	fP, fFown, fFene = P, Fown, Fene
+	fPx, fPy, fPr, fPMine, fPShips, fPFeat = px, py, pr, pMine, pShips, pFeat
+	fFx, fFy, fFvx, fFvy, fFtgt, fFFeat = fx, fy, fvx, fvy, ftgt, fFeat
+	fMode = 2
+	fTopK = 0
+	fStage = 0
+}
+
+func Step() bool {
+	if fStage == 0 {
+		fwdPrep()
+	} else if fStage <= LAYERS {
+		fwdLayer(fStage - 1)
+	} else {
+		if fMode == 2 {
+			ResValue = fwdValueOnly()
+		} else if fMode == 1 && MS == 1 {
+			TopKRes = fwdHeadsMSTopK(fTopK)
+			if len(TopKRes) > 0 {
+				Res = TopKRes[0]
+				ResValue = Res.Value
+			}
+		} else {
+			Res = fwdHeads()
+			ResValue = Res.Value
+			TopKRes = []Result{Res}
+		}
+		fStage = 0
+		return true
+	}
+	fStage++
+	return false
+}
+
+func fwdPrep() {
+	P := fP
+	F := fFown + fFene
+	maxT := max(P, F)
+	if maxT < 1 {
+		maxT = 1
+	}
+	ones(max(P*P, max(F*P, maxT)))
+
+	HP = grow(HP, P*D)
+	HPN = grow(HPN, P*D)
+	ATT = grow(ATT, maxT*D)
+	MLP = grow(MLP, maxT*FFN)
+	dh := int(D / HEADS)
+	QBUF = grow(QBUF, maxT*dh)
+	KBUF = grow(KBUF, maxT*dh)
+	VBUF = grow(VBUF, maxT*dh)
+	SBUF = grow(SBUF, max(P*P, P*max(1, F)))
+
+	// Planet embeddings: planet_in = Linear(PF->D) -> LN -> GELU -> Linear(D->D)
+	hpn := HPN[0 : P*D]
+	hp := HP[0 : P*D]
+	linear(0, hpn, fPFeat[0:P*PF], P)
+	layernormInto(0, hpn, hpn, P)
+	gelu(hpn)
+	linear(1, hp, hpn, P)
+
+	// Pairwise planet-planet edge features e_pp (P x P x 8)
+	totP := P * P
+	lh := LAYERS * HEADS
+	EPP = grow(EPP, totP*8)
+	EPPH = grow(EPPH, totP*EH)
+	DPP = grow(DPP, totP)
+	BPP = grow(BPP, totP*lh)
+	SOAPP = grow(SOAPP, 8*totP)
+	TMPP1 = grow(TMPP1, totP)
+	TMPP2 = grow(TMPP2, totP)
+	epp := EPP[0 : totP*8]
+	dpp := DPP[0:totP]
+	soaP := SOAPP[0 : 8*totP]
+	xm := TMPP1[0:totP]
+	rm := TMPP2[0:totP]
+
+	copy(xm, matmul(fPx[0:P], ONES[0:P], P, 1, P))
+	copy(soaP[0:totP], transpose(xm, P, P)-xm)
+	copy(xm, matmul(fPy[0:P], ONES[0:P], P, 1, P))
+	copy(soaP[totP:2*totP], transpose(xm, P, P)-xm)
+	distP := soaP[2*totP : 3*totP]
+	copy(distP, sqrt(soaP[0:totP]*soaP[0:totP]+soaP[totP:2*totP]*soaP[totP:2*totP]+1e-8))
+
+	mapDiam := 0.001
+	for idx := 0; idx < totP; idx++ {
+		if distP[idx] > mapDiam {
+			mapDiam = distP[idx]
+		}
+	}
+	invDiam := 1.0 / mapDiam
+
+	copy(rm, matmul(fPr[0:P], ONES[0:P], P, 1, P))
+	flP := TMPP1[0:totP]
+	copy(flP, max(4.0*distP-rm-transpose(rm, P, P), 0.0))
+	copy(soaP[3*totP:4*totP], log(1.0+flP)/3.0)
+	copy(soaP[4*totP:5*totP], 1.0+0.5*flP)
+	copy(soaP[4*totP:5*totP], 1.0/soaP[4*totP:5*totP])
+	copy(TMPP2[0:totP], distP*invDiam)
+	copy(soaP[5*totP:6*totP], TMPP2[0:totP])
+	eyeP := soaP[6*totP : 7*totP]
+	clear(eyeP)
+	for i := 0; i < P; i++ {
+		eyeP[i*P+i] = 1.0
+	}
+	fill(soaP[7*totP:8*totP], 1.0)
+	copy(dpp, 0.25*flP)
+	copy(epp, transpose(soaP, 8, totP))
+
+	epph := EPPH[0 : totP*EH]
+	linear(4, epph, epp, totP)
+	silu(epph)
+	// Precompute all L x H planet-planet edge attention biases: [L*H, P*P]
+	copy(BPP[0:totP*lh], transpose(matmul(epph, WPPBIAS, totP, EH, lh), totP, lh))
+
+	if F > 0 {
+		HF = grow(HF, F*D)
+		HFN = grow(HFN, F*D)
+		hfn := HFN[0 : F*D]
+		hf := HF[0 : F*D]
+		linear(2, hfn, fFFeat[0:F*FF], F)
+		layernormInto(1, hfn, hfn, F)
+		gelu(hfn)
+		linear(3, hf, hfn, F)
+
+		totFP := F * P
+		EFP = grow(EFP, totFP*9)
+		EFPH = grow(EFPH, totFP*EH)
+		DFP = grow(DFP, totFP)
+		DPF = grow(DPF, totFP)
+		BFP = grow(BFP, totFP*2*lh)
+		SOAFP = grow(SOAFP, 9*totFP)
+		TMPF1 = grow(TMPF1, totFP)
+		TMPF2 = grow(TMPF2, totFP)
+		efp := EFP[0 : totFP*9]
+		dfp := DFP[0:totFP]
+		soaF := SOAFP[0 : 9*totFP]
+
+		copy(soaF[0:totFP], matmul(ONES[0:F], fPx[0:P], F, 1, P)-matmul(fFx[0:F], ONES[0:P], F, 1, P))
+		copy(soaF[totFP:2*totFP], matmul(ONES[0:F], fPy[0:P], F, 1, P)-matmul(fFy[0:F], ONES[0:P], F, 1, P))
+		distF := soaF[2*totFP : 3*totFP]
+		copy(distF, sqrt(soaF[0:totFP]*soaF[0:totFP]+soaF[totFP:2*totFP]*soaF[totFP:2*totFP]+1e-8))
+		ux := TMPF1[0:totFP]
+		uy := TMPF2[0:totFP]
+		copy(ux, soaF[0:totFP]/distF)
+		copy(uy, soaF[totFP:2*totFP]/distF)
+		fvxM := soaF[3*totFP : 4*totFP]
+		fvyM := soaF[4*totFP : 5*totFP]
+		copy(fvxM, matmul(fFvx[0:F], ONES[0:P], F, 1, P))
+		copy(fvyM, matmul(fFvy[0:F], ONES[0:P], F, 1, P))
+		copy(soaF[6*totFP:7*totFP], fvxM*ux+fvyM*uy)
+		copy(soaF[7*totFP:8*totFP], fvxM*uy-fvyM*ux)
+
+		flF := TMPF1[0:totFP]
+		copy(flF, max(4.0*distF-matmul(ONES[0:F], fPr[0:P], F, 1, P)-0.15, 0.0))
+		copy(soaF[3*totFP:4*totFP], log(1.0+flF)/3.0)
+		copy(soaF[4*totFP:5*totFP], 1.0+0.5*flF)
+		copy(soaF[4*totFP:5*totFP], 1.0/soaF[4*totFP:5*totFP])
+		copy(TMPF2[0:totFP], distF*invDiam)
+		copy(soaF[5*totFP:6*totFP], TMPF2[0:totFP])
+		tgtF := soaF[8*totFP : 9*totFP]
+		clear(tgtF)
+		for f := 0; f < F; f++ {
+			tSlot := int(fFtgt[f] + 0.5)
+			if tSlot >= 0 && tSlot < P {
+				tgtF[f*P+tSlot] = 1.0
+			}
+		}
+		copy(dfp, 0.25*flF)
+		copy(DPF[0:totFP], transpose(dfp, F, P))
+		copy(efp, transpose(soaF, 9, totFP))
+
+		efph := EFPH[0 : totFP*EH]
+		linear(5, efph, efp, totFP)
+		silu(efph)
+		// Precompute all 2*L*H fleet-planet edge attention biases: [2*L*H, F*P]
+		copy(BFP[0:totFP*2*lh], transpose(matmul(efph, WFPBIAS, totFP, EH, 2*lh), totFP, 2*lh))
+	}
+}
+
+func runAttn(l, attnKind, outLinIdx, nq, nk int, qIn, kvIn, biasHeads, dist []float, transposeEdge bool) {
+	dh := int(D / HEADS)
+	tot := nq * nk
+	att := ATT[0 : nq*D]
+	q := QBUF[0 : nq*dh]
+	k := KBUF[0 : nk*dh]
+	v := VBUF[0 : nk*dh]
+	s := SBUF[0:tot]
+
+	// Start with out_proj bias broadcast across nq rows
+	copy(att, matmul(ONES[0:nq], WB[bOff(outLinIdx):bOff(outLinIdx)+D], nq, 1, D))
+	woBase := wOff(outLinIdx)
+	slopeBase := (l*3 + attnKind) * HEADS
+
+	for hd := 0; hd < HEADS; hd++ {
+		aq := qkvOff(l, attnKind, 0, hd)
+		ak := qkvOff(l, attnKind, 1, hd)
+		av := qkvOff(l, attnKind, 2, hd)
+		copy(q, matmul(qIn, WQKV[aq:aq+D*dh], nq, D, dh))
+		copy(k, matmul(kvIn, WQKV[ak:ak+D*dh], nk, D, dh))
+		copy(v, matmul(kvIn, WQKV[av:av+D*dh], nk, D, dh))
+
+		sl := WSLOPE[slopeBase+hd]
+		ebH := biasHeads[hd*tot : (hd+1)*tot]
+		if transposeEdge {
+			// ebH is [nk, nq], dist is already transposed [nq, nk] (DPF)
+			copy(s, matmul(q, transpose(k, nk, dh), nq, dh, nk)+(transpose(ebH, nk, nq)-sl*dist))
+		} else {
+			copy(s, matmul(q, transpose(k, nk, dh), nq, dh, nk)+(ebH-sl*dist))
+		}
+		copy(s, softmax(s, nq, nk))
+		wo := woBase + hd*dh*D
+		copy(att, att+matmul(matmul(s, v, nq, nk, dh), WF[wo:wo+dh*D], nq, dh, D))
+	}
+}
+
+func fwdLayer(l int) {
+	P := fP
+	F := fFown + fFene
+	kb := 6 + l*15
+	lnb := 2 + l*7
+	totP := P * P
+	totFP := F * P
+
+	hp := HP[0 : P*D]
+	hpn := HPN[0 : P*D]
+	dpp := DPP[0:totP]
+	bppL := BPP[l*HEADS*totP : (l+1)*HEADS*totP]
+
+	// 1. Fleets -> Planets cross-attention (P x F)
+	if F > 0 {
+		hf := HF[0 : F*D]
+		hfn := HFN[0 : F*D]
+		dpf := DPF[0:totFP]
+		bf2pL := BFP[(LAYERS+l)*HEADS*totFP : (LAYERS+l+1)*HEADS*totFP]
+		layernormInto(lnb+0, hpn, hp, P)
+		layernormInto(lnb+1, hfn, hf, F)
+		runAttn(l, 0, kb+3, P, F, hpn, hfn, bf2pL, dpf, true)
+		copy(hp, hp+ATT[0:P*D])
+	}
+
+	// 2. Planets <-> Planets self-attention (P x P)
+	layernormInto(lnb+2, hpn, hp, P)
+	runAttn(l, 1, kb+6, P, P, hpn, hpn, bppL, dpp, false)
+	copy(hp, hp+ATT[0:P*D])
+
+	// 3. Planet FFN
+	layernormInto(lnb+3, hpn, hp, P)
+	mlpp := MLP[0 : P*FFN]
+	linear(kb+7, mlpp, hpn, P)
+	gelu(mlpp)
+	linear(kb+8, ATT[0:P*D], mlpp, P)
+	copy(hp, hp+ATT[0:P*D])
+
+	// 4 & 5. Planets -> Fleets cross-attention (F x P) and Fleet FFN
+	if F > 0 {
+		hf := HF[0 : F*D]
+		hfn := HFN[0 : F*D]
+		dfp := DFP[0:totFP]
+		bp2fL := BFP[l*HEADS*totFP : (l+1)*HEADS*totFP]
+		layernormInto(lnb+4, hfn, hf, F)
+		layernormInto(lnb+5, hpn, hp, P)
+		runAttn(l, 2, kb+12, F, P, hfn, hpn, bp2fL, dfp, false)
+		copy(hf, hf+ATT[0:F*D])
+
+		layernormInto(lnb+6, hfn, hf, F)
+		mlpf := MLP[0 : F*FFN]
+		linear(kb+13, mlpf, hfn, F)
+		gelu(mlpf)
+		linear(kb+14, ATT[0:F*D], mlpf, F)
+		copy(hf, hf+ATT[0:F*D])
+	}
+}
+
+func meanMaxPool(dstMean, dstMax, x []float, rows, cols int) {
+	if rows <= 0 {
+		clear(dstMean)
+		clear(dstMax)
+		return
+	}
+	inv := 1.0 / float(rows)
+	for c := 0; c < cols; c++ {
+		s := 0.0
+		mx := x[c]
+		for r := 0; r < rows; r++ {
+			v := x[r*cols+c]
+			s += v
+			if v > mx {
+				mx = v
+			}
+		}
+		dstMean[c] = s * inv
+		dstMax[c] = mx
+	}
+}
+
+func evalValueFromPool(valIn []float) float {
+	if VALH <= 0 || VAL_LIN < 0 || VAL_LN < 0 {
+		return 0.0
+	}
+	VALHBUF = grow(VALHBUF, VALH)
+	VALOUT = grow(VALOUT, 1)
+	vh := VALHBUF[0:VALH]
+	vo := VALOUT[0:1]
+	linear(VAL_LIN+0, vh, valIn, 1)
+	layernormInto(VAL_LN, vh, vh, 1)
+	relu(vh)
+	linear(VAL_LIN+1, vo, vh, 1)
+	return tanh(vo[0])
+}
+
+func fwdValueOnly() float {
+	P := fP
+	F := fFown + fFene
+	lnh := 2 + LAYERS*7
+	hp := HP[0 : P*D]
+	hpn := HPN[0 : P*D]
+	layernormInto(lnh+0, hpn, hp, P)
+
+	MSVALIN = grow(MSVALIN, 4*D)
+	valIn := MSVALIN[0 : 4*D]
+	clear(valIn)
+	meanMaxPool(valIn[0:D], valIn[D:2*D], hpn, P, D)
+	if F > 0 {
+		hf := HF[0 : F*D]
+		hfn := HFN[0 : F*D]
+		layernormInto(lnh+1, hfn, hf, F)
+		meanMaxPool(valIn[2*D:3*D], valIn[3*D:4*D], hfn, F, D)
+	}
+	return evalValueFromPool(valIn)
+}
+
+func fwdHeads() Result {
+	if MS == 1 {
+		return fwdHeadsMS()
+	}
+	P := fP
+	Fown := fFown
+	F := fFown + fFene
+	kh := 6 + LAYERS*15
+	lnh := 2 + LAYERS*7
+
+	hp := HP[0 : P*D]
+	hpn := HPN[0 : P*D]
+	layernormInto(lnh+0, hpn, hp, P)
+
+	MSVALIN = grow(MSVALIN, 4*D)
+	valIn := MSVALIN[0 : 4*D]
+	clear(valIn)
+	meanMaxPool(valIn[0:D], valIn[D:2*D], hpn, P, D)
+
+	PPOL = grow(PPOL, P*PCH)
+	ppol := PPOL[0 : P*PCH]
+	linear(kh+0, ppol, hpn, P)
+	layernormInto(lnh+2, ppol, ppol, P)
+	relu(ppol)
+
+	PASSIN = grow(PASSIN, 4*PCH)
+	passIn := PASSIN[0 : 4*PCH]
+	clear(passIn)
+	meanMaxPool(passIn[0:PCH], passIn[PCH:2*PCH], ppol, P, PCH)
+
+	var fpol []float
+	if F > 0 {
+		hf := HF[0 : F*D]
+		hfn := HFN[0 : F*D]
+		layernormInto(lnh+1, hfn, hf, F)
+		meanMaxPool(valIn[2*D:3*D], valIn[3*D:4*D], hfn, F, D)
+		FPOL = grow(FPOL, F*PCH)
+		fpol = FPOL[0 : F*PCH]
+		linear(kh+6, fpol, hfn, F)
+		layernormInto(lnh+3, fpol, fpol, F)
+		relu(fpol)
+		meanMaxPool(passIn[2*PCH:3*PCH], passIn[3*PCH:4*PCH], fpol, F, PCH)
+	}
+	stateVal := evalValueFromPool(valIn)
+
+	// PASS logit
+	PASSHB = grow(PASSHB, PASSH)
+	passH := PASSHB[0:PASSH]
+	linear(kh+12, passH, passIn, 1)
+	layernormInto(lnh+4, passH, passH, 1)
+	relu(passH)
+	PASSOUT = grow(PASSOUT, 1)
+	passOut := PASSOUT[0:1]
+	linear(kh+13, passOut, passH, 1)
+	passLogit := passOut[0]
+
+	// Planet send logits (P x P)
+	pairScale := 1.0 / sqrt(float(EMB))
+	USEND = grow(USEND, P*EMB)
+	VSEND = grow(VSEND, P*EMB)
+	SENDL = grow(SENDL, P*P)
+	SB1 = grow(SB1, P)
+	SB2 = grow(SB2, P)
+	SB3 = grow(SB3, P*P)
+	uSend := USEND[0 : P*EMB]
+	vSend := VSEND[0 : P*EMB]
+	sendL := SENDL[0 : P*P]
+	srcB := SB1[0:P]
+	dstB := SB2[0:P]
+	edgeL := SB3[0 : P*P]
+
+	linear(kh+1, uSend, ppol, P)
+	linear(kh+2, vSend, ppol, P)
+	linear(kh+3, srcB, ppol, P)
+	linear(kh+4, dstB, ppol, P)
+	linear(kh+5, edgeL, EPPH[0:P*P*EH], P*P)
+	copy(sendL, matmul(uSend, transpose(vSend, P, EMB), P, EMB, P)*pairScale+edgeL)
+
+	bestKind := 0
+	bestSrc := -1
+	bestDst := -1
+	bestVal := passLogit
+
+	for i := 0; i < P; i++ {
+		if fPMine[i] < 0.5 || fPShips[i] < 1.0 {
+			continue
+		}
+		sb := srcB[i]
+		row := i * P
+		for j := 0; j < P; j++ {
+			if i == j {
+				continue
+			}
+			v := sendL[row+j] + sb + dstB[j]
+			if v > bestVal {
+				bestVal = v
+				bestKind = 1
+				bestSrc = i
+				bestDst = j
+			}
+		}
+	}
+
+	// Fleet redirect logits (Fown x P)
+	if REDIR == 1 && Fown > 0 {
+		URED = grow(URED, Fown*EMB)
+		VRED = grow(VRED, P*EMB)
+		REDL = grow(REDL, Fown*P)
+		RSB1 = grow(RSB1, Fown)
+		RSB2 = grow(RSB2, P)
+		RSB3 = grow(RSB3, Fown*P)
+		rSrcB := RSB1[0:Fown]
+		rDstB := RSB2[0:P]
+		rEdgeL := RSB3[0 : Fown*P]
+		uRed := URED[0 : Fown*EMB]
+		vRed := VRED[0 : P*EMB]
+		redL := REDL[0 : Fown*P]
+
+		fOwnPol := fpol[0 : Fown*PCH]
+		linear(kh+7, uRed, fOwnPol, Fown)
+		linear(kh+8, vRed, ppol, P)
+		linear(kh+9, rSrcB, fOwnPol, Fown)
+		linear(kh+10, rDstB, ppol, P)
+		linear(kh+11, rEdgeL, EFPH[0:Fown*P*EH], Fown*P)
+		copy(redL, matmul(uRed, transpose(vRed, P, EMB), Fown, EMB, P)*pairScale+rEdgeL)
+
+		for f := 0; f < Fown; f++ {
+			curTgt := int(fFtgt[f] + 0.5)
+			sb := rSrcB[f]
+			row := f * P
+			for j := 0; j < P; j++ {
+				if j == curTgt {
+					continue
+				}
+				v := redL[row+j] + sb + rDstB[j]
+				if v > bestVal {
+					bestVal = v
+					bestKind = 2
+					bestSrc = f
+					bestDst = j
+				}
+			}
+		}
+	}
+
+	bestPct := 50
+	if bestKind == 1 && NPCT > 1 {
+		// Conditional send-percentage head for (bestSrc, bestDst)
+		pSrc := ppol[bestSrc*PCH : (bestSrc+1)*PCH]
+		pDst := ppol[bestDst*PCH : (bestDst+1)*PCH]
+		globIn := passIn[0 : 2*PCH] // [mean_p, max_p]
+		dx := fPx[bestDst] - fPx[bestSrc]
+		dy := fPy[bestDst] - fPy[bestSrc]
+		dist := sqrt(dx*dx + dy*dy + 1e-12)
+		fl := max(0.0, 4.0*dist-fPr[bestSrc]-fPr[bestDst])
+		PCTEDGE = grow(PCTEDGE, 2)
+		edgeVec := PCTEDGE[0:2]
+		edgeVec[0] = log(1.0+fl) / 3.0
+		edgeVec[1] = 1.0 / (1.0 + 0.5*fl)
+
+		PCTH1 = grow(PCTH1, PCTH)
+		PCTH2 = grow(PCTH2, PCTH)
+		PCTH3 = grow(PCTH3, PCTH)
+		PCTH4 = grow(PCTH4, PCTH)
+		h1 := PCTH1[0:PCTH]
+		h2 := PCTH2[0:PCTH]
+		h3 := PCTH3[0:PCTH]
+		h4 := PCTH4[0:PCTH]
+		linearNoBias(kh+14, h1, pSrc, 1)
+		linearNoBias(kh+15, h2, pDst, 1)
+		linear(kh+16, h3, globIn, 1)
+		linearNoBias(kh+17, h4, edgeVec, 1)
+		copy(h1, h1+h2+h3+h4)
+		relu(h1)
+
+		PCTOUT = grow(PCTOUT, NPCT)
+		pctLogits := PCTOUT[0:NPCT]
+		linear(kh+18, pctLogits, h1, 1)
+
+		ships := fPShips[bestSrc]
+		bestK := NPCT - 1
+		bestPL := -1e30
+		for k := 0; k < NPCT; k++ {
+			pct := float((k + 1) * 100 / NPCT)
+			if floor(ships*pct/100.0+0.5) < 1.0 && k < NPCT-1 {
+				continue
+			}
+			if pctLogits[k] > bestPL {
+				bestPL = pctLogits[k]
+				bestK = k
+			}
+		}
+		bestPct = (bestK + 1) * 100 / NPCT
+	}
+
+	return Result{
+		Kind:      bestKind,
+		Src:       bestSrc,
+		Dst:       bestDst,
+		Pct:       bestPct,
+		PassLogit: passLogit,
+		BestLogit: bestVal,
+		Value:     stateVal,
+	}
+}
+
+func fwdHeadsMS() Result {
+	res := fwdHeadsMSTopK(1)
+	if len(res) == 0 {
+		return Result{Kind: 0, Src: -1, Dst: -1, Pct: 50}
+	}
+	return res[0]
+}
+
+func fwdHeadsMSTopK(maxK int) []Result {
+	P := fP
+	Fown := fFown
+	F := fFown + fFene
+	E := P + Fown
+	kh := 6 + LAYERS*15
+	lnh := 2 + LAYERS*7
+	ones(max(E, max(P, 1)))
+
+	hp := HP[0 : P*D]
+	hpn := HPN[0 : P*D]
+	layernormInto(lnh+0, hpn, hp, P)
+
+	MSVALIN = grow(MSVALIN, 4*D)
+	valIn := MSVALIN[0 : 4*D]
+	clear(valIn)
+	meanMaxPool(valIn[0:D], valIn[D:2*D], hpn, P, D)
+
+	var hfn []float
+	if F > 0 {
+		hf := HF[0 : F*D]
+		hfn = HFN[0 : F*D]
+		layernormInto(lnh+1, hfn, hf, F)
+		meanMaxPool(valIn[2*D:3*D], valIn[3*D:4*D], hfn, F, D)
+	}
+
+	stateVal := evalValueFromPool(valIn)
+
+	// Global context h_global = glob_norm(glob_proj(val_in))
+	MSGLOB = grow(MSGLOB, D)
+	hGlobal := MSGLOB[0:D]
+	linear(kh+0, hGlobal, valIn, 1)
+	layernormInto(lnh+2, hGlobal, hGlobal, 1)
+
+	// PASS logit
+	MSTMPH1 = grow(MSTMPH1, MSH)
+	tmpH1 := MSTMPH1[0:MSH]
+	linear(kh+1, tmpH1, hGlobal, 1)
+	relu(tmpH1)
+	MSPASSOUT = grow(MSPASSOUT, 1)
+	passOut := MSPASSOUT[0:1]
+	linear(kh+2, passOut, tmpH1, 1)
+	passLogit := passOut[0]
+
+	// Target planet logits: tgt_out(relu(tgt_p_fc(h_p) + tgt_g_fc(h_global)))
+	MSTGTH = grow(MSTGTH, P*MSH)
+	MSTGTL = grow(MSTGTL, P)
+	tgtH := MSTGTH[0 : P*MSH]
+	tgtL := MSTGTL[0:P]
+	linearNoBias(kh+3, tgtH, hpn, P)
+	linear(kh+4, tmpH1, hGlobal, 1)
+	copy(tgtH, tgtH+matmul(ONES[0:P], tmpH1, P, 1, MSH))
+	relu(tgtH)
+	linear(kh+5, tgtL, tgtH, P)
+
+	// Collect all legal targets (0 = PASS, j+1 = planet j)
+	tids := []int{0}
+	tvals := []float{passLogit}
+	for j := 0; j < P; j++ {
+		hasSrc := false
+		for i := 0; i < P; i++ {
+			if i != j && fPMine[i] >= 0.5 && fPShips[i] >= 1.0 {
+				hasSrc = true
+				break
+			}
+		}
+		if !hasSrc && REDIR == 1 {
+			for s := 0; s < Fown; s++ {
+				if int(fFtgt[s]+0.5) != j {
+					hasSrc = true
+					break
+				}
+			}
+		}
+		if hasSrc {
+			tids = append(tids, j+1)
+			tvals = append(tvals, tgtL[j])
+		}
+	}
+
+	if maxK < 1 {
+		maxK = 1
+	}
+	nCand := len(tids)
+	if nCand > maxK {
+		nCand = maxK
+	}
+	// Partial selection sort for top nCand targets descending by logit
+	for i := 0; i < nCand; i++ {
+		bi := i
+		bv := tvals[i]
+		for j := i + 1; j < len(tids); j++ {
+			if tvals[j] > bv {
+				bv = tvals[j]
+				bi = j
+			}
+		}
+		if bi != i {
+			tids[i], tids[bi] = tids[bi], tids[i]
+			tvals[i], tvals[bi] = tvals[bi], tvals[i]
+		}
+	}
+
+	// Precompute entity embeddings & own_fc(ent) once across all non-pass candidates
+	hasNonPass := false
+	for c := 0; c < nCand; c++ {
+		if tids[c] > 0 {
+			hasNonPass = true
+			break
+		}
+	}
+
+	var ent, entProd, extra, selBase, selH, selH2, selH3, selL []float
+	if hasNonPass {
+		MSENT = grow(MSENT, E*D)
+		MSENTPROD = grow(MSENTPROD, E*D)
+		MSEXTRA = grow(MSEXTRA, E*4)
+		MSSELBASE = grow(MSSELBASE, E*MSH)
+		MSSELH = grow(MSSELH, E*MSH)
+		MSSELH2 = grow(MSSELH2, E*MSH)
+		MSSELH3 = grow(MSSELH3, E*MSH)
+		MSSELL = grow(MSSELL, E)
+
+		ent = MSENT[0 : E*D]
+		copy(ent[0:P*D], hpn)
+		if Fown > 0 {
+			copy(ent[P*D:E*D], hfn[0:Fown*D])
+		}
+		entProd = MSENTPROD[0 : E*D]
+		extra = MSEXTRA[0 : E*4]
+		selBase = MSSELBASE[0 : E*MSH]
+		selH = MSSELH[0 : E*MSH]
+		selH2 = MSSELH2[0 : E*MSH]
+		selH3 = MSSELH3[0 : E*MSH]
+		selL = MSSELL[0:E]
+		linearNoBias(kh+6, selBase, ent, E)
+	}
+
+	results := make([]Result, nCand)
+	for c := 0; c < nCand; c++ {
+		tid := tids[c]
+		tLogit := tvals[c]
+		if tid == 0 {
+			results[c] = Result{
+				Kind:      0,
+				Src:       -1,
+				Dst:       -1,
+				Pct:       50,
+				PassLogit: passLogit,
+				BestLogit: passLogit,
+				Value:     stateVal,
+			}
+			continue
+		}
+
+		t := tid - 1
+		hTgt := hpn[t*D : (t+1)*D]
+		copy(entProd, ent*matmul(ONES[0:E], hTgt, E, 1, D))
+
+		tx, ty, tr := fPx[t], fPy[t], fPr[t]
+		for e := 0; e < E; e++ {
+			ex, ey, er, isF := 0.0, 0.0, 0.0, 0.0
+			if e < P {
+				ex, ey, er, isF = fPx[e], fPy[e], fPr[e], 0.0
+			} else {
+				s := e - P
+				ex, ey, er, isF = fFx[s], fFy[s], fFFeat[s*FF+5], 1.0
+			}
+			dx := ex - tx
+			dy := ey - ty
+			dist := sqrt(dx*dx + dy*dy + 1e-12)
+			fl := max(4.0*dist-er-tr, 0.0)
+			o := e * 4
+			extra[o+0] = dist
+			extra[o+1] = log(1.0+fl) / 3.0
+			extra[o+2] = 1.0 / (1.0 + 0.5*fl)
+			extra[o+3] = isF
+		}
+
+		linear(kh+7, tmpH1, hTgt, 1)
+		linearNoBias(kh+8, selH2, entProd, E)
+		linearNoBias(kh+9, selH3, extra, E)
+		copy(selH, selBase+selH2+selH3+matmul(ONES[0:E], tmpH1, E, 1, MSH))
+		relu(selH)
+		linear(kh+10, selL, selH, E)
+
+		var selP []int
+		var selF []int
+		bestSL := -1e30
+		bestIsF := false
+		bestIdx := -1
+		bestPVal := -1e30
+		bestFVal := -1e30
+		for i := 0; i < P; i++ {
+			if i == t || fPMine[i] < 0.5 || fPShips[i] < 1.0 {
+				continue
+			}
+			v := selL[i]
+			if v > 0.0 {
+				selP = append(selP, i)
+				if v > bestPVal {
+					bestPVal = v
+				}
+			}
+			if v > bestSL {
+				bestSL, bestIsF, bestIdx = v, false, i
+			}
+		}
+		if REDIR == 1 {
+			for s := 0; s < Fown; s++ {
+				if int(fFtgt[s]+0.5) == t {
+					continue
+				}
+				v := selL[P+s] + MS_FLEET_BIAS
+				if v > 0.0 {
+					selF = append(selF, s)
+					if v > bestFVal {
+						bestFVal = v
+					}
+				}
+				if v > bestSL {
+					bestSL, bestIsF, bestIdx = v, true, s
+				}
+			}
+		}
+		if ALLOW_JOINT == 0 && len(selP) > 0 && len(selF) > 0 {
+			if bestFVal > bestPVal {
+				selP = []int{}
+			} else {
+				selF = []int{}
+			}
+		}
+		if len(selP) == 0 && len(selF) == 0 && bestIdx >= 0 {
+			if bestIsF {
+				selF = append(selF, bestIdx)
+			} else {
+				selP = append(selP, bestIdx)
+			}
+		}
+
+		bestPct := 50
+		if len(selP) > 0 && NPCT > 1 {
+			MSHSEL = grow(MSHSEL, D)
+			hSel := MSHSEL[0:D]
+			clear(hSel)
+			for idx := 0; idx < len(selP); idx++ {
+				pi := selP[idx]
+				copy(hSel, hSel+hpn[pi*D:(pi+1)*D])
+			}
+			invCnt := 1.0 / float(len(selP))
+			copy(hSel, hSel*invCnt)
+
+			MSTMPH2 = grow(MSTMPH2, MSH)
+			MSTMPH3 = grow(MSTMPH3, MSH)
+			tmpH2 := MSTMPH2[0:MSH]
+			tmpH3 := MSTMPH3[0:MSH]
+			linearNoBias(kh+11, tmpH1, hGlobal, 1)
+			linear(kh+12, tmpH2, hTgt, 1)
+			linearNoBias(kh+13, tmpH3, hSel, 1)
+			copy(tmpH1, tmpH1+tmpH2+tmpH3)
+			relu(tmpH1)
+
+			PCTOUT = grow(PCTOUT, NPCT)
+			pctLogits := PCTOUT[0:NPCT]
+			linear(kh+14, pctLogits, tmpH1, 1)
+
+			minPct := NPCT
+			for idx := 0; idx < len(selP); idx++ {
+				sh := fPShips[selP[idx]]
+				for k := 0; k < NPCT; k++ {
+					if floor(sh*float(k+1)/float(NPCT)) >= 1.0 {
+						if k < minPct {
+							minPct = k
+						}
+						break
+					}
+				}
+			}
+			if minPct >= NPCT {
+				minPct = 0
+			}
+			bestK := minPct
+			bestPL := pctLogits[minPct]
+			for k := minPct + 1; k < NPCT; k++ {
+				if pctLogits[k] > bestPL {
+					bestPL = pctLogits[k]
+					bestK = k
+				}
+			}
+			bestPct = int(floor(float(bestK+1)*100.0/float(NPCT) + 0.5))
+		}
+
+		results[c] = Result{
+			Kind:       3,
+			Src:        -1,
+			Dst:        t,
+			Pct:        bestPct,
+			SrcPlanets: selP,
+			SrcFleets:  selF,
+			PassLogit:  passLogit,
+			BestLogit:  tLogit,
+			Value:      stateVal,
+		}
+	}
+	return results
+}

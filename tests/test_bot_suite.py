@@ -1,0 +1,56 @@
+"""Structural and smoke tests for the unified ``bot_suite/`` multi-language directory."""
+
+from __future__ import annotations
+
+import importlib.util
+from pathlib import Path
+
+SUITE_DIR = Path(__file__).resolve().parent.parent / "bot_suite"
+
+EXPECTED_BOTS = [
+    "minizero_exp_20p_ms_explore_v2_pct_iter346500",
+    "wafflenn_im5_ctl",
+    "wafflenn_im7_ctl",
+    "wafflenn_av1_s5",
+    "aclaybrook_gen8_5_lean_v3_pure",
+    "aclaybrook_gen8_5_lean_v3_search_v3_clean",
+]
+
+
+def test_bot_suite_directory_layout() -> None:
+    assert (SUITE_DIR / "README.md").is_file()
+    assert (SUITE_DIR / "benchmark_parity.py").is_file()
+    assert (SUITE_DIR / "shared" / "wafflenn_cpp" / "wafflenn_core.hpp").is_file()
+
+    for bot in EXPECTED_BOTS:
+        bdir = SUITE_DIR / bot
+        assert bdir.is_dir(), f"Missing bot_suite/{bot}"
+        assert (bdir / "README.md").is_file()
+        assert (bdir / "cpp").is_dir()
+        assert (bdir / "python").is_dir()
+        assert (bdir / "python" / "bot.py").is_file()
+        assert (bdir / "vex").is_dir()
+
+
+def test_bot_suite_wafflenn_python_and_vex_assets() -> None:
+    for bot in ("wafflenn_im5_ctl", "wafflenn_im7_ctl", "wafflenn_av1_s5"):
+        bdir = SUITE_DIR / bot
+        assert (bdir / "cpp" / "bot.cpp").is_file()
+        assert (bdir / "cpp" / "Makefile").is_file()
+        for fn in ("nn.vex", "nnbot.vex", "nnw.vex", "nnw_stubs.vex"):
+            assert (bdir / "vex" / fn).is_file(), f"Missing {bot}/vex/{fn}"
+
+        spec = importlib.util.spec_from_file_location(f"suite_{bot}", bdir / "python" / "bot.py")
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        assert mod.BOT_ID == bot
+        inst = mod.create_bot()
+        assert inst is not None
+
+
+def test_bot_suite_minizero_assets() -> None:
+    mz = SUITE_DIR / "minizero_exp_20p_ms_explore_v2_pct_iter346500"
+    assert (mz / "cpp" / "exp_20p_ms_explore_v2_pct.cfg").is_file()
+    for fn in ("mznet.vex", "mzbot.vex", "mzw.vex", "mznet_test.vex"):
+        assert (mz / "vex" / fn).is_file()

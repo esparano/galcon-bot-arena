@@ -21,7 +21,11 @@ def _parse_vex_file(path: Path) -> Tuple[Dict[str, float], Dict[str, np.ndarray]
     consts: Dict[str, float] = {}
     arrays: Dict[str, np.ndarray] = {}
     for m in re.finditer(r"const\s+(\w+)\s*=\s*([^\r\n/]+)", text):
-        consts[m.group(1)] = float(m.group(2).strip())
+        raw_val = m.group(2).strip()
+        try:
+            consts[m.group(1)] = float(raw_val)
+        except ValueError:
+            continue
     for m in re.finditer(r"var\s+(\w+)\s*=\s*\[\]float\{([^}]*)\}", text):
         name = m.group(1)
         body = m.group(2).strip()
@@ -49,8 +53,11 @@ def extract_vex_weights(
     nnw_path: str | Path,
     nnw2_path: Optional[str | Path] = None,
     out_path: str | Path = Path(__file__).with_name("weights.npz"),
+    *,
+    variant_path: Optional[str | Path] = None,
+    variant_suffix: str = "",
 ) -> Path:
-    """Extract lossless weights from ``nnw.vex`` (+ optional ``nnw2.vex``) to ``out_path``."""
+    """Extract lossless weights from ``nnw.vex`` (+ optional ``nnw2.vex`` or variant ``nnwtun.vex``/``nnwns.vex``) to ``out_path``."""
     nnw_p = Path(nnw_path)
     c1, a1 = _parse_vex_file(nnw_p)
 
@@ -63,20 +70,38 @@ def extract_vex_weights(
         nout = 4 * int(wlt[k * 4 + 1])
         total_weights += nin * nout
 
+    if variant_path is not None:
+        _, av = _parse_vex_file(Path(variant_path))
+        sfx = variant_suffix
+        wp_arr = av[f"WP{sfx}"]
+        wsc_arr = av[f"WSC{sfx}"]
+        wb_arr = av[f"WB{sfx}"]
+        wln_arr = av[f"WLN{sfx}"]
+        wslope_arr = av[f"WSLOPE{sfx}"]
+        wrel_arr = av[f"WREL{sfx}"]
+    else:
+        wp_arr = a1["WP"]
+        wsc_arr = a1["WSC"]
+        wb_arr = a1["WB"]
+        wln_arr = a1["WLN"]
+        wslope_arr = a1["WSLOPE"]
+        wrel_arr = a1["WREL"]
+
     payload: Dict[str, np.ndarray] = {
         "D": np.array(int(round(c1["D"])), dtype=np.int32),
         "HEADS": np.array(int(round(c1["HEADS"])), dtype=np.int32),
         "LAYERS": np.array(int(round(c1["LAYERS"])), dtype=np.int32),
         "TF": np.array(int(round(c1["TF"])), dtype=np.int32),
+        "GF": np.array(int(round(c1.get("GF", 10.0))), dtype=np.int32),
         "G3R": np.array(int(round(c1.get("G3R", 0.0))), dtype=np.int32),
         "WLT": wlt,
         "WSO": wso,
-        "q0": _unpack_wp_to_uint8(a1["WP"], total_weights),
-        "wsc0": a1["WSC"].astype(np.float32),
-        "wb0": a1["WB"].astype(np.float32),
-        "wln0": a1["WLN"].astype(np.float32),
-        "wslope0": a1["WSLOPE"].astype(np.float32),
-        "wrel0": a1["WREL"].astype(np.float32),
+        "q0": _unpack_wp_to_uint8(wp_arr, total_weights),
+        "wsc0": wsc_arr.astype(np.float32),
+        "wb0": wb_arr.astype(np.float32),
+        "wln0": wln_arr.astype(np.float32),
+        "wslope0": wslope_arr.astype(np.float32),
+        "wrel0": wrel_arr.astype(np.float32),
     }
 
     nets = 1

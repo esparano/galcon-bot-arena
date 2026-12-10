@@ -220,7 +220,7 @@ class _Node:
     visit_count: int = 0
     value_sum: float = 0.0
     value_eval: float = 0.0  # in self.player perspective
-    children: Dict[Tuple[int, int, int, int], "_Node"] = field(default_factory=dict)
+    children: Dict[Tuple[int, ...], "_Node"] = field(default_factory=dict)
     expanded: bool = False
 
     def q_value(self, fallback: float) -> float:
@@ -264,20 +264,22 @@ class MiniZeroEntityMCTSPlayer:
         self.max_planets = 64
         self.max_fleets_per_side = (n_tok - self.max_planets) // 2
         self.num_send_pcts = int(self.model.get_num_send_pcts()) if hasattr(self.model, "get_num_send_pcts") else 1
+        self.is_multiselect = bool(self.model.is_multiselect()) if hasattr(self.model, "is_multiselect") else False
         pair_size = int(self.model.get_pair_action_size())
-        self.has_redirect = pair_size > 1 + self.max_planets * self.max_planets
+        self.has_redirect = self.is_multiselect or (pair_size > 1 + self.max_planets * self.max_planets)
 
     def _evaluate(
         self,
         sim: GalconSim,
         player: int,
         horizon_s: Optional[float],
-    ) -> Tuple[List[Tuple[Tuple[int, int, int, int], float]], float, List[int], List[int]]:
+    ) -> Tuple[List[Tuple[Tuple[int, ...], float]], float, List[int], List[int]]:
         """Evaluate state for ``player``.
 
         Returns:
-          - top_actions: list of ``((kind, src_slot, dst_slot, pct), logit)`` sorted desc by logit
-            (kind: 0=pass, 1=send, 2=redir)
+          - top_actions: list of action tuples sorted desc by logit:
+            * single-select: ``(kind, src_slot, dst_slot, pct)`` (kind: 0=pass, 1=send, 2=redir)
+            * multi-select : ``(3, pmask, dst_slot, pct, fmask)`` or ``(0, 0, -1, 50, 0)``
           - value_for_player: scalar value in ``player``'s perspective [-1, 1]
           - pids, own_fleet_ids: slot -> GalconSim ID mappings
         """
@@ -296,11 +298,110 @@ class MiniZeroEntityMCTSPlayer:
             val_p1 = float(out["value"][0, 0].item())
             val_cur = val_p1 if player == 1 else -val_p1
             pct_feat = out.get("pct_feat")
+            ms_feat = out.get("ms_feat")
 
         P = len(pids)
         F_own = len(own_fids)
         max_p = self.max_planets
         max_f = self.max_fleets_per_side
+
+        if self.is_multiselect and ms_feat is not None:
+            pid_to_idx = {pid: idx for idx, pid in enumerate(pids)}
+            own_planets = [
+                i for i in range(P)
+                if int(sim.planets[pids[i]].owner) == player and float(sim.planets[pids[i]].ships) >= 1.0
+            ]
+            fleet_tgts = [pid_to_idx.get(int(sim.fleets[fid].target), -1) for fid in own_fids]
+            tgt_cands: List[Tuple[float, int]] = [(float(logits[0]), 0)]
+            for j in range(P):
+                has_p = any(i != j for i in own_planets)
+                has_f = bool(sim.allow_redirect and any(ft != j for ft in fleet_tgts))
+                if has_p or has_f:
+                    tgt_cands.append((float(logits[1 + j]), j + 1))
+            tgt_cands.sort(key=lambda x: x[0], reverse=True)
+            top_tgts = tgt_cands[: self.sample_k] if self.simulations > 0 else tgt_cands[:1]
+
+            non_pass_pos = [idx for idx, (_, tid) in enumerate(top_tgts) if tid > 0]
+            actions_ms: List[Tuple[Tuple[int, ...], float]] = []
+            sel_results: Dict[int, Tuple[int, int, int]] = {}  # pos -> (pmask, fmask, dst)
+            if non_pass_pos:
+                tgt_ids = [top_tgts[pos][1] - 1 for pos in non_pass_pos]
+                tgt_t = torch.tensor([tgt_ids], dtype=torch.long, device=self.device)
+                with torch.no_grad():
+                    sel_all = self.model.score_multiselect_sel(ms_feat, tgt_t, P, F_own)[0].detach().cpu().numpy()
+
+                pct_positions: List[int] = []
+                pct_tgts: List[int] = []
+                pct_bits: List[List[float]] = []
+                for loc_i, pos in enumerate(non_pass_pos):
+                    t = tgt_ids[loc_i]
+                    sl = sel_all[loc_i]
+                    pmask = 0
+                    fmask = 0
+                    best_l = -1e30
+                    best_is_f = False
+                    best_idx = -1
+                    for i in own_planets:
+                        if i == t:
+                            continue
+                        v = float(sl[i])
+                        if v > 0.0:
+                            pmask |= 1 << i
+                        if v > best_l:
+                            best_l, best_is_f, best_idx = v, False, i
+                    if sim.allow_redirect:
+                        for s in range(F_own):
+                            if fleet_tgts[s] == t:
+                                continue
+                            v = float(sl[P + s])
+                            if v > 0.0:
+                                fmask |= 1 << s
+                            if v > best_l:
+                                best_l, best_is_f, best_idx = v, True, s
+                    if pmask == 0 and fmask == 0 and best_idx >= 0:
+                        if best_is_f:
+                            fmask |= 1 << best_idx
+                        else:
+                            pmask |= 1 << best_idx
+                    sel_results[pos] = (pmask, fmask, t)
+                    if pmask != 0 and self.num_send_pcts > 1:
+                        pct_positions.append(pos)
+                        pct_tgts.append(t)
+                        pct_bits.append([1.0 if (pmask & (1 << i)) else 0.0 for i in range(P)])
+
+                pct_for_pos: Dict[int, int] = {}
+                if pct_positions:
+                    ptgt_t = torch.tensor([pct_tgts], dtype=torch.long, device=self.device)
+                    pm_t = torch.tensor([pct_bits], dtype=torch.float32, device=self.device)
+                    with torch.no_grad():
+                        plogits = self.model.score_multiselect_pct(ms_feat, ptgt_t, pm_t)[0].detach().cpu().numpy()
+                    for loc_i, pos in enumerate(pct_positions):
+                        pmask = sel_results[pos][0]
+                        min_pct = self.num_send_pcts
+                        for i in own_planets:
+                            if (pmask & (1 << i)) == 0:
+                                continue
+                            sh = float(sim.planets[pids[i]].ships)
+                            for k_i in range(self.num_send_pcts):
+                                if math.floor(sh * (k_i + 1) / float(self.num_send_pcts)) >= 1.0:
+                                    if k_i < min_pct:
+                                        min_pct = k_i
+                                    break
+                        if min_pct >= self.num_send_pcts:
+                            min_pct = 0
+                        best_k = min_pct + int(np.argmax(plogits[loc_i, min_pct : self.num_send_pcts]))
+                        pct_for_pos[pos] = int(round((best_k + 1) * 100.0 / float(self.num_send_pcts)))
+            else:
+                pct_for_pos = {}
+
+            for pos, (lg, tid) in enumerate(top_tgts):
+                if tid == 0:
+                    actions_ms.append(((0, 0, -1, 50, 0), lg))
+                else:
+                    pmask, fmask, dst = sel_results[pos]
+                    pct = pct_for_pos.get(pos, 50)
+                    actions_ms.append(((3, pmask, dst, pct, fmask), lg))
+            return actions_ms, val_cur, pids, own_fids
 
         cands: List[Tuple[float, int, int, int]] = [(float(logits[0]), 0, -1, -1)]
         send_m = logits[1 : 1 + max_p * max_p].reshape(max_p, max_p)
@@ -355,11 +456,25 @@ class MiniZeroEntityMCTSPlayer:
 
     @staticmethod
     def _action_to_order(
-        act: Tuple[int, int, int, int],
+        act: Tuple[int, ...],
         pids: List[int],
         own_fids: List[int],
     ) -> List[Order]:
-        kind, src, dst, pct = act
+        kind = act[0]
+        if kind == 3:
+            _, pmask, dst, pct, fmask = act
+            if not (0 <= dst < len(pids)):
+                return []
+            dst_id = pids[dst]
+            orders: List[Order] = []
+            for i in range(len(pids)):
+                if (pmask & (1 << i)) and i != dst:
+                    orders.append(SendOrder(src_id=pids[i], dst_id=dst_id, percent=int(pct)))
+            for s in range(len(own_fids)):
+                if fmask & (1 << s):
+                    orders.append(RedirOrder(fleet_id=own_fids[s], dst_id=dst_id))
+            return orders
+        src, dst, pct = act[1], act[2], act[3]
         if kind == 1 and 0 <= src < len(pids) and 0 <= dst < len(pids) and src != dst:
             return [SendOrder(src_id=pids[src], dst_id=pids[dst], percent=int(pct))]
         if kind == 2 and 0 <= src < len(own_fids) and 0 <= dst < len(pids):
@@ -464,7 +579,7 @@ class MiniZeroEntityMCTSPlayer:
         self,
         root_sim: GalconSim,
         root: _Node,
-        first_act: Tuple[int, int, int, int],
+        first_act: Tuple[int, ...],
         p_cache: Dict[int, Tuple[List[int], List[int]]],
         horizon_s: Optional[float],
     ) -> None:

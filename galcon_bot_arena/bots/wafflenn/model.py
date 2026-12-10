@@ -21,6 +21,11 @@ import numpy as np
 
 DEFAULT_WEIGHTS_PATH = Path(__file__).with_name("weights.npz")
 IM5_CTL_WEIGHTS_PATH = Path(__file__).with_name("weights_im5_ctl.npz")
+IM7_CTL_WEIGHTS_PATH = Path(__file__).with_name("weights_im7_ctl.npz")
+AV1_S5_WEIGHTS_PATH = Path(__file__).with_name("weights_av1_s5.npz")
+EXPAND1_WEIGHTS_PATH = Path(__file__).with_name("weights_expand1.npz")
+TUN2_WEIGHTS_PATH = Path(__file__).with_name("weights_tun2.npz")
+NS1_WEIGHTS_PATH = Path(__file__).with_name("weights_ns1.npz")
 WAFFLENN_MAIN_VERSION = "reach6"
 WAFFLENN_OPENING_VERSION = "opl1"
 WAFFLENN_MOD_BUILD = "v0.0.51"
@@ -29,6 +34,15 @@ WAFFLENN_MAIN_ONLY_VERSION = f"{WAFFLENN_MAIN_VERSION} (mod {WAFFLENN_MOD_BUILD}
 WAFFLENN_IM5_MODEL_VERSION = "im5_ctl"
 WAFFLENN_IM5_MOD_BUILD = "v0.0.53"
 WAFFLENN_IM5_VERSION = f"{WAFFLENN_IM5_MODEL_VERSION} (mod {WAFFLENN_IM5_MOD_BUILD})"
+WAFFLENN_IM7_MODEL_VERSION = "im7_ctl"
+WAFFLENN_IM7_MOD_BUILD = "v0.0.53-126"
+WAFFLENN_IM7_VERSION = f"{WAFFLENN_IM7_MODEL_VERSION} (mod {WAFFLENN_IM7_MOD_BUILD})"
+WAFFLENN_AV1_S5_MODEL_VERSION = "av1_s5"
+WAFFLENN_AV1_S5_MOD_BUILD = "v0.0.53-126"
+WAFFLENN_AV1_S5_VERSION = f"{WAFFLENN_AV1_S5_MODEL_VERSION} (mod {WAFFLENN_AV1_S5_MOD_BUILD})"
+WAFFLENN_EXPAND1_VERSION = f"expand1 (mod {WAFFLENN_AV1_S5_MOD_BUILD})"
+WAFFLENN_TUN2_VERSION = f"tun2 (mod {WAFFLENN_IM7_MOD_BUILD})"
+WAFFLENN_NS1_VERSION = f"ns1 (mod {WAFFLENN_IM7_MOD_BUILD})"
 _INV_SQRT2 = np.float32(0.7071067811865475)
 
 
@@ -232,6 +246,7 @@ class WaffleNNModel:
             self.dh = self.d_model // self.heads
             self.n_layers = int(data["LAYERS"])
             self.tf = int(data["TF"])
+            self.gf = int(data["GF"]) if "GF" in data else (21 if self.tf >= 73 else 10)
             self.g3r = int(data["G3R"])
             self.num_nets = int(data["NETS"])
             self.swap_t = float(data["SWAPT"])
@@ -278,6 +293,47 @@ class WaffleNNModel:
             return -1
         return best
 
+    @staticmethod
+    def tun_legal(n_planets: int, tok: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        """Compute tunnel-only legality matrices ``(leg[P, P], legt[P])`` matching ``nn.vex:TunLegal``."""
+        p_cnt = int(n_planets)
+        leg = np.zeros((p_cnt, p_cnt), dtype=bool)
+        legt = np.zeros(p_cnt, dtype=bool)
+        if p_cnt <= 1:
+            return leg, legt
+        tx = tok[:p_cnt, 5].astype(np.float64) * 480.0
+        ty = tok[:p_cnt, 6].astype(np.float64) * 320.0
+        own_idx = np.flatnonzero(tok[:p_cnt, 2] > 0.5)
+        if len(own_idx) == 0:
+            return leg, legt
+        # Distances from own planets to all planets: shape (no, P)
+        dx = tx[own_idx, None] - tx[None, :]
+        dy = ty[own_idx, None] - ty[None, :]
+        d_own = np.sqrt(dx * dx + dy * dy)
+        twice_rad = 60.0 * tok[:p_cnt, 10].astype(np.float64)
+        for a, s in enumerate(own_idx):
+            if float(tok[s, 8]) * 100.0 < 1.0:
+                continue
+            for t in range(p_cnt):
+                if t == s:
+                    continue
+                ft = float(d_own[a, t])
+                ok = True
+                for b, p in enumerate(own_idx):
+                    if p == s or p == t:
+                        continue
+                    fp = float(d_own[a, p])
+                    if fp >= ft:
+                        continue
+                    pt = float(d_own[b, t])
+                    if pt < ft and (fp + pt - float(twice_rad[p])) < ft:
+                        ok = False
+                        break
+                if ok:
+                    leg[s, t] = True
+                    legt[t] = True
+        return leg, legt
+
     def forward(
         self,
         n_planets: int,
@@ -289,6 +345,8 @@ class WaffleNNModel:
         *,
         net_index: int = 0,
         margin_hold: bool = True,
+        limited: bool = False,
+        locked: bool = False,
     ) -> ForwardResult:
         """Run one complete forward pass matching ``nn.vex:Forward``."""
         net = self.nets[net_index if 0 <= net_index < self.num_nets else 0]
@@ -375,7 +433,15 @@ class WaffleNNModel:
         ho = hh @ net.w_hold1 + net.b_hold1  # (1, 4)
 
         tl = np.empty(p_cnt + 1, dtype=np.float32)
-        tl[:p_cnt] = to[:, 0]
+        if limited:
+            leg, legt = self.tun_legal(p_cnt, tok)
+            tl[:p_cnt] = np.where(legt, to[:, 0], np.float32(-1e9))
+        else:
+            leg = None
+            tl[:p_cnt] = to[:, 0]
+            if locked and len(glob) > 18 and float(glob[18]) > 0.5:
+                enemy_mask = tok[:p_cnt, 3] > np.float32(0.5)
+                tl[:p_cnt] = np.where(enemy_mask, np.float32(-1e9), tl[:p_cnt])
         tl[p_cnt] = ho[0, 0]
 
         if margin_hold:
@@ -390,20 +456,37 @@ class WaffleNNModel:
 
         # Selection head conditioned on chosen target
         ti = 1 + best
-        he = hn[1:]  # (Tn, D)
         ht = hn[ti]  # (D,)
         tb = ht @ net.w_sel_tgt + net.b_sel0  # (D,)
-        pr = he * ht[None, :]
-        ex = np.zeros((tn, 4), dtype=np.float32)
-        ex[:, 0] = dist[1:, ti]
-        ex[:, 1] = (ftgt == best).astype(np.float32)
 
-        sh = _gelu(tb[None, :] + he @ net.w_sel_own + pr @ net.w_sel_prod + ex @ net.w_sel_ex)
-        so = sh @ net.w_sel1 + net.b_sel1  # (Tn, 4)
+        if limited:
+            assert leg is not None
+            cand = np.flatnonzero((selok[:p_cnt] != 0) & leg[:, best])
+            if len(cand) == 0:
+                return ForwardResult(target_slot=-1, percent=100, selected=sel, target_logits=tl)
+            hc = hn[1 + cand]  # (nc, D)
+            pr = hc * ht[None, :]
+            ex = np.zeros((len(cand), 4), dtype=np.float32)
+            ex[:, 0] = dist[1 + cand, ti]
+            sh = _gelu(tb[None, :] + hc @ net.w_sel_own + pr @ net.w_sel_prod + ex @ net.w_sel_ex)
+            so = sh @ net.w_sel1 + net.b_sel1  # (nc, 4)
+            bc = int(np.argmax(so[:, 0]))
+            if float(so[bc, 0]) < 0.0:
+                return ForwardResult(target_slot=-1, percent=100, selected=sel, target_logits=tl)
+            sel[int(cand[bc])] = True
+        else:
+            he = hn[1:]  # (Tn, D)
+            pr = he * ht[None, :]
+            ex = np.zeros((tn, 4), dtype=np.float32)
+            ex[:, 0] = dist[1:, ti]
+            ex[:, 1] = (ftgt == best).astype(np.float32)
 
-        sel = (selok != 0) & (so[:, 0] > np.float32(0.0))
-        if not np.any(sel):
-            return ForwardResult(target_slot=-1, percent=100, selected=sel, target_logits=tl)
+            sh = _gelu(tb[None, :] + he @ net.w_sel_own + pr @ net.w_sel_prod + ex @ net.w_sel_ex)
+            so = sh @ net.w_sel1 + net.b_sel1  # (Tn, 4)
+
+            sel = (selok != 0) & (so[:, 0] > np.float32(0.0))
+            if not np.any(sel):
+                return ForwardResult(target_slot=-1, percent=100, selected=sel, target_logits=tl)
 
         # Percent head on [global, target]
         pi = np.concatenate((hn[0], ht))[None, :]
@@ -415,7 +498,7 @@ class WaffleNNModel:
         return ForwardResult(target_slot=best, percent=pct, selected=sel, target_logits=tl)
 
 
-@functools.lru_cache(maxsize=4)
+@functools.lru_cache(maxsize=8)
 def load_waffle_nn_model(weights_path: str | Path = DEFAULT_WEIGHTS_PATH) -> WaffleNNModel:
     """Load and cache ``WaffleNNModel`` per process so multiple bot instances share unpacked weights."""
     return WaffleNNModel(Path(weights_path).resolve())

@@ -14,10 +14,20 @@ import numpy as np
 from galcon_bot_arena.sim import GalconSim, Order, RedirOrder, SendOrder
 
 from .model import (
+    AV1_S5_WEIGHTS_PATH,
     DEFAULT_WEIGHTS_PATH,
+    EXPAND1_WEIGHTS_PATH,
     IM5_CTL_WEIGHTS_PATH,
+    IM7_CTL_WEIGHTS_PATH,
+    NS1_WEIGHTS_PATH,
+    TUN2_WEIGHTS_PATH,
+    WAFFLENN_AV1_S5_VERSION,
+    WAFFLENN_EXPAND1_VERSION,
     WAFFLENN_IM5_VERSION,
+    WAFFLENN_IM7_VERSION,
     WAFFLENN_MAIN_ONLY_VERSION,
+    WAFFLENN_NS1_VERSION,
+    WAFFLENN_TUN2_VERSION,
     WAFFLENN_VERSION,
     ForwardResult,
     WaffleNNModel,
@@ -29,6 +39,9 @@ _MAPH = 320.0
 _UNITR = 6.0
 _SHAPEK = 1.75
 _HOP = 0.25
+_PRATE = 0.02
+_NGRID = 81
+_GRID_T = np.arange(_NGRID, dtype=np.float64) * 0.25
 _MAXP = 200
 _MAXF = 64
 _HORIZON = np.array([1.0, 3.0, 8.0], dtype=np.float64)
@@ -92,6 +105,247 @@ def _reach_add_vec(
     return contrib.sum(axis=0)
 
 
+def _grid_at(d: float) -> int:
+    k = int(math.ceil(d / 0.25 - 1e-5))
+    return 0 if k < 0 else k
+
+
+def _grid_scan(x_mat: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """Per-planet running maximum scan matching ``nnbot.vex:gridScan``."""
+    rmax = np.maximum.accumulate(x_mat, axis=1)
+    cnt = np.sum(rmax < 0.5, axis=1).astype(np.float64)
+    mx = rmax[:, -1]
+    return cnt, mx
+
+
+def _grow_cols(
+    p_cnt: int,
+    nf: int,
+    g_mat: np.ndarray,
+    f_gap: np.ndarray,
+    p_rel: np.ndarray,
+    p_ships: np.ndarray,
+    p_prod: np.ndarray,
+    inc0: np.ndarray,
+    inc1: np.ndarray,
+    eta0: np.ndarray,
+    eta1: np.ndarray,
+    f_ships: np.ndarray,
+    f_mine: np.ndarray,
+    f_tgt: np.ndarray,
+    tok: np.ndarray,
+) -> Tuple[float, float, float, float, float, float, float]:
+    """Fill planet token cols 47..72 and return 7 growth globals matching ``nnbot.vex:growCols``."""
+    inf0 = float(f_ships[f_mine].sum()) if nf > 0 else 0.0
+    inf1 = float(f_ships[~f_mine].sum()) if nf > 0 else 0.0
+
+    neut_prod = 0.0
+    neut_mine = 0.0
+    neut_theirs = 0.0
+
+    # --- 47 payback, 48/49 capture times, 50 race, 51/52 garrisons within 10s
+    for i in range(p_cnt):
+        mine = p_rel[i] == 0
+        enemy = p_rel[i] == 1
+        neut = p_rel[i] == 2
+        vis = float(p_ships[i])
+        if not mine:
+            tok[i, 47] = np.float32(min(vis / max(float(p_prod[i]) * _PRATE, 0.001), 60.0) / 60.0)
+        cap0 = 20.0
+        cap1 = 20.0
+        near0 = 0.0
+        near1 = 0.0
+        for sd in (0, 1):
+            owns = mine if sd == 0 else enemy
+            inc_s = float(inc0[i]) if sd == 0 else float(inc1[i])
+            inc_o = float(inc1[i]) if sd == 0 else float(inc0[i])
+            eta_s = float(eta0[i]) if sd == 0 else float(eta1[i])
+            if owns:
+                need = -vis + inc_o - inc_s
+            else:
+                need = vis + 1.0 - inc_s
+                if not neut:
+                    need += inc_o
+
+            other_mask = p_rel == sd
+            if other_mask[i]:
+                other_mask = other_mask.copy()
+                other_mask[i] = False
+            idx_o = np.flatnonzero(other_mask)
+            if len(idx_o) > 0:
+                ds = g_mat[idx_o, i]
+                sv = p_ships[idx_o]
+                near = float(sv[ds <= 10.0].sum())
+            else:
+                ds = np.empty(0, dtype=np.float64)
+                sv = np.empty(0, dtype=np.float64)
+                near = 0.0
+
+            cp = 20.0
+            if need <= 0.0:
+                cp = 0.0 if owns else min(eta_s, 20.0)
+            elif len(idx_o) > 0:
+                order = np.lexsort((sv, ds))
+                acc = 0.0
+                for o_idx in order:
+                    acc += float(sv[o_idx])
+                    if acc >= need:
+                        cp = min(float(ds[o_idx]), 20.0)
+                        break
+
+            if sd == 0:
+                cap0, near0 = cp, near
+            else:
+                cap1, near1 = cp, near
+
+        tok[i, 48] = np.float32(cap0 / 20.0)
+        tok[i, 49] = np.float32(cap1 / 20.0)
+        tok[i, 50] = np.float32((cap1 - cap0) / 20.0)
+        tok[i, 51] = np.float32(near1 / 100.0)
+        tok[i, 52] = np.float32(near0 / 100.0)
+        if neut:
+            pr = float(p_prod[i])
+            neut_prod += pr
+            if cap0 < cap1:
+                neut_mine += pr
+            if cap1 < cap0:
+                neut_theirs += pr
+
+    # --- 53..72: production-aware reinforcement over the 0..20s 0.25s grid
+    j0 = np.zeros((p_cnt, _NGRID), dtype=np.float64)
+    j1 = np.zeros((p_cnt, _NGRID), dtype=np.float64)
+    s0 = np.zeros((p_cnt, _NGRID), dtype=np.float64)
+    s1 = np.zeros((p_cnt, _NGRID), dtype=np.float64)
+    l0 = np.zeros((p_cnt, _NGRID), dtype=np.float64)
+    l1 = np.zeros((p_cnt, _NGRID), dtype=np.float64)
+    lsl0 = np.zeros(p_cnt, dtype=np.float64)
+    lsl1 = np.zeros(p_cnt, dtype=np.float64)
+    nv = np.zeros(p_cnt, dtype=np.float64)
+    kn0 = np.full(p_cnt, _NGRID - 1, dtype=np.intp)
+    kn1 = np.full(p_cnt, _NGRID - 1, dtype=np.intp)
+
+    p_gr = p_prod * _PRATE
+    mine_idx = np.flatnonzero(p_rel == 0)
+    enemy_idx = np.flatnonzero(p_rel == 1)
+    neut_idx = np.flatnonzero(p_rel == 2)
+
+    if len(mine_idx) > 0:
+        j0[mine_idx, 0] = p_ships[mine_idx]
+        s0[mine_idx, 0] = p_gr[mine_idx]
+        l0[mine_idx, 0] = p_ships[mine_idx]
+        lsl0[mine_idx] = p_gr[mine_idx]
+    if len(enemy_idx) > 0:
+        j1[enemy_idx, 0] = p_ships[enemy_idx]
+        s1[enemy_idx, 0] = p_gr[enemy_idx]
+        l1[enemy_idx, 0] = p_ships[enemy_idx]
+        lsl1[enemy_idx] = p_gr[enemy_idx]
+    if len(neut_idx) > 0:
+        nv[neut_idx] = p_ships[neut_idx]
+
+    # Scatter other owned planets onto the 0.25s grid
+    for i in range(p_cnt):
+        dm0 = 1e9
+        dm1 = 1e9
+        for j in mine_idx:
+            if j == i:
+                continue
+            d = float(g_mat[j, i])
+            if d < dm0:
+                dm0 = d
+            k = _grid_at(d)
+            if k < _NGRID:
+                gr = float(p_gr[j])
+                j0[i, k] += float(p_ships[j]) - gr * d
+                s0[i, k] += gr
+        for j in enemy_idx:
+            if j == i:
+                continue
+            d = float(g_mat[j, i])
+            if d < dm1:
+                dm1 = d
+            k = _grid_at(d)
+            if k < _NGRID:
+                gr = float(p_gr[j])
+                j1[i, k] += float(p_ships[j]) - gr * d
+                s1[i, k] += gr
+        if dm0 < 20.0:
+            kn0[i] = min(_grid_at(dm0), _NGRID - 1)
+        if dm1 < 20.0:
+            kn1[i] = min(_grid_at(dm1), _NGRID - 1)
+
+    if nf > 0:
+        f_k_mat = np.maximum(0, np.ceil(f_gap / 0.25 - 1e-5).astype(np.intp))  # (nf, P)
+        for q in range(nf):
+            sh = float(f_ships[q])
+            ft = int(f_tgt[q])
+            ks = f_k_mat[q]
+            valid_i = np.flatnonzero(ks < _NGRID)
+            if f_mine[q]:
+                if len(valid_i) > 0:
+                    j0[valid_i, ks[valid_i]] += sh
+                if ks[ft] < _NGRID:
+                    l0[ft, ks[ft]] += sh
+            else:
+                if len(valid_i) > 0:
+                    j1[valid_i, ks[valid_i]] += sh
+                if ks[ft] < _NGRID:
+                    l1[ft, ks[ft]] += sh
+
+    av0 = np.cumsum(j0, axis=1) + np.cumsum(s0, axis=1) * _GRID_T[None, :]
+    av1 = np.cumsum(j1, axis=1) + np.cumsum(s1, axis=1) * _GRID_T[None, :]
+    lo0 = np.cumsum(l0, axis=1) + lsl0[:, None] * _GRID_T[None, :]
+    lo1 = np.cumsum(l1, axis=1) + lsl1[:, None] * _GRID_T[None, :]
+    nm = nv[:, None]
+
+    capc0, best0 = _grid_scan(av0 - av1 - nm)
+    capc1, best1 = _grid_scan(av1 - av0 - nm)
+    frec0, peak0 = _grid_scan(av0 - nm - lo1)
+    frec1, peak1 = _grid_scan(av1 - nm - lo0)
+
+    p_rows = np.arange(p_cnt)
+    tok[:p_cnt, 53] = (av0[:, 8] / 100.0).astype(np.float32)
+    tok[:p_cnt, 54] = (av0[:, 16] / 100.0).astype(np.float32)
+    tok[:p_cnt, 55] = (av0[:, 32] / 100.0).astype(np.float32)
+    tok[:p_cnt, 56] = (av0[:, 64] / 100.0).astype(np.float32)
+    tok[:p_cnt, 57] = (av1[:, 8] / 100.0).astype(np.float32)
+    tok[:p_cnt, 58] = (av1[:, 16] / 100.0).astype(np.float32)
+    tok[:p_cnt, 59] = (av1[:, 32] / 100.0).astype(np.float32)
+    tok[:p_cnt, 60] = (av1[:, 64] / 100.0).astype(np.float32)
+
+    tok[:p_cnt, 65] = (av0[p_rows, kn0] / 100.0).astype(np.float32)
+    tok[:p_cnt, 66] = (av1[p_rows, kn0] / 100.0).astype(np.float32)
+    tok[:p_cnt, 67] = (av0[p_rows, kn1] / 100.0).astype(np.float32)
+    tok[:p_cnt, 68] = (av1[p_rows, kn1] / 100.0).astype(np.float32)
+
+    not_mine = p_rel != 0
+    not_enemy = p_rel != 1
+    tok[:p_cnt, 61] = np.where(not_mine, np.minimum(capc0, _NGRID - 1) * 0.25 / 20.0, 0.0).astype(np.float32)
+    tok[:p_cnt, 63] = np.where(not_mine, np.minimum(frec0, _NGRID - 1) * 0.25 / 20.0, 0.0).astype(np.float32)
+    tok[:p_cnt, 71] = np.where(not_mine, np.clip(peak0 / 100.0, -3.0, 3.0), 0.0).astype(np.float32)
+
+    tok[:p_cnt, 62] = np.where(not_enemy, np.minimum(capc1, _NGRID - 1) * 0.25 / 20.0, 0.0).astype(np.float32)
+    tok[:p_cnt, 64] = np.where(not_enemy, np.minimum(frec1, _NGRID - 1) * 0.25 / 20.0, 0.0).astype(np.float32)
+    tok[:p_cnt, 72] = np.where(not_enemy, np.clip(peak1 / 100.0, -3.0, 3.0), 0.0).astype(np.float32)
+
+    tok[:p_cnt, 69] = np.clip(best0 / 100.0, -3.0, 3.0).astype(np.float32)
+    tok[:p_cnt, 70] = np.clip(best1 / 100.0, -3.0, 3.0).astype(np.float32)
+
+    en_thr = (p_rel == 1) & (peak0 > 0.0)
+    my_thr = (p_rel == 0) & (peak1 > 0.0)
+    thr0 = float(np.minimum(peak0[en_thr], 300.0).sum()) if np.any(en_thr) else 0.0
+    thr1 = float(np.minimum(peak1[my_thr], 300.0).sum()) if np.any(my_thr) else 0.0
+
+    return (
+        inf0 / 500.0,
+        inf1 / 500.0,
+        neut_prod / 500.0,
+        neut_mine / 500.0,
+        neut_theirs / 500.0,
+        thr0 / 500.0,
+        thr1 / 500.0,
+    )
+
+
 class WaffleNNBot:
     """Waffle's Transformer RL bot (``reach6`` main net + ``opl1`` 10s opening net).
 
@@ -104,38 +358,48 @@ class WaffleNNBot:
         weights_path: str | Path = DEFAULT_WEIGHTS_PATH,
         use_opening_net: bool = True,
         margin_hold: bool = True,
+        limited: bool = False,
+        locked: bool = False,
         swap_t: Optional[float] = None,
         version: Optional[str] = None,
     ) -> None:
         self.weights_path = Path(weights_path)
         self.use_opening_net = bool(use_opening_net)
         self.margin_hold = bool(margin_hold)
+        self.limited = bool(limited)
+        self.locked = bool(locked)
         self.swap_t = None if swap_t is None else float(swap_t)
+        resolved = self.weights_path.resolve()
         if version is not None:
             self.version = str(version)
-        elif self.weights_path.resolve() == IM5_CTL_WEIGHTS_PATH.resolve():
+        elif resolved == AV1_S5_WEIGHTS_PATH.resolve():
+            self.version = WAFFLENN_AV1_S5_VERSION
+        elif resolved == EXPAND1_WEIGHTS_PATH.resolve():
+            self.version = WAFFLENN_EXPAND1_VERSION
+        elif resolved == IM7_CTL_WEIGHTS_PATH.resolve():
+            self.version = WAFFLENN_IM7_VERSION
+        elif resolved == TUN2_WEIGHTS_PATH.resolve():
+            self.version = WAFFLENN_TUN2_VERSION
+        elif resolved == NS1_WEIGHTS_PATH.resolve():
+            self.version = WAFFLENN_NS1_VERSION
+        elif resolved == IM5_CTL_WEIGHTS_PATH.resolve():
             self.version = WAFFLENN_IM5_VERSION
         else:
             self.version = WAFFLENN_VERSION if self.use_opening_net else WAFFLENN_MAIN_ONLY_VERSION
         self._model: WaffleNNModel = load_waffle_nn_model(self.weights_path)
         self._mirror_cache: Dict[Tuple[object, ...], bool] = {}
+        self._track_state: Dict[Tuple[object, ...], Tuple[float, Dict[int, int], bool]] = {}
 
     def reset(self) -> None:
         self._mirror_cache.clear()
+        self._track_state.clear()
 
-    def _get_mirror(self, sim: GalconSim, player: int, planet_ids: Sequence[int]) -> bool:
-        """Latch ego-centric x-mirror per ``(map_geometry, player)`` from starting home / top-prod planet.
-
-        Keying on immutable map geometry (rather than ``id(sim)``) ensures callers that
-        reconstruct a fresh ``GalconSim`` snapshot each tick (e.g. MiniZero's eval bridge)
-        latch the starting side reliably even if the home planet is later lost, and avoids
-        stale cache hits from Python ``id(sim)`` reuse across games.
-        """
+    def _geom_key(self, sim: GalconSim, player: int, planet_ids: Sequence[int]) -> Tuple[object, ...]:
         if planet_ids:
             p0 = sim.planets[planet_ids[0]]
             p1 = sim.planets[planet_ids[1]] if len(planet_ids) > 1 else p0
             pl = sim.planets[planet_ids[-1]]
-            geom_key: Tuple[object, ...] = (
+            return (
                 round(float(sim.width), 2),
                 round(float(sim.height), 2),
                 len(planet_ids),
@@ -150,8 +414,39 @@ class WaffleNNBot:
                 round(float(pl.y), 2),
                 int(player),
             )
+        return (id(sim), int(player))
+
+    def _track_lost_planet(
+        self, sim: GalconSim, player: int, planet_ids: Sequence[int], match_t: float
+    ) -> bool:
+        """Track whether ``player`` has lost any planet during this match (``nnbot.vex:Track``)."""
+        gkey = self._geom_key(sim, player, planet_ids)
+        prev = self._track_state.get(gkey)
+        if sim.tick == 0 or prev is None or match_t < prev[0] - 0.5:
+            owners = {pid: int(sim.planets[pid].owner) for pid in planet_ids}
+            lost = False
         else:
-            geom_key = (id(sim), int(player))
+            _, owners, lost = prev
+            for pid in planet_ids:
+                cur_ow = int(sim.planets[pid].owner)
+                old_ow = owners.get(pid)
+                if old_ow is not None and old_ow == player and cur_ow != player:
+                    lost = True
+                owners[pid] = cur_ow
+        self._track_state[gkey] = (match_t, owners, lost)
+        if len(self._track_state) > 64:
+            self._track_state = {gkey: self._track_state[gkey]}
+        return lost
+
+    def _get_mirror(self, sim: GalconSim, player: int, planet_ids: Sequence[int]) -> bool:
+        """Latch ego-centric x-mirror per ``(map_geometry, player)`` from starting home / top-prod planet.
+
+        Keying on immutable map geometry (rather than ``id(sim)``) ensures callers that
+        reconstruct a fresh ``GalconSim`` snapshot each tick (e.g. MiniZero's eval bridge)
+        latch the starting side reliably even if the home planet is later lost, and avoids
+        stale cache hits from Python ``id(sim)`` reuse across games.
+        """
+        geom_key = self._geom_key(sim, player, planet_ids)
 
         if sim.tick == 0 or geom_key not in self._mirror_cache:
             best_prod = -1.0
@@ -352,7 +647,13 @@ class WaffleNNBot:
         tok[:p_cnt, 17] = (np.minimum(den, _MAPW) / _MAPW).astype(np.float32)
         if tf >= 32:
             tok[:p_cnt, 24:30] = (arr / 100.0).astype(np.float32)
-        selok[:p_cnt] = (mine_p & (np.floor(p_ships + 0.5) > 0.0)).astype(np.float32)
+        if tf >= 73:
+            selok[:p_cnt] = (mine_p & (p_ships >= 1.0) & (np.floor(p_ships + 0.5) > 0.0)).astype(np.float32)
+        else:
+            selok[:p_cnt] = (mine_p & (np.floor(p_ships + 0.5) > 0.0)).astype(np.float32)
+
+        g_mat: Optional[np.ndarray] = None
+        f_gap: Optional[np.ndarray] = None
 
         # Fill fleet token features (rows P..P+F-1)
         if f_cnt > 0:
@@ -388,14 +689,13 @@ class WaffleNNBot:
                 tok[p_cnt:, 23] = (pf_r / 30.0).astype(np.float32)
                 tok[p_cnt:, 30] = (np.minimum(pf_e0, 20.0) / 20.0).astype(np.float32)
                 tok[p_cnt:, 31] = (np.minimum(pf_e1, 20.0) / 20.0).astype(np.float32)
-            if sim.allow_redirect:
+            if sim.allow_redirect and not self.limited:
                 selok[p_cnt:] = pf_mine.astype(np.float32)
 
-            # Fleet reach features (columns 32..37) matching nnbot.vex lines 393..509
+            # Fleet reach features (columns 32..37) matching nnbot.vex
             if tf >= 38:
                 g_mat = np.maximum(0.0, p_dist - p_rad[:, None] - p_rad[None, :]) / speed
                 np.fill_diagonal(g_mat, 0.0)
-                # Gap times from every active fleet q to every planet u: shape (nf, P)
                 dfx = px[None, :] - f_x[:, None]
                 dfy = py[None, :] - f_y[:, None]
                 f_gap = np.maximum(0.0, np.sqrt(dfx * dfx + dfy * dfy) - p_rad[None, :] - _UNITR) / speed
@@ -406,7 +706,6 @@ class WaffleNNBot:
                 )
                 p_idx_all = np.arange(p_cnt)
 
-                # Group picked fleet indices by unique target planet j to avoid redundant Dijkstras
                 dij_cache: Dict[
                     int,
                     Tuple[
@@ -426,7 +725,6 @@ class WaffleNNBot:
                             to_p, _ = _reach_dij(p_cnt, g_mat, p_rel, p_ships, j, sd, True)
                             ta_p, ca_p = _reach_dij(p_cnt, g_mat, p_rel, p_ships, j, sd, False)
 
-                            # Planet sources i != j owned by sd
                             src_p = np.flatnonzero((p_idx_all != j) & (p_rel == sd))
                             own_u = p_rel == sd
                             own_or_j = own_u | (p_idx_all == j)
@@ -465,21 +763,65 @@ class WaffleNNBot:
                         base_col = 32 + sd * 3
                         tok[p_cnt + k_slot, base_col : base_col + 3] = (reach_vals / 100.0).astype(np.float32)
 
-        glob = np.array(
-            [
-                match_t / 300.0,
-                my_ships / 500.0,
-                en_ships / 500.0,
-                my_prod / 500.0,
-                en_prod / 500.0,
-                my_n / 20.0,
-                en_n / 20.0,
-                (my_ships + 1.0) / (my_ships + en_ships + 2.0),
-                (my_prod + 1.0) / (my_prod + en_prod + 2.0),
-                float(f_cnt) / float(_MAXF),
-            ],
-            dtype=np.float32,
-        )
+        if tf >= 73:
+            lost_planet = self._track_lost_planet(sim, player, planet_ids, match_t)
+            if g_mat is None:
+                g_mat = np.maximum(0.0, p_dist - p_rad[:, None] - p_rad[None, :]) / speed
+                np.fill_diagonal(g_mat, 0.0)
+                if nf > 0:
+                    dfx = px[None, :] - f_x[:, None]
+                    dfy = py[None, :] - f_y[:, None]
+                    f_gap = np.maximum(0.0, np.sqrt(dfx * dfx + dfy * dfy) - p_rad[None, :] - _UNITR) / speed
+                else:
+                    f_gap = np.empty((0, p_cnt), dtype=np.float64)
+            assert f_gap is not None
+            g13, g14, g15, g16, g17, g19, g20 = _grow_cols(
+                p_cnt,
+                nf,
+                g_mat,
+                f_gap,
+                p_rel,
+                p_ships,
+                p_prod,
+                inc0,
+                inc1,
+                eta0,
+                eta1,
+                f_ships,
+                f_mine,
+                f_tgt,
+                tok,
+            )
+            any_neut = bool(np.any(neut_p))
+            lock_val = 0.0
+            if any_neut:
+                if self.locked:
+                    if my_ships > en_ships:
+                        lock_val = 1.0
+                elif not lost_planet:
+                    lock_val = 1.0
+            glob = np.zeros(21, dtype=np.float32)
+            glob[13] = g13
+            glob[14] = g14
+            glob[15] = g15
+            glob[16] = g16
+            glob[17] = g17
+            glob[18] = lock_val
+            glob[19] = g19
+            glob[20] = g20
+        else:
+            glob = np.zeros(10, dtype=np.float32)
+
+        glob[0] = match_t / 300.0
+        glob[1] = my_ships / 500.0
+        glob[2] = en_ships / 500.0
+        glob[3] = my_prod / 500.0
+        glob[4] = en_prod / 500.0
+        glob[5] = my_n / 20.0
+        glob[6] = en_n / 20.0
+        glob[7] = (my_ships + 1.0) / (my_ships + en_ships + 2.0)
+        glob[8] = (my_prod + 1.0) / (my_prod + en_prod + 2.0)
+        glob[9] = float(f_cnt) / float(_MAXF)
         return planet_ids, fleet_ids, tok, ftgt, selok, glob
 
     def decide(self, sim: GalconSim, player: int) -> Tuple[List[int], List[int], Optional[ForwardResult]]:
@@ -504,6 +846,8 @@ class WaffleNNBot:
             glob,
             net_index=net_idx,
             margin_hold=self.margin_hold,
+            limited=self.limited,
+            locked=self.locked,
         )
         return planet_ids, fleet_ids, res
 
@@ -529,8 +873,10 @@ class WaffleNNBot:
             if math.floor(p.ships * pct / 100.0 + 0.5) <= 0.0:
                 continue
             orders.append(SendOrder(src_id=pn, dst_id=tn, percent=pct))
+            if self.limited:
+                return orders
 
-        if sim.allow_redirect:
+        if sim.allow_redirect and not self.limited:
             for k, fn in enumerate(fleet_ids):
                 if not res.selected[p_cnt + k]:
                     continue

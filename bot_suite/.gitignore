@@ -1,0 +1,10 @@
+# Compiled C++ artifacts
+*/cpp/bot
+*/cpp/*.so
+*/cpp/*.dll
+*/cpp/*.exe
+*/cpp/*.o
+shared/wafflenn_cpp/*.so
+shared/wafflenn_cpp/*.o
+__pycache__/
+*.pyc
