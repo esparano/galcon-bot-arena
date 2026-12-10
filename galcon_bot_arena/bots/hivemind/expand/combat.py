@@ -152,8 +152,6 @@ def _simulate_full_attack_state(
         is_def = ow == defender
         p_own[i] = 1 if is_def else -1
         sh_i = ships_arr[i]
-        if live_owner == 0 and is_def and defender == root_player and i != target_idx:
-            sh_i = max(0.0, sh_i - tctx.reserved_by_idx[i])
         cd = cap_d_arr[i]
 
         if i == target_idx:
