@@ -21,7 +21,7 @@ class _PreFleet:
     orig_tp_owner: int
     orig_tp_ships: float
     fleet_obj: Fleet
-    redir_cache: Dict[int, Tuple[float, float, float]]
+    redir_cache: Dict[int, Tuple[float, float, float, float]]
     orig_eta: Tuple[float, float, float]
 
 

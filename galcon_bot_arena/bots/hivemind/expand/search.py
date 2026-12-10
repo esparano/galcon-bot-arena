@@ -267,10 +267,10 @@ def _find_step1_guaranteed_neutral(
                 if pf.orig_tp_idx == target_idx or tctx.allow_redirect:
                     eta_tup = pf.redir_cache.get(target_idx)
                     if eta_tup is None:
-                        t_m, h_f, h_t, _ = fleet_calibrated_eta_and_spread(
+                        t_m, h_f, h_t, obs_dt = fleet_calibrated_eta_and_spread(
                             pf.fleet_obj, target_p, tctx.sim, include_turn=(pf.orig_tp_idx != target_idx)
                         )
-                        eta_tup = (t_m * speed, h_f * speed, h_t * speed)
+                        eta_tup = (t_m * speed, h_f * speed, h_t * speed, obs_dt * speed)
                         pf.redir_cache[target_idx] = eta_tup
                     t_fl = eta_tup[0] / speed
                     if t_fl < best_t:

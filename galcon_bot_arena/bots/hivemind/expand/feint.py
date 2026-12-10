@@ -228,7 +228,7 @@ def _check_abortable_world2_safety(
             radius=max(3.0, min(14.0, 2.5 + 1.1 * math.sqrt(float(u_cnt)))),
             num_units=u_cnt,
         )
-        t_tp, h_f, h_t, _ = fleet_calibrated_eta_and_spread(vfl, cand_p, tctx.sim, include_turn=False)
+        t_tp, h_f, h_t, obs_dt = fleet_calibrated_eta_and_spread(vfl, cand_p, tctx.sim, include_turn=False)
         orig_eta = (t_tp * speed, h_f * speed, h_t * speed)
         extra_fleets.append(
             _PreFleet(
@@ -238,7 +238,7 @@ def _check_abortable_world2_safety(
                 orig_tp_owner=0,
                 orig_tp_ships=float(cand_p.ships),
                 fleet_obj=vfl,
-                redir_cache={cand_idx: orig_eta},
+                redir_cache={cand_idx: (t_tp * speed, h_f * speed, h_t * speed, obs_dt * speed)},
                 orig_eta=orig_eta,
             )
         )
@@ -275,7 +275,7 @@ def _check_abortable_world2_safety(
                         radius=fl.radius,
                         num_units=fl.num_units,
                     )
-                    t_tp_e, h_fe, h_te, _ = fleet_calibrated_eta_and_spread(nfl, tp, sim, include_turn=False)
+                    t_tp_e, h_fe, h_te, obs_e = fleet_calibrated_eta_and_spread(nfl, tp, sim, include_turn=False)
                     o_eta_e = (t_tp_e * speed, h_fe * speed, h_te * speed)
                     adv_fleets.append(
                         _PreFleet(
@@ -285,7 +285,7 @@ def _check_abortable_world2_safety(
                             orig_tp_owner=pf.orig_tp_owner,
                             orig_tp_ships=pf.orig_tp_ships,
                             fleet_obj=nfl,
-                            redir_cache={pf.orig_tp_idx: o_eta_e},
+                            redir_cache={pf.orig_tp_idx: (t_tp_e * speed, h_fe * speed, h_te * speed, obs_e * speed)},
                             orig_eta=o_eta_e,
                         )
                     )
@@ -444,6 +444,17 @@ def try_abort_conditional_mirror(
     # Pick representative fleet (largest) for calibrated turn+obstacle ETA & tunnel routing
     rep_fl = max(abort_fls, key=lambda fl: fl.ships)
     tot_ab = sum(fl.ships for fl in abort_fls)
+    eta_by_idx: Dict[int, float] = {}
+
+    def _eta_to(idx: int) -> float:
+        v = eta_by_idx.get(idx)
+        if v is None:
+            v = fleet_calibrated_eta_and_spread(
+                rep_fl, sim.planets[tctx.planet_ids[idx]], sim, include_turn=True
+            )[0]
+            eta_by_idx[idx] = v
+        return v
+
     if (
         0 <= strict_worst_idx < tctx.n
         and root.owner[strict_worst_idx] == ctx.player
@@ -451,22 +462,17 @@ def try_abort_conditional_mirror(
     ):
         dst_idx = strict_worst_idx
     else:
-        dst_idx = min(
-            owned_idxs,
-            key=lambda i: fleet_calibrated_eta_and_spread(
-                rep_fl, sim.planets[tctx.planet_ids[i]], sim, include_turn=True
-            )[0],
-        )
+        dst_idx = min(owned_idxs, key=_eta_to)
     # Check if redirecting to an intermediate owned hub H and tunneling H -> dst is faster!
     dst_pid = tctx.planet_ids[dst_idx]
-    t_best = fleet_calibrated_eta_and_spread(rep_fl, sim.planets[dst_pid], sim, include_turn=True)[0]
+    t_best = _eta_to(dst_idx)
     t_my_root = root.t1 if ctx.player == 1 else root.t2
     actual_dst_pid = dst_pid
     for h_idx in owned_idxs:
         if h_idx == dst_idx:
             continue
         h_pid = tctx.planet_ids[h_idx]
-        t_to_h = fleet_calibrated_eta_and_spread(rep_fl, sim.planets[h_pid], sim, include_turn=True)[0]
+        t_to_h = _eta_to(h_idx)
         t_h_to_dst = (
             t_my_root.dist_for_ships_with_relay_by_idx(h_idx, dst_idx, tot_ab, tctx.relay_dist) / tctx.speed
         )
@@ -530,8 +536,10 @@ def try_conditional_mirror_prelaunch(
     tunnel_bound_cushion: float,
 ) -> Tuple[List[Tuple[int, str, float, float]], _ExpandState, List[int], bool]:
     """Piece 2 (Redirect ON): Feint-proof Conditional Mirror Pre-Launch (Timing Guard + World-1 + World-2)."""
+    rem_ms = time_budget_ms - (time.perf_counter() - t_start) * 1000.0
+    if rem_ms < 1.0:
+        return plan_entries, final_state, strict_nash_pv, False
     tc_c, rt_c, m_c = get_commit_world(None)
-    rem_ms = max(2.5, time_budget_ms - (time.perf_counter() - t_start) * 1000.0)
     cond_entries, cond_state = plan_fn(
         ctx, tc_c, rt_c, horizon_T, m_c, budget_ms_override=rem_ms, max_steps=1
     )

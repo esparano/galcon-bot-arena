@@ -811,15 +811,23 @@ class MapTunnels:
         id_to_idx = self.geom.id_to_idx
         pids = self.geom.planet_ids
         al = self.alias_idx
+        tun = self.tunnelable
         for fid in friendly_ids:
             fi = id_to_idx[fid]
-            al_f = al[fi]
             is_front = False
-            for eid in enemy_ids:
-                a_id = pids[al_f[id_to_idx[eid]]]
-                if a_id not in friendly_set:
-                    is_front = True
-                    break
+            if tun[fi]:
+                al_f = al[fi]
+                for eid in enemy_ids:
+                    a_id = pids[al_f[id_to_idx[eid]]]
+                    if a_id not in friendly_set:
+                        is_front = True
+                        break
+            else:
+                for eid in enemy_ids:
+                    _, hop = self._neutral_best_hop(fi, id_to_idx[eid])
+                    if pids[hop] not in friendly_set:
+                        is_front = True
+                        break
             if is_front:
                 fronts.append(sim.planets[fid])
         return fronts

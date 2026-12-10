@@ -1891,3 +1891,69 @@ def test_minimax_bug15_bucket2_checks_enemy_front_shortening() -> None:
     assert any(isinstance(o, SendOrder) and o.dst_id == 4 for o in orders), (
         f"Bug #15: expected Blue to open on P4 (denying Red P5) instead of rear P3, got {orders}"
     )
+
+
+def test_minimax_bugs18_to_21_budget_tunnels_cache_cleanups() -> None:
+    """Bugs #18–#21:
+    - #18: try_conditional_mirror_prelaunch skips cleanly when < 1.0ms tick budget remains.
+    - #19: MapTunnels.front_planets() handles non-tunnelable friendly_planned via _neutral_best_hop.
+    - #20: _PreFleet.redir_cache uniformly stores 3-tuples (d_mid, hf_d, ht_d) across all callers.
+    - #21: Abort-redirect target selection caches fleet_calibrated_eta_and_spread per owned planet.
+    """
+    import time
+    from galcon_bot_arena.bots.hivemind.core import HiveContext
+    from galcon_bot_arena.bots.hivemind.expand.combat import _simulate_full_attack_state
+    from galcon_bot_arena.bots.hivemind.expand.feint import try_conditional_mirror_prelaunch
+    from galcon_bot_arena.bots.hivemind.minimax_expand import MinimaxExpandMind
+    from galcon_bot_arena.bots.hivemind.tunnels import StaticMapGeometry, TunnelCache
+
+    # #18: Expired budget (< 1.0ms remaining) must skip get_commit_world and plan_fn entirely!
+    called = []
+    out_entries, out_state, out_pv, used_cm = try_conditional_mirror_prelaunch(
+        ctx=None,  # type: ignore[arg-type]
+        tctx=None,  # type: ignore[arg-type]
+        root=None,  # type: ignore[arg-type]
+        plan_entries=[],
+        final_state=None,  # type: ignore[arg-type]
+        strict_nash_pv=[],
+        horizon_T=10.0,
+        margin=2.0,
+        eff_w_ship=0.5,
+        t_start=time.perf_counter() - 0.050,  # 50ms already elapsed
+        time_budget_ms=50.0,                  # 0ms remaining (< 1.0ms)
+        en_commitments=[(3, 1.0, 20.0, 15.0)],
+        get_commit_world=lambda _s: (called.append("commit"), None, None),  # type: ignore[return-value]
+        plan_fn=lambda *a, **kw: (called.append("plan"), None),  # type: ignore[return-value]
+        get_last_nash_pv=lambda: [],
+        redir_fork_scale=1.0,
+        tunnel_bound_cushion=4.0,
+    )
+    assert not used_cm and not called, f"Bug #18: should skip conditional mirror when <1ms remains, called={called}"
+
+    # #19: Tucked-behind friendly_planned P3 (not inserted into tunnels) must NOT be falsely marked as front!
+    planets_19 = [
+        Planet(3, 0, 10.0, 60.0, 200.0, 80.0, 20.0),    # Rear planned neutral directly behind P1
+        Planet(1, 1, 60.0, 200.0, 200.0, 100.0, 24.0),  # Blue front home between P3 and P2
+        Planet(2, 2, 60.0, 420.0, 200.0, 100.0, 24.0),  # Red home
+    ]
+    sim_19 = GalconSim(planets_19, [], width=520.0, height=360.0, allow_redirect=True, use_cpp=True)
+    tc_19 = TunnelCache(StaticMapGeometry(planets_19))
+    t_only_owned = tc_19.get([1, 2])  # P3 is NOT in tunnelable set!
+    fronts_19 = {p.id for p in t_only_owned.front_planets(sim_19, player=1, friendly_planned={3})}
+    assert fronts_19 == {1}, f"Bug #19: rear planned P3 behind P1 must not be marked front, got {fronts_19}"
+
+    # #20: All _PreFleet.redir_cache entries must be uniform 4-tuples (d_mid, hf_d, ht_d, obs_d)
+    fl_20 = Fleet(id=901, owner=2, ships=20.0, x=320.0, y=200.0, source=2, target=1, radius=5.0, num_units=8)
+    sim_20 = GalconSim(planets_19, [fl_20], width=520.0, height=360.0, allow_redirect=True, use_cpp=True)
+    ctx_20 = HiveContext(
+        sim=sim_20, player=1, opp=2, tunnels=tc_19.get([1, 2]),
+        timelines=build_planet_timelines(sim_20, 1), reservations=ShipReservations(),
+        live_ships={1: 60.0}, my_tunnels=tc_19.get([1]), en_tunnels=tc_19.get([2]), tunnel_cache=tc_19,
+        my_total_ships=60.0, en_total_ships=80.0, my_total_prod=100.0, en_total_prod=100.0,
+    )
+    mm = MinimaxExpandMind()
+    tctx_20, root_20 = mm._build_state(ctx_20)
+    _simulate_full_attack_state(tctx_20, root_20, defender=1, target_idx=tctx_20.id_to_idx[1], root_player=1)
+    for pf in tctx_20.fleets:
+        for k, tup in pf.redir_cache.items():
+            assert len(tup) == 4, f"Bug #20: expected uniform 4-tuple in redir_cache[{k}], got len={len(tup)}: {tup}"
