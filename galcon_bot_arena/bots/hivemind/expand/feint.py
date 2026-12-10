@@ -186,19 +186,31 @@ def _check_abortable_world2_safety(
     for _d_f, si, av in srcs:
         if rem <= 1e-6:
             break
-        take = min(rem, av)
-        if take < 1.0 - 1e-6:
+        raw_take = min(rem, av)
+        if raw_take < 1.0 - 1e-6:
             continue
+        # Quantize launch to Galcon 2's actual 5% send increment so turnaround safety accounts
+        # for real send overshoot pulled off the defending source planet.
+        tot_src = max(1.0, root.ships[si])
+        pct = min(100, max(5, int(math.ceil((raw_take / tot_src) * 20.0)) * 5))
+        q_take = min(tot_src, float(math.floor(tot_src * pct / 100.0)))
+        if q_take < raw_take - 1e-6 and pct < 100:
+            pct = min(100, pct + 5)
+            q_take = min(tot_src, float(math.floor(tot_src * pct / 100.0)))
+        take = max(raw_take, q_take)
         rem -= take
         ships_w2[si] = max(0.0, ships_w2[si] - take)
 
         src_pid = tctx.planet_ids[si]
+        src_r = float(tctx.sim.planets[src_pid].radius)
         sx, sy = tctx.xs[si], tctx.ys[si]
         dx = tctx.xs[cand_idx] - sx
         dy = tctx.ys[cand_idx] - sy
         seg = math.hypot(dx, dy)
         if seg > 1e-6:
-            d_out = min(seg * 0.80, t_out_max * speed)
+            # Ships spawn on the source planet's front surface, not its center.
+            max_out = max(src_r, seg - float(cand_p.radius) - 1.0)
+            d_out = min(max_out, src_r + t_out_max * speed)
             ax = sx + dx * (d_out / seg)
             ay = sy + dy * (d_out / seg)
         else:
@@ -234,6 +246,54 @@ def _check_abortable_world2_safety(
     if rem > 1e-3 or not extra_fleets:
         return False, -999.0
 
+    # Advance enemy neutral-bound fleets along fleet -> target by t_e_front * speed so the
+    # turnaround check evaluates from where the enemy fleet will actually be if it snaps onto
+    # us at the last moment (critical when the enemy's fake target is mid-map closer to us).
+    opp = 2 if player == 1 else 1
+    sim = tctx.sim
+    if t_e_front > 1e-4 and tctx.fleets:
+        adv_fleets: List[_PreFleet] = []
+        for pf in tctx.fleets:
+            if pf.owner == opp and pf.orig_tp_owner == 0 and pf.fleet_obj is not None:
+                fl = pf.fleet_obj
+                tp = sim.planets[fl.target]
+                edx = float(tp.x) - float(fl.x)
+                edy = float(tp.y) - float(fl.y)
+                eseg = math.hypot(edx, edy)
+                d_adv = min(max(0.0, eseg - float(tp.radius) - 1.0), t_e_front * speed)
+                if eseg > 1e-6 and d_adv > 1e-4:
+                    nx = float(fl.x) + edx * (d_adv / eseg)
+                    ny = float(fl.y) + edy * (d_adv / eseg)
+                    nfl = Fleet(
+                        id=fl.id,
+                        owner=fl.owner,
+                        ships=fl.ships,
+                        x=nx,
+                        y=ny,
+                        source=fl.source,
+                        target=fl.target,
+                        radius=fl.radius,
+                        num_units=fl.num_units,
+                    )
+                    t_tp_e, h_fe, h_te, _ = fleet_calibrated_eta_and_spread(nfl, tp, sim, include_turn=False)
+                    o_eta_e = (t_tp_e * speed, h_fe * speed, h_te * speed)
+                    adv_fleets.append(
+                        _PreFleet(
+                            owner=pf.owner,
+                            ships=pf.ships,
+                            orig_tp_idx=pf.orig_tp_idx,
+                            orig_tp_owner=pf.orig_tp_owner,
+                            orig_tp_ships=pf.orig_tp_ships,
+                            fleet_obj=nfl,
+                            redir_cache={pf.orig_tp_idx: o_eta_e},
+                            orig_eta=o_eta_e,
+                        )
+                    )
+                    continue
+            adv_fleets.append(pf)
+    else:
+        adv_fleets = list(tctx.fleets)
+
     root_w2 = _ExpandState(
         owner=root.owner,
         ships=ships_w2,
@@ -243,7 +303,7 @@ def _check_abortable_world2_safety(
         t1=root.t1,
         t2=root.t2,
     )
-    tctx_w2 = replace(tctx, fleets=list(tctx.fleets) + extra_fleets)
+    tctx_w2 = replace(tctx, fleets=adv_fleets + extra_fleets)
     safe, wmin, _ = _check_condition1_safety(
         tctx_w2,
         root_w2,

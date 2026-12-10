@@ -1584,3 +1584,34 @@ def test_minimax_bug9_no_partial_neutral_fleet_double_count() -> None:
     assert root_9b.owner[p3_9b] == 0 and root_9b.ships[p3_9b] == 44.0, (
         f"5-ship fleet in conditional_mirror_pids must NOT falsely capture 44-ship P3: owner={root_9b.owner[p3_9b]}, ships={root_9b.ships[p3_9b]}"
     )
+
+
+def test_minimax_bug10_feint_world2_advances_enemy_and_quantizes() -> None:
+    """Bug #10: Turnaround safety check must advance enemy neutral fleets toward mid-map targets,
+    quantize launch cost to 5% increments, and measure outward detour from the source planet surface."""
+    from galcon_bot_arena.bots.hivemind import DefendMind, HiveMindBot, HiveMindParams, PassMind, SnipeMind
+    from galcon_bot_arena.bots.hivemind.minimax_expand import MinimaxExpandMind
+
+    planets = [
+        Planet(5, 1, 76.0, 195.0, 200.0, 100.0, 24.0),   # Blue rear home
+        Planet(1, 1, 26.0, 300.0, 200.0, 100.0, 22.0),   # Blue front planet
+        Planet(3, 0, 38.0, 30.0, 200.0, 260.0, 24.0),    # Juicy rear neutral behind P5
+        Planet(4, 0, 62.0, 345.0, 125.0, 60.0, 20.0),    # Mid-map neutral right next to Blue front P1
+        Planet(2, 2, 110.0, 585.0, 200.0, 180.0, 26.0),  # Red home
+    ]
+    sim = GalconSim(planets, [], width=618.0, height=412.0, allow_redirect=True, max_ticks=64, use_cpp=True)
+    mm = MinimaxExpandMind(time_budget_ms=50.0)
+    bot = HiveMindBot(minds=[DefendMind(), SnipeMind(), mm, PassMind()], params=HiveMindParams())
+    for t in range(56):
+        o1 = bot.act(sim, 1)
+        o2 = []
+        if t == 0:
+            o2 = [SendOrder(src_id=2, dst_id=4, percent=70)]
+        elif t == 14:
+            fids = [f.id for f in sim.fleets.values() if f.owner == 2]
+            o2 = [RedirOrder(fleet_id=fid, dst_id=1) for fid in fids] + [SendOrder(src_id=2, dst_id=1, percent=100)]
+        elif t > 14 and t % 4 == 0 and sim.planets[2].owner == 2 and sim.planets[2].ships >= 5:
+            o2 = [SendOrder(src_id=2, dst_id=1, percent=100)]
+        sim.step({1: o1, 2: o2})
+        assert sim.planets[1].owner == 1, f"Blue fell for Bug #10 mid-map feint trap and lost front P1 at tick {t}!"
+    assert sim.planets[5].owner == 1 and sim.planets[1].owner == 1
