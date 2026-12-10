@@ -393,17 +393,21 @@ class CanonicalLadder:
             for r in cand_bots[-max(0, int(top_bots)):]:
                 kept_bots[r.player_id] = r
 
-            # Fill any wide Elo gap (>= bot_min_gap) between consecutive kept bots with the best midpoint bot
+            # Fill any wide Elo gap (>= effective_bot_gap) between consecutive kept bots with the best midpoint bot.
+            # On very wide ladders (e.g. 48p spanning 2800+ Elo), scale the gap floor proportionally so the
+            # curated benchmark roster stays lean (<= 10 bots) instead of over-filling low-tier bands.
             if bot_min_gap > 0 and len(kept_bots) >= 2:
+                elo_span = max(0.0, cand_bots[-1].elo - cand_bots[0].elo)
+                effective_bot_gap = max(float(bot_min_gap), elo_span / 5.5)
                 changed = True
                 while changed:
                     changed = False
                     ordered = sorted(kept_bots.values(), key=lambda r: (r.elo, r.player_id))
                     for lo, hi in zip(ordered, ordered[1:]):
-                        if (hi.elo - lo.elo) < bot_min_gap:
+                        if (hi.elo - lo.elo) < effective_bot_gap:
                             continue
                         mid = 0.5 * (lo.elo + hi.elo)
-                        margin = 0.35 * bot_min_gap
+                        margin = 0.35 * effective_bot_gap
                         between = [
                             r
                             for r in cand_bots
