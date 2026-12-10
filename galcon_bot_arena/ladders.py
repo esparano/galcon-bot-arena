@@ -338,8 +338,8 @@ class CanonicalLadder:
         ckpt_min_gap: float = 115.0,
         top_bots: int = 2,
         top_checkpoints: int = 2,
-        prefer_bots: Sequence[str] = ("sparky", "waffleopt", "wafflenn", "wafflenn_im5", "gen8_search", "hivemind"),
-        exclude_bots: Sequence[str] = ("pass", "wafflenn_main", "waffle", "sparkyn", "gen8_pure"),
+        prefer_bots: Sequence[str] = ("sparky", "waffleopt", "wafflenn", "wafflenn_im5", "wafflenn_im7", "wafflenn_av1_s5", "gen8_search", "hivemind"),
+        exclude_bots: Sequence[str] = ("pass", "wafflenn_main", "wafflenn_im5", "wafflenn_tun2", "wafflenn_ns1", "waffle", "sparkyn", "gen8_pure"),
         kinds: Optional[Sequence[str]] = None,
     ) -> List[CanonicalRung]:
         """Return a deduplicated, well-spaced subset of rungs for fast Elo evaluation & tournaments.
@@ -366,7 +366,13 @@ class CanonicalLadder:
             # Only drop duplicate family variants if their preferred sibling exists on this ladder
             avail_types = {(r.bot_type or r.player_id.removeprefix("bot:")).lower() for r in raw_bots}
             effective_excluded = set(excluded)
-            for dup, pref in (("wafflenn_main", "wafflenn"), ("waffle", "waffleopt"), ("sparkyn", "sparky"), ("gen8_pure", "gen8_search")):
+            for dup, pref in (
+                ("wafflenn_main", "wafflenn"),
+                ("wafflenn_im5", "wafflenn_im7"),
+                ("waffle", "waffleopt"),
+                ("sparkyn", "sparky"),
+                ("gen8_pure", "gen8_search"),
+            ):
                 if pref not in avail_types:
                     effective_excluded.discard(dup)
 

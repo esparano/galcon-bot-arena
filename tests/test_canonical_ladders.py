@@ -147,11 +147,20 @@ def test_curate_benchmark_rungs_deduplicates_all_canonical_ladders():
         assert "bot:waffleopt" in ids or "bot:waffle" in ids
         assert "bot:wafflenn" in ids
         if canon.sim_config.get("allow_redirect", False):
-            assert "bot:wafflenn_im5" in ids
+            raw_ids = {r.player_id for r in canon.bot_rungs}
+            if "bot:wafflenn_im7" in raw_ids:
+                assert "bot:wafflenn_im7" in ids
+                assert "bot:wafflenn_im5" not in ids
+            else:
+                assert "bot:wafflenn_im5" in ids
+            if "bot:wafflenn_av1_s5" in raw_ids:
+                assert "bot:wafflenn_av1_s5" in ids
             if int(canon.sim_config.get("num_planets", 0)) <= 32:
                 assert "bot:gen8_search" in ids
                 assert "bot:gen8_pure" not in ids
         assert "bot:wafflenn_main" not in ids
+        assert "bot:wafflenn_tun2" not in ids
+        assert "bot:wafflenn_ns1" not in ids
         assert "bot:pass" not in ids
         assert 5 <= len(bots) <= 10
 
