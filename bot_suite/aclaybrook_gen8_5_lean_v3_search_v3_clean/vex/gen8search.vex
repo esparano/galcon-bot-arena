@@ -1,0 +1,1275 @@
+package gen8search
+
+import (
+	"galcon"
+	"gen8"
+)
+
+// Pure-VEX implementation of AClaybrook's Gen 8.5 Lean v3 Search v3_clean
+// (`AClaybrook/galcon@099e192`, `GalconGen8SearchAgent`).
+//
+// Imports the pure-VEX transformer weights & forward pass from package `gen8`
+// and adds:
+//   - Self-contained 20 Hz Galcon forward-rollout simulator (5 substeps/tick)
+//   - Exact `sim_eval_heuristic` (0.45*ship + 0.90*fut_ship + 0.50*prod + 1.10*fut_prod, tanh)
+//   - Top-K AR continuation candidates + HOLD + disjoint combo + opening split
+//   - Opponent reply modeling + high-confidence early skip (0.94)
+//   - 1-ply lookahead (H=10 open / H=8 mid) + active 2-ply reactive tiebreak (step=3, H=6)
+
+const SEARCH_START_T = 2.0
+const TOP_K = 3
+const MAX_CANDS = 6
+const HORIZON_OPEN = 10
+const HORIZON_MID = 8
+const HEUR_HORIZON = 24
+const VAL_W_MID = 0.95
+const VAL_W_OPEN = 0.88
+const PRIOR_W = 0.025
+const CONF_SKIP = 0.94
+const MARGIN_1PLY = 0.035
+const MARGIN_2PLY = 0.025
+const PLY2_STEP = 3
+const PLY2_HORIZON = 6
+const TIE_EPS = 1e-6
+
+// ============================================================================
+// Lightweight 20 Hz Forward-Rollout Simulator
+// ============================================================================
+
+type SimState struct {
+	W          float
+	H          float
+	Speed      float
+	TickDt     float
+	Tick       int
+	MaxTicks   int
+	NextFid    int
+	AllowRedir bool
+	Done       bool
+	Winner     int
+
+	PId   []int
+	POwn  []int
+	PSh   []float
+	PX    []float
+	PY    []float
+	PPr   []float
+	PRad  []float
+
+	FId     []int
+	FOwn    []int
+	FTgtIdx []int
+	FSh     []float
+	FX      []float
+	FY      []float
+	FRad    []float
+}
+
+func findPIdx(pId []int, id int) int {
+	for i := 0; i < len(pId); i++ {
+		if pId[i] == id {
+			return i
+		}
+	}
+	return -1
+}
+
+func NewSim(
+	pId, pOwn []int, pSh, pX, pY, pPr, pRad []float,
+	fId, fOwn []int, fSh, fX, fY []float, fTgtId []int, fRad []float,
+	w, h, speed float, tick int, tickDt float, maxTicks int, allowRedir bool,
+) SimState {
+	s := SimState{
+		W: w, H: h, Speed: speed, TickDt: tickDt,
+		Tick: tick, MaxTicks: maxTicks, AllowRedir: allowRedir,
+	}
+	np := len(pId)
+	s.PId = make([]int, np)
+	s.POwn = make([]int, np)
+	s.PSh = make([]float, np)
+	s.PX = make([]float, np)
+	s.PY = make([]float, np)
+	s.PPr = make([]float, np)
+	s.PRad = make([]float, np)
+	for i := 0; i < np; i++ {
+		s.PId[i] = pId[i]
+		s.POwn[i] = pOwn[i]
+		s.PSh[i] = pSh[i]
+		s.PX[i] = pX[i]
+		s.PY[i] = pY[i]
+		s.PPr[i] = pPr[i]
+		s.PRad[i] = pRad[i]
+	}
+
+	maxFid := 999
+	s.FId = make([]int, 0)
+	s.FOwn = make([]int, 0)
+	s.FTgtIdx = make([]int, 0)
+	s.FSh = make([]float, 0)
+	s.FX = make([]float, 0)
+	s.FY = make([]float, 0)
+	s.FRad = make([]float, 0)
+	for i := 0; i < len(fId); i++ {
+		if fId[i] > maxFid {
+			maxFid = fId[i]
+		}
+		ti := findPIdx(s.PId, fTgtId[i])
+		if ti < 0 || fSh[i] <= 0.0 {
+			continue
+		}
+		s.FId = append(s.FId, fId[i])
+		s.FOwn = append(s.FOwn, fOwn[i])
+		s.FTgtIdx = append(s.FTgtIdx, ti)
+		s.FSh = append(s.FSh, fSh[i])
+		s.FX = append(s.FX, fX[i])
+		s.FY = append(s.FY, fY[i])
+		s.FRad = append(s.FRad, fRad[i])
+	}
+	s.NextFid = maxFid + 1
+	return s
+}
+
+func CloneSim(src SimState) SimState {
+	dst := SimState{
+		W: src.W, H: src.H, Speed: src.Speed, TickDt: src.TickDt,
+		Tick: src.Tick, MaxTicks: src.MaxTicks, NextFid: src.NextFid,
+		AllowRedir: src.AllowRedir, Done: src.Done, Winner: src.Winner,
+	}
+	np := len(src.PId)
+	dst.PId = make([]int, np)
+	dst.POwn = make([]int, np)
+	dst.PSh = make([]float, np)
+	dst.PX = make([]float, np)
+	dst.PY = make([]float, np)
+	dst.PPr = make([]float, np)
+	dst.PRad = make([]float, np)
+	for i := 0; i < np; i++ {
+		dst.PId[i] = src.PId[i]
+		dst.POwn[i] = src.POwn[i]
+		dst.PSh[i] = src.PSh[i]
+		dst.PX[i] = src.PX[i]
+		dst.PY[i] = src.PY[i]
+		dst.PPr[i] = src.PPr[i]
+		dst.PRad[i] = src.PRad[i]
+	}
+	nf := len(src.FId)
+	dst.FId = make([]int, nf)
+	dst.FOwn = make([]int, nf)
+	dst.FTgtIdx = make([]int, nf)
+	dst.FSh = make([]float, nf)
+	dst.FX = make([]float, nf)
+	dst.FY = make([]float, nf)
+	dst.FRad = make([]float, nf)
+	for i := 0; i < nf; i++ {
+		dst.FId[i] = src.FId[i]
+		dst.FOwn[i] = src.FOwn[i]
+		dst.FTgtIdx[i] = src.FTgtIdx[i]
+		dst.FSh[i] = src.FSh[i]
+		dst.FX[i] = src.FX[i]
+		dst.FY[i] = src.FY[i]
+		dst.FRad[i] = src.FRad[i]
+	}
+	return dst
+}
+
+func ApplyOrders(s SimState, player int, ords []gen8.Order) SimState {
+	for i := 0; i < len(ords); i++ {
+		o := ords[i]
+		if o.Kind == 1 {
+			if o.SrcId == o.DstId {
+				continue
+			}
+			si := findPIdx(s.PId, o.SrcId)
+			di := findPIdx(s.PId, o.DstId)
+			if si < 0 || di < 0 || s.POwn[si] != player || s.PSh[si] < 1.0-TIE_EPS {
+				continue
+			}
+			pct := o.Percent
+			if pct < 1 {
+				pct = 1
+			} else if pct > 100 {
+				pct = 100
+			}
+			sent := floor(s.PSh[si]*float(pct)/100.0 + 0.5)
+			if sent > s.PSh[si] {
+				sent = s.PSh[si]
+			}
+			if sent < 1.0-TIE_EPS {
+				continue
+			}
+			s.PSh[si] = max(0.0, s.PSh[si]-sent)
+			dx := s.PX[di] - s.PX[si]
+			dy := s.PY[di] - s.PY[si]
+			d := sqrt(dx*dx + dy*dy)
+			hx := 1.0
+			hy := 0.0
+			if d > 1e-6 {
+				hx = dx / d
+				hy = dy / d
+			}
+			sr := s.PRad[si] + gen8.SHIP_RAD
+			parts := floor(min(sent, sqrt(17.0*sent)))
+			if parts < 1.0 {
+				parts = 1.0
+			}
+			frad := 0.0
+			if parts > 1.0 {
+				frad = gen8.SHIP_RAD * sqrt(parts) * 0.85
+			}
+			s.FId = append(s.FId, s.NextFid)
+			s.NextFid++
+			s.FOwn = append(s.FOwn, player)
+			s.FTgtIdx = append(s.FTgtIdx, di)
+			s.FSh = append(s.FSh, sent)
+			s.FX = append(s.FX, s.PX[si]+hx*sr)
+			s.FY = append(s.FY, s.PY[si]+hy*sr)
+			s.FRad = append(s.FRad, frad)
+		} else if o.Kind == 2 && s.AllowRedir {
+			di := findPIdx(s.PId, o.DstId)
+			if di < 0 {
+				continue
+			}
+			for f := 0; f < len(s.FId); f++ {
+				if s.FId[f] == o.SrcId && s.FOwn[f] == player && s.FTgtIdx[f] != di {
+					s.FTgtIdx[f] = di
+					break
+				}
+			}
+		}
+	}
+	return s
+}
+
+func StepOneTick(s SimState) SimState {
+	if s.Done {
+		return s
+	}
+	np := len(s.PId)
+	substeps := 5
+	subDt := s.TickDt / float(substeps)
+	subStep := s.Speed * subDt
+
+	arr0 := make([]float, np)
+	arr1 := make([]float, np)
+	arr2 := make([]float, np)
+	dirty := make([]int, np)
+
+	for sub := 0; sub < substeps; sub++ {
+		for i := 0; i < np; i++ {
+			if s.POwn[i] > 0 {
+				s.PSh[i] += (s.PPr[i] / gen8.PROD_DIV) * subDt
+			}
+			arr0[i] = 0.0
+			arr1[i] = 0.0
+			arr2[i] = 0.0
+			dirty[i] = 0
+		}
+
+		for f := 0; f < len(s.FId); f++ {
+			if s.FSh[f] <= 0.0 {
+				continue
+			}
+			ti := s.FTgtIdx[f]
+			dx := s.PX[ti] - s.FX[f]
+			dy := s.PY[ti] - s.FY[f]
+			d := sqrt(dx*dx + dy*dy)
+			if d <= subStep {
+				s.FX[f] = s.PX[ti]
+				s.FY[f] = s.PY[ti]
+				d = 0.0
+			} else if d > 0.0 {
+				s.FX[f] += (dx / d) * subStep
+				s.FY[f] += (dy / d) * subStep
+				d -= subStep
+			}
+			landR := s.PRad[ti] + gen8.SHIP_RAD + 1e-6
+			if d <= landR {
+				if dirty[ti] == 0 {
+					dirty[ti] = 1
+					if s.POwn[ti] == 0 {
+						arr0[ti] += s.PSh[ti]
+					} else if s.POwn[ti] == 1 {
+						arr1[ti] += s.PSh[ti]
+					} else {
+						arr2[ti] += s.PSh[ti]
+					}
+				}
+				if s.FOwn[f] == 1 {
+					arr1[ti] += s.FSh[f]
+				} else if s.FOwn[f] == 2 {
+					arr2[ti] += s.FSh[f]
+				}
+				s.FSh[f] = 0.0
+			}
+		}
+
+		for i := 0; i < np; i++ {
+			if dirty[i] == 0 {
+				continue
+			}
+			s0 := arr0[i]
+			s1 := arr1[i]
+			s2 := arr2[i]
+			topO := 0
+			topV := s0
+			secV := max(s1, s2)
+			if s1 >= s0 && s1 >= s2 {
+				topO = 1
+				topV = s1
+				secV = max(s0, s2)
+			} else if s2 >= s0 && s2 >= s1 {
+				topO = 2
+				topV = s2
+				secV = max(s0, s1)
+			}
+			if abs(topV-secV) <= TIE_EPS {
+				s.PSh[i] = 0.0
+			} else {
+				s.POwn[i] = topO
+				s.PSh[i] = topV - secV
+			}
+		}
+	}
+
+	// Compact live fleets
+	nFId := make([]int, 0)
+	nFOwn := make([]int, 0)
+	nFTgt := make([]int, 0)
+	nFSh := make([]float, 0)
+	nFX := make([]float, 0)
+	nFY := make([]float, 0)
+	nFRad := make([]float, 0)
+	for f := 0; f < len(s.FId); f++ {
+		if s.FSh[f] > 0.0 {
+			nFId = append(nFId, s.FId[f])
+			nFOwn = append(nFOwn, s.FOwn[f])
+			nFTgt = append(nFTgt, s.FTgtIdx[f])
+			nFSh = append(nFSh, s.FSh[f])
+			nFX = append(nFX, s.FX[f])
+			nFY = append(nFY, s.FY[f])
+			nFRad = append(nFRad, s.FRad[f])
+		}
+	}
+	s.FId = nFId
+	s.FOwn = nFOwn
+	s.FTgtIdx = nFTgt
+	s.FSh = nFSh
+	s.FX = nFX
+	s.FY = nFY
+	s.FRad = nFRad
+
+	s.Tick++
+	a1 := false
+	a2 := false
+	for i := 0; i < np; i++ {
+		if s.POwn[i] == 1 {
+			a1 = true
+		} else if s.POwn[i] == 2 {
+			a2 = true
+		}
+	}
+	for f := 0; f < len(s.FId); f++ {
+		if s.FOwn[f] == 1 {
+			a1 = true
+		} else if s.FOwn[f] == 2 {
+			a2 = true
+		}
+	}
+	if a1 && !a2 {
+		s.Done = true
+		s.Winner = 1
+	} else if a2 && !a1 {
+		s.Done = true
+		s.Winner = 2
+	} else if !a1 && !a2 {
+		s.Done = true
+		s.Winner = 0
+	} else if s.Tick >= s.MaxTicks {
+		s.Done = true
+		sh1 := 0.0
+		sh2 := 0.0
+		pr1 := 0.0
+		pr2 := 0.0
+		for i := 0; i < np; i++ {
+			if s.POwn[i] == 1 {
+				sh1 += s.PSh[i]
+				pr1 += s.PPr[i]
+			} else if s.POwn[i] == 2 {
+				sh2 += s.PSh[i]
+				pr2 += s.PPr[i]
+			}
+		}
+		for f := 0; f < len(s.FId); f++ {
+			if s.FOwn[f] == 1 {
+				sh1 += s.FSh[f]
+			} else if s.FOwn[f] == 2 {
+				sh2 += s.FSh[f]
+			}
+		}
+		sc1 := sh1 + 12.0*(pr1/gen8.PROD_DIV)
+		sc2 := sh2 + 12.0*(pr2/gen8.PROD_DIV)
+		if abs(sc1-sc2) < 0.001 {
+			s.Winner = 0
+		} else if sc1 > sc2 {
+			s.Winner = 1
+		} else {
+			s.Winner = 2
+		}
+	}
+	return s
+}
+
+func EvalHeuristic(s SimState, player, horizon int) float {
+	if s.Done {
+		if s.Winner == player {
+			return 1.0
+		} else if s.Winner == 0 {
+			return 0.0
+		}
+		return -1.0
+	}
+	np := len(s.PId)
+	if np <= 0 {
+		return 0.0
+	}
+	H := horizon
+	if H <= 0 || H > 64 {
+		H = 24
+	}
+	opp := 2
+	if player == 2 {
+		opp = 1
+	}
+	stepDist := max(1e-6, s.Speed*s.TickDt)
+	mySh := 0.0
+	enSh := 0.0
+	myPr := 0.0
+	enPr := 0.0
+	for i := 0; i < np; i++ {
+		if s.POwn[i] == player {
+			mySh += s.PSh[i]
+			myPr += s.PPr[i]
+		} else if s.POwn[i] == opp {
+			enSh += s.PSh[i]
+			enPr += s.PPr[i]
+		}
+	}
+	myArr := make([]float, np*H)
+	enArr := make([]float, np*H)
+	hasInc := make([]int, np)
+	futMySh := 0.0
+	futEnSh := 0.0
+
+	for f := 0; f < len(s.FId); f++ {
+		fo := s.FOwn[f]
+		fs := s.FSh[f]
+		if fo == player {
+			mySh += fs
+		} else if fo == opp {
+			enSh += fs
+		}
+		ip := s.FTgtIdx[f]
+		dx := s.PX[ip] - s.FX[f]
+		dy := s.PY[ip] - s.FY[f]
+		dist := max(0.0, sqrt(dx*dx+dy*dy)-s.PRad[ip]-gen8.SHIP_RAD)
+		eta := int(ceil((dist - 1e-6) / stepDist))
+		if eta < 1 {
+			eta = 1
+		}
+		ti := eta - 1
+		if ti >= 0 && ti < H {
+			hasInc[ip] = 1
+			if fo == player {
+				myArr[ip*H+ti] += fs
+			} else {
+				enArr[ip*H+ti] += fs
+			}
+		} else {
+			if fo == player {
+				futMySh += fs
+			} else if fo == opp {
+				futEnSh += fs
+			}
+		}
+	}
+
+	futMyPr := 0.0
+	futEnPr := 0.0
+	for i := 0; i < np; i++ {
+		curOw := 0
+		if s.POwn[i] == player {
+			curOw = 1
+		} else if s.POwn[i] == opp {
+			curOw = -1
+		}
+		curSh := s.PSh[i]
+		gi := (s.PPr[i] / gen8.PROD_DIV) * s.TickDt
+		if hasInc[i] != 0 {
+			base := i * H
+			for t := 0; t < H; t++ {
+				if curOw != 0 {
+					curSh += gi
+				}
+				ma := myArr[base+t]
+				ea := enArr[base+t]
+				if ma > 0.0 || ea > 0.0 {
+					fMy := ma
+					fEn := ea
+					fNu := 0.0
+					if curOw == 1 {
+						fMy += curSh
+					} else if curOw == -1 {
+						fEn += curSh
+					} else {
+						fNu = curSh
+					}
+					topO := 0
+					topV := fNu
+					secV := max(fMy, fEn)
+					if fMy >= fEn && fMy >= fNu {
+						topO = 1
+						topV = fMy
+						secV = max(fEn, fNu)
+					} else if fEn >= fMy && fEn >= fNu {
+						topO = -1
+						topV = fEn
+						secV = max(fMy, fNu)
+					}
+					if abs(topV-secV) <= TIE_EPS {
+						curSh = 0.0
+					} else {
+						curOw = topO
+						curSh = topV - secV
+					}
+				}
+			}
+		} else if curOw != 0 {
+			curSh += gi * float(H)
+		}
+		if curOw > 0 {
+			futMyPr += s.PPr[i]
+			futMySh += curSh
+		} else if curOw < 0 {
+			futEnPr += s.PPr[i]
+			futEnSh += curSh
+		}
+	}
+
+	shipAdv := (mySh - enSh) / max(30.0, mySh+enSh)
+	futShipAdv := (futMySh - futEnSh) / max(30.0, futMySh+futEnSh)
+	prodAdv := (myPr - enPr) / max(40.0, myPr+enPr)
+	futProdAdv := (futMyPr - futEnPr) / max(40.0, futMyPr+futEnPr)
+	return tanh(0.45*shipAdv + 0.90*futShipAdv + 0.50*prodAdv + 1.10*futProdAdv)
+}
+
+func simFleetTgtIds(s SimState) []int {
+	nf := len(s.FId)
+	out := make([]int, nf)
+	for f := 0; f < nf; f++ {
+		out[f] = s.PId[s.FTgtIdx[f]]
+	}
+	return out
+}
+
+func evalLeaf(s SimState, player int, mx, my bool, vw float) float {
+	if s.Done {
+		if s.Winner == player {
+			return 2.0
+		} else if s.Winner == 0 {
+			return 0.0
+		}
+		return -2.0
+	}
+	heur := EvalHeuristic(s, player, HEUR_HORIZON)
+	ftIds := simFleetTgtIds(s)
+	enc := gen8.ExtractGen7(
+		s.PId, s.POwn, s.PSh, s.PX, s.PY, s.PPr, s.PRad,
+		s.FId, s.FOwn, s.FSh, s.FX, s.FY, ftIds, s.FRad,
+		s.W, s.H, s.Speed, s.Tick, s.TickDt, s.MaxTicks,
+		player, s.AllowRedir, mx, my, gen8.MAX_F,
+	)
+	aug := gen8.AugmentGen8(enc)
+	trunk := gen8.Encode(aug)
+	v := gen8.DecodeValueOnly(trunk, enc.T, 1.0)
+	return vw*v + (1.0-vw)*heur
+}
+
+// ============================================================================
+// Candidate Utilities & Search Agent
+// ============================================================================
+
+func orderKeyStr(ords []gen8.Order) string {
+	n := len(ords)
+	if n == 0 {
+		return ""
+	}
+	// Copy and insertion-sort canonically
+	c := make([]gen8.Order, n)
+	for i := 0; i < n; i++ {
+		c[i] = ords[i]
+	}
+	for a := 1; a < n; a++ {
+		key := c[a]
+		b := a - 1
+		for b >= 0 && orderLess(key, c[b]) {
+			c[b+1] = c[b]
+			b--
+		}
+		c[b+1] = key
+	}
+	s := ""
+	for i := 0; i < n; i++ {
+		if i > 0 {
+			s += ";"
+		}
+		s += str(c[i].Kind) + "," + str(c[i].SrcId) + "," + str(c[i].DstId) + "," + str(c[i].Percent)
+	}
+	return s
+}
+
+func orderLess(a, b gen8.Order) bool {
+	if a.Kind != b.Kind {
+		return a.Kind < b.Kind
+	}
+	if a.SrcId != b.SrcId {
+		return a.SrcId < b.SrcId
+	}
+	if a.DstId != b.DstId {
+		return a.DstId < b.DstId
+	}
+	return a.Percent < b.Percent
+}
+
+func combineDisjoint(primary, secondary []gen8.Order) []gen8.Order {
+	out := make([]gen8.Order, 0)
+	for i := 0; i < len(primary); i++ {
+		out = append(out, primary[i])
+	}
+	for i := 0; i < len(secondary); i++ {
+		o := secondary[i]
+		dup := false
+		for j := 0; j < len(out); j++ {
+			if out[j].Kind == o.Kind && out[j].SrcId == o.SrcId {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
+func tick0SplitCand(pId, pOwn []int, pSh, pX, pY, pPr, pRad []float, fOwn []int, fSh []float, fTgtId []int, speed, matchT float, player int) []gen8.Order {
+	if matchT >= 6.0 {
+		return make([]gen8.Order, 0)
+	}
+	homeIdx := -1
+	bestSh := -1.0
+	for i := 0; i < len(pId); i++ {
+		if pOwn[i] == player && pSh[i] >= 25.0 && pSh[i] > bestSh {
+			bestSh = pSh[i]
+			homeIdx = i
+		}
+	}
+	if homeIdx < 0 {
+		return make([]gen8.Order, 0)
+	}
+	spd := max(1.0, speed)
+	cIdx := make([]int, 0)
+	cRoi := make([]float, 0)
+	cNeed := make([]float, 0)
+	for i := 0; i < len(pId); i++ {
+		if pOwn[i] != 0 {
+			continue
+		}
+		inc := 0.0
+		for f := 0; f < len(fOwn); f++ {
+			if fOwn[f] == player && fTgtId[f] == pId[i] {
+				inc += fSh[f]
+			}
+		}
+		need := pSh[i] - inc + 2.0
+		if need <= 0.5 || need > pSh[homeIdx]*0.70 {
+			continue
+		}
+		dx := pX[i] - pX[homeIdx]
+		dy := pY[i] - pY[homeIdx]
+		eta := max(0.0, sqrt(dx*dx+dy*dy)-pRad[i]-pRad[homeIdx]) / spd
+		if eta > 8.5 {
+			continue
+		}
+		roi := (pPr[i] + 12.0) / (need + 5.0*eta + 6.0)
+		cIdx = append(cIdx, i)
+		cRoi = append(cRoi, roi)
+		cNeed = append(cNeed, need)
+	}
+	for a := 1; a < len(cIdx); a++ {
+		ki := cIdx[a]
+		kr := cRoi[a]
+		kn := cNeed[a]
+		b := a - 1
+		for b >= 0 && cRoi[b] < kr {
+			cIdx[b+1] = cIdx[b]
+			cRoi[b+1] = cRoi[b]
+			cNeed[b+1] = cNeed[b]
+			b--
+		}
+		cIdx[b+1] = ki
+		cRoi[b+1] = kr
+		cNeed[b+1] = kn
+	}
+	ords := make([]gen8.Order, 0)
+	rem := pSh[homeIdx]
+	lim := len(cIdx)
+	if lim > 3 {
+		lim = 3
+	}
+	for k := 0; k < lim; k++ {
+		need := cNeed[k]
+		if rem < need+8.0 {
+			continue
+		}
+		pct := int(floor((need/max(1.0, rem))*20.0+0.5)) * 5
+		if pct < 5 {
+			pct = 5
+		} else if pct > 95 {
+			pct = 95
+		}
+		sent := floor(rem*float(pct)/100.0 + 0.5)
+		if sent >= need*0.85 && rem-sent >= 4.0 {
+			ords = append(ords, gen8.Order{Kind: 1, SrcId: pId[homeIdx], DstId: pId[cIdx[k]], Percent: pct})
+			rem -= sent
+		}
+	}
+	if len(ords) >= 2 {
+		return ords
+	}
+	return make([]gen8.Order, 0)
+}
+
+func clampRel(v float) float {
+	if v < -1.5 {
+		return -1.5
+	}
+	if v > 0.0 {
+		return 0.0
+	}
+	return v
+}
+
+func sigmoidF(x float) float {
+	if x >= 0.0 {
+		return 1.0 / (1.0 + exp(-x))
+	}
+	e := exp(x)
+	return e / (1.0 + e)
+}
+
+func logSigmoidF(x float) float {
+	if x >= 0.0 {
+		return -log(1.0 + exp(-x))
+	}
+	return x - log(1.0 + exp(x))
+}
+
+func decodePolicy(s SimState, player int, mx, my bool) []gen8.Order {
+	alive := false
+	for i := 0; i < len(s.PId); i++ {
+		if s.POwn[i] == player {
+			alive = true
+			break
+		}
+	}
+	if !alive {
+		for f := 0; f < len(s.FId); f++ {
+			if s.FOwn[f] == player {
+				alive = true
+				break
+			}
+		}
+	}
+	if !alive {
+		return make([]gen8.Order, 0)
+	}
+	ftIds := simFleetTgtIds(s)
+	enc := gen8.ExtractGen7(
+		s.PId, s.POwn, s.PSh, s.PX, s.PY, s.PPr, s.PRad,
+		s.FId, s.FOwn, s.FSh, s.FX, s.FY, ftIds, s.FRad,
+		s.W, s.H, s.Speed, s.Tick, s.TickDt, s.MaxTicks,
+		player, s.AllowRedir, mx, my, 0,
+	)
+	anyLt := false
+	for i := 0; i < enc.P; i++ {
+		if enc.LegalTgt[i] != 0 {
+			anyLt = true
+			break
+		}
+	}
+	if enc.P == 0 || !anyLt {
+		return make([]gen8.Order, 0)
+	}
+	aug := gen8.AugmentGen8(enc)
+	trunk := gen8.Encode(aug)
+	kMax := 2
+	if float(s.Tick)*s.TickDt < float(gen8.OPEN_SWAP_T) {
+		kMax = 3
+	}
+	dec := gen8.DecodeAR(enc, aug, trunk, kMax, -1)
+	return gen8.SubordersToOrders(enc, dec.Suborders, s.FId, s.FOwn, ftIds)
+}
+
+type CandPool struct {
+	Keys []string
+	Ords [][]gen8.Order
+	Rels []float
+}
+
+func addCand(pool CandPool, ords []gen8.Order, rel float) CandPool {
+	k := orderKeyStr(ords)
+	rc := clampRel(rel)
+	for i := 0; i < len(pool.Keys); i++ {
+		if pool.Keys[i] == k {
+			if rc > pool.Rels[i] {
+				pool.Ords[i] = ords
+				pool.Rels[i] = rc
+			}
+			return pool
+		}
+	}
+	pool.Keys = append(pool.Keys, k)
+	pool.Ords = append(pool.Ords, ords)
+	pool.Rels = append(pool.Rels, rc)
+	return pool
+}
+
+func ActSearch(
+	pId, pOwn []int, pSh, pX, pY, pPr, pRad []float,
+	fId, fOwn []int, fSh, fX, fY []float, fTgtId []int, fRad []float,
+	w, h, speed float, tick int, tickDt float, maxTicks int,
+	player int, allowRedir, mx, my, omx, omy bool,
+) []gen8.Order {
+	matchT := float(tick) * tickDt
+	if matchT < SEARCH_START_T {
+		ords, _, _, _ := gen8.ActPure(
+			pId, pOwn, pSh, pX, pY, pPr, pRad,
+			fId, fOwn, fSh, fX, fY, fTgtId, fRad,
+			w, h, speed, tick, tickDt, maxTicks,
+			player, allowRedir, mx, my,
+		)
+		return ords
+	}
+
+	enc := gen8.ExtractGen7(
+		pId, pOwn, pSh, pX, pY, pPr, pRad,
+		fId, fOwn, fSh, fX, fY, fTgtId, fRad,
+		w, h, speed, tick, tickDt, maxTicks,
+		player, allowRedir, mx, my, 0,
+	)
+	P := enc.P
+	anyLt := false
+	for i := 0; i < P; i++ {
+		if enc.LegalTgt[i] != 0 {
+			anyLt = true
+			break
+		}
+	}
+	if P == 0 || !anyLt {
+		return make([]gen8.Order, 0)
+	}
+
+	kMax := 2
+	if matchT < float(gen8.OPEN_SWAP_T) {
+		kMax = 3
+	}
+	aug := gen8.AugmentGen8(enc)
+	trunk := gen8.Encode(aug)
+	arDec := gen8.DecodeAR(enc, aug, trunk, kMax, -1)
+	arOrders := gen8.SubordersToOrders(enc, arDec.Suborders, fId, fOwn, fTgtId)
+
+	// High-confidence early skip
+	pAct0 := sigmoidF(arDec.FirstGateLogit)
+	if len(arOrders) == 0 && (1.0-pAct0) >= CONF_SKIP {
+		return make([]gen8.Order, 0)
+	}
+	if len(arOrders) > 0 && matchT >= float(gen8.OPEN_SWAP_T) && pAct0 >= CONF_SKIP {
+		tmax := -1e30
+		for i := 0; i < P; i++ {
+			if arDec.FirstTgtLogits[i] > tmax {
+				tmax = arDec.FirstTgtLogits[i]
+			}
+		}
+		z := 0.0
+		for i := 0; i < P; i++ {
+			z += exp(arDec.FirstTgtLogits[i] - tmax)
+		}
+		if pAct0*(1.0/z) >= CONF_SKIP {
+			return arOrders
+		}
+	}
+
+	act0Lp := logSigmoidF(arDec.FirstGateLogit)
+	holdLp := logSigmoidF(-arDec.FirstGateLogit)
+	tmax := -1e30
+	for i := 0; i < P; i++ {
+		if arDec.FirstTgtLogits[i] > tmax {
+			tmax = arDec.FirstTgtLogits[i]
+		}
+	}
+	lse := 0.0
+	for i := 0; i < P; i++ {
+		lse += exp(arDec.FirstTgtLogits[i] - tmax)
+	}
+	logZ := tmax + log(lse)
+	tgt0Logp := make([]float, P)
+	maxTgtLp := -1e30
+	for i := 0; i < P; i++ {
+		tgt0Logp[i] = arDec.FirstTgtLogits[i] - logZ
+		if tgt0Logp[i] > maxTgtLp {
+			maxTgtLp = tgt0Logp[i]
+		}
+	}
+	arTgt0Lp := maxTgtLp
+	if len(arDec.Suborders) > 0 {
+		arTgt0Lp = tgt0Logp[arDec.Suborders[0].TgtSlot]
+	}
+
+	// Deduplicated candidate pool (keys, orders, rel_lp)
+	pool := CandPool{
+		Keys: make([]string, 0),
+		Ords: make([][]gen8.Order, 0),
+		Rels: make([]float, 0),
+	}
+
+	arKey := orderKeyStr(arOrders)
+	pool = addCand(pool, arOrders, 0.0)
+	holdRel := 0.0
+	if len(arOrders) > 0 {
+		holdRel = min(0.0, holdLp-act0Lp)
+	}
+	pool = addCand(pool, make([]gen8.Order, 0), holdRel)
+
+	// Top-K alternative first targets
+	pIdx := make([]int, P)
+	for i := 0; i < P; i++ {
+		pIdx[i] = i
+	}
+	for a := 1; a < P; a++ {
+		ki := pIdx[a]
+		kl := arDec.FirstTgtLogits[ki]
+		b := a - 1
+		for b >= 0 && arDec.FirstTgtLogits[pIdx[b]] < kl {
+			pIdx[b+1] = pIdx[b]
+			b--
+		}
+		pIdx[b+1] = ki
+	}
+	tk := TOP_K
+	if P < tk {
+		tk = P
+	}
+	altOrds := make([][]gen8.Order, 0)
+	altRels := make([]float, 0)
+	for ki := 0; ki < tk; ki++ {
+		ti := pIdx[ki]
+		if enc.LegalTgt[ti] == 0 {
+			continue
+		}
+		sAlt := gen8.DecodeAR(enc, aug, trunk, kMax, ti)
+		oAlt := gen8.SubordersToOrders(enc, sAlt.Suborders, fId, fOwn, fTgtId)
+		if len(oAlt) > 0 {
+			relT := tgt0Logp[ti] - arTgt0Lp
+			if len(arOrders) == 0 {
+				relT = (act0Lp - holdLp) + relT
+			}
+			relT = min(-0.05, relT)
+			pool = addCand(pool, oAlt, relT)
+			altOrds = append(altOrds, oAlt)
+			altRels = append(altRels, relT)
+		}
+	}
+	if len(altOrds) >= 2 {
+		comp := combineDisjoint(altOrds[0], altOrds[1])
+		if len(comp) > len(altOrds[0]) {
+			pool = addCand(pool, comp, max(altRels[0], altRels[1])-0.12)
+		}
+	}
+	t0Split := tick0SplitCand(pId, pOwn, pSh, pX, pY, pPr, pRad, fOwn, fSh, fTgtId, speed, matchT, player)
+	if len(t0Split) > 0 {
+		pool = addCand(pool, t0Split, -0.20)
+	}
+
+	// Build ordered list: pin arOrders (0), HOLD (if distinct), then best remaining up to MAX_CANDS
+	ordCands := make([][]gen8.Order, 0)
+	ordRels := make([]float, 0)
+	usedIdx := make([]int, len(pool.Keys))
+	// Slot 0 = arOrders (added first -> index 0)
+	ordCands = append(ordCands, pool.Ords[0])
+	ordRels = append(ordRels, pool.Rels[0])
+	usedIdx[0] = 1
+	if arKey != "" && len(pool.Keys) > 1 {
+		ordCands = append(ordCands, pool.Ords[1])
+		ordRels = append(ordRels, pool.Rels[1])
+		usedIdx[1] = 1
+	}
+	for len(ordCands) < MAX_CANDS {
+		bestI := -1
+		bestR := -1e30
+		for i := 0; i < len(pool.Keys); i++ {
+			if usedIdx[i] == 0 && pool.Rels[i] > bestR {
+				bestR = pool.Rels[i]
+				bestI = i
+			}
+		}
+		if bestI < 0 {
+			break
+		}
+		usedIdx[bestI] = 1
+		ordCands = append(ordCands, pool.Ords[bestI])
+		ordRels = append(ordRels, pool.Rels[bestI])
+	}
+	if len(ordCands) <= 1 {
+		return arOrders
+	}
+
+	opp := 2
+	if player == 2 {
+		opp = 1
+	}
+	rootSim := NewSim(pId, pOwn, pSh, pX, pY, pPr, pRad, fId, fOwn, fSh, fX, fY, fTgtId, fRad, w, h, speed, tick, tickDt, maxTicks, allowRedir)
+	oppOrders := decodePolicy(rootSim, opp, omx, omy)
+
+	horizon := HORIZON_MID
+	vw := VAL_W_MID
+	if matchT < float(gen8.OPEN_SWAP_T) {
+		horizon = HORIZON_OPEN
+		vw = VAL_W_OPEN
+	}
+
+	C := len(ordCands)
+	valByCi := make([]float, C)
+	sByCi := make([]float, C)
+	for ci := 0; ci < C; ci++ {
+		ws := CloneSim(rootSim)
+		if player == 1 {
+			ws = ApplyOrders(ws, 1, ordCands[ci])
+			ws = ApplyOrders(ws, 2, oppOrders)
+		} else {
+			ws = ApplyOrders(ws, 1, oppOrders)
+			ws = ApplyOrders(ws, 2, ordCands[ci])
+		}
+		for st := 0; st < horizon && !ws.Done; st++ {
+			ws = StepOneTick(ws)
+		}
+		valByCi[ci] = evalLeaf(ws, player, mx, my, vw)
+		sByCi[ci] = valByCi[ci] + PRIOR_W*ordRels[ci]
+	}
+
+	bestCi := 0
+	bestSc := sByCi[0]
+	for ci := 1; ci < C; ci++ {
+		if sByCi[ci] > bestSc {
+			bestSc = sByCi[ci]
+			bestCi = ci
+		}
+	}
+	if bestCi == 0 || (bestSc-sByCi[0]) < MARGIN_1PLY {
+		return arOrders
+	}
+
+	// Active 2-ply reactive override verification
+	pairCis := []int{0, bestCi}
+	v2 := []float{valByCi[0], valByCi[bestCi]}
+	for pi := 0; pi < 2; pi++ {
+		ci := pairCis[pi]
+		ws := CloneSim(rootSim)
+		if player == 1 {
+			ws = ApplyOrders(ws, 1, ordCands[ci])
+			ws = ApplyOrders(ws, 2, oppOrders)
+		} else {
+			ws = ApplyOrders(ws, 1, oppOrders)
+			ws = ApplyOrders(ws, 2, ordCands[ci])
+		}
+		for st := 0; st < PLY2_STEP && !ws.Done; st++ {
+			ws = StepOneTick(ws)
+		}
+		if ws.Done {
+			if ws.Winner == player {
+				v2[pi] = 2.0
+			} else if ws.Winner == 0 {
+				v2[pi] = 0.0
+			} else {
+				v2[pi] = -2.0
+			}
+			continue
+		}
+		oSelf := decodePolicy(ws, player, mx, my)
+		oOpp := decodePolicy(ws, opp, omx, omy)
+		if player == 1 {
+			ws = ApplyOrders(ws, 1, oSelf)
+			ws = ApplyOrders(ws, 2, oOpp)
+		} else {
+			ws = ApplyOrders(ws, 1, oOpp)
+			ws = ApplyOrders(ws, 2, oSelf)
+		}
+		for st := 0; st < PLY2_HORIZON && !ws.Done; st++ {
+			ws = StepOneTick(ws)
+		}
+		vw2 := VAL_W_MID
+		if float(ws.Tick)*ws.TickDt < float(gen8.OPEN_SWAP_T) {
+			vw2 = VAL_W_OPEN
+		}
+		v2[pi] = evalLeaf(ws, player, mx, my, vw2)
+	}
+
+	s2Ar := v2[0]
+	s2Ch := v2[1] + PRIOR_W*ordRels[bestCi]
+	if (s2Ch - s2Ar) < MARGIN_2PLY {
+		return arOrders
+	}
+	return ordCands[bestCi]
+}
+
+// ============================================================================
+// Galcon Playtest (g3) Live Bot Driver
+// ============================================================================
+
+var MapW = 480.0
+var MapH = 320.0
+var FleetSpeed = 40.0
+var TickDt = 0.25
+var MaxTicks = 240
+var AllowRedir = true
+
+var hasM = []int{0, 0, 0}
+var mX = []bool{false, false, false}
+var mY = []bool{false, false, false}
+
+func Reset() {
+	for i := 0; i < 3; i++ {
+		hasM[i] = 0
+		mX[i] = false
+		mY[i] = false
+	}
+}
+
+func latchMirror(pOwn []int, pX, pY, pPr []float, tick, pl int) (bool, bool) {
+	if tick == 0 || hasM[pl] == 0 {
+		bestPr := -1.0
+		bx := 0.0
+		by := 0.0
+		for i := 0; i < len(pOwn); i++ {
+			if pOwn[i] == pl && pPr[i] > bestPr {
+				bestPr = pPr[i]
+				bx = pX[i]
+				by = pY[i]
+			}
+		}
+		mX[pl] = bx > MapW*0.5
+		mY[pl] = by > MapH*0.5
+		hasM[pl] = 1
+	}
+	return mX[pl], mY[pl]
+}
+
+func Step(me int, tick int) int {
+	if !gen8.Init(50000) {
+		return 0
+	}
+	pId := make([]int, 0)
+	pOwn := make([]int, 0)
+	pSh := make([]float, 0)
+	pX := make([]float, 0)
+	pY := make([]float, 0)
+	pPr := make([]float, 0)
+	pRad := make([]float, 0)
+	fId := make([]int, 0)
+	fOwn := make([]int, 0)
+	fSh := make([]float, 0)
+	fX := make([]float, 0)
+	fY := make([]float, 0)
+	fTgtId := make([]int, 0)
+	fRad := make([]float, 0)
+
+	meTeam := galcon.Items[galcon.ID(me)].Team
+	for id, it := range galcon.Items {
+		if it.Type == galcon.TypePlanet {
+			ow := 0
+			if it.Owner == galcon.ID(me) {
+				ow = 1
+			} else if it.Team != 0 {
+				ow = 2
+			}
+			pId = append(pId, int(id))
+			pOwn = append(pOwn, ow)
+			pSh = append(pSh, it.Ships)
+			pX = append(pX, it.X)
+			pY = append(pY, it.Y)
+			pPr = append(pPr, it.Production)
+			rad := it.Radius
+			if rad <= 0 {
+				rad = (it.Production + 70.0) * 12.0 / 85.0
+			}
+			pRad = append(pRad, rad)
+		} else if it.Type == galcon.TypeFleet {
+			ow := 2
+			if it.Owner == galcon.ID(me) {
+				ow = 1
+			}
+			fId = append(fId, int(id))
+			fOwn = append(fOwn, ow)
+			fSh = append(fSh, it.Ships)
+			fX = append(fX, it.X)
+			fY = append(fY, it.Y)
+			fTgtId = append(fTgtId, int(it.Target))
+			fRad = append(fRad, it.Radius)
+		}
+	}
+
+	mx, my := latchMirror(pOwn, pX, pY, pPr, tick, 1)
+	omx, omy := latchMirror(pOwn, pX, pY, pPr, tick, 2)
+	ords := ActSearch(
+		pId, pOwn, pSh, pX, pY, pPr, pRad,
+		fId, fOwn, fSh, fX, fY, fTgtId, fRad,
+		MapW, MapH, FleetSpeed, tick, TickDt, MaxTicks,
+		1, AllowRedir, mx, my, omx, omy,
+	)
+
+	applied := 0
+	for i := 0; i < len(ords); i++ {
+		o := ords[i]
+		if o.Kind == 1 {
+			p, ok := galcon.Items[galcon.ID(o.SrcId)]
+			if !ok || p.Owner != galcon.ID(me) {
+				continue
+			}
+			ships := floor(p.Ships*float(o.Percent)/100.0 + 0.5)
+			if ships <= 0 {
+				continue
+			}
+			p.Ships -= ships
+			galcon.Items[galcon.ID(o.SrcId)] = p
+			galcon.Insert(galcon.Item{
+				Type:   galcon.TypeFleet,
+				Owner:  galcon.ID(me),
+				Team:   meTeam,
+				Ships:  ships,
+				Source: galcon.ID(o.SrcId),
+				Target: galcon.ID(o.DstId),
+				X:      p.X,
+				Y:      p.Y,
+			})
+			applied++
+		} else if o.Kind == 2 && AllowRedir {
+			f, ok := galcon.Items[galcon.ID(o.SrcId)]
+			if !ok || f.Owner != galcon.ID(me) || f.Target == galcon.ID(o.DstId) {
+				continue
+			}
+			f.Target = galcon.ID(o.DstId)
+			galcon.Items[galcon.ID(o.SrcId)] = f
+			applied++
+		}
+	}
+	return applied
+}

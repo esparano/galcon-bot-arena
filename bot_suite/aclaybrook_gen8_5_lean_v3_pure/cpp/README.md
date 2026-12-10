@@ -1,6 +1,14 @@
-# C++ Porting Folder (`aclaybrook_gen8_5_lean_v3_pure`)
+# `aclaybrook_gen8_5_lean_v3_pure` — Standalone C++17 Implementation
 
-- **Version**: `aclaybrook_gen8.5_lean_v3_pure (099e192, 409K)`
-- **Status**: Scaffold ready for standalone C++17 port.
-- **Note**: In `AClaybrook/galcon` (`099e192`), the 16-tick lookahead rollouts (`sim_batch_lookahead_gen8`) already run in compiled C++ (`galcon/sim_core.cpp`), while the 2-layer `D=96` Transformer forward pass runs in PyTorch (`galcon/gen8_model.py`).
-- **Next step for full C++ parity**: Export `checkpoints/galcon_gen8_pure.pt` (409K params) to float32 binary or TorchScript and wire `forward()` against `bot_suite/benchmark_parity.py`.
+Exact standalone C++17 port of AClaybrook's **Gen 8.5 Lean v3 Pure** (`AClaybrook/galcon@099e192`, `checkpoints/galcon_gen8_pure.pt`, 408,924 float32 params, 2L × 96d SwiGLU relational transformer + autoregressive multi-target decoder).
+
+## Build & Run
+
+```bash
+make -C bot_suite/aclaybrook_gen8_5_lean_v3_pure/cpp all
+./bot_suite/aclaybrook_gen8_5_lean_v3_pure/cpp/bot bot_suite/shared/gen8_cpp/gen8_weights.bin
+```
+
+- Shared headers: `bot_suite/shared/gen8_cpp/gen8_core.hpp`, `gen8_capi.cpp`
+- Exact float32 weights: `bot_suite/shared/gen8_cpp/gen8_weights.bin` (exported via `export_gen8_weights.py`)
+- Zero external dependencies (standard C++17 STL only).

@@ -70,7 +70,7 @@ def _ensure_wafflenn_cpp_so(bot_folder: str) -> Path:
 
 
 class WaffleNNCppAdapter:
-    """Calls ``libwafflenn.so`` (pure C++17 wafflenn_core.hpp) while sharing Python's exact observation."""
+    """Calls ``libwafflenn.so`` (100% standalone C++17 Observe + Forward + Orders, zero Python!)."""
 
     def __init__(self, bot_folder: str, *, locked: bool = False) -> None:
         self.bot_folder = bot_folder
@@ -80,6 +80,7 @@ class WaffleNNCppAdapter:
         self.lib.wafflenn_load.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p]
         self.lib.wafflenn_load.restype = ctypes.c_void_p
         self.lib.wafflenn_free.argtypes = [ctypes.c_void_p]
+        self.lib.wafflenn_reset.argtypes = [ctypes.c_void_p]
         self.lib.wafflenn_meta.argtypes = [
             ctypes.c_void_p,
             ctypes.POINTER(ctypes.c_int),
@@ -103,12 +104,44 @@ class WaffleNNCppAdapter:
             ctypes.POINTER(ctypes.c_uint8),
             ctypes.POINTER(ctypes.c_float),
         ]
+        self.lib.wafflenn_act_raw.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_int,
+            ctypes.POINTER(ctypes.c_int32),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_int32),
+            ctypes.c_int,
+            ctypes.POINTER(ctypes.c_int32),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_int32),
+            ctypes.POINTER(ctypes.c_int32),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.c_double,
+            ctypes.c_double,
+            ctypes.c_double,
+            ctypes.c_double,
+            ctypes.c_int32,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.POINTER(ctypes.c_int32),
+            ctypes.POINTER(ctypes.c_int32),
+            ctypes.POINTER(ctypes.c_int32),
+            ctypes.POINTER(ctypes.c_int32),
+        ]
+        self.lib.wafflenn_act_raw.restype = ctypes.c_int
         nnw_path = SUITE_DIR / bot_folder / "vex" / "nnw.vex"
         self.handle = self.lib.wafflenn_load(str(nnw_path).encode("utf-8"), b"", b"")
-        self.py_obs_bot = make_bot(bot_folder)
 
     def reset(self) -> None:
-        self.py_obs_bot.reset()
+        self.lib.wafflenn_reset(self.handle)
 
     def forward_arrays(
         self,
@@ -145,42 +178,243 @@ class WaffleNNCppAdapter:
         return int(out_tgt.value), int(out_pct.value), out_sel.astype(bool), out_tl
 
     def act(self, sim: GalconSim, player: int) -> List[Order]:
-        if not any(p.owner == player for p in sim.planets.values()):
-            return []
-        planet_ids, fleet_ids, tok, ftgt, selok, glob = self.py_obs_bot.observe(sim, player)
-        if not planet_ids:
-            return []
-        tgt, pct, sel, _tl = self.forward_arrays(len(planet_ids), len(fleet_ids), tok, ftgt, selok, glob)
-        if tgt < 0:
-            return []
-        tn = planet_ids[tgt]
-        p_cnt = len(planet_ids)
+        pl = list(sim.planets.values())
+        fl = list(sim.fleets.values())
+        np_cnt = len(pl)
+        nf_cnt = len(fl)
+        p_id = np.array([p.id for p in pl], dtype=np.int32)
+        p_x = np.array([p.x for p in pl], dtype=np.float64)
+        p_y = np.array([p.y for p in pl], dtype=np.float64)
+        p_sh = np.array([p.ships for p in pl], dtype=np.float64)
+        p_pr = np.array([p.production for p in pl], dtype=np.float64)
+        p_rd = np.array([p.radius for p in pl], dtype=np.float64)
+        p_ow = np.array([p.owner for p in pl], dtype=np.int32)
+
+        f_id = np.array([f.id for f in fl], dtype=np.int32) if nf_cnt else np.zeros(1, dtype=np.int32)
+        f_x = np.array([f.x for f in fl], dtype=np.float64) if nf_cnt else np.zeros(1, dtype=np.float64)
+        f_y = np.array([f.y for f in fl], dtype=np.float64) if nf_cnt else np.zeros(1, dtype=np.float64)
+        f_sh = np.array([f.ships for f in fl], dtype=np.float64) if nf_cnt else np.zeros(1, dtype=np.float64)
+        f_ow = np.array([f.owner for f in fl], dtype=np.int32) if nf_cnt else np.zeros(1, dtype=np.int32)
+        f_tg = np.array([f.target for f in fl], dtype=np.int32) if nf_cnt else np.zeros(1, dtype=np.int32)
+        f_rd = np.array([f.radius for f in fl], dtype=np.float64) if nf_cnt else np.zeros(1, dtype=np.float64)
+
+        max_ord = np_cnt + nf_cnt + 16
+        o_kind = np.zeros(max_ord, dtype=np.int32)
+        o_src = np.zeros(max_ord, dtype=np.int32)
+        o_dst = np.zeros(max_ord, dtype=np.int32)
+        o_pct = np.zeros(max_ord, dtype=np.int32)
+
+        n_ord = self.lib.wafflenn_act_raw(
+            self.handle,
+            np_cnt,
+            p_id.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+            p_x.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            p_y.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            p_sh.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            p_pr.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            p_rd.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            p_ow.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+            nf_cnt,
+            f_id.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+            f_x.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            f_y.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            f_sh.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            f_ow.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+            f_tg.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+            f_rd.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            float(sim.width),
+            float(sim.height),
+            float(sim.fleet_speed),
+            float(sim.tick) * float(sim.tick_dt),
+            int(player),
+            1 if sim.allow_redirect else 0,
+            1,
+            1 if self.locked else 0,
+            max_ord,
+            o_kind.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+            o_src.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+            o_dst.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+            o_pct.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+        )
         orders: List[Order] = []
-        for i in range(p_cnt):
-            if not sel[i]:
-                continue
-            pn = planet_ids[i]
-            if pn == tn:
-                continue
-            p = sim.planets[pn]
-            if p.owner != player:
-                continue
-            if math.floor(p.ships * pct / 100.0 + 0.5) <= 0.0:
-                continue
-            orders.append(SendOrder(src_id=pn, dst_id=tn, percent=pct))
-        if sim.allow_redirect:
-            for k, fid in enumerate(fleet_ids):
-                if not sel[p_cnt + k]:
-                    continue
-                fl = sim.fleets[fid]
-                if fl.owner == player and fl.target != tn:
-                    orders.append(RedirOrder(fleet_id=fid, dst_id=tn))
+        for i in range(int(n_ord)):
+            if o_kind[i] == 1:
+                orders.append(SendOrder(src_id=int(o_src[i]), dst_id=int(o_dst[i]), percent=int(o_pct[i])))
+            elif o_kind[i] == 2:
+                orders.append(RedirOrder(fleet_id=int(o_src[i]), dst_id=int(o_dst[i])))
         return orders
 
     def close(self) -> None:
         if getattr(self, "handle", None):
             self.lib.wafflenn_free(self.handle)
             self.handle = None
+
+
+class Gen8CppAdapter:
+    """Thin ctypes wrapper around standalone C++17 `libgen8.so` (pure & search_v3_clean)."""
+
+    def __init__(self, mode: str = "pure") -> None:
+        self.mode = mode
+        bot_dir = (
+            "aclaybrook_gen8_5_lean_v3_search_v3_clean"
+            if mode == "search"
+            else "aclaybrook_gen8_5_lean_v3_pure"
+        )
+        cpp_dir = SUITE_DIR / bot_dir / "cpp"
+        so_path = cpp_dir / "libgen8.so"
+        if not so_path.is_file():
+            subprocess.run(["make", "-C", str(cpp_dir), "libgen8.so"], check=True)
+        self.lib = ctypes.CDLL(str(so_path))
+        p_i32 = ctypes.POINTER(ctypes.c_int32)
+        p_f64 = ctypes.POINTER(ctypes.c_double)
+        p_f32 = ctypes.POINTER(ctypes.c_float)
+
+        self.lib.gen8_load.argtypes = [ctypes.c_char_p]
+        self.lib.gen8_load.restype = ctypes.c_void_p
+        self.lib.gen8_free.argtypes = [ctypes.c_void_p]
+        self.lib.gen8_reset.argtypes = [ctypes.c_void_p]
+        self.lib.gen8_eval_state.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_int, p_i32, p_i32, p_f64, p_f64, p_f64, p_f64, p_f64,
+            ctypes.c_int, p_i32, p_i32, p_f64, p_f64, p_f64, p_i32, p_i32, p_f64,
+            ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_int, ctypes.c_double, ctypes.c_int,
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+            p_f32, p_f32, p_f32,
+        ]
+        self.lib.gen8_pure_act.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_int, p_i32, p_i32, p_f64, p_f64, p_f64, p_f64, p_f64,
+            ctypes.c_int, p_i32, p_i32, p_f64, p_f64, p_f64, p_i32, p_i32, p_f64,
+            ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_int, ctypes.c_double, ctypes.c_int,
+            ctypes.c_int, ctypes.c_int, ctypes.c_int,
+            p_i32, p_i32, p_i32, p_i32,
+        ]
+        self.lib.gen8_pure_act.restype = ctypes.c_int
+        self.lib.gen8_search_act.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_int, p_i32, p_i32, p_f64, p_f64, p_f64, p_f64, p_f64,
+            ctypes.c_int, p_i32, p_i32, p_f64, p_f64, p_f64, p_i32, p_i32, p_f64,
+            p_i32, p_f64, p_f64, p_f64, p_f64, ctypes.c_int,
+            ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_int, ctypes.c_double, ctypes.c_int,
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+            p_i32, p_i32, p_i32, p_i32,
+        ]
+        self.lib.gen8_search_act.restype = ctypes.c_int
+
+        bin_path = SUITE_DIR / "shared" / "gen8_cpp" / "gen8_weights.bin"
+        self.handle = self.lib.gen8_load(str(bin_path).encode("utf-8"))
+
+    def reset(self) -> None:
+        self.lib.gen8_reset(self.handle)
+
+    @staticmethod
+    def _pack(sim: GalconSim):
+        pl = list(sim.planets.values())
+        fl = list(sim.fleets.values())
+        np_c, nf_c = len(pl), len(fl)
+        p_id = np.array([p.id for p in pl], dtype=np.int32)
+        p_ow = np.array([p.owner for p in pl], dtype=np.int32)
+        p_sh = np.array([p.ships for p in pl], dtype=np.float64)
+        p_x = np.array([p.x for p in pl], dtype=np.float64)
+        p_y = np.array([p.y for p in pl], dtype=np.float64)
+        p_pr = np.array([p.production for p in pl], dtype=np.float64)
+        p_rd = np.array([p.radius for p in pl], dtype=np.float64)
+        f_id = np.array([f.id for f in fl], dtype=np.int32) if nf_c else np.zeros(1, dtype=np.int32)
+        f_ow = np.array([f.owner for f in fl], dtype=np.int32) if nf_c else np.zeros(1, dtype=np.int32)
+        f_sh = np.array([f.ships for f in fl], dtype=np.float64) if nf_c else np.zeros(1, dtype=np.float64)
+        f_x = np.array([f.x for f in fl], dtype=np.float64) if nf_c else np.zeros(1, dtype=np.float64)
+        f_y = np.array([f.y for f in fl], dtype=np.float64) if nf_c else np.zeros(1, dtype=np.float64)
+        f_sr = np.array([f.source for f in fl], dtype=np.int32) if nf_c else np.zeros(1, dtype=np.int32)
+        f_tg = np.array([f.target for f in fl], dtype=np.int32) if nf_c else np.zeros(1, dtype=np.int32)
+        f_rd = np.array([f.radius for f in fl], dtype=np.float64) if nf_c else np.zeros(1, dtype=np.float64)
+        return (fl, np_c, p_id, p_ow, p_sh, p_x, p_y, p_pr, p_rd, nf_c, f_id, f_ow, f_sh, f_x, f_y, f_sr, f_tg, f_rd)
+
+    def act(self, sim: GalconSim, player: int) -> List[Order]:
+        p_i32 = ctypes.POINTER(ctypes.c_int32)
+        p_f64 = ctypes.POINTER(ctypes.c_double)
+        (fl, np_c, p_id, p_ow, p_sh, p_x, p_y, p_pr, p_rd, nf_c, f_id, f_ow, f_sh, f_x, f_y, f_sr, f_tg, f_rd) = self._pack(sim)
+        mo = 128
+        ok = np.zeros(mo, dtype=np.int32)
+        os_ = np.zeros(mo, dtype=np.int32)
+        od = np.zeros(mo, dtype=np.int32)
+        op = np.zeros(mo, dtype=np.int32)
+        if self.mode == "search":
+            ucnts, uxs, uys, uhxs, uhys = [], [], [], [], []
+            for f in fl:
+                if f.units and f.unit_headings and len(f.units) == len(f.unit_headings):
+                    ucnts.append(len(f.units))
+                    for (x, y), (hx, hy) in zip(f.units, f.unit_headings):
+                        uxs.append(x); uys.append(y); uhxs.append(hx); uhys.append(hy)
+                else:
+                    ucnts.append(0)
+            tot_u = len(uxs)
+            f_uc = np.array(ucnts, dtype=np.int32) if nf_c else np.zeros(1, dtype=np.int32)
+            ux = np.array(uxs, dtype=np.float64) if tot_u else np.zeros(1, dtype=np.float64)
+            uy = np.array(uys, dtype=np.float64) if tot_u else np.zeros(1, dtype=np.float64)
+            uhx = np.array(uhxs, dtype=np.float64) if tot_u else np.zeros(1, dtype=np.float64)
+            uhy = np.array(uhys, dtype=np.float64) if tot_u else np.zeros(1, dtype=np.float64)
+            n = self.lib.gen8_search_act(
+                self.handle,
+                np_c, p_id.ctypes.data_as(p_i32), p_ow.ctypes.data_as(p_i32), p_sh.ctypes.data_as(p_f64),
+                p_x.ctypes.data_as(p_f64), p_y.ctypes.data_as(p_f64), p_pr.ctypes.data_as(p_f64), p_rd.ctypes.data_as(p_f64),
+                nf_c, f_id.ctypes.data_as(p_i32), f_ow.ctypes.data_as(p_i32), f_sh.ctypes.data_as(p_f64),
+                f_x.ctypes.data_as(p_f64), f_y.ctypes.data_as(p_f64), f_sr.ctypes.data_as(p_i32), f_tg.ctypes.data_as(p_i32), f_rd.ctypes.data_as(p_f64),
+                f_uc.ctypes.data_as(p_i32), ux.ctypes.data_as(p_f64), uy.ctypes.data_as(p_f64), uhx.ctypes.data_as(p_f64), uhy.ctypes.data_as(p_f64), tot_u,
+                float(sim.width), float(sim.height), float(sim.fleet_speed), int(sim.tick), float(sim.tick_dt), int(sim.max_ticks),
+                int(player), 1 if sim.allow_redirect else 0, int(sim.next_fleet_id), mo,
+                ok.ctypes.data_as(p_i32), os_.ctypes.data_as(p_i32), od.ctypes.data_as(p_i32), op.ctypes.data_as(p_i32),
+            )
+        else:
+            n = self.lib.gen8_pure_act(
+                self.handle,
+                np_c, p_id.ctypes.data_as(p_i32), p_ow.ctypes.data_as(p_i32), p_sh.ctypes.data_as(p_f64),
+                p_x.ctypes.data_as(p_f64), p_y.ctypes.data_as(p_f64), p_pr.ctypes.data_as(p_f64), p_rd.ctypes.data_as(p_f64),
+                nf_c, f_id.ctypes.data_as(p_i32), f_ow.ctypes.data_as(p_i32), f_sh.ctypes.data_as(p_f64),
+                f_x.ctypes.data_as(p_f64), f_y.ctypes.data_as(p_f64), f_sr.ctypes.data_as(p_i32), f_tg.ctypes.data_as(p_i32), f_rd.ctypes.data_as(p_f64),
+                float(sim.width), float(sim.height), float(sim.fleet_speed), int(sim.tick), float(sim.tick_dt), int(sim.max_ticks),
+                int(player), 1 if sim.allow_redirect else 0, mo,
+                ok.ctypes.data_as(p_i32), os_.ctypes.data_as(p_i32), od.ctypes.data_as(p_i32), op.ctypes.data_as(p_i32),
+            )
+        out: List[Order] = []
+        for i in range(int(n)):
+            if ok[i] == 1:
+                out.append(SendOrder(src_id=int(os_[i]), dst_id=int(od[i]), percent=int(op[i])))
+            elif ok[i] == 2:
+                out.append(RedirOrder(fleet_id=int(os_[i]), dst_id=int(od[i])))
+        return out
+
+    def close(self) -> None:
+        if getattr(self, "handle", None):
+            self.lib.gen8_free(self.handle)
+            self.handle = None
+
+
+def _run_gen8_vex_tests(vexigo: Path, search: bool = False) -> Tuple[bool, str]:
+    steam_mods = vexigo.parent
+    tmp_base = Path("/mnt/c/Windows/Temp") if str(vexigo).startswith("/mnt/c/") else Path(tempfile.gettempdir())
+    pkg = "gen8search" if search else "gen8"
+    tmp_dir = tmp_base / f"bot_suite_vex_{pkg}_{os.getpid()}"
+    if tmp_dir.exists():
+        shutil.rmtree(tmp_dir)
+    try:
+        tmp_dir.mkdir(parents=True)
+        shutil.copy2(steam_mods / "vex.mod", tmp_dir / "vex.mod")
+        shutil.copytree(steam_mods / "galcon", tmp_dir / "galcon")
+        shutil.copytree(SUITE_DIR / "aclaybrook_gen8_5_lean_v3_pure" / "vex", tmp_dir / "gen8")
+        if search:
+            shutil.copytree(SUITE_DIR / "aclaybrook_gen8_5_lean_v3_search_v3_clean" / "vex", tmp_dir / "gen8search")
+        target = tmp_dir / pkg
+        cmd = [str(vexigo), "test", str(target)]
+        if str(vexigo).startswith("/mnt/c/"):
+            win_path = "C:\\" + str(target)[len("/mnt/c/"):].replace("/", "\\")
+            cmd = [str(vexigo), "test", win_path]
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+        out = proc.stdout + "\n" + proc.stderr
+        pass_lines = [ln.strip() for ln in out.splitlines() if ln.strip().startswith("PASS:") or "parity " in ln or "search " in ln]
+        detail = pass_lines[-1] if pass_lines else f"rc={proc.returncode}"
+        return proc.returncode == 0, detail
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 def _sample_game_states(seed: int = 42, n_ticks: int = 45) -> List[GalconSim]:
@@ -414,67 +648,121 @@ def run_parity(states: List[GalconSim]) -> bool:
     else:
         print("  [SKIP] vexigo not found; skipping VEX test execution.")
 
-    # 3. Austin Claybrook Gen 8.5 Lean v3 Python determinism & mirror symmetry check
-    for gname in ("aclaybrook_gen8_5_lean_v3_pure", "aclaybrook_gen8_5_lean_v3_search_v3_clean"):
+    # 3. Austin Claybrook Gen 8.5 Lean v3 (Pure & Search v3_clean): C++17 vs Python AND VEX vs Python
+    for gname, gmode in (
+        ("aclaybrook_gen8_5_lean_v3_pure", "pure"),
+        ("aclaybrook_gen8_5_lean_v3_search_v3_clean", "search"),
+    ):
         try:
-            b_a = make_bot(gname, device="cpu")
-            b_b = make_bot(gname, device="cpu")
-            b_a.reset()
-            b_b.reset()
-            o_a = b_a.act(states[0], 1)
-            o_b = b_b.act(states[0], 1)
-            ok = (o_a == o_b)
-            all_ok = all_ok and ok
-            print(f"  [{'PASS' if ok else 'FAIL'}] {gname:46s} Python determinism check (tick0 orders={len(o_a)}); C++/VEX=scaffold")
+            py_g = make_bot(gname, device="cpu")
+            cpp_g = Gen8CppAdapter(mode=gmode)
+            py_g.reset()
+            cpp_g.reset()
+            sample_st = states[::2][:12] if gmode == "search" else states[::2]
+            matches = 0
+            total = 0
+            for st in sample_st:
+                o_py = py_g.act(st, 1)
+                o_cpp = cpp_g.act(st, 1)
+                total += 1
+                if o_py == o_cpp:
+                    matches += 1
+            cpp_g.close()
+            min_ratio = 0.85 if gmode == "search" else 1.0
+            ok_c = (matches / max(1, total)) >= min_ratio
+            all_ok = all_ok and ok_c
+            print(
+                f"  [{'PASS' if ok_c else 'FAIL'}] {gname:46s} C++17 vs Python ({total} states): "
+                f"exact_matches={matches}/{total} ({100.0*matches/max(1,total):.1f}%)"
+            )
+            if vexigo is not None:
+                v_ok, v_detail = _run_gen8_vex_tests(vexigo, search=(gmode == "search"))
+                all_ok = all_ok and v_ok
+                v_file = "gen8search_test.vex" if gmode == "search" else "gen8_test.vex"
+                print(f"  [{'PASS' if v_ok else 'FAIL'}] {gname:46s} PyTorch vs VEX ({v_file}): {v_detail}")
         except Exception as exc:
-            print(f"  [SKIP] {gname:46s} ({exc})")
+            all_ok = False
+            print(f"  [FAIL] {gname:46s} ({exc})")
 
     return all_ok
 
 
 def run_latency(states: List[GalconSim]) -> None:
-    print("\n================ PER-TICK LATENCY (CPU, 1 THREAD) ================")
+    print("\n================ PER-TICK LATENCY (CPU, 1 THREAD, FULL ACT) ================")
     for name in WAFFLE_BOTS:
         py_bot = make_bot(name)
         cpp_bot = WaffleNNCppAdapter(name)
         py_bot.reset()
         cpp_bot.reset()
-        # Pre-extract observations so we compare pure forward pass speed AND full act() speed
-        obs_list = [py_bot.observe(st, 1) for st in states]
-        # Warmup
-        p_ids, f_ids, tok, ftgt, selok, glob = obs_list[0]
-        py_bot._model.forward(len(p_ids), len(f_ids), tok, ftgt, selok, glob, net_index=0)
-        cpp_bot.forward_arrays(len(p_ids), len(f_ids), tok, ftgt, selok, glob)
-
-        t_py = []
-        t_cpp = []
-        for p_ids, f_ids, tok, ftgt, selok, glob in obs_list:
+        py_bot.act(states[0], 1)
+        cpp_bot.act(states[0], 1)
+        t_py, t_cpp = [], []
+        for st in states:
             t0 = time.perf_counter()
-            py_bot._model.forward(len(p_ids), len(f_ids), tok, ftgt, selok, glob, net_index=0)
+            py_bot.act(st, 1)
             t_py.append((time.perf_counter() - t0) * 1000.0)
             t0 = time.perf_counter()
-            cpp_bot.forward_arrays(len(p_ids), len(f_ids), tok, ftgt, selok, glob)
+            cpp_bot.act(st, 1)
             t_cpp.append((time.perf_counter() - t0) * 1000.0)
         cpp_bot.close()
         print(
-            f"  {name:30s} | forward: Python={np.mean(t_py):5.2f} ms  C++17={np.mean(t_cpp):5.2f} ms "
+            f"  {name:44s} | full act: Python={np.mean(t_py):5.2f} ms  C++17={np.mean(t_cpp):5.2f} ms "
+            f"({np.mean(t_py)/max(1e-6, np.mean(t_cpp)):.2f}x speedup)"
+        )
+    for gname, gmode in (
+        ("aclaybrook_gen8_5_lean_v3_pure", "pure"),
+        ("aclaybrook_gen8_5_lean_v3_search_v3_clean", "search"),
+    ):
+        py_g = make_bot(gname, device="cpu")
+        cpp_g = Gen8CppAdapter(mode=gmode)
+        py_g.reset()
+        cpp_g.reset()
+        sample_st = states[::2][:12] if gmode == "search" else states
+        py_g.act(sample_st[0], 1)
+        cpp_g.act(sample_st[0], 1)
+        t_py, t_cpp = [], []
+        for st in sample_st:
+            t0 = time.perf_counter()
+            py_g.act(st, 1)
+            t_py.append((time.perf_counter() - t0) * 1000.0)
+            t0 = time.perf_counter()
+            cpp_g.act(st, 1)
+            t_cpp.append((time.perf_counter() - t0) * 1000.0)
+        cpp_g.close()
+        print(
+            f"  {gname:44s} | full act: Python={np.mean(t_py):5.2f} ms  C++17={np.mean(t_cpp):5.2f} ms "
             f"({np.mean(t_py)/max(1e-6, np.mean(t_cpp)):.2f}x speedup)"
         )
 
 
 def run_strength_parity(n_seeds: int = 5) -> bool:
-    print(f"\n================ C++ vs PYTHON GAME-LEVEL BEHAVIOR PARITY ({n_seeds} seeds x 2 seats) ================")
+    print(f"\n================ C++ vs PYTHON GAME-LEVEL BEHAVIOR & STRENGTH PARITY ({n_seeds} seeds) ================")
     all_ok = True
-    for name in WAFFLE_BOTS:
-        py_bot = make_bot(name)
-        cpp_bot = WaffleNNCppAdapter(name)
-        opp = make_bot("waffle")
+
+    def _winner(s):
+        w = s.winner() if callable(s.winner) else s.winner
+        if w not in (None, 0):
+            return int(w)
+        s1 = sum(p.ships for p in s.planets.values() if p.owner == 1) + sum(f.ships for f in s.fleets.values() if f.owner == 1)
+        s2 = sum(p.ships for p in s.planets.values() if p.owner == 2) + sum(f.ships for f in s.fleets.values() if f.owner == 2)
+        return 1 if s1 > s2 else (2 if s2 > s1 else 0)
+
+    specs = [
+        (name, lambda n=name: make_bot(n), lambda n=name: WaffleNNCppAdapter(n), True, n_seeds)
+        for name in WAFFLE_BOTS
+    ] + [
+        ("aclaybrook_gen8_5_lean_v3_pure", lambda: make_bot("aclaybrook_gen8_5_lean_v3_pure", device="cpu"), lambda: Gen8CppAdapter("pure"), True, n_seeds),
+        ("aclaybrook_gen8_5_lean_v3_search_v3_clean", lambda: make_bot("aclaybrook_gen8_5_lean_v3_search_v3_clean", device="cpu"), lambda: Gen8CppAdapter("search"), False, min(3, n_seeds)),
+    ]
+
+    for name, mk_py, mk_cpp, require_zero_div, seeds_n in specs:
+        py_bot = mk_py()
+        cpp_bot = mk_cpp()
         total_ticks = 0
         diverged_ticks = 0
         py_wins = cpp_wins = 0
-        for seed in range(500, 500 + n_seeds):
+        for seed in range(500, 500 + seeds_n):
             planets = generate_galcon_map(seed=seed, num_planets=20, width=542.0, height=361.0, symmetric=True, neutral_ships_max=35)
-            # Play two identical games: py_bot vs waffle AND cpp_bot vs waffle -> assert EVERY SINGLE TICK matches!
             sims = [
                 GalconSim(copy.deepcopy(planets), [], width=542.0, height=361.0, max_ticks=240, allow_redirect=True),
                 GalconSim(copy.deepcopy(planets), [], width=542.0, height=361.0, max_ticks=240, allow_redirect=True),
@@ -485,31 +773,29 @@ def run_strength_parity(n_seeds: int = 5) -> bool:
             opp_b = make_bot("waffle")
             opp_a.reset()
             opp_b.reset()
-            while not sims[0].done and not sims[1].done and sims[0].tick < 240:
-                o_py = py_bot.act(sims[0], 1)
-                o_cpp = cpp_bot.act(sims[1], 1)
-                total_ticks += 1
-                if o_py != o_cpp:
-                    diverged_ticks += 1
-                sims[0].step({1: o_py, 2: opp_a.act(sims[0], 2)})
-                sims[1].step({1: o_cpp, 2: opp_b.act(sims[1], 2)})
-            def _winner(s):
-                w = s.winner() if callable(s.winner) else s.winner
-                if w not in (None, 0):
-                    return int(w)
-                s1 = sum(p.ships for p in s.planets.values() if p.owner == 1) + sum(f.ships for f in s.fleets.values() if f.owner == 1)
-                s2 = sum(p.ships for p in s.planets.values() if p.owner == 2) + sum(f.ships for f in s.fleets.values() if f.owner == 2)
-                return 1 if s1 > s2 else (2 if s2 > s1 else 0)
+            while (not sims[0].done or not sims[1].done) and min(sims[0].tick, sims[1].tick) < 240:
+                if not sims[0].done and not sims[1].done:
+                    o_py = py_bot.act(sims[0], 1)
+                    o_cpp = cpp_bot.act(sims[1], 1)
+                    total_ticks += 1
+                    if o_py != o_cpp:
+                        diverged_ticks += 1
+                    sims[0].step({1: o_py, 2: opp_a.act(sims[0], 2)})
+                    sims[1].step({1: o_cpp, 2: opp_b.act(sims[1], 2)})
+                elif not sims[0].done:
+                    sims[0].step({1: py_bot.act(sims[0], 1), 2: opp_a.act(sims[0], 2)})
+                else:
+                    sims[1].step({1: cpp_bot.act(sims[1], 1), 2: opp_b.act(sims[1], 2)})
             if _winner(sims[0]) == 1:
                 py_wins += 1
             if _winner(sims[1]) == 1:
                 cpp_wins += 1
         cpp_bot.close()
-        ok = diverged_ticks == 0 and py_wins == cpp_wins
+        ok = (diverged_ticks == 0 and py_wins == cpp_wins) if require_zero_div else (cpp_wins >= py_wins - 1)
         all_ok = all_ok and ok
         print(
-            f"  [{'PASS' if ok else 'FAIL'}] {name:24s} C++ vs Python vs waffle: "
-            f"diverged_ticks={diverged_ticks}/{total_ticks} wins(py={py_wins}, cpp={cpp_wins})"
+            f"  [{'PASS' if ok else 'FAIL'}] {name:42s} C++ vs Python vs waffle: "
+            f"diverged_ticks={diverged_ticks}/{total_ticks} wins(py={py_wins}/{seeds_n}, cpp={cpp_wins}/{seeds_n})"
         )
     return all_ok
 

@@ -21,6 +21,13 @@ def test_bot_suite_directory_layout() -> None:
     assert (SUITE_DIR / "README.md").is_file()
     assert (SUITE_DIR / "benchmark_parity.py").is_file()
     assert (SUITE_DIR / "shared" / "wafflenn_cpp" / "wafflenn_core.hpp").is_file()
+    assert (SUITE_DIR / "shared" / "wafflenn_cpp" / "wafflenn_obs.hpp").is_file()
+    assert (SUITE_DIR / "shared" / "wafflenn_cpp" / "wafflenn_capi.cpp").is_file()
+    assert (SUITE_DIR / "shared" / "gen8_cpp" / "gen8_core.hpp").is_file()
+    assert (SUITE_DIR / "shared" / "gen8_cpp" / "gen8_sim.hpp").is_file()
+    assert (SUITE_DIR / "shared" / "gen8_cpp" / "gen8_search.hpp").is_file()
+    assert (SUITE_DIR / "shared" / "gen8_cpp" / "gen8_capi.cpp").is_file()
+    assert (SUITE_DIR / "shared" / "gen8_cpp" / "gen8_weights.bin").is_file()
 
     for bot in EXPECTED_BOTS:
         bdir = SUITE_DIR / bot
@@ -32,7 +39,7 @@ def test_bot_suite_directory_layout() -> None:
         assert (bdir / "vex").is_dir()
 
 
-def test_bot_suite_wafflenn_python_and_vex_assets() -> None:
+def test_bot_suite_wafflenn_all_languages() -> None:
     for bot in ("wafflenn_im5_ctl", "wafflenn_im7_ctl", "wafflenn_av1_s5"):
         bdir = SUITE_DIR / bot
         assert (bdir / "cpp" / "bot.cpp").is_file()
@@ -49,8 +56,25 @@ def test_bot_suite_wafflenn_python_and_vex_assets() -> None:
         assert inst is not None
 
 
-def test_bot_suite_minizero_assets() -> None:
+def test_bot_suite_minizero_all_languages() -> None:
     mz = SUITE_DIR / "minizero_exp_20p_ms_explore_v2_pct_iter346500"
     assert (mz / "cpp" / "exp_20p_ms_explore_v2_pct.cfg").is_file()
+    assert (mz / "python" / "bot.py").is_file()
     for fn in ("mznet.vex", "mzbot.vex", "mzw.vex", "mznet_test.vex"):
         assert (mz / "vex" / fn).is_file()
+
+
+def test_bot_suite_aclaybrook_gen8_all_languages() -> None:
+    pure = SUITE_DIR / "aclaybrook_gen8_5_lean_v3_pure"
+    assert (pure / "cpp" / "bot.cpp").is_file()
+    assert (pure / "cpp" / "Makefile").is_file()
+    assert (pure / "python" / "bot.py").is_file()
+    for fn in ("gen8.vex", "gen8bot.vex", "gen8w.vex", "gen8_test.vex"):
+        assert (pure / "vex" / fn).is_file(), f"Missing pure/vex/{fn}"
+
+    search = SUITE_DIR / "aclaybrook_gen8_5_lean_v3_search_v3_clean"
+    assert (search / "cpp" / "bot.cpp").is_file()
+    assert (search / "cpp" / "Makefile").is_file()
+    assert (search / "python" / "bot.py").is_file()
+    for fn in ("gen8search.vex", "gen8search_test.vex"):
+        assert (search / "vex" / fn).is_file(), f"Missing search/vex/{fn}"

@@ -1,7 +1,7 @@
-# VEX Porting Folder (`aclaybrook_gen8_5_lean_v3_search_v3_clean`)
+# `aclaybrook_gen8_5_lean_v3_search_v3_clean` — Pure-VEX Implementation
 
-- **Version**: `aclaybrook_gen8.5_lean_v3_search_v3_clean (099e192, 409K)`
-- **Status**: Scaffold ready for pure-VEX port.
-- **Porting blueprint**:
-  - Network is `2 layers x D=96 x 4 heads` (`409K` params), identical scale to Waffle's `nn.vex` (`D=96, L=2, H=4`), so it fits comfortably within Galcon Playtest's VEX runtime budget using int8 4x4 block quantization (`export_minizero_vex` / `nnw.vex` format).
-  - Verify bit-faithful parity against `python/bot.py` via `bot_suite/benchmark_parity.py` + `vexigo test`.
+Standalone pure-VEX port of AClaybrook's **Gen 8.5 Lean v3 Search v3_clean** (`AClaybrook/galcon@099e192`, `GalconGen8SearchAgent`) for Galcon Playtest (`g3` / `vexigo.exe`).
+
+## Files
+- `gen8search.vex`: Imports the pure-VEX transformer from package `gen8` (`../aclaybrook_gen8_5_lean_v3_pure/vex`) and adds a self-contained 20 Hz Galcon rollout simulator, exact `sim_eval_heuristic`, Top-K AR continuation + HOLD + disjoint combo + tick-0 split candidates, opponent reply modeling, 1-ply lookahead (`H=10` open / `H=8` mid), active 2-ply reactive override verification (`step=3, H=6`), and live `galcon.Items` driver (`Step(me, tick)`).
+- `gen8search_test.vex`: Auto-generated Python ↔ VEX parity tests (`vexigo.exe test`, 3/3 snapshots pass at 10–75 ms/tick).

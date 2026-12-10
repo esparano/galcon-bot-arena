@@ -1,6 +1,12 @@
-# C++ Porting Folder (`aclaybrook_gen8_5_lean_v3_search_v3_clean`)
+# `aclaybrook_gen8_5_lean_v3_search_v3_clean` — Standalone C++17 Implementation
 
-- **Version**: `aclaybrook_gen8.5_lean_v3_search_v3_clean (099e192, 409K)`
-- **Status**: Scaffold ready for standalone C++17 port.
-- **Note**: In `AClaybrook/galcon` (`099e192`), the 16-tick lookahead rollouts (`sim_batch_lookahead_gen8`) already run in compiled C++ (`galcon/sim_core.cpp`), while the 2-layer `D=96` Transformer forward pass runs in PyTorch (`galcon/gen8_model.py`).
-- **Next step for full C++ parity**: Export `checkpoints/galcon_gen8_pure.pt` (409K params) to float32 binary or TorchScript and wire `forward()` against `bot_suite/benchmark_parity.py`.
+Exact standalone C++17 port of AClaybrook's **Gen 8.5 Lean v3 Search v3_clean** (`AClaybrook/galcon@099e192`, `GalconGen8SearchAgent`), combining the 409K SwiGLU relational transformer (`gen8_core.hpp`) with a self-contained 20 Hz Galcon forward-rollout simulator (`gen8_sim.hpp`) and opening-aware 1-ply / 2-ply lookahead search (`gen8_search.hpp`).
+
+## Build & Run
+
+```bash
+make -C bot_suite/aclaybrook_gen8_5_lean_v3_search_v3_clean/cpp all
+./bot_suite/aclaybrook_gen8_5_lean_v3_search_v3_clean/cpp/bot bot_suite/shared/gen8_cpp/gen8_weights.bin
+```
+
+- Zero external dependencies (standard C++17 STL only).

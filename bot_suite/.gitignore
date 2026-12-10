@@ -6,5 +6,7 @@
 */cpp/*.o
 shared/wafflenn_cpp/*.so
 shared/wafflenn_cpp/*.o
+shared/gen8_cpp/*.so
+shared/gen8_cpp/*.o
 __pycache__/
 *.pyc
