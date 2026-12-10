@@ -1,5 +1,11 @@
 """Collection of Galcon bots (HiveMind, pure C++ MCTS, and native C++ benchmark bots)."""
 
+from galcon_bot_arena.bots.aclaybrook import (
+    AClaybrookGen8Bot,
+    GEN8_MAX_PLANETS,
+    GEN8_PURE_VERSION,
+    GEN8_SEARCH_VERSION,
+)
 from galcon_bot_arena.bots.base import GalconBot, PassBot, RandomSimBot
 from galcon_bot_arena.bots.cpp import (
     CPP_BOT_KINDS,
@@ -14,9 +20,13 @@ from galcon_bot_arena.bots.registry import BOT_VERSIONS, get_bot_version, list_b
 from galcon_bot_arena.bots.wafflenn import WaffleNNBot, WaffleNNModel
 
 __all__ = [
+    "AClaybrookGen8Bot",
     "BOT_VERSIONS",
     "CPP_BOT_KINDS",
     "CPP_BOT_TYPES",
+    "GEN8_MAX_PLANETS",
+    "GEN8_PURE_VERSION",
+    "GEN8_SEARCH_VERSION",
     "GalconBot",
     "GalconCppBot",
     "GalconMCTSSearch",

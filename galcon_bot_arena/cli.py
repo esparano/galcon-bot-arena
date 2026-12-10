@@ -99,8 +99,10 @@ def parse_match_spec(spec: str, default_seed: int = 100) -> Tuple[str, str, int]
 
 def _bot_backend_label(name: str) -> str:
     key = name.strip().lower()
-    if key in ("wafflenn", "wafflenn_main", "wafflenn-main", "wafflenn_im5", "wafflenn-im5", "im5_ctl", "waffle_nn", "waffle-nn") or key.startswith("wafflenn:"):
+    if key in ("wafflenn", "wafflenn_main", "wafflenn-main", "wafflenn_im5", "wafflenn-im5", "im5_ctl", "wafflenn_im7", "wafflenn-im7", "im7_ctl", "waffle_nn", "waffle-nn") or key.startswith("wafflenn:"):
         return "Python + NumPy (NN)"
+    if key in ("gen8", "gen8_pure", "gen8-pure", "gen8:pure", "gen8_search", "gen8-search", "gen8:search", "aclaybrook_gen8", "aclaybrook-gen8", "aclaybrook_gen8_pure", "aclaybrook_gen8_search", "aclaybrook-gen8-search"):
+        return "PyTorch + C++17 (NN)"
     if key in CPP_BOT_KINDS:
         return "C++17"
     if key == "mcts" or key.startswith("mcts:"):
