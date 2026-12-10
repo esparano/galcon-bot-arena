@@ -8,14 +8,26 @@ from typing import Dict, List, Optional, Tuple
 from galcon_bot_arena.sim import PRODUCTION_DIVISOR
 
 from ..future import (
-    _FLEET_SLICES,
-    _LAUNCH_FRONT_OBS,
-    _LAUNCH_FRONT_SU,
-    _LAUNCH_SLICES,
-    _LAUNCH_TAIL_OBS,
-    _LAUNCH_TAIL_SU,
+    _FLOW_DET_MULT,
+    _FLOW_FRONT_OBS,
+    _FLOW_FRONT_SU,
+    _FLOW_LAG_MULT,
+    _FLOW_TAIL_OBS,
+    _FLOW_TAIL_SU,
+    _FLOW_TICK_SEC,
+    _get_flow_small_dist,
 )
-from ..tunnels import MapTunnels, effective_physical_units, fleet_calibrated_eta_and_spread
+from ..tunnels import (
+    ASYM_DETOUR_COEF,
+    SIZE_LAG_RSRC,
+    SIZE_LAG_SU,
+    SIZE_PAD_SU,
+    SMALL_PEAK_COEF,
+    SMALL_PEAK_DECAY,
+    MapTunnels,
+    effective_physical_units,
+    fleet_calibrated_eta_and_spread,
+)
 from .state import _ExpandState, _TickExpandCtx, _apply_expand
 
 
@@ -28,24 +40,53 @@ def _simulate_full_attack_state(
     att_tunnels_override: Optional[MapTunnels] = None,
     redir_fork_scale: float = 1.0,
 ) -> Tuple[bool, float, float, bool, float]:
-    """Array-based calibrated FullAttackSimulation on ``_ExpandState``.
+    """Calibrated 0.25s DiscreteFlow v5 tunnel-tree FullAttackSimulation on ``_ExpandState``.
 
     Returns ``(owns_at_end, end_net_ships, min_combat_net_ships, ever_lost, t_end_sec)``.
-    When ``tctx.allow_redirect`` is True, helper defender planets ``S != target_idx``
-    receive the simplified geometric fork-commitment launch delay
-    ``max(reaction_dist, (d_ET + redir_fork_scale * 0.5 * d_ST - d_ST) - cd)``
-    while still accumulating their own production before launching.
-    With Redirect OFF, already-owned helper planets still have 1-tick ``reaction_dist``.
+    Combines `future.py`'s calibrated DiscreteFlow v5 wave propagation (real per-tick hub
+    re-launches via ``arr_p`` buffers, ``_flow_small_dist``, and Strang-split target
+    production — which automatically fixes Bug #16 mid-flight hub-spread reuse) with:
+    - 1-tick ``reaction_dist`` on already-owned helper defenders (Redirect-ON ``d_ET`` fork
+      delay removed for now; ``redir_fork_scale`` kept as an unused signature parameter for
+      API compatibility).
+    - Non-Euclidean Redirect-ON mid-flight fleet tunneling directly into hub buffers ``arr_p``.
     """
+    _ = redir_fork_scale
     n = tctx.n
     geom = tctx.geom
     raw_dist = geom.raw_dist
+    direct_dist = geom.direct_dist
+    radii = geom.radii
+    corridor_obs = geom.corridor_obs
+    flow_small = _get_flow_small_dist(geom)
     prod = tctx.prod
-    tlag = tctx.trickle_lag_dist
     speed = tctx.speed
     relay_dist = tctx.relay_dist
     reaction_dist = tctx.reaction_dist
-    prod_rate = 1.0 / float(PRODUCTION_DIVISOR)
+
+    tick_sec = _FLOW_TICK_SEC
+    tick_dist = tick_sec * speed
+    inv_tick_dist = 1.0 / max(1e-6, tick_dist)
+    prod_per_tick = tick_sec / float(PRODUCTION_DIVISOR)
+    relay_gate_d = 0.15 * speed
+
+    math_floor = math.floor
+    math_sqrt = math.sqrt
+    math_exp = math.exp
+    math_ceil = math.ceil
+
+    lag_m = _FLOW_LAG_MULT
+    det_m = _FLOW_DET_MULT
+    f_su = _FLOW_FRONT_SU
+    t_su = _FLOW_TAIL_SU
+    f_obs = _FLOW_FRONT_OBS
+    t_obs = _FLOW_TAIL_OBS
+    asym_c = ASYM_DETOUR_COEF
+    sp_c = SMALL_PEAK_COEF
+    sp_dec = SMALL_PEAK_DECAY
+    sz_lag_su = SIZE_LAG_SU
+    sz_lag_r = SIZE_LAG_RSRC
+    sz_pad_su = SIZE_PAD_SU
 
     owners = state.owner
     ships_arr = state.ships
@@ -55,92 +96,151 @@ def _simulate_full_attack_state(
     t_att = att_tunnels_override if att_tunnels_override is not None else (state.t2 if defender == 1 else state.t1)
 
     live_owner = tctx.init_owner[target_idx]
-    target_prod = prod[target_idx]
+    target_prod_tick = max(0.0, prod[target_idx]) * prod_per_tick
 
-    # Closest attacker planet E to target_idx for Redirect-ON fork geometry
-    best_e = -1
-    d_ET = 0.0
-    if tctx.allow_redirect and redir_fork_scale > 1e-6:
-        best_d = float("inf")
-        for ei in range(n):
-            if owners[ei] == attacker:
-                d_e = cap_d_arr[ei] + t_att.dist_for_ships_with_relay_by_idx(
-                    ei, target_idx, max(10.0, ships_arr[ei]), relay_dist
-                )
-                if d_e < best_d:
-                    best_d = d_e
-                    best_e = ei
-        if best_e >= 0:
-            d_ET = best_d
+    def _hop_mid_and_tail(src_i: int, dst_i: int, sh_val: float) -> Tuple[float, float]:
+        if src_i == dst_i:
+            return 0.0, 0.0
+        if sh_val < 2.5:
+            return flow_small[src_i][dst_i], 0.0
+        u = effective_physical_units(sh_val)
+        rd = raw_dist[src_i][dst_i]
+        if u > 1:
+            su = math_sqrt(float(u - 1))
+            lag_d = (sz_lag_su + sz_lag_r / max(10.0, radii[src_i])) * su
+            pad = sz_pad_su * su
+            small_w = math_exp(-float(u - 1) / sp_dec) if u <= 14 else 0.0
+        else:
+            su = 0.0
+            lag_d = 0.0
+            pad = 0.0
+            small_w = 1.0
+        det_d = 0.0
+        obs_ij = corridor_obs[src_i][dst_i]
+        if obs_ij:
+            for r_phys, perp, t_mult in obs_ij:
+                r_eff = r_phys + pad
+                if perp < r_eff:
+                    det_d += asym_c * r_phys * (1.0 - perp / r_eff) * t_mult
+                if small_w > 1e-3 and perp < r_phys:
+                    pen0 = 1.0 - perp / r_phys
+                    det_d += sp_c * small_w * r_phys * (pen0 * pen0 * pen0)
+        d_mid = rd + lag_m * lag_d + det_m * det_d
+        if d_mid > 1e-3 and u >= 3 and sh_val >= 6.0:
+            ht = t_su * su + t_obs * det_d
+            return d_mid, 1.15 * ht
+        return d_mid, 0.0
 
-    events: List[Tuple[float, float, float]] = []  # (dist, signed_ships, signed_prod)
+    # Per-planet state arrays for DiscreteFlow v5
+    p_ships = [0.0] * n
+    p_prod_tick = [0.0] * n
+    p_own = [0] * n        # +1 = defender, -1 = attacker, 0 = neutral
+    p_start_tk = [0] * n   # tick when planet starts producing (0 for owned, >0 for planned captures)
+    p_launch_tk = [0] * n  # tick when planet is allowed to launch (>= p_start_tk; includes fork delay)
+    p_dst = [-1] * n
+    p_small_ticks = [0.0] * n
+    active_senders: List[int] = []
+
+    target_planned_wave = 0.0
+    target_planned_cap_d = 0.0
 
     for i in range(n):
         ow = owners[i]
+        p_prod_tick[i] = max(0.0, prod[i]) * prod_per_tick
         if ow == 0:
             continue
         is_def = ow == defender
-        sign = 1.0 if is_def else -1.0
-        t_own = t_def if is_def else t_att
-        p_ships = ships_arr[i]
+        p_own[i] = 1 if is_def else -1
+        sh_i = ships_arr[i]
         if live_owner == 0 and is_def and defender == root_player and i != target_idx:
-            p_ships = max(0.0, p_ships - tctx.reserved_by_idx[i])
-        p_prod = prod[i]
+            sh_i = max(0.0, sh_i - tctx.reserved_by_idx[i])
         cd = cap_d_arr[i]
 
         if i == target_idx:
             if live_owner == 0:
-                wave = tctx.planned_wave_cost[i] + p_ships
-                if wave > 1e-6:
-                    events.append((cd, sign * wave, 0.0))
+                # Neutral target being captured by defender at cap_dist[target_idx]
+                target_planned_wave = max(0.0, tctx.planned_wave_cost[i] + sh_i)
+                target_planned_cap_d = cd
+            else:
+                p_ships[i] = max(0.0, sh_i)
             continue
 
-        # Helper defender launch delay:
-        # - Redirect OFF: 1-tick reaction time for already-owned planets (cd == 0).
-        # - Redirect ON: max(1-tick reaction, (d_ET + scale * 0.5 * d_ST - d_ST) - cd).
-        # While S waits, S accumulates production and launches everything together at eff_cd.
-        fork_launch_delay = 0.0
-        if is_def:
-            base_react = reaction_dist if cd <= 1e-6 else 0.0
-            if best_e >= 0 and tctx.allow_redirect and redir_fork_scale > 1e-6:
-                d_ST = t_def.dist_for_ships_with_relay_by_idx(i, target_idx, max(10.0, p_ships), relay_dist)
-                if d_ST > 1e-3:
-                    fork_gap = 0.5 * d_ST
-                    fork_launch_delay = max(base_react, (d_ET + redir_fork_scale * fork_gap - d_ST) - cd)
-                else:
-                    fork_launch_delay = base_react
-            else:
-                fork_launch_delay = base_react
+        p_ships[i] = max(0.0, sh_i)
+        st_tk = max(0, int(round(cd * inv_tick_dist))) if cd > 1e-6 else 0
+        p_start_tk[i] = st_tk
 
-        eff_cd = cd + fork_launch_delay
-        acc_ships = (p_prod * prod_rate * (fork_launch_delay / speed)) if fork_launch_delay > 1e-6 else 0.0
-        wave_ships = p_ships + acc_ships
+        # Helper defender launch delay: 1-tick reaction time for already-owned planets (d_ET fork delay removed).
+        base_react = (reaction_dist if cd <= 1e-6 else 0.0) if is_def else 0.0
+        p_launch_tk[i] = max(st_tk, int(round((cd + base_react) * inv_tick_dist)))
 
-        d_prod = eff_cd + t_own.small_dist_with_relay_by_idx(i, target_idx, relay_dist) + tlag[i]
-        events.append((d_prod, 0.0, sign * p_prod))
+    # Build owner-only tunnel next-hop tree toward target_idx
+    def_alias = t_def.alias_idx
+    att_alias = t_att.alias_idx
+    for idx in range(n):
+        if idx == target_idx or p_own[idx] == 0:
+            continue
+        is_def = p_own[idx] == 1
+        t_own = t_def if is_def else t_att
+        al = def_alias if is_def else att_alias
+        dst = al[idx][target_idx]
+        if dst != target_idx:
+            hc = t_own.hop_count[idx][target_idx]
+            if (
+                dst < 0
+                or dst == idx
+                or p_own[dst] != p_own[idx]
+                or t_own.tunnel_dist[idx][target_idx] + relay_gate_d * max(1, hc - 1) >= direct_dist[idx][target_idx]
+            ):
+                dst = target_idx
+            elif p_start_tk[dst] > p_start_tk[idx]:
+                # Never route an already-owned planet into a not-yet-captured planned neutral
+                best_dst = target_idx
+                best_d = direct_dist[idx][target_idx]
+                own_s = p_own[idx]
+                st_i = p_start_tk[idx]
+                for k in range(n):
+                    if k != idx and k != target_idx and p_own[k] == own_s and p_start_tk[k] <= st_i:
+                        dk = direct_dist[idx][k] + direct_dist[k][target_idx] + relay_gate_d
+                        if dk < best_d:
+                            best_d = dk
+                            best_dst = k
+                dst = best_dst
+        p_dst[idx] = dst
+        p_small_ticks[idx] = flow_small[idx][dst] * inv_tick_dist
+        active_senders.append(idx)
 
-        if wave_ships > 1e-6:
-            d_flight = t_own.dist_for_ships_with_relay_by_idx(i, target_idx, wave_ships, relay_dist)
-            d_mid = eff_cd + d_flight
-            u = effective_physical_units(wave_ships)
-            if d_flight > 1e-3 and u >= 3 and wave_ships >= 6.0:
-                obs_extra = max(0.0, d_flight - raw_dist[i][target_idx])
-                su = math.sqrt(float(u) - 1.0)
-                hf = min(d_flight * 0.45, _LAUNCH_FRONT_SU * su + _LAUNCH_FRONT_OBS * obs_extra)
-                ht = _LAUNCH_TAIL_SU * su + _LAUNCH_TAIL_OBS * obs_extra
-                for off, wt in _LAUNCH_SLICES:
-                    dk = d_mid + (off * hf if off < 0.0 else off * ht)
-                    if dk < eff_cd:
-                        dk = eff_cd
-                    events.append((dk, sign * wave_ships * wt, 0.0))
-            else:
-                events.append((d_mid, sign * wave_ships, 0.0))
+    def _chain_arrival_dist(start_idx: int, sh_init: float) -> float:
+        cur = start_idx
+        acc = 0.0
+        sh_cur = max(1.0, sh_init)
+        hops = 0
+        while cur != target_idx and hops < n:
+            nxt = p_dst[cur]
+            if nxt < 0 or nxt == cur:
+                nxt = target_idx
+            d_m, d_t = _hop_mid_and_tail(cur, nxt, sh_cur)
+            acc += d_m + d_t
+            if nxt != target_idx:
+                acc += tick_dist
+                sh_cur = max(1.0, 0.25 * sh_cur)
+            cur = nxt
+            hops += 1
+        return acc
 
+    max_d = target_planned_cap_d
+    for idx in active_senders:
+        start_d = p_launch_tk[idx] * tick_dist
+        sh_est = max(1.0, p_ships[idx] + p_prod_tick[idx] * max(0, p_launch_tk[idx] - p_start_tk[idx]))
+        d_arr = start_d + _chain_arrival_dist(idx, sh_est)
+        if d_arr > max_d:
+            max_d = d_arr
+
+    # Mid-flight fleets (including non-Euclidean Redirect-ON tunneling directly into hub buffers!)
+    fleet_deposits: List[Tuple[int, int, float, float, float, float]] = []
     if tctx.fleets:
         sim = tctx.sim
         target_p = sim.planets[tctx.planet_ids[target_idx]]
         allow_redir = tctx.allow_redirect
-        # Deduct any already-owned landing-tail ships that were spent by hypothetical captures in `state`
         init_inc = tctx.init_owned_inc_ships
         cur_inc = state.inflight_ships
         rem_deduct: Optional[Dict[int, float]] = None
@@ -161,8 +261,10 @@ def _simulate_full_attack_state(
                     continue
 
             is_def = pf.owner == defender
+            own_s = 1 if is_def else -1
             t_own = t_def if is_def else t_att
             direct_t = pf.orig_tp_idx == target_idx
+
             if direct_t or allow_redir:
                 eta_tup = pf.redir_cache.get(target_idx)
                 if eta_tup is None:
@@ -171,30 +273,20 @@ def _simulate_full_attack_state(
                     )
                     eta_tup = (t_m * speed, h_f * speed, h_t * speed, obs_dt * speed)
                     pf.redir_cache[target_idx] = eta_tup
-                if len(eta_tup) == 4:
-                    d_mid, hf_d, ht_d, obs_d = eta_tup
-                else:
-                    d_mid, hf_d, ht_d = eta_tup
-                    obs_d = 0.0
+                d_mid, hf_d, ht_d = eta_tup[0], eta_tup[1], eta_tup[2]
+                dep_idx = target_idx
 
-                # Redirect-ON mid-flight tunneling (non-Euclidean Galcon tunnel space!):
-                # Even with ZERO obstacles on F -> target, a chain of large owned planets H1->H2->...
-                # can beat direct flight via 2*R radius-teleportation! So we NEVER skip on obs_d==0.
-                # Instead, pre-filter owned hubs with the strict O(1) non-Euclidean lower bound:
-                #   d_h_t = min(small_dist[H][T], tunnel_dist[H][T] + max(0, hop_count[H][T] - 1) * relay_dist)
-                #   lb(H) = max(cap_dist[H], raw_to_H) + relay_dist + d_h_t
-                # Check calibrated turn+obstacle ETA (cached per tick in pf.redir_cache[H]) on top 2
-                # survivors, and only run exact multi-ship tunnel dist if it STILL beats d_mid after turn!
+                # Redirect-ON non-Euclidean mid-flight tunneling: deposit straight into the
+                # hub's relay buffer arr_p[hi] so the hub re-launches with proper hub spread (Bug #16 fixed!)
                 if allow_redir and d_mid > relay_dist + 4.0:
                     fl_obj = pf.fleet_obj
                     fx = float(fl_obj.x)
                     fy = float(fl_obj.y)
                     td_own = t_own.tunnel_dist
                     hc_own = t_own.hop_count
-                    sd_own = tctx.geom.small_dist
+                    sd_own = geom.small_dist
                     xs_a = tctx.xs
                     ys_a = tctx.ys
-                    rad_a = tctx.geom.radii
                     hub_cands: List[Tuple[float, int]] = []
                     for hi in range(n):
                         if hi == target_idx or owners[hi] != pf.owner:
@@ -205,7 +297,7 @@ def _simulate_full_attack_state(
                         if d_sd < d_h_t:
                             d_h_t = d_sd
                         cd_h = cap_d_arr[hi]
-                        raw_to_h = max(0.0, math.hypot(xs_a[hi] - fx, ys_a[hi] - fy) - rad_a[hi] - 4.0)
+                        raw_to_h = max(0.0, math.hypot(xs_a[hi] - fx, ys_a[hi] - fy) - radii[hi] - 4.0)
                         lb = (cd_h if cd_h > raw_to_h else raw_to_h) + relay_dist + d_h_t
                         if lb < d_mid - 1.0:
                             hub_cands.append((lb, hi))
@@ -215,8 +307,9 @@ def _simulate_full_attack_state(
                         if len(hub_cands) > 2:
                             hub_cands = hub_cands[:2]
                         pids_a = tctx.planet_ids
+                        best_d_via = d_mid
                         for lb_h, hi in hub_cands:
-                            if lb_h >= d_mid - 1.0:
+                            if lb_h >= best_d_via - 1.0:
                                 break
                             h_tup = pf.redir_cache.get(hi)
                             if h_tup is None:
@@ -229,156 +322,196 @@ def _simulate_full_attack_state(
                             d_to_h, hf_h, ht_h = h_tup[0], h_tup[1], h_tup[2]
                             cd_h = cap_d_arr[hi]
                             arr_h = cd_h if cd_h > d_to_h else d_to_h
-                            hc_ht = hc_own[hi][target_idx]
-                            d_small_rel = td_own[hi][target_idx] + (hc_ht - 1) * relay_dist if hc_ht > 1 else td_own[hi][target_idx]
-                            d_sd = sd_own[hi][target_idx]
-                            if d_sd < d_small_rel:
-                                d_small_rel = d_sd
-                            if arr_h + relay_dist + d_small_rel >= d_mid - 1.0:
-                                continue
                             d_rest_h = t_own.dist_for_ships_with_relay_by_idx(hi, target_idx, fl_ships, relay_dist)
                             d_via_h = arr_h + relay_dist + d_rest_h
-                            if d_via_h < d_mid - 1.0:
-                                d_mid = d_via_h
+                            if d_via_h < best_d_via - 1.0:
+                                best_d_via = d_via_h
+                                dep_idx = hi
+                                d_mid = arr_h
                                 hf_d = hf_h
                                 ht_d = ht_h
+
+                fleet_deposits.append((own_s, dep_idx, d_mid, hf_d, ht_d, fl_ships))
+                d_leg_end = (d_mid + 0.85 * ht_d) if (fl_ships >= 4.0 and (hf_d > 1.5 or ht_d > 1.5)) else d_mid
+                d_tot = d_leg_end if dep_idx == target_idx else (d_leg_end + tick_dist + _chain_arrival_dist(dep_idx, fl_ships))
+                if d_tot > max_d:
+                    max_d = d_tot
             else:
+                tp_i = pf.orig_tp_idx
                 if pf.orig_tp_owner == 0:
                     fl_ships = max(0.0, fl_ships - pf.orig_tp_ships)
                     if fl_ships <= 1e-4:
                         continue
-                d_tp, hf_d, ht_d = pf.orig_eta
-                d_rest = t_own.dist_for_ships_with_relay_by_idx(pf.orig_tp_idx, target_idx, fl_ships, relay_dist)
-                d_mid = d_tp + d_rest + relay_dist
+                    d_tp, hf_d, ht_d = pf.orig_eta
+                    d_rest = t_own.dist_for_ships_with_relay_by_idx(tp_i, target_idx, fl_ships, relay_dist)
+                    d_mid = d_tp + d_rest + relay_dist
+                    fleet_deposits.append((own_s, target_idx, d_mid, hf_d, ht_d, fl_ships))
+                    d_end = (d_mid + 0.85 * ht_d) if (fl_ships >= 4.0 and (hf_d > 1.5 or ht_d > 1.5)) else d_mid
+                    if d_end > max_d:
+                        max_d = d_end
+                elif p_own[tp_i] == own_s and p_start_tk[tp_i] == 0 and tp_i != target_idx:
+                    d_tp, hf_d, ht_d = pf.orig_eta
+                    fleet_deposits.append((own_s, tp_i, d_tp, hf_d, ht_d, fl_ships))
+                    d_leg_end = (d_tp + 0.85 * ht_d) if (fl_ships >= 4.0 and (hf_d > 1.5 or ht_d > 1.5)) else d_tp
+                    d_tot = d_leg_end + tick_dist + _chain_arrival_dist(tp_i, fl_ships)
+                    if d_tot > max_d:
+                        max_d = d_tot
+                else:
+                    d_tp, hf_d, ht_d = pf.orig_eta
+                    d_rest = t_own.dist_for_ships_with_relay_by_idx(tp_i, target_idx, fl_ships, relay_dist)
+                    d_mid = d_tp + d_rest + relay_dist
+                    fleet_deposits.append((own_s, target_idx, d_mid, hf_d, ht_d, fl_ships))
+                    d_end = (d_mid + 0.85 * ht_d) if (fl_ships >= 4.0 and (hf_d > 1.5 or ht_d > 1.5)) else d_mid
+                    if d_end > max_d:
+                        max_d = d_end
 
-            fl_sign = 1.0 if is_def else -1.0
-            if fl_ships >= 4.0 and (hf_d > 1.5 or ht_d > 1.5):
-                for off, wt in _FLEET_SLICES:
-                    dk = d_mid + (off * hf_d if off < 0.0 else off * ht_d)
-                    if dk < 0.0:
-                        dk = 0.0
-                    events.append((dk, fl_sign * fl_ships * wt, 0.0))
-            else:
-                events.append((max(0.0, d_mid), fl_sign * fl_ships, 0.0))
+    horizon_d = max_d + max(0.0, tctx.settle_dist)
+    n_ticks = max(4, min(140, int(math_ceil(horizon_d * inv_tick_dist))))
+    t_end = n_ticks * tick_sec
 
-    events.sort(key=lambda x: x[0])
-    if events and tctx.settle_dist > 1e-6:
-        events.append((events[-1][0] + tctx.settle_dist, 0.0, 0.0))
+    arr_p: List[Optional[List[float]]] = [None] * n
+    for idx in active_senders:
+        arr_p[idx] = [0.0] * (n_ticks + 1)
+    arr_t_def = [0.0] * (n_ticks + 1)
+    arr_t_att = [0.0] * (n_ticks + 1)
 
-    t_end = (events[-1][0] / speed) if events else 0.0
+    def _deposit(arr: List[float], exact_tick: float, amount: float) -> None:
+        if amount <= 0.0:
+            return
+        u_val = exact_tick - 0.5
+        if u_val <= 0.0:
+            arr[0] += amount
+            return
+        k0 = int(math_floor(u_val))
+        if k0 < n_ticks:
+            frac = u_val - k0
+            arr[k0] += amount * (1.0 - frac)
+            if k0 + 1 < n_ticks:
+                arr[k0 + 1] += amount * frac
 
-    # Target starts either already owned at t=0 (friendly or enemy) or neutral.
+    if target_planned_wave > 1e-6:
+        _deposit(arr_t_def, max(0.0, target_planned_cap_d) * inv_tick_dist, target_planned_wave)
+
+    for own_s, d_idx, d_mid, hf_d, ht_d, fl_ships in fleet_deposits:
+        dst_arr = (arr_t_def if own_s == 1 else arr_t_att) if d_idx == target_idx else arr_p[d_idx]
+        if dst_arr is None:
+            dst_arr = arr_t_def if own_s == 1 else arr_t_att
+        if fl_ships >= 4.0 and (hf_d > 1.5 or ht_d > 1.5):
+            _deposit(dst_arr, max(0.0, d_mid - 0.65 * hf_d) * inv_tick_dist, 0.25 * fl_ships)
+            _deposit(dst_arr, d_mid * inv_tick_dist, 0.50 * fl_ships)
+            _deposit(dst_arr, (d_mid + 0.85 * ht_d) * inv_tick_dist, 0.25 * fl_ships)
+        else:
+            _deposit(dst_arr, max(0.0, d_mid) * inv_tick_dist, fl_ships)
+
+    # Target initial state: already owned at t=0 (defender or attacker) or neutral.
     if live_owner == defender:
         def_owns = True
         is_neutral = False
-        net_ships = ships_arr[target_idx]
-        net_prod = target_prod
+        net_ships = p_ships[target_idx]
     elif live_owner == attacker:
         def_owns = False
         is_neutral = False
-        net_ships = -ships_arr[target_idx]
-        net_prod = -target_prod
+        net_ships = -p_ships[target_idx]
     else:
         def_owns = False
         is_neutral = True
         net_ships = -tctx.init_neutral_cost[target_idx]
-        net_prod = 0.0
 
     att_buf = 0.0
-    att_prod_buf = 0.0
     ever_lost = False
     enemy_engaged = False
-    last_dist = 0.0
     min_net = float("inf")
 
-    def _advance_owned(dt_seg: float) -> None:
-        nonlocal net_ships, net_prod, def_owns, ever_lost
-        assert not is_neutral
-        if dt_seg <= 0.0:
-            return
-        old_net = net_ships
-        new_net = old_net + net_prod * prod_rate * dt_seg
-        if def_owns and new_net < 0.0 and net_prod < -1e-9:
-            t_flip = max(0.0, min(dt_seg, -old_net / (net_prod * prod_rate)))
-            def_owns = False
-            ever_lost = True
-            net_prod -= 2.0 * target_prod
-            net_ships = net_prod * prod_rate * max(0.0, dt_seg - t_flip)
-        elif not def_owns and new_net > 0.0 and net_prod > 1e-9:
-            t_flip = max(0.0, min(dt_seg, -old_net / (net_prod * prod_rate)))
-            def_owns = True
-            net_prod += 2.0 * target_prod
-            net_ships = net_prod * prod_rate * max(0.0, dt_seg - t_flip)
-        else:
-            net_ships = new_net
-
-    for dist, d_sh, d_pr in events:
-        dt = (dist - last_dist) / speed
-        if dt > 0.0:
-            last_dist = dist
-            if is_neutral:
-                old_net = net_ships
-                old_att = att_buf
-                new_net = old_net + net_prod * prod_rate * dt
-                if old_net <= 0.0 < new_net and net_prod > 1e-9:
-                    t_flip = max(0.0, min(dt, -old_net / (net_prod * prod_rate)))
-                    att_at_flip = old_att + att_prod_buf * prod_rate * t_flip
-                    is_neutral = False
-                    net_ships = -att_at_flip
-                    net_prod -= att_prod_buf
-                    att_buf = 0.0
-                    att_prod_buf = 0.0
-                    if net_ships >= 0.0:
-                        def_owns = True
-                        net_prod += target_prod
-                    else:
-                        def_owns = False
-                        ever_lost = True
-                        net_prod -= target_prod
-                    _advance_owned(dt - t_flip)
+    for tk in range(n_ticks):
+        ftk = float(tk)
+        # 1. Active senders launch floor(p_ships[i]) once tk >= p_launch_tk[i]
+        for i in active_senders:
+            if tk < p_launch_tk[i]:
+                continue
+            sh = p_ships[i]
+            if sh >= 1.0:
+                to_send = math_floor(sh)
+                p_ships[i] = sh - to_send
+                dst = p_dst[i]
+                dst_arr = (arr_t_def if p_own[i] == 1 else arr_t_att) if dst == target_idx else arr_p[dst]
+                if to_send < 2.5:
+                    _deposit(dst_arr, ftk + p_small_ticks[i], to_send)
                 else:
-                    net_ships = new_net
-                    att_buf = old_att + att_prod_buf * prod_rate * dt
-            else:
-                _advance_owned(dt)
-            if not is_neutral and enemy_engaged and net_ships < min_net:
-                min_net = net_ships
+                    u = effective_physical_units(to_send)
+                    rd = raw_dist[i][dst]
+                    if u > 1:
+                        su = math_sqrt(float(u - 1))
+                        lag_d = (sz_lag_su + sz_lag_r / max(10.0, radii[i])) * su
+                        pad = sz_pad_su * su
+                        small_w = math_exp(-float(u - 1) / sp_dec) if u <= 14 else 0.0
+                    else:
+                        su = 0.0
+                        lag_d = 0.0
+                        pad = 0.0
+                        small_w = 1.0
+                    det_d = 0.0
+                    obs_ij = corridor_obs[i][dst]
+                    if obs_ij:
+                        for r_phys, perp, t_mult in obs_ij:
+                            r_eff = r_phys + pad
+                            if perp < r_eff:
+                                det_d += asym_c * r_phys * (1.0 - perp / r_eff) * t_mult
+                            if small_w > 1e-3 and perp < r_phys:
+                                pen0 = 1.0 - perp / r_phys
+                                det_d += sp_c * small_w * r_phys * (pen0 * pen0 * pen0)
+                    d_mid = rd + lag_m * lag_d + det_m * det_d
+                    if d_mid > 1e-3 and u >= 3 and to_send >= 6.0:
+                        hf = min(d_mid * 0.45, f_su * su + f_obs * det_d)
+                        ht = t_su * su + t_obs * det_d
+                        _deposit(dst_arr, ftk + max(0.0, d_mid - 0.85 * hf) * inv_tick_dist, 0.12 * to_send)
+                        _deposit(dst_arr, ftk + max(0.0, d_mid - 0.35 * hf) * inv_tick_dist, 0.26 * to_send)
+                        _deposit(dst_arr, ftk + d_mid * inv_tick_dist, 0.28 * to_send)
+                        _deposit(dst_arr, ftk + (d_mid + 0.50 * ht) * inv_tick_dist, 0.22 * to_send)
+                        _deposit(dst_arr, ftk + (d_mid + 1.15 * ht) * inv_tick_dist, 0.12 * to_send)
+                    else:
+                        _deposit(dst_arr, ftk + d_mid * inv_tick_dist, to_send)
 
-        if d_sh < 0.0 or d_pr < 0.0:
+        # 2. Advance non-target senders: production (once tk >= p_start_tk[i]) + relay arrivals
+        for i in active_senders:
+            if tk >= p_start_tk[i]:
+                p_ships[i] += p_prod_tick[i] + arr_p[i][tk]
+            else:
+                p_ships[i] += arr_p[i][tk]
+
+        # 3. Advance target planet: Strang-split production + arrivals
+        a_def = arr_t_def[tk]
+        a_att = arr_t_att[tk]
+        if a_att > 1e-9:
             enemy_engaged = True
 
-        if is_neutral:
-            if d_sh > 0.0:
-                net_ships += d_sh
-            elif d_sh < 0.0:
-                att_buf -= d_sh
-            if d_pr > 0.0:
-                net_prod += d_pr
-            elif d_pr < 0.0:
-                att_prod_buf -= d_pr
+        if not is_neutral:
+            # First half-tick production by current owner
+            signed_s = net_ships + (0.5 * target_prod_tick if def_owns else -0.5 * target_prod_tick) + (a_def - a_att)
+            if signed_s > 0.0:
+                def_owns = True
+                net_ships = signed_s + 0.5 * target_prod_tick
+            elif signed_s < 0.0:
+                if def_owns:
+                    ever_lost = True
+                def_owns = False
+                net_ships = signed_s - 0.5 * target_prod_tick
+            else:
+                net_ships = 0.5 * target_prod_tick if def_owns else -0.5 * target_prod_tick
+        else:
+            # Neutral target: defender arrivals pay neutral cost; attacker arrivals buffer until flip
+            net_ships += a_def
+            att_buf += a_att
             if net_ships > 1e-6:
                 is_neutral = False
                 net_ships -= att_buf
-                net_prod -= att_prod_buf
                 att_buf = 0.0
-                att_prod_buf = 0.0
                 if net_ships >= 0.0:
                     def_owns = True
-                    net_prod += target_prod
+                    net_ships += 0.5 * target_prod_tick
                 else:
                     def_owns = False
                     ever_lost = True
-                    net_prod -= target_prod
-        else:
-            net_ships += d_sh
-            net_prod += d_pr
-            if def_owns and net_ships < 0.0:
-                def_owns = False
-                ever_lost = True
-                net_prod -= 2.0 * target_prod
-            elif not def_owns and net_ships > 0.0:
-                def_owns = True
-                net_prod += 2.0 * target_prod
+                    net_ships -= 0.5 * target_prod_tick
 
         if not is_neutral and enemy_engaged and net_ships < min_net:
             min_net = net_ships

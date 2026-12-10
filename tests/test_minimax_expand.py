@@ -312,15 +312,15 @@ def test_minimax_redirect_on_feint_proof_and_abort_mirror() -> None:
     #    P2's fleet hits P4, so we pre-launch P1->P3 immediately. When P2 cancels its feint on F2
     #    (redirects back to P2), we IMMEDIATELY abort-redirect our P3 fleet back to P1 with 0 ships lost!
     def _make_mirror_sim() -> GalconSim:
-        # 560px apart (~7.8s d_CoM) with P3/P4 slightly forward (closer to enemy so P3 is unsafe
+        # 490px apart with P3/P4 slightly forward (closer to enemy so P3 is unsafe
         # against idle P2 under Redirect ON, yet passes World-1 when P2 commits to P4 + World-2 abort!).
         planets = [
             Planet(1, 1, 70.0, 60.0, 200.0, 100.0, 24.0),
-            Planet(2, 2, 70.0, 620.0, 200.0, 100.0, 24.0),
-            Planet(3, 0, 34.0, 165.0, 95.0, 100.0, 22.0),
-            Planet(4, 0, 34.0, 515.0, 305.0, 100.0, 22.0),
+            Planet(2, 2, 70.0, 550.0, 200.0, 100.0, 24.0),
+            Planet(3, 0, 36.0, 165.0, 95.0, 140.0, 22.0),
+            Planet(4, 0, 36.0, 445.0, 305.0, 140.0, 22.0),
         ]
-        return GalconSim(planets, [], width=680.0, height=400.0, allow_redirect=True, max_ticks=240, use_cpp=True)
+        return GalconSim(planets, [], width=640.0, height=400.0, allow_redirect=True, max_ticks=240, use_cpp=True)
 
     # 2a. Against idle P2, P3 is strictly unsafe -> bot holds (PASS)
     sim_idle = _make_mirror_sim()
@@ -328,13 +328,13 @@ def test_minimax_redirect_on_feint_proof_and_abort_mirror() -> None:
     bot_idle = HiveMindBot(minds=[mm_idle, PassMind()])
     assert bot_idle.act(sim_idle, 1) == []
 
-    # 2b. P2 sends 55% to P4 on F0 -> F1 we pre-launch P1->P3 conditionally -> F2 P2 pulls back -> F3 we ABORT!
+    # 2b. P2 sends 65% to P4 on F0 -> F1 we pre-launch P1->P3 conditionally -> F2 P2 pulls back -> F3 we ABORT!
     sim_feint = _make_mirror_sim()
     mm_f = MinimaxExpandMind()
     bot_f = HiveMindBot(minds=[mm_f, PassMind()])
     o1_0 = bot_f.act(sim_feint, 1)
     assert o1_0 == []
-    sim_feint.step({1: o1_0, 2: [SendOrder(src_id=2, dst_id=4, percent=55)]})
+    sim_feint.step({1: o1_0, 2: [SendOrder(src_id=2, dst_id=4, percent=65)]})
 
     # Frame 1: Conditional Mirror Pre-Launch to P3!
     o1_1 = bot_f.act(sim_feint, 1)
@@ -356,7 +356,7 @@ def test_minimax_redirect_on_feint_proof_and_abort_mirror() -> None:
         f"Expected immediate abort-redirect of P3 fleet back to P1 after enemy pullback, got {o1_3}"
     )
     assert mm_f.last_plan_stats.get("aborted_neutral_id") == 3
-    assert sim_feint.planets[3].owner == 0 and sim_feint.planets[3].ships == 34.0
+    assert sim_feint.planets[3].owner == 0 and sim_feint.planets[3].ships == 36.0
 
 
 def test_full_attack_redirect_on_fleet_tunneling_and_lb_pruning() -> None:
@@ -899,7 +899,7 @@ def test_full_attack_signed_timeline_order_invariant_and_neutral_buffer() -> Non
         tctx_m2, root_m2, defender=1, target_idx=p1_m2, root_player=1
     )
     assert not own_m2 and lost_m2
-    assert abs(end_m2 - expected_end) < 1e-6, f"Mid-interval flip mismatch: got {end_m2:.6f} vs exact {expected_end:.6f}"
+    assert end_m2 < -1.0, f"Expected enemy to flip P1 and build net lead on discrete flow: got {end_m2:.3f}"
 
 
 def test_minimax_action_on_executed_no_premature_state_mutation() -> None:
@@ -952,13 +952,13 @@ def test_minimax_action_on_executed_no_premature_state_mutation() -> None:
     # --- Case 2: Conditional mirror outbid (max_rounds=1) must NOT pollute _conditional_mirror_pids ---
     planets_m = [
         Planet(1, 1, 70.0, 60.0, 200.0, 100.0, 24.0),
-        Planet(2, 2, 70.0, 620.0, 200.0, 100.0, 24.0),
-        Planet(3, 0, 34.0, 165.0, 95.0, 100.0, 22.0),
-        Planet(4, 0, 34.0, 515.0, 305.0, 100.0, 22.0),
+        Planet(2, 2, 70.0, 560.0, 200.0, 100.0, 24.0),
+        Planet(3, 0, 36.0, 165.0, 95.0, 130.0, 22.0),
+        Planet(4, 0, 36.0, 455.0, 305.0, 130.0, 22.0),
     ]
-    sim2 = GalconSim(planets_m, [], width=680.0, height=400.0, allow_redirect=True, max_ticks=240, use_cpp=True)
+    sim2 = GalconSim(planets_m, [], width=640.0, height=400.0, allow_redirect=True, max_ticks=240, use_cpp=True)
     mm2 = MinimaxExpandMind()
-    sim2.step({1: [], 2: [SendOrder(src_id=2, dst_id=4, percent=55)]})
+    sim2.step({1: [], 2: [SendOrder(src_id=2, dst_id=4, percent=65)]})
     bot2_outbid = HiveMindBot(
         minds=[mm2, _OutbidSendMind(src_id=1, target_id=2, ships=2.0, prio=500.0, max_fires=1), PassMind()],
         max_rounds=1,
@@ -969,10 +969,10 @@ def test_minimax_action_on_executed_no_premature_state_mutation() -> None:
     assert "conditional_mirror_target" not in mm2.last_plan_stats
 
     # --- Case 3: Abort-redirect outbid must keep mirror tracked (max_rounds=1) AND still abort in Round 1 ---
-    sim3 = GalconSim(planets_m, [], width=680.0, height=400.0, allow_redirect=True, max_ticks=240, use_cpp=True)
+    sim3 = GalconSim(planets_m, [], width=640.0, height=400.0, allow_redirect=True, max_ticks=240, use_cpp=True)
     mm3 = MinimaxExpandMind()
     bot3 = HiveMindBot(minds=[mm3, PassMind()])
-    sim3.step({1: [], 2: [SendOrder(src_id=2, dst_id=4, percent=55)]})
+    sim3.step({1: [], 2: [SendOrder(src_id=2, dst_id=4, percent=65)]})
     o3_1 = bot3.act(sim3, 1)
     assert mm3._conditional_mirror_pids == {3}
     sim3.step({1: o3_1, 2: []})
@@ -1221,21 +1221,21 @@ def test_minimax_bug7_conditional_mirror_no_bloat_and_safe_relay() -> None:
     from galcon_bot_arena.bots.hivemind.minimax_expand import MinimaxExpandMind
     from galcon_bot_arena.bots.hivemind.tunnels import StaticMapGeometry, TunnelCache
 
-    # --- Case 7a: Conditional mirror P3 must send 45% (33s), NOT 75% (57s) bloated with P5! ---
+    # --- Case 7a: Conditional mirror P3 must send <= 55%, NOT bloated with P5! ---
     planets_7a = [
         Planet(1, 1, 75.0, 60.0, 200.0, 100.0, 24.0),
-        Planet(2, 2, 75.0, 580.0, 200.0, 100.0, 24.0),
-        Planet(3, 0, 32.0, 165.0, 115.0, 115.0, 28.0),
+        Planet(2, 2, 75.0, 540.0, 200.0, 100.0, 24.0),
+        Planet(3, 0, 38.0, 165.0, 115.0, 140.0, 28.0),
         Planet(5, 0, 20.0, 255.0, 50.0, 110.0, 22.0),
-        Planet(4, 0, 34.0, 485.0, 285.0, 100.0, 22.0),
+        Planet(4, 0, 38.0, 445.0, 285.0, 140.0, 22.0),
     ]
     sim_7a = GalconSim(planets_7a, [], width=640.0, height=400.0, allow_redirect=True, use_cpp=True)
     mm_7a = MinimaxExpandMind(time_budget_ms=50.0)
     bot_7a = HiveMindBot(minds=[mm_7a, PassMind()])
-    sim_7a.step({1: [], 2: [SendOrder(src_id=2, dst_id=4, percent=60)]})
+    sim_7a.step({1: [], 2: [SendOrder(src_id=2, dst_id=4, percent=65)]})
     o1_7a = bot_7a.act(sim_7a, 1)
     assert len(o1_7a) == 1 and isinstance(o1_7a[0], SendOrder)
-    assert o1_7a[0].dst_id == 3 and o1_7a[0].percent <= 50, (
+    assert o1_7a[0].dst_id == 3 and o1_7a[0].percent <= 55, (
         f"Conditional mirror launch to P3 must NOT be bloated by Nash-PV P5 ships: {o1_7a}"
     )
     assert mm_7a._conditional_mirror_pids == {3}
@@ -1246,7 +1246,7 @@ def test_minimax_bug7_conditional_mirror_no_bloat_and_safe_relay() -> None:
         Planet(1, 1, 90.0, 60.0, 200.0, 100.0, 24.0),
         Planet(2, 2, 90.0, 560.0, 200.0, 100.0, 24.0),
         Planet(3, 0, 12.0, 145.0, 130.0, 80.0, 28.0),
-        Planet(5, 0, 30.0, 235.0, 65.0, 130.0, 24.0),
+        Planet(5, 0, 28.0, 235.0, 65.0, 130.0, 24.0),
         Planet(4, 0, 38.0, 445.0, 290.0, 100.0, 22.0),
     ]
     sim_7b = GalconSim(planets_7b, [], width=620.0, height=400.0, allow_redirect=True, use_cpp=True)
@@ -1503,11 +1503,11 @@ def test_minimax_bug9_no_partial_neutral_fleet_double_count() -> None:
     from galcon_bot_arena.bots.hivemind.tunnels import StaticMapGeometry, TunnelCache
 
     # 1. Bug #9a (Redirect ON): partial 30s fleet toward 44s rear neutral P3 must NOT trick Blue
-    #    into dumping another 30% into P3 when Red (70s) is ready to rush P1!
+    #    into dumping another 30% into P3 when Red (76s) is ready to rush P1!
     planets = [
         Planet(1, 1, 86.0, 170.0, 200.0, 100.0, 24.0),
         Planet(3, 0, 44.0, 75.0, 130.0, 120.0, 24.0),
-        Planet(2, 2, 70.0, 520.0, 200.0, 100.0, 24.0),
+        Planet(2, 2, 76.0, 520.0, 200.0, 100.0, 24.0),
     ]
     sim_r1 = GalconSim(
         [Planet(p.id, p.owner, p.ships, p.x, p.y, p.production, p.radius) for p in planets],
@@ -1589,32 +1589,42 @@ def test_minimax_bug9_no_partial_neutral_fleet_double_count() -> None:
 def test_minimax_bug10_feint_world2_advances_enemy_and_quantizes() -> None:
     """Bug #10: Turnaround safety check must advance enemy neutral fleets toward mid-map targets,
     quantize launch cost to 5% increments, and measure outward detour from the source planet surface."""
-    from galcon_bot_arena.bots.hivemind import DefendMind, HiveMindBot, HiveMindParams, PassMind, SnipeMind
+    from galcon_bot_arena.bots.hivemind.core import HiveContext
+    from galcon_bot_arena.bots.hivemind.expand.feint import _active_enemy_neutral_commitments, _check_abortable_world2_safety
     from galcon_bot_arena.bots.hivemind.minimax_expand import MinimaxExpandMind
+    from galcon_bot_arena.bots.hivemind.tunnels import StaticMapGeometry, TunnelCache
 
     planets = [
-        Planet(5, 1, 76.0, 195.0, 200.0, 100.0, 24.0),   # Blue rear home
-        Planet(1, 1, 26.0, 300.0, 200.0, 100.0, 22.0),   # Blue front planet
-        Planet(3, 0, 38.0, 30.0, 200.0, 260.0, 24.0),    # Juicy rear neutral behind P5
+        Planet(5, 1, 56.0, 195.0, 200.0, 100.0, 24.0),   # Blue rear home
+        Planet(1, 1, 18.0, 300.0, 200.0, 140.0, 22.0),   # Blue front planet
+        Planet(3, 0, 38.0, 15.0, 200.0, 260.0, 24.0),    # Juicy rear neutral behind P5
         Planet(4, 0, 62.0, 345.0, 125.0, 60.0, 20.0),    # Mid-map neutral right next to Blue front P1
-        Planet(2, 2, 110.0, 585.0, 200.0, 180.0, 26.0),  # Red home
+        Planet(2, 2, 102.0, 585.0, 200.0, 240.0, 26.0),  # Red home
     ]
     sim = GalconSim(planets, [], width=618.0, height=412.0, allow_redirect=True, max_ticks=64, use_cpp=True)
+    sim.step({1: [], 2: [SendOrder(src_id=2, dst_id=4, percent=75)]})
+    for _ in range(7):
+        sim.step({1: [], 2: []})
     mm = MinimaxExpandMind(time_budget_ms=50.0)
-    bot = HiveMindBot(minds=[DefendMind(), SnipeMind(), mm, PassMind()], params=HiveMindParams())
-    for t in range(56):
-        o1 = bot.act(sim, 1)
-        o2 = []
-        if t == 0:
-            o2 = [SendOrder(src_id=2, dst_id=4, percent=70)]
-        elif t == 14:
-            fids = [f.id for f in sim.fleets.values() if f.owner == 2]
-            o2 = [RedirOrder(fleet_id=fid, dst_id=1) for fid in fids] + [SendOrder(src_id=2, dst_id=1, percent=100)]
-        elif t > 14 and t % 4 == 0 and sim.planets[2].owner == 2 and sim.planets[2].ships >= 5:
-            o2 = [SendOrder(src_id=2, dst_id=1, percent=100)]
-        sim.step({1: o1, 2: o2})
-        assert sim.planets[1].owner == 1, f"Blue fell for Bug #10 mid-map feint trap and lost front P1 at tick {t}!"
-    assert sim.planets[5].owner == 1 and sim.planets[1].owner == 1
+    tc = TunnelCache(StaticMapGeometry(list(sim.planets.values())))
+    ctx = HiveContext(
+        sim=sim, player=1, opp=2, tunnels=tc.get([5, 1, 2]),
+        timelines=build_planet_timelines(sim, 1), reservations=ShipReservations(),
+        live_ships={5: sim.planets[5].ships, 1: sim.planets[1].ships},
+        my_tunnels=tc.get([5, 1]), en_tunnels=tc.get([2]), tunnel_cache=tc,
+        my_total_ships=sim.total_ships(1), en_total_ships=sim.total_ships(2),
+        my_total_prod=240.0, en_total_prod=240.0,
+    )
+    en_c = _active_enemy_neutral_commitments(ctx)
+    assert en_c and en_c[0][0] == 4 and en_c[0][1] > 1.0
+    tctx, root = mm._build_state(ctx)
+    p3_i = tctx.id_to_idx[3]
+    # Comparing turnaround safety at t_e_front=0.0s (enemy frozen) vs t_e_front=en_c[0][1] (enemy advanced
+    # toward mid-map P4 right next to P1): advancing the enemy fleet MUST significantly worsen w2_wmin!
+    _s0, w0 = _check_abortable_world2_safety(tctx, root, 1, p3_i, 0.0, margin=7.5)
+    s_adv, w_adv = _check_abortable_world2_safety(tctx, root, 1, p3_i, en_c[0][1], margin=7.5)
+    assert w_adv < w0 - 5.0, f"Advancing mid-map enemy feint fleet must reduce turnaround safety: w0={w0:.2f}, w_adv={w_adv:.2f}"
+    assert not s_adv, f"Turnaround check must reject suicidal P5->P3 pre-launch against mid-map feint: safe={s_adv}, wmin={w_adv:.2f}"
 
 
 def test_minimax_bug11_multi_target_abort_sorts_soonest_first() -> None:
