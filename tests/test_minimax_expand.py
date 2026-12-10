@@ -1615,3 +1615,33 @@ def test_minimax_bug10_feint_world2_advances_enemy_and_quantizes() -> None:
         sim.step({1: o1, 2: o2})
         assert sim.planets[1].owner == 1, f"Blue fell for Bug #10 mid-map feint trap and lost front P1 at tick {t}!"
     assert sim.planets[5].owner == 1 and sim.planets[1].owner == 1
+
+
+def test_minimax_bug11_multi_target_abort_sorts_soonest_first() -> None:
+    """Bug #11: When multiple conditional-mirror fleets are flying simultaneously,
+    try_abort_conditional_mirror must sort ascending by front-impact ETA so:
+    1) the fleet closest to crashing into its neutral is aborted first, and
+    2) the enemy-commit timing guard compares against the soonest-crashing fleet."""
+    from galcon_bot_arena.bots.hivemind import HiveMindBot, HiveMindParams, PassMind
+    from galcon_bot_arena.bots.hivemind.minimax_expand import MinimaxExpandMind
+
+    planets = [
+        Planet(1, 1, 45.0, 200.0, 200.0, 100.0, 24.0),  # Blue home
+        Planet(3, 0, 22.0,  90.0, 125.0,  80.0, 20.0),  # Neutral A (fleet 721 is ~0.25s from impact!)
+        Planet(4, 0, 22.0,  35.0, 275.0,  80.0, 20.0),  # Neutral B (fleet 722 is ~1.5s from impact!)
+        Planet(5, 0, 50.0, 380.0, 130.0,  60.0, 20.0),  # Enemy neutral (Red fleet ~0.9s away: AFTER 721, BEFORE 722!)
+        Planet(2, 2, 105.0, 520.0, 200.0, 100.0, 24.0), # Red home
+    ]
+    fl_urgent = Fleet(id=721, owner=1, ships=26.0, x=115.0, y=145.0, source=1, target=3, radius=4.0, num_units=8)
+    fl_later  = Fleet(id=722, owner=1, ships=26.0, x=145.0, y=230.0, source=1, target=4, radius=4.0, num_units=8)
+    # Red fleet heading to P5 hits at ~0.9s (strictly AFTER fl_urgent's ~0.25s, strictly BEFORE fl_later's ~1.5s!).
+    # Old -item[0] sort compared against fl_later (1.5s) -> falsely thought we were covered & let fl_urgent crash!
+    fl_en     = Fleet(id=723, owner=2, ships=55.0, x=455.0, y=165.0, source=2, target=5, radius=6.0, num_units=14)
+    sim = GalconSim(planets, [fl_urgent, fl_later, fl_en], width=580.0, height=360.0, allow_redirect=True, use_cpp=True)
+    mm = MinimaxExpandMind(time_budget_ms=50.0)
+    mm._conditional_mirror_pids.update({3, 4})
+    bot = HiveMindBot(minds=[mm, PassMind()], params=HiveMindParams())
+    orders = bot.act(sim, 1)
+    assert any(isinstance(o, RedirOrder) and o.fleet_id == 721 and o.dst_id == 1 for o in orders), (
+        f"Bug #11: expected urgent fleet 721 (closest to impact) to abort first, got {orders}"
+    )

@@ -394,7 +394,8 @@ def try_abort_conditional_mirror(
         xp = sim.planets[x_pid]
         t_mf = min(_fleet_front_eta(fl, xp, sim, include_obs=False) for fl in fls)
         eligible.append((t_mf, x_pid, fls))
-    eligible.sort(key=lambda item: -item[0])
+    # Sort ascending by front-impact ETA so the fleet closest to crashing is checked & aborted first!
+    eligible.sort(key=lambda item: item[0])
 
     if not eligible:
         return None
