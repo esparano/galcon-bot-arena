@@ -1833,3 +1833,61 @@ def test_minimax_bug14_outpost_does_not_mask_rush_tunnel() -> None:
     assert res_rush is not None and res_rush[2] == tctx_r.id_to_idx[4], (
         f"Bug #14 (Cond 3): 1-ship outpost P6 masked our winning rush-punish tunnel via P4, got {res_rush}"
     )
+
+
+def test_minimax_bug15_bucket2_checks_enemy_front_shortening() -> None:
+    """Bug #15: Bucket 2 enemy pruning must re-check baseline-safe enemy expansions E
+    whenever our candidate move X advances our front closer to (or shortens a tunnel to)
+    ANY enemy owned planet — not only E itself. Otherwise forward moves that deny E by
+    threatening the enemy's homeworld are undervalued."""
+    from galcon_bot_arena.bots.hivemind.core import HiveContext
+    from galcon_bot_arena.bots.hivemind.expand.combat import _check_condition1_safety
+    from galcon_bot_arena.bots.hivemind.expand.state import _apply_expand, compute_horizon_T
+    from galcon_bot_arena.bots.hivemind.minds import DefendMind, PassMind
+    from galcon_bot_arena.bots.hivemind.minimax_expand import MinimaxExpandMind
+    from galcon_bot_arena.bots.hivemind.params import HiveMindParams
+    from galcon_bot_arena.bots.hivemind.tunnels import StaticMapGeometry, TunnelCache
+
+    planets = [
+        Planet(1, 1, 115.0, 115.0, 235.0, 100.0, 24.0),  # Blue home
+        Planet(2, 2, 100.0, 465.0, 255.0, 100.0, 24.0),  # Red home (lower-right)
+        Planet(3, 0, 42.0, 35.0, 90.0, 248.0, 25.0),     # High-value rear neutral (lets Red take P5)
+        Planet(4, 0, 10.0, 245.0, 338.0, 195.0, 24.0),   # Forward south neutral -> closer to P2, DENIES Red P5!
+        Planet(5, 0, 36.8, 495.0, 165.0, 235.0, 26.0),   # Giant 235-prod neutral behind Red P2
+    ]
+    sim = GalconSim(planets, [], width=600.0, height=380.0, allow_redirect=True, use_cpp=True)
+    tc = TunnelCache(StaticMapGeometry(planets))
+    ctx = HiveContext(
+        sim=sim, player=1, opp=2, tunnels=tc.get([1, 2]),
+        timelines=build_planet_timelines(sim, 1), reservations=ShipReservations(),
+        live_ships={1: 115.0}, my_tunnels=tc.get([1]), en_tunnels=tc.get([2]), tunnel_cache=tc,
+        my_total_ships=115.0, en_total_ships=100.0, my_total_prod=100.0, en_total_prod=100.0,
+    )
+    mm = MinimaxExpandMind(time_budget_ms=50.0)
+    tctx, root = mm._build_state(ctx)
+    margin = mm.margin_r1
+    i1, i2, i4, i5 = [tctx.id_to_idx[x] for x in (1, 2, 4, 5)]
+
+    # Preconditions: Red P5 is base-safe, P4 denies Red P5, and cap_dist[P4]+d(P4->P5) >= d(P1->P5)
+    st_en5, _ = _apply_expand(tctx, root, 2, 1, i5)
+    s_base, _, _ = _check_condition1_safety(tctx, st_en5, 2, margin, gained_idx=i5, root_player=1)
+    st_p4, _ = _apply_expand(tctx, root, 1, 1, i4)
+    st_p4_en5, _ = _apply_expand(tctx, st_p4, 2, 1, i5)
+    s_after_p4, _, _ = _check_condition1_safety(tctx, st_p4_en5, 2, margin, gained_idx=i5, root_player=1)
+    assert s_base and not s_after_p4, f"Precondition: expected P4 to deny P5, got base={s_base}, after_p4={s_after_p4}"
+    assert st_p4.cap_dist[i4] + st_p4.t1.tunnel_dist[i4][i5] >= root.t1.tunnel_dist[i1][i5], (
+        "Precondition: P4 should not shorten cap_dist+dist directly to P5"
+    )
+    assert st_p4.t1.tunnel_dist[i4][i2] < root.t1.tunnel_dist[i1][i2] - 1.0, (
+        "Precondition: P4 should advance front closer to Red home P2"
+    )
+
+    h_T = compute_horizon_T(sim, 1, 2)
+    best_idx, _val, _pass_val, _wmin = mm._step2_pick_next(tctx, root, 1, h_T, margin)
+    assert best_idx == i4, f"Bug #15: expected Step 2 to pick forward denial move P4, got P{tctx.planet_ids[best_idx] if best_idx is not None else None}"
+
+    bot = HiveMindBot(minds=[DefendMind(), MinimaxExpandMind(time_budget_ms=50.0), PassMind()], params=HiveMindParams())
+    orders = bot.act(sim, 1)
+    assert any(isinstance(o, SendOrder) and o.dst_id == 4 for o in orders), (
+        f"Bug #15: expected Blue to open on P4 (denying Red P5) instead of rear P3, got {orders}"
+    )

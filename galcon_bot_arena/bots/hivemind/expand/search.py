@@ -603,13 +603,18 @@ def step2_pick_next(
         if en_v < pass_val:
             pass_val = en_v
 
-    # Precompute our base shortest distance to each enemy candidate (for Bucket 2 vs 3 path-shortening check)
+    # Precompute our base shortest distance to each enemy candidate AND enemy owned planet
+    # (for Bucket 2 vs 3 path-shortening check, Bug #15).
     my_base_idxs = [i for i in range(tctx.n) if state.owner[i] == max_player]
+    en_base_idxs = [i for i in range(tctx.n) if state.owner[i] == opp]
     t_my_base = state.t1 if max_player == 1 else state.t2
     td_my_base = t_my_base.tunnel_dist
     my_min_d_base: Dict[int, float] = {}
     for ei, _ratio in en_raw:
-        my_min_d_base[ei] = min(state.cap_dist[mi] + td_my_base[mi][ei] for mi in my_base_idxs)
+        my_min_d_base[ei] = min(td_my_base[mi][ei] for mi in my_base_idxs)
+    my_min_d_en_base: Dict[int, float] = {}
+    for ep in en_base_idxs:
+        my_min_d_en_base[ep] = min(td_my_base[mi][ep] for mi in my_base_idxs)
 
     best_idx: Optional[int] = None
     best_val = pass_val
@@ -626,7 +631,21 @@ def step2_pick_next(
         c_x = state.ships[ci]
         t_my_nxt = nxt.t1 if max_player == 1 else nxt.t2
         td_my_nxt = t_my_nxt.tunnel_dist
-        my_nxt_idxs = my_base_idxs + [ci]
+
+        # Bug #15: Check once per candidate X whether capturing X advances our front closer
+        # to ANY existing enemy planet (either via X itself or by opening a shorter tunnel
+        # from an existing friendly planet) — which can deny enemy's baseline-safe expansions!
+        shortened_en_front = False
+        for ep in en_base_idxs:
+            if td_my_nxt[ci][ep] < my_min_d_en_base[ep] - 1.0:
+                shortened_en_front = True
+                break
+            for mi in my_base_idxs:
+                if td_my_nxt[mi][ep] < td_my_base[mi][ep] - 1.0:
+                    shortened_en_front = True
+                    break
+            if shortened_en_front:
+                break
 
         # 3-bucket enemy pruning after we take X:
         #   Branch A = highest solo_gain safe enemy neutral after X
@@ -664,8 +683,15 @@ def step2_pick_next(
             else:
                 if branch_a is not None and branch_b_fallback is not None:
                     continue
-                d_after = min(nxt.cap_dist[mi] + td_my_nxt[mi][ei] for mi in my_nxt_idxs)
-                shortened = d_after < my_min_d_base[ei] - 1.0
+                shortened = shortened_en_front
+                if not shortened:
+                    if td_my_nxt[ci][ei] < my_min_d_base[ei] - 1.0:
+                        shortened = True
+                    else:
+                        for mi in my_base_idxs:
+                            if td_my_nxt[mi][ei] < td_my_base[mi][ei] - 1.0:
+                                shortened = True
+                                break
                 if not shortened:
                     if branch_a is None:
                         branch_a = (ei, None)
