@@ -87,33 +87,35 @@
     "0.4.2": {
       "display_name": "GalconZero v0.4.2",
       "run_dir": "exp_20p_etf_4l80_sim025_vs010_aux",
-      "tensorboard_name": "gz_20p_aux",
+      "tensorboard_name": "gz_v0.4.2_20p_aux",
       "feature_version": 1,
       "notes": "20p single-select ETF + value_loss_scale=0.1 + aux heads."
     },
     "0.5.0": {
       "display_name": "GalconZero v0.5.0",
       "run_dir": "exp_20p_vs010_ms",
+      "tensorboard_name": "gz_v0.5.0_20p_vs010_ms",
       "feature_version": 1,
       "notes": "First target-first multi-select Entity Transformer (joint planet+fleet)."
     },
     "0.5.1": {
       "display_name": "GalconZero v0.5.1",
       "run_dir": "exp_20p_vs010_ms_explore",
+      "tensorboard_name": "gz_v0.5.1_20p_vs010_ms_explore",
       "feature_version": 1,
       "notes": "Multi-select with root exploration temperature & mask collision flip."
     },
     "0.5.2": {
       "display_name": "GalconZero v0.5.2",
       "run_dir": "exp_20p_vs010_ms_explore_v2",
-      "tensorboard_name": "gz_20p_ms_explore_v2",
+      "tensorboard_name": "gz_v0.5.2_20p_ms_explore_v2",
       "feature_version": 1,
       "notes": "Multi-select ExploreV2 (tuned mask/pct prior weights & root sampling)."
     },
     "0.5.3": {
       "display_name": "GalconZero v0.5.3",
       "run_dir": "exp_20p_ms_explore_v2_pct",
-      "tensorboard_name": "gz_20p_ms_explore_v2_pct",
+      "tensorboard_name": "gz_v0.5.3_20p_ms_explore_v2_pct",
       "checkpoint": "weight_iter_346500.pt",
       "iteration": 346500,
       "feature_version": 1,
@@ -131,44 +133,51 @@
     "0.6.0": {
       "display_name": "GalconZero v0.6.0",
       "run_dir": "exp_20p_ms_explore_v2_pcr",
-      "tensorboard_name": "gz_20p_ms_explore_v2_pcr",
+      "tensorboard_name": "gz_v0.6.0_20p_ms_explore_v2_pcr",
       "feature_version": 1,
       "notes": "Initial PCR run (p_full=0.25, full_m=8)."
     },
     "0.6.1": {
       "display_name": "GalconZero v0.6.1",
       "run_dir": "exp_20p_ms_pcr_fast",
-      "tensorboard_name": "gz_20p_ms_pcr_fast",
+      "tensorboard_name": "gz_v0.6.1_20p_ms_pcr_fast",
       "feature_version": 1,
       "notes": "Fast PCR variant (full=64, m=8)."
     },
     "0.6.2": {
       "display_name": "GalconZero v0.6.2",
       "run_dir": "exp_20p_ms_pcr_deep",
-      "tensorboard_name": "gz_20p_ms_pcr_deep",
+      "tensorboard_name": "gz_v0.6.2_20p_ms_pcr_deep",
       "feature_version": 1,
       "notes": "Deep PCR variant (full=128-160, full_m=16, K_root=24, p_full=0.35-0.40)."
     },
     "0.7.0": {
       "display_name": "GalconZero v0.7.0",
       "run_dir": "exp_20p_v2_pct",
-      "tensorboard_name": "gz_20p_v2_pct",
+      "tensorboard_name": "gz_v0.7.0_20p_v2_pct",
       "feature_version": 2,
       "notes": "v2_core 65ch entity schema (4-slice J_fixed near-fleets + nearby planets)."
     },
     "0.7.1": {
       "display_name": "GalconZero v0.7.1",
       "run_dir": "exp_20p_v5_pct",
-      "tensorboard_name": "gz_20p_v5_pct",
+      "tensorboard_name": "gz_v0.7.1_20p_v5_pct",
       "feature_version": 5,
       "notes": "v5 90ch entity schema (v2_core + 12-bucket DiscreteFlow FullAttack + PlanetTimeline + K obs edge)."
     },
     "0.7.2": {
       "display_name": "GalconZero v0.7.2",
-      "run_dir": "exp_20p_v6_pct",
-      "tensorboard_name": "gz_20p_v6_pct",
+      "run_dir": "exp_20p_v2_pcr_deep",
+      "tensorboard_name": "gz_v0.7.2_20p_v2_pcr_deep",
+      "feature_version": 2,
+      "notes": "v2_core 65ch entity schema + deep PCR (full=128-160, full_m=16, K_root=24, p_full=0.35-0.40)."
+    },
+    "0.7.3": {
+      "display_name": "GalconZero v0.7.3",
+      "run_dir": "exp_20p_v6_pcr_deep",
+      "tensorboard_name": "gz_v0.7.3_20p_v6_pcr_deep",
       "feature_version": 6,
-      "notes": "v6 76ch fast entity schema (v2_core + 1.0x PlanetTimeline + fixed safe_surplus + 1.0x log1p K obs edge, no FullAttack)."
+      "notes": "v6 76ch fast entity schema (v2_core + 1.0x PlanetTimeline + fixed safe_surplus + 1.0x log1p K obs edge, no FullAttack) + deep PCR."
     }
   }
 }
