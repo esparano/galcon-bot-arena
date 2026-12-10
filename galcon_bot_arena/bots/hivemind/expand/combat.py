@@ -702,46 +702,45 @@ def _check_condition1_safety(
 
         # Enclosing-circle pessimistic bound for enemy rush-tunnel neutrals N (only if base passed!)
         if eff >= margin and en_to_neutral_d:
-            d_E_T = float("inf")
-            for ei in en_idxs:
-                dt_e = cap_d_arr[ei] + td_att[ei][ci]
-                if dt_e < d_E_T:
-                    d_E_T = dt_e
-            if d_E_T < float("inf"):
-                bound_suspects: List[Tuple[float, int]] = []
-                for ni, d_E_N in en_to_neutral_d.items():
-                    d_via_N = d_E_N + relay_dist + dd_raw[ni][ci]
-                    time_saved = (d_E_T - d_via_N) / speed
-                    if time_saved <= 1e-4:
-                        continue
-                    t_via_N = d_via_N / speed
-                    pess_end = (
-                        eff
-                        + ships_arr[ni]
-                        - (my_proj_prod * prod_rate) * time_saved
-                        - (tctx.prod[ni] * prod_rate) * max(0.0, t_end - t_via_N)
-                    )
-                    if pess_end >= margin + tunnel_bound_cushion:
-                        tctx.enemy_tunnel_bound_skips += 1
-                    else:
-                        bound_suspects.append((pess_end, ni))
+            bound_suspects: List[Tuple[float, int]] = []
+            for ni, d_E_N in en_to_neutral_d.items():
+                d_n_c = dd_raw[ni][ci]
+                max_dist_saved = 0.0
+                for ei in en_idxs:
+                    saved_e = td_att[ei][ci] - (td_att[ei][ni] + relay_dist + d_n_c)
+                    if saved_e > max_dist_saved:
+                        max_dist_saved = saved_e
+                time_saved = max_dist_saved / speed
+                if time_saved <= 1e-4:
+                    continue
+                t_via_N = (d_E_N + relay_dist + d_n_c) / speed
+                pess_end = (
+                    eff
+                    + ships_arr[ni]
+                    - (my_proj_prod * prod_rate) * time_saved
+                    - (tctx.prod[ni] * prod_rate) * max(0.0, t_end - t_via_N)
+                )
+                if pess_end >= margin + tunnel_bound_cushion:
+                    tctx.enemy_tunnel_bound_skips += 1
+                else:
+                    bound_suspects.append((pess_end, ni))
 
-                if bound_suspects:
-                    bound_suspects.sort(key=lambda x: x[0])
-                    for _pess, ni in bound_suspects[:2]:
-                        applied_en = _apply_expand(tctx, state, opp, root_player, ni)
-                        if applied_en is None:
-                            continue
-                        st_en, _ = applied_en
-                        tctx.enemy_tunnel_exact_calls += 1
-                        owns_t, end_t, _min_t, _lost_t, _tend_t = _simulate_full_attack_state(
-                            tctx, st_en, player, ci, root_player=root_player, redir_fork_scale=redir_fork_scale
-                        )
-                        eff_t = end_t if owns_t else min(end_t, -1.0)
-                        if eff_t < eff:
-                            eff = eff_t
-                        if eff < margin:
-                            break
+            if bound_suspects:
+                bound_suspects.sort(key=lambda x: x[0])
+                for _pess, ni in bound_suspects[:2]:
+                    applied_en = _apply_expand(tctx, state, opp, root_player, ni)
+                    if applied_en is None:
+                        continue
+                    st_en, _ = applied_en
+                    tctx.enemy_tunnel_exact_calls += 1
+                    owns_t, end_t, _min_t, _lost_t, _tend_t = _simulate_full_attack_state(
+                        tctx, st_en, player, ci, root_player=root_player, redir_fork_scale=redir_fork_scale
+                    )
+                    eff_t = end_t if owns_t else min(end_t, -1.0)
+                    if eff_t < eff:
+                        eff = eff_t
+                    if eff < margin:
+                        break
 
         if eff < worst_eff:
             worst_eff = eff
@@ -843,15 +842,22 @@ def _check_condition3_rush_punish(
 
         # Rush-enabling tunnel check: can we capture neutral N on the way to E_T to win faster?
         if neutral_idxs:
-            d_M_E = min(td_my[mi][ei] for mi in my_idxs)
             candidates_n: List[Tuple[float, int]] = []
             for ni in neutral_idxs:
-                d_M_N = min(td_my[mi][ni] for mi in my_idxs)
-                d_via_N = d_M_N + relay_dist + dd_raw[ni][ei]
-                time_saved = (d_M_E - d_via_N) / speed
+                d_n_e = dd_raw[ni][ei]
+                max_dist_saved = 0.0
+                d_M_N = float("inf")
+                for mi in my_idxs:
+                    d_mn = td_my[mi][ni]
+                    if d_mn < d_M_N:
+                        d_M_N = d_mn
+                    saved_m = td_my[mi][ei] - (d_mn + relay_dist + d_n_e)
+                    if saved_m > max_dist_saved:
+                        max_dist_saved = saved_m
+                time_saved = max_dist_saved / speed
                 if time_saved <= 1e-4:
                     continue
-                t_via_N = d_via_N / speed
+                t_via_N = (d_M_N + relay_dist + d_n_e) / speed
                 opt_win_margin = (
                     (-base_en_end)
                     - root.ships[ni]

@@ -1670,7 +1670,9 @@ def test_minimax_bug13_no_double_reserve_deduction_in_full_attack() -> None:
     from galcon_bot_arena.bots.hivemind.core import HiveContext
     from galcon_bot_arena.bots.hivemind.expand.combat import _simulate_full_attack_state
     from galcon_bot_arena.bots.hivemind.expand.state import _apply_expand
+    from galcon_bot_arena.bots.hivemind.minds import DefendMind, PassMind
     from galcon_bot_arena.bots.hivemind.minimax_expand import MinimaxExpandMind
+    from galcon_bot_arena.bots.hivemind.params import HiveMindParams
     from galcon_bot_arena.bots.hivemind.tunnels import StaticMapGeometry, TunnelCache
 
     def _mk_ctx(planets_list, fleets_list, *, allow_redir: bool, res_map: dict):
@@ -1750,4 +1752,84 @@ def test_minimax_bug13_no_double_reserve_deduction_in_full_attack() -> None:
     tc_tight, rt_tight = mm._build_state(_mk_ctx(planets_base, [fl_28], allow_redir=False, res_map={1: 50.0}))
     assert _apply_expand(tc_tight, rt_tight, 1, 1, tc_tight.id_to_idx[3]) is None, (
         "Bug #13: _apply_expand must still protect reserved ships on P1"
+    )
+
+
+def test_minimax_bug14_outpost_does_not_mask_rush_tunnel() -> None:
+    """Bug #14: A tiny 1-ship outpost near the target must NOT mask a neutral rush-tunnel
+    that shortens the main base's path around obstacles — in BOTH Condition 1 safety
+    and Phase 0 Condition 3 rush-punish."""
+    from galcon_bot_arena.bots.hivemind.core import HiveContext
+    from galcon_bot_arena.bots.hivemind.expand.combat import (
+        _check_condition1_safety,
+        _check_condition3_rush_punish,
+        _simulate_full_attack_state,
+    )
+    from galcon_bot_arena.bots.hivemind.expand.state import _apply_expand
+    from galcon_bot_arena.bots.hivemind.minds import DefendMind, PassMind
+    from galcon_bot_arena.bots.hivemind.minimax_expand import MinimaxExpandMind
+    from galcon_bot_arena.bots.hivemind.params import HiveMindParams
+    from galcon_bot_arena.bots.hivemind.tunnels import StaticMapGeometry, TunnelCache
+
+    # 1. Condition 1 safety: tiny 1-ship Red outpost P6 sits close to Blue P1, while Red's
+    #    104-ship main base P2 is blocked by P5/P7 and can rush-tunnel through cheap P4.
+    planets = [
+        Planet(1, 1, 88.0, 130.0, 210.0, 125.0, 24.0),   # Blue home
+        Planet(3, 0, 22.0, 55.0, 82.0, 125.0, 24.0),     # Tempting rear-north neutral
+        Planet(2, 2, 104.0, 485.0, 210.0, 85.0, 24.0),   # Red main base (blocked by P5 & P7)
+        Planet(5, 0, 240.0, 275.0, 210.0, 25.0, 44.0),   # Blocker 1
+        Planet(7, 0, 240.0, 365.0, 210.0, 25.0, 44.0),   # Blocker 2
+        Planet(4, 0, 4.0, 365.0, 132.0, 95.0, 24.0),     # Cheap rush-tunnel hub (Red's side)
+        Planet(6, 2, 1.0, 225.0, 305.0, 15.0, 15.0),     # Tiny 1-ship Red outpost near P1
+    ]
+    sim = GalconSim(planets, [], width=600.0, height=380.0, allow_redirect=True, use_cpp=True)
+    tc = TunnelCache(StaticMapGeometry(planets))
+    ctx = HiveContext(
+        sim=sim, player=1, opp=2, tunnels=tc.get([1, 2, 6]),
+        timelines=build_planet_timelines(sim, 1), reservations=ShipReservations(),
+        live_ships={1: 88.0}, my_tunnels=tc.get([1]), en_tunnels=tc.get([2, 6]), tunnel_cache=tc,
+        my_total_ships=88.0, en_total_ships=105.0, my_total_prod=125.0, en_total_prod=100.0,
+    )
+    mm = MinimaxExpandMind(time_budget_ms=50.0)
+    tctx, root = mm._build_state(ctx)
+    i1, i3 = tctx.id_to_idx[1], tctx.id_to_idx[3]
+    st_p3, _ = _apply_expand(tctx, root, 1, 1, i3)
+    base_fa = _simulate_full_attack_state(tctx, st_p3, defender=1, target_idx=i1, root_player=1)
+    assert base_fa[0] and base_fa[1] > 5.0, f"Precondition: base FA should pass, got {base_fa}"
+
+    safe, worst, _widx = _check_condition1_safety(tctx, st_p3, 1, 2.0, gained_idx=i3, root_player=1)
+    assert tctx.enemy_tunnel_exact_calls >= 1, (
+        "Bug #14: 1-ship enemy outpost P6 masked rush-tunnel P4 (enemy_tunnel_exact_calls == 0)"
+    )
+    assert not safe and worst < 0.0, f"Bug #14: expected P3 expansion to be unsafe via P4 tunnel, got safe={safe}, worst={worst}"
+
+    # Live bot must refuse P3 on tick 0
+    bot = HiveMindBot(minds=[DefendMind(), MinimaxExpandMind(time_budget_ms=50.0), PassMind()], params=HiveMindParams())
+    orders = bot.act(sim, 1)
+    assert not any(isinstance(o, SendOrder) and o.dst_id == 3 for o in orders), (
+        f"Bug #14: Blue over-expanded to P3 despite lethal Red P2->P4->P1 rush-tunnel: {orders}"
+    )
+
+    # 2. Symmetric Phase 0 Condition 3 rush-punish: our own 1-ship outpost near Red's home
+    #    must NOT mask our main base's winning rush-punish tunnel via P4!
+    planets_rush = [
+        Planet(1, 1, 104.0, 115.0, 210.0, 85.0, 24.0),   # Blue main base (blocked by P5 & P7)
+        Planet(2, 2, 62.0, 470.0, 210.0, 125.0, 24.0),   # Red home (vulnerable ONLY via P4 tunnel!)
+        Planet(5, 0, 240.0, 235.0, 210.0, 25.0, 44.0),   # Blocker 1
+        Planet(7, 0, 240.0, 325.0, 210.0, 25.0, 44.0),   # Blocker 2
+        Planet(4, 0, 4.0, 235.0, 132.0, 95.0, 24.0),     # Cheap rush-tunnel hub (Blue's side)
+        Planet(6, 1, 1.0, 375.0, 305.0, 15.0, 15.0),     # Tiny 1-ship Blue outpost near Red P2
+    ]
+    sim_r = GalconSim(planets_rush, [], width=600.0, height=380.0, allow_redirect=True, use_cpp=True)
+    tc_r = TunnelCache(StaticMapGeometry(planets_rush))
+    ctx_r = HiveContext(
+        sim=sim_r, player=1, opp=2, tunnels=tc_r.get([1, 2, 6]),
+        timelines=build_planet_timelines(sim_r, 1), reservations=ShipReservations(),
+        live_ships={1: 104.0, 6: 1.0}, my_tunnels=tc_r.get([1, 6]), en_tunnels=tc_r.get([2]), tunnel_cache=tc_r,
+        my_total_ships=105.0, en_total_ships=62.0, my_total_prod=100.0, en_total_prod=125.0,
+    )
+    tctx_r, root_r = mm._build_state(ctx_r)
+    res_rush = _check_condition3_rush_punish(tctx_r, root_r, player=1, rush_win_margin=10.0)
+    assert res_rush is not None and res_rush[2] == tctx_r.id_to_idx[4], (
+        f"Bug #14 (Cond 3): 1-ship outpost P6 masked our winning rush-punish tunnel via P4, got {res_rush}"
     )
