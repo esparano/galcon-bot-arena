@@ -1,16 +1,21 @@
 # Galcon Playtest (g3) Bot Testing Mod — Extended Edition
 
-Based on Waffle's `galcon_nn_mod` (`im5_ctl`, mod v0.0.53), extended with:
+Based on Waffle's `galcon_nn_mod` (`im7_ctl`, `tun2` Limited Net, `ns1` No-Counts Net, two-tab PLAYERS/MAP menu, mod v0.0.53-126+), extended with:
 
-1. **Standalone Pure-VEX MiniZero Entity Transformer (`MZ ETF`)**
-   - Package: `mznet/` (`mznet.vex`, `mzbot.vex`, `mzw.vex`)
-   - Exported from `exp_20p_etf_4l80_sim025_vs010_aux` (`4L × 80d` Fast Bipartite Entity Transformer, 10 landing ETA buckets, 5%..100% conditional send-percentage head + fleet redirection).
-   - Runs **100% inside Galcon Playtest** in **2–4 ms/move** with zero external daemon (`< 1e-5` float32 parity with PyTorch).
+1. **Standalone Pure-VEX `GalconZero v0.5.3` (`GALCONZERO`, ~1810 Elo)**
+   - Package: `mznet/` (`mznet.vex`, `mzbot.vex`, `mzw.vex`) — see `galconzero_versions.json` for the full `0.X.Y` version-to-checkpoint mapping.
+   - `GalconZero v0.5.3`: `4L × 80d` Fast Bipartite Entity Transformer, target-first multi-select (`P(d) * Subset(S | d) * P(q | S, d)`), joint planet+fleet selection, 5%..100% conditional send-percentage head + value head (**~1810 Elo** in pure VEX with `K=4, opp=greedy, pw=0.05` 1-tick reranking; **~2038 Elo** with 50-sim MCTS).
+   - Runs **100% inside Galcon Playtest** in **~31 ms/move** (~7 frames at `MoveBudget=150`, ~4–5 ms/frame) with zero external daemon (`< 5e-6` float32 parity with PyTorch on both policy and value heads). Set `mznet.RerankK = 1` for ~5 ms raw-policy mode.
 2. **External SQLite IPC Bridge (`bridge/` + `galcon_bot_arena.g3_bridge`)**
-   - **`MZ MCTS`**: MiniZero Entity Transformer with full **50-sim Sampled Gumbel MCTS** (hot-swappable checkpoints via `--mz-model` and `--mz-sims`).
+   - **`GALCONZERO MCTS`**: `GalconZero v0.5.3` with **50-sim Sampled Gumbel MCTS** (~2038 Elo; hot-swappable checkpoints via `--mz-model` and `--mz-sims`).
    - **`GEN 6.5` / `GEN 6.5+`**: AClaybrook Gen 6.5 Pure and Gen 6.5 Search (`AClaybrook-galcon/checkpoints/galcon_gen6_pure.pt`).
    - **`HIVEMIND`**: `galcon-bot-arena` HiveMind bot.
    - **`ARENA BOT`**: Type **any** `galcon-bot-arena` bot name right in the menu (`waffleopt`, `counter`, `pressure`, `expand`, `greedy`, `arcade`, `wafflenn_im5`, `wafflenn`, `wafflenn_main`, `waffle`, `sparky`, `sparkyn`, `mcts`, `random`, `pass`, or `mz_raw`, `mz_mcts:100`, `ac:w31_search`).
+3. **Custom Arena UX Enhancements**
+   - **Map Seed Picker** on both the `PLAYERS` and `MAP` tabs (accepts integer or text seeds; blank = fresh random map).
+   - **Pause Freeze + Seed Retry/New-Seed Menu**: Opening the pause menu (`Esc`) pauses the clock, simulation, fleets, production, and bots, and lets you edit/retry the current seed or launch a new seed immediately.
+   - **Results Seed Retry/New-Seed Screen**: Shows the exact seed played with `RETRY SEED` and `NEW SEED` actions.
+   - **Bot-vs-Bot Countdown Cap**: Caps countdown at 1 second when watching bot-vs-bot matches.
 
 ## Quick Start
 
@@ -31,11 +36,18 @@ Based on Waffle's `galcon_nn_mod` (`im5_ctl`, mod v0.0.53), extended with:
    - Pass `-Device cuda` if you want GPU inference (defaults to `-Device cpu` so training runs are never disturbed).
    - Pass `-MzModel <path> -MzSims <N>` to test any new MiniZero Entity Transformer checkpoint.
 
-## Re-exporting a Newer MiniZero Entity Transformer to Pure VEX
+## Re-exporting a Newer GalconZero Checkpoint to Pure VEX
+
+`export_minizero_vex` auto-detects the checkpoint's feature schema (`v1`–`v6`) and edge dimension (`8` or `9`) directly from the `.pt` file, and resolves registered `0.X.Y` release IDs from `g3_mod/galconzero_versions.json`:
 
 ```powershell
+# Export a registered version from g3_mod/galconzero_versions.json:
+python -m galcon_bot_arena.g3_bridge.export_minizero_vex --version 0.5.3 --out g3_mod\mznet --parity
+
+# Or export any checkpoint directly (v1, v2, v3, v4, v5, or v6 auto-detected):
 python -m galcon_bot_arena.g3_bridge.export_minizero_vex `
     --model \\wsl.localhost\Ubuntu\home\evan\minizero_runs\<run>\model\weight_iter_<step>.pt `
+    --label "GalconZero v0.X.Y" `
     --out g3_mod\mznet --parity
 cd g3_mod
 & "C:\Program Files (x86)\Steam\steamapps\common\Galcon Playtest\mods\vexigo.exe" test mznet

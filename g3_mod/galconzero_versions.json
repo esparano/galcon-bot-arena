@@ -1,0 +1,174 @@
+{
+  "schema": "galconzero_versions_v2",
+  "versioning": "0.X.Y — X = main feature/architecture experiment family, Y = run/variant within that family (pre-1.0).",
+  "current": "0.5.3",
+  "series": {
+    "0.1": "CNN Baselines, Capacity & Discount Sweeps (6p grid)",
+    "0.2": "Fleet Redirection & 5% Send-Percentage Head (6p grid)",
+    "0.3": "Entity Transformer & Simultaneous 0.25s Ticks (6p -> 20p -> 26p)",
+    "0.4": "KataGo Auxiliary Heads & Value Loss Scaling (20p single-select)",
+    "0.5": "Multi-Select Target-First Action Space (P(d) * Subset(S|d) * P(q|S,d))",
+    "0.6": "Playout Cap Randomization (PCR)",
+    "0.7": "Rich Entity Feature Schemas (v2_core, v5 FullAttack, v6 PlanetTimeline+K)"
+  },
+  "versions": {
+    "0.1.0": {
+      "display_name": "GalconZero v0.1.0",
+      "run_dir": "mz_sampled_gaz_matched_gpu",
+      "feature_version": 0,
+      "notes": "6b x 16ch Sampled Gumbel AlphaZero CNN baseline (6p grid)."
+    },
+    "0.1.1": {
+      "display_name": "GalconZero v0.1.1",
+      "run_dir": "cap_6b64ch_rb40",
+      "feature_version": 0,
+      "notes": "6b x 64ch CNN capacity scaling with rb=40."
+    },
+    "0.1.2": {
+      "display_name": "GalconZero v0.1.2",
+      "run_dir": "scale_6b64ch_gp",
+      "feature_version": 0,
+      "notes": "6b x 64ch GlobalPool CNN with gamma=0.995."
+    },
+    "0.2.0": {
+      "display_name": "GalconZero v0.2.0",
+      "run_dir": "exp_6p_redir_64ch",
+      "feature_version": 0,
+      "notes": "Added mid-flight fleet redirection actions (86,017 actions)."
+    },
+    "0.2.1": {
+      "display_name": "GalconZero v0.2.1",
+      "run_dir": "exp_6p_64ch_pct5",
+      "feature_version": 0,
+      "notes": "Added conditional 5%..100% send-percentage head (20 increments)."
+    },
+    "0.2.2": {
+      "display_name": "GalconZero v0.2.2",
+      "run_dir": "exp_6p_redir_gp_pct5_64ch",
+      "feature_version": 0,
+      "notes": "Combined GlobalPool CNN + fleet redirection + 5% send-pct head."
+    },
+    "0.3.0": {
+      "display_name": "GalconZero v0.3.0",
+      "run_dir": "exp_6p_entity_tf_64d_redir_pct5",
+      "feature_version": 1,
+      "notes": "First Bipartite Planet/Fleet Entity Transformer (64d, 6p)."
+    },
+    "0.3.1": {
+      "display_name": "GalconZero v0.3.1",
+      "run_dir": "exp_6p_etf_sim_025s",
+      "feature_version": 1,
+      "notes": "Fast Bipartite Entity Transformer with simultaneous 0.25s ticks."
+    },
+    "0.3.2": {
+      "display_name": "GalconZero v0.3.2",
+      "run_dir": "exp_20p_etf_4l80_sim025",
+      "feature_version": 1,
+      "notes": "First 20p 4L x 80d Fast Bipartite Entity Transformer."
+    },
+    "0.3.3": {
+      "display_name": "GalconZero v0.3.3",
+      "run_dir": "exp_26p_etf_4l80",
+      "feature_version": 1,
+      "notes": "26p 4L x 80d Fast Bipartite Entity Transformer."
+    },
+    "0.4.0": {
+      "display_name": "GalconZero v0.4.0",
+      "run_dir": "exp_20p_etf_4l80_sim025_aux",
+      "feature_version": 1,
+      "notes": "20p ETF + KataGo-style 3s/7s/12s ownership & prod-share aux heads."
+    },
+    "0.4.1": {
+      "display_name": "GalconZero v0.4.1",
+      "run_dir": "exp_20p_etf_4l80_sim025_vs010",
+      "feature_version": 1,
+      "notes": "20p ETF with value_loss_scale=0.1."
+    },
+    "0.4.2": {
+      "display_name": "GalconZero v0.4.2",
+      "run_dir": "exp_20p_etf_4l80_sim025_vs010_aux",
+      "tensorboard_name": "gz_20p_aux",
+      "feature_version": 1,
+      "notes": "20p single-select ETF + value_loss_scale=0.1 + aux heads."
+    },
+    "0.5.0": {
+      "display_name": "GalconZero v0.5.0",
+      "run_dir": "exp_20p_vs010_ms",
+      "feature_version": 1,
+      "notes": "First target-first multi-select Entity Transformer (joint planet+fleet)."
+    },
+    "0.5.1": {
+      "display_name": "GalconZero v0.5.1",
+      "run_dir": "exp_20p_vs010_ms_explore",
+      "feature_version": 1,
+      "notes": "Multi-select with root exploration temperature & mask collision flip."
+    },
+    "0.5.2": {
+      "display_name": "GalconZero v0.5.2",
+      "run_dir": "exp_20p_vs010_ms_explore_v2",
+      "tensorboard_name": "gz_20p_ms_explore_v2",
+      "feature_version": 1,
+      "notes": "Multi-select ExploreV2 (tuned mask/pct prior weights & root sampling)."
+    },
+    "0.5.3": {
+      "display_name": "GalconZero v0.5.3",
+      "run_dir": "exp_20p_ms_explore_v2_pct",
+      "tensorboard_name": "gz_20p_ms_explore_v2_pct",
+      "checkpoint": "weight_iter_346500.pt",
+      "iteration": 346500,
+      "feature_version": 1,
+      "architecture": "4L x 80d Fast Bipartite Entity Transformer (multiselect + 5%..100% pct + value head)",
+      "elo_20p_raw_vex": 1700.1,
+      "elo_20p_1tick_vex": 1809.2,
+      "elo_20p_mcts50": 2038.2,
+      "vex_rerank": {
+        "k": 4,
+        "opp_greedy": true,
+        "prior_weight": 0.05
+      },
+      "notes": "Current champion: ExploreV2 + stochastic pct_temp=3.0 (2038 Elo @ 50-sim MCTS, 1809 Elo @ 1-tick K=4 pure VEX)."
+    },
+    "0.6.0": {
+      "display_name": "GalconZero v0.6.0",
+      "run_dir": "exp_20p_ms_explore_v2_pcr",
+      "tensorboard_name": "gz_20p_ms_explore_v2_pcr",
+      "feature_version": 1,
+      "notes": "Initial PCR run (p_full=0.25, full_m=8)."
+    },
+    "0.6.1": {
+      "display_name": "GalconZero v0.6.1",
+      "run_dir": "exp_20p_ms_pcr_fast",
+      "tensorboard_name": "gz_20p_ms_pcr_fast",
+      "feature_version": 1,
+      "notes": "Fast PCR variant (full=64, m=8)."
+    },
+    "0.6.2": {
+      "display_name": "GalconZero v0.6.2",
+      "run_dir": "exp_20p_ms_pcr_deep",
+      "tensorboard_name": "gz_20p_ms_pcr_deep",
+      "feature_version": 1,
+      "notes": "Deep PCR variant (full=128-160, full_m=16, K_root=24, p_full=0.35-0.40)."
+    },
+    "0.7.0": {
+      "display_name": "GalconZero v0.7.0",
+      "run_dir": "exp_20p_v2_pct",
+      "tensorboard_name": "gz_20p_v2_pct",
+      "feature_version": 2,
+      "notes": "v2_core 65ch entity schema (4-slice J_fixed near-fleets + nearby planets)."
+    },
+    "0.7.1": {
+      "display_name": "GalconZero v0.7.1",
+      "run_dir": "exp_20p_v5_pct",
+      "tensorboard_name": "gz_20p_v5_pct",
+      "feature_version": 5,
+      "notes": "v5 90ch entity schema (v2_core + 12-bucket DiscreteFlow FullAttack + PlanetTimeline + K obs edge)."
+    },
+    "0.7.2": {
+      "display_name": "GalconZero v0.7.2",
+      "run_dir": "exp_20p_v6_pct",
+      "tensorboard_name": "gz_20p_v6_pct",
+      "feature_version": 6,
+      "notes": "v6 76ch fast entity schema (v2_core + 1.0x PlanetTimeline + fixed safe_surplus + 1.0x log1p K obs edge, no FullAttack)."
+    }
+  }
+}

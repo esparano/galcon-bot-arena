@@ -2,6 +2,7 @@ package nnarcade
 
 import (
 	"galcon"
+	"nn"
 )
 
 // Recording of every match a human plays against the net (not WATCH games),
@@ -28,8 +29,36 @@ type Recording struct {
 	Seconds   float       `json:"seconds"`
 	Prod      []int       `json:"prod"` // human, net production at the end
 	TakeOver  float       `json:"takeover"` // second the human handed their side to a net (0: never)
-	Gen       []int       `json:"gen"`      // map generator: neutral production min, max, cost min, max, blue home ships, then red home ships, NN APM, frenzy 0/1, spacing %, map size %, wide %, cost by production 0/1, opening net 0/1 (always 0 since the one-net build of 2026-12-05; 1 = an older two-net build with its OPENING NET box on) (missing: 15, 100, 0, 50, 100, = blue, 240, 0, 100, 100, 100, 0, 0)
-	Opponent  string      `json:"opponent"` // who played red: "net", "waffle" or "sparky" (older recordings: missing = net)
+	Gen       []int       `json:"gen"`      // map generator: neutral production min, max, cost min, max, blue home ships, then red home ships, RED APM (the most moves a minute of red's net; before the per-side rates of 2026-12-08 this was NN APM, one rate for red's net and for the net that takes over the human's side), frenzy 0/1, spacing %, map size %, wide %, cost by production 0/1, opening net 0/1 (always 0 since the one-net build of 2026-12-05; 1 = an older two-net build with its OPENING NET box on), BLUE APM (the rate of the net that takes over the human's side, see takeover; blue itself is the human in every recording) (missing: 15, 100, 0, 50, 100, = blue, 240, 0, 100, 100, 100, 0, 0, = the APM earlier in the list)
+	Opponent  string      `json:"opponent"` // who played red (SideKey): "net" the full net, "netlim" the limited net, "netns" the no-counts net, "waffle", "sparky" or "sparkyn" (older recordings: missing = net)
+	Net       string      `json:"net"`      // the net that played red: FullNet for "net" ("im7_ctl"; "im5_ctl" in recordings made on 2026-12-08 before im7_ctl went in), nn.LimitedName() ("tun2") for "netlim", nn.NoCountsName() ("ns1") for "netns", missing for a classic bot (jsonenc leaves out empty values) and in recordings before 2026-12-08
+	Rules     int         `json:"rules"`    // red's hand restrictions as a bit mask: 0 none; 7 for the limited net = 1 no redirects + 2 one source planet per command + 4 tunnel only (missing = 0; the no-counts net plays with free hands, 0: what it does not read is in its name, "net":"ns1")
+}
+
+// FullNet names the net in nn/nnw.vex for the recordings (the exporter does
+// not write a name there: change it when another net is exported).
+const FullNet = "im7_ctl"
+
+// recNet is the net playing a side, by name, and recRules its hand
+// restrictions ("" and 0 for a side no net plays).
+func recNet(side int) string {
+	if side == SideLimited {
+		return nn.LimitedName()
+	}
+	if side == SideNoCounts {
+		return nn.NoCountsName()
+	}
+	if side == SideNet {
+		return FullNet
+	}
+	return ""
+}
+
+func recRules(side int) int {
+	if side == SideLimited {
+		return nn.TUNRULES
+	}
+	return 0
 }
 
 type RecSnap struct {
@@ -89,8 +118,9 @@ func recStart() {
 	}
 	Rec = Recording{V: 1, Maps: maps, NPlanets: R.NPlanets,
 		LimitMin: R.LimitMin, ShowShips: R.ShowShips, W: recW, H: recH, Opponent: SideKey(R.Red),
-		Gen: []int{R.ProdMin, R.ProdMax, R.CostMin, R.CostMax, R.HomeShips, R.RedHome, R.NetAPM, b2i(R.Frenzy),
-		R.SpacingPct, R.SizePct, R.WidePct, b2i(R.CostByProd), 0}}
+		Net: recNet(R.Red), Rules: recRules(R.Red),
+		Gen: []int{R.ProdMin, R.ProdMax, R.CostMin, R.CostMax, R.HomeShips, R.RedHome, R.RedAPM, b2i(R.Frenzy),
+		R.SpacingPct, R.SizePct, R.WidePct, b2i(R.CostByProd), 0, R.BlueAPM}}
 	recIdx = make(map[galcon.ID]int)
 	recSeen = make(map[galcon.ID]galcon.ID)
 	for i := 0; i < len(ns); i++ {

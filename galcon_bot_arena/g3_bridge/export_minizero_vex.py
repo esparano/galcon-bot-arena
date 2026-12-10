@@ -14,6 +14,7 @@ Usage (from Windows or WSL):
 from __future__ import annotations
 
 import argparse
+import json
 import math
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -73,9 +74,7 @@ def _extract_layers(sd: Dict[str, torch.Tensor]) -> Tuple[
     planet_feat_dim = int(planet_w0.shape[1])
     fleet_feat_dim = int(sd["fleet_in.0.weight"].shape[1])
     edge_hidden = int(sd["pp_edge_enc.0.weight"].shape[0])
-    policy_ch = int(sd["p_policy_proj.weight"].shape[0])
-    embed_dim = int(sd["send_src_proj.weight"].shape[0])
-    pass_hidden = int(sd["pass_fc1.weight"].shape[0])
+    is_multiselect = "ms_target_head.glob_proj.weight" in sd
 
     # Support both standard BipartiteEntityLayer (layers.*) and FastBipartiteTrunk (fast_trunk.*)
     is_fast = "fast_trunk.pp_bias_proj.weight" in sd
@@ -94,12 +93,33 @@ def _extract_layers(sd: Dict[str, torch.Tensor]) -> Tuple[
     ffn_dim = int(sd[f"{layer_prefix}.0.ffn_p.fc1.weight"].shape[0])
     q_scale = 1.0 / math.sqrt(float(head_dim))
 
-    has_pct_head = "pct_head.out_fc.weight" in sd
-    num_send_pcts = int(sd["pct_head.out_fc.weight"].shape[0]) if has_pct_head else 1
-    pct_hidden = int(sd["pct_head.src_fc.weight"].shape[0]) if has_pct_head else 0
-    has_redirect = "redir_src_proj.weight" in sd
+    if is_multiselect:
+        policy_ch = 0
+        embed_dim = 0
+        pass_hidden = 0
+        ms_hidden = int(sd["ms_target_head.pass_fc1.weight"].shape[0])
+        num_send_pcts = int(sd["ms_pct_head.out_fc.weight"].shape[0])
+        pct_hidden = ms_hidden
+        has_redirect = True
+        ms_fleet_bias = float(sd["ms_sel_head.fleet_bias"].detach().cpu().float().reshape(-1)[0].item())
+    else:
+        policy_ch = int(sd["p_policy_proj.weight"].shape[0])
+        embed_dim = int(sd["send_src_proj.weight"].shape[0])
+        pass_hidden = int(sd["pass_fc1.weight"].shape[0])
+        ms_hidden = 0
+        has_pct_head = "pct_head.out_fc.weight" in sd
+        num_send_pcts = int(sd["pct_head.out_fc.weight"].shape[0]) if has_pct_head else 1
+        pct_hidden = int(sd["pct_head.src_fc.weight"].shape[0]) if has_pct_head else 0
+        has_redirect = "redir_src_proj.weight" in sd
+        ms_fleet_bias = 0.0
 
-    meta = {
+    val_hidden = int(sd["val_fc1.weight"].shape[0]) if "val_fc1.weight" in sd else 0
+    ent_ch = planet_feat_dim + 3
+    feat_ver = {63: 2, 65: 3, 78: 4, 88: 5, 74: 6}.get(ent_ch, 1)
+    pp_edge_dim = int(sd["pp_edge_enc.0.weight"].shape[1])
+    buckets = 0 if feat_ver >= 2 else (planet_feat_dim - 13) // 2
+
+    meta: Dict[str, object] = {
         "D": d_model,
         "HEADS": num_heads,
         "LAYERS": num_layers,
@@ -107,13 +127,22 @@ def _extract_layers(sd: Dict[str, torch.Tensor]) -> Tuple[
         "EH": edge_hidden,
         "PF": planet_feat_dim,
         "FF": fleet_feat_dim,
+        "PP_EDGE": pp_edge_dim,
+        "FEAT_VER": feat_ver,
         "PCH": policy_ch,
         "EMB": embed_dim,
         "PASSH": pass_hidden,
         "NPCT": num_send_pcts,
         "PCTH": pct_hidden,
         "REDIR": 1 if has_redirect else 0,
-        "BUCKETS": (planet_feat_dim - 13) // 2,
+        "BUCKETS": buckets,
+        "MS": 1 if is_multiselect else 0,
+        "MSH": ms_hidden,
+        "ALLOW_JOINT": 1,
+        "MS_FLEET_BIAS": ms_fleet_bias,
+        "VALH": val_hidden,
+        "VAL_LIN": -1,
+        "VAL_LN": -1,
     }
 
     linears: List[Tuple[np.ndarray, np.ndarray]] = []
@@ -197,26 +226,53 @@ def _extract_layers(sd: Dict[str, torch.Tensor]) -> Tuple[
                 slopes.extend(sl)
 
     # Policy & pct heads (base KH = 6 + num_layers * 15)
-    add_lin("p_policy_proj.weight", "p_policy_proj.bias")
-    add_lin("send_src_proj.weight", "send_src_proj.bias")
-    add_lin("send_dst_proj.weight", "send_dst_proj.bias")
-    add_lin("send_src_bias.weight", "send_src_bias.bias")
-    add_lin("send_dst_bias.weight", "send_dst_bias.bias")
-    add_lin("send_edge_out.weight", "send_edge_out.bias")
-    add_lin("f_policy_proj.weight", "f_policy_proj.bias")
-    add_lin("redir_src_proj.weight", "redir_src_proj.bias")
-    add_lin("redir_dst_proj.weight", "redir_dst_proj.bias")
-    add_lin("redir_src_bias.weight", "redir_src_bias.bias")
-    add_lin("redir_dst_bias.weight", "redir_dst_bias.bias")
-    add_lin("redir_edge_out.weight", "redir_edge_out.bias")
-    add_lin("pass_fc1.weight", "pass_fc1.bias")
-    add_lin("pass_fc2.weight", "pass_fc2.bias")
-    if has_pct_head:
-        add_lin("pct_head.src_fc.weight", None)
-        add_lin("pct_head.dst_fc.weight", None)
-        add_lin("pct_head.glob_fc.weight", "pct_head.glob_fc.bias")
-        add_lin("pct_head.edge_fc.weight", None)
-        add_lin("pct_head.out_fc.weight", "pct_head.out_fc.bias")
+    if is_multiselect:
+        # Target-first multi-select heads:
+        # kh+0..5: ms_target_head (glob_proj, pass_fc1, pass_fc2, tgt_p_fc, tgt_g_fc, tgt_out)
+        add_lin("ms_target_head.glob_proj.weight", "ms_target_head.glob_proj.bias")
+        add_lin("ms_target_head.pass_fc1.weight", "ms_target_head.pass_fc1.bias")
+        add_lin("ms_target_head.pass_fc2.weight", "ms_target_head.pass_fc2.bias")
+        add_lin("ms_target_head.tgt_p_fc.weight", None)
+        add_lin("ms_target_head.tgt_g_fc.weight", "ms_target_head.tgt_g_fc.bias")
+        add_lin("ms_target_head.tgt_out.weight", "ms_target_head.tgt_out.bias")
+        # kh+6..10: ms_sel_head (own_fc, tgt_fc, prod_fc, extra_fc, out_fc)
+        add_lin("ms_sel_head.own_fc.weight", None)
+        add_lin("ms_sel_head.tgt_fc.weight", "ms_sel_head.tgt_fc.bias")
+        add_lin("ms_sel_head.prod_fc.weight", None)
+        add_lin("ms_sel_head.extra_fc.weight", None)
+        add_lin("ms_sel_head.out_fc.weight", "ms_sel_head.out_fc.bias")
+        # kh+11..14: ms_pct_head (glob_fc, tgt_fc, sel_fc, out_fc)
+        add_lin("ms_pct_head.glob_fc.weight", None)
+        add_lin("ms_pct_head.tgt_fc.weight", "ms_pct_head.tgt_fc.bias")
+        add_lin("ms_pct_head.sel_fc.weight", None)
+        add_lin("ms_pct_head.out_fc.weight", "ms_pct_head.out_fc.bias")
+    else:
+        add_lin("p_policy_proj.weight", "p_policy_proj.bias")
+        add_lin("send_src_proj.weight", "send_src_proj.bias")
+        add_lin("send_dst_proj.weight", "send_dst_proj.bias")
+        add_lin("send_src_bias.weight", "send_src_bias.bias")
+        add_lin("send_dst_bias.weight", "send_dst_bias.bias")
+        add_lin("send_edge_out.weight", "send_edge_out.bias")
+        add_lin("f_policy_proj.weight", "f_policy_proj.bias")
+        add_lin("redir_src_proj.weight", "redir_src_proj.bias")
+        add_lin("redir_dst_proj.weight", "redir_dst_proj.bias")
+        add_lin("redir_src_bias.weight", "redir_src_bias.bias")
+        add_lin("redir_dst_bias.weight", "redir_dst_bias.bias")
+        add_lin("redir_edge_out.weight", "redir_edge_out.bias")
+        add_lin("pass_fc1.weight", "pass_fc1.bias")
+        add_lin("pass_fc2.weight", "pass_fc2.bias")
+        if has_pct_head:
+            add_lin("pct_head.src_fc.weight", None)
+            add_lin("pct_head.dst_fc.weight", None)
+            add_lin("pct_head.glob_fc.weight", "pct_head.glob_fc.bias")
+            add_lin("pct_head.edge_fc.weight", None)
+            add_lin("pct_head.out_fc.weight", "pct_head.out_fc.bias")
+
+    # Value head (appended at end so all policy linear indices remain unchanged)
+    if val_hidden > 0:
+        meta["VAL_LIN"] = len(linears)
+        add_lin("val_fc1.weight", "val_fc1.bias")
+        add_lin("val_fc2.weight", "val_fc2.bias")
 
     # LayerNorms
     lns: List[Tuple[np.ndarray, np.ndarray]] = []
@@ -239,9 +295,15 @@ def _extract_layers(sd: Dict[str, torch.Tensor]) -> Tuple[
         add_ln(f"{p}.ffn_f.norm")
     add_ln("final_norm_p")
     add_ln("final_norm_f")
-    add_ln("p_policy_norm")
-    add_ln("f_policy_norm")
-    add_ln("pass_norm")
+    if is_multiselect:
+        add_ln("ms_target_head.glob_norm")
+    else:
+        add_ln("p_policy_norm")
+        add_ln("f_policy_norm")
+        add_ln("pass_norm")
+    if val_hidden > 0:
+        meta["VAL_LN"] = len(lns)
+        add_ln("val_norm")
 
     return meta, linears, lns, slopes
 
@@ -309,6 +371,8 @@ def export_model_to_vex(
         f"const EH = {meta['EH']}",
         f"const PF = {meta['PF']}",
         f"const FF = {meta['FF']}",
+        f"const PP_EDGE = {meta['PP_EDGE']}",
+        f"const FEAT_VER = {meta['FEAT_VER']}",
         f"const PCH = {meta['PCH']}",
         f"const EMB = {meta['EMB']}",
         f"const PASSH = {meta['PASSH']}",
@@ -316,6 +380,13 @@ def export_model_to_vex(
         f"const PCTH = {meta['PCTH']}",
         f"const REDIR = {meta['REDIR']}",
         f"const BUCKETS = {meta['BUCKETS']}",
+        f"const MS = {meta['MS']}",
+        f"const MSH = {meta['MSH']}",
+        f"const ALLOW_JOINT = {meta['ALLOW_JOINT']}",
+        f"const MS_FLEET_BIAS = {_fmt_float(float(meta['MS_FLEET_BIAS']))}",
+        f"const VALH = {meta['VALH']}",
+        f"const VAL_LIN = {meta['VAL_LIN']}",
+        f"const VAL_LN = {meta['VAL_LN']}",
         f"const GSIZE = {GROUP_SIZE}",
         f"const WTOTAL = {w_off}",
         "",
@@ -381,13 +452,16 @@ def _write_parity_test(model: torch.jit.ScriptModule, meta: Dict[str, int], test
     cases_vex: List[str] = []
     # Case 0: 6p, 0 fleets (opening); Case 1: 6p, 3 own + 2 enemy fleets; Case 2: 12p, 4 own + 3 enemy fleets
     specs = [
-        ("opening_6p_no_fleets", 6, 0, 0),
-        ("midgame_6p_fleets", 6, 3, 2),
-        ("midgame_12p_fleets", 12, 4, 3),
+        ("opening_6p_no_fleets", 6, 0, 0, 42),
+        ("midgame_6p_fleets", 6, 3, 2, 43),
+        ("midgame_10p_joint_ms", 10, 5, 3, 0),
+        ("midgame_12p_fleets", 12, 4, 3, 44),
+        ("midgame_20p_fleets", 20, 6, 4, 45),
     ]
 
     with torch.no_grad():
-        for idx, (cname, P, F_own, F_ene) in enumerate(specs):
+        for idx, (cname, P, F_own, F_ene, case_seed) in enumerate(specs):
+            rng = np.random.RandomState(case_seed)
             state = torch.zeros((1, n_ch, n_tok, 1), dtype=torch.float32)
             state[0, ent_ch, :, 0] = 1.0  # P1 turn
 
@@ -423,9 +497,13 @@ def _write_parity_test(model: torch.jit.ScriptModule, meta: Dict[str, int], test
                 ch[13] = 0.48
                 ch[14] = math.log(max(2, P)) / math.log(64.0)
                 ch[15] = 0.35
-                for b in range(meta["BUCKETS"]):
-                    ch[16 + b] = float(rng.uniform(0.0, 0.4)) if F_own > 0 else 0.0
-                    ch[16 + meta["BUCKETS"] + b] = float(rng.uniform(0.0, 0.4)) if F_ene > 0 else 0.0
+                if int(meta["FEAT_VER"]) >= 2:
+                    for c_i in range(16, ent_ch):
+                        ch[c_i] = float(rng.uniform(-0.25, 0.45))
+                else:
+                    for b in range(meta["BUCKETS"]):
+                        ch[16 + b] = float(rng.uniform(0.0, 0.4)) if F_own > 0 else 0.0
+                        ch[16 + meta["BUCKETS"] + b] = float(rng.uniform(0.0, 0.4)) if F_ene > 0 else 0.0
                 state[0, :ent_ch, i, 0] = torch.from_numpy(ch)
                 pfeat_flat.extend(ch[3:ent_ch].tolist())
 
@@ -480,36 +558,88 @@ def _write_parity_test(model: torch.jit.ScriptModule, meta: Dict[str, int], test
 
             out = q_model(state)
             logits = out["policy_logit"][0].cpu().numpy()
+            val_expected = float(out["value"][0, 0].item())
             pass_logit = float(logits[0])
-            send_mat = logits[1 : 1 + max_p * max_p].reshape(max_p, max_p)[:P, :P]
-            redir_mat = logits[1 + max_p * max_p :].reshape(max_f, max_p)[:F_own, :P]
-
-            cands = [(pass_logit, 0, -1, -1)]
-            for i in range(P):
-                if pown_list[i] != 1 or pships_list[i] < 1.0:
-                    continue
-                for j in range(P):
-                    if i == j:
-                        continue
-                    cands.append((float(send_mat[i, j]), 1, i, j))
-            for f in range(F_own):
-                for j in range(P):
-                    if ftgt_list[f] == j:
-                        continue
-                    cands.append((float(redir_mat[f, j]), 2, f, j))
-            cands.sort(key=lambda t: t[0], reverse=True)
-            best_val, best_kind, best_src, best_dst = cands[0]
-
-            best_pct = 50
-            if best_kind == 1 and "pct_feat" in out:
-                src_t = torch.tensor([[best_src]], dtype=torch.long)
-                dst_t = torch.tensor([[best_dst]], dtype=torch.long)
-                pl = q_model.score_pct(out["pct_feat"], src_t, dst_t)[0, 0].cpu().numpy()
-                best_k = int(np.argmax(pl))
-                best_pct = (best_k + 1) * 5
-
             pown_mine_f = [1.0 if o == 1 else 0.0 for o in pown_list]
-            cases_vex.append(f"""func testParity_{cname}() {{
+
+            if int(meta["MS"]) == 1:
+                tgt_logits = logits[1 : 1 + P]
+                # Legal targets: PASS (0) + any planet j with >=1 legal source planet or own fleet
+                best_tid = 0
+                best_val = pass_logit
+                for j in range(P):
+                    has_src = any(
+                        i != j and pown_list[i] == 1 and pships_list[i] >= 1.0
+                        for i in range(P)
+                    )
+                    if not has_src and int(meta["REDIR"]) == 1:
+                        has_src = any(ftgt_list[f] != j for f in range(F_own))
+                    if has_src and float(tgt_logits[j]) > best_val:
+                        best_val = float(tgt_logits[j])
+                        best_tid = j + 1
+
+                if best_tid == 0:
+                    best_kind, best_dst, best_pct = 0, -1, 50
+                    sel_planets: List[int] = []
+                    sel_fleets: List[int] = []
+                else:
+                    best_kind = 3
+                    best_dst = best_tid - 1
+                    tgt_t = torch.tensor([[best_dst]], dtype=torch.long)
+                    sel_logits = q_model.score_multiselect_sel(out["ms_feat"], tgt_t, P, F_own)[0, 0].cpu().numpy()
+                    sel_planets = []
+                    sel_fleets = []
+                    best_sl = -1e30
+                    best_is_f = False
+                    best_idx = -1
+                    for i in range(P):
+                        if i == best_dst or pown_list[i] != 1 or pships_list[i] < 1.0:
+                            continue
+                        v = float(sel_logits[i])
+                        if v > 0.0:
+                            sel_planets.append(i)
+                        if v > best_sl:
+                            best_sl = v
+                            best_is_f = False
+                            best_idx = i
+                    if int(meta["REDIR"]) == 1:
+                        for f in range(F_own):
+                            if ftgt_list[f] == best_dst:
+                                continue
+                            v = float(sel_logits[P + f])
+                            if v > 0.0:
+                                sel_fleets.append(f)
+                            if v > best_sl:
+                                best_sl = v
+                                best_is_f = True
+                                best_idx = f
+                    if not sel_planets and not sel_fleets and best_idx >= 0:
+                        if best_is_f:
+                            sel_fleets.append(best_idx)
+                        else:
+                            sel_planets.append(best_idx)
+
+                    best_pct = 50
+                    if sel_planets and int(meta["NPCT"]) > 1:
+                        npct = int(meta["NPCT"])
+                        min_pct = npct
+                        for i in sel_planets:
+                            for k_i in range(npct):
+                                if math.floor(pships_list[i] * (k_i + 1) / float(npct)) >= 1.0:
+                                    if k_i < min_pct:
+                                        min_pct = k_i
+                                    break
+                        if min_pct >= npct:
+                            min_pct = 0
+                        pm_bits = np.array([[[1.0 if i in sel_planets else 0.0 for i in range(P)]]], dtype=np.float32)
+                        pm_t = torch.from_numpy(pm_bits)
+                        pl = q_model.score_multiselect_pct(out["ms_feat"], tgt_t, pm_t)[0, 0].cpu().numpy()
+                        best_k = min_pct + int(np.argmax(pl[min_pct:npct]))
+                        best_pct = int(round((best_k + 1) * 100.0 / float(npct)))
+
+                sel_p_lit = "[]int{" + ",".join(str(x) for x in sel_planets) + "}"
+                sel_f_lit = "[]int{" + ",".join(str(x) for x in sel_fleets) + "}"
+                cases_vex.append(f"""func testParity_{cname}() {{
 	for !Init(50000) {{
 	}}
 	P := {P}
@@ -533,12 +663,109 @@ def _write_parity_test(model: torch.jit.ScriptModule, meta: Dict[str, int], test
 	dt := millis() - t0
 	passDiff := abs(r.PassLogit - ({_fmt_float(pass_logit)}))
 	bestDiff := abs(r.BestLogit - ({_fmt_float(best_val)}))
-	println("parity {cname}: kind=", r.Kind, "src=", r.Src, "dst=", r.Dst, "pct=", r.Pct, "passDiff=", passDiff, "bestDiff=", bestDiff, "ms=", dt)
+	valDiff := abs(r.Value - ({_fmt_float(val_expected)}))
+	vOnly := ForwardValue(P, Fown, Fene, px, py, pr, pMine, pShips, pFeat, fx, fy, fvx, fvy, ftgt, fFeat)
+	vOnlyDiff := abs(vOnly - r.Value)
+	println("parity {cname}: kind=", r.Kind, "dst=", r.Dst, "pct=", r.Pct, "nP=", len(r.SrcPlanets), "nF=", len(r.SrcFleets), "passDiff=", passDiff, "bestDiff=", bestDiff, "valDiff=", valDiff, "ms=", dt)
 	if passDiff > 0.002 {{
 		panic("pass logit diff too large: " + str(passDiff))
 	}}
 	if bestDiff > 0.002 {{
 		panic("best logit diff too large: " + str(bestDiff))
+	}}
+	if valDiff > 0.002 {{
+		panic("value diff too large: " + str(valDiff))
+	}}
+	if vOnlyDiff > 0.0001 {{
+		panic("ForwardValue mismatch: " + str(vOnlyDiff))
+	}}
+	if r.Kind != {best_kind} || r.Dst != {best_dst} {{
+		panic("action mismatch: got (" + str(r.Kind) + "," + str(r.Dst) + ") want ({best_kind},{best_dst})")
+	}}
+	wantP := {sel_p_lit}
+	wantF := {sel_f_lit}
+	if len(r.SrcPlanets) != len(wantP) {{
+		panic("selected planets len mismatch: got " + str(len(r.SrcPlanets)) + " want " + str(len(wantP)))
+	}}
+	for i := 0; i < len(wantP); i++ {{
+		if r.SrcPlanets[i] != wantP[i] {{
+			panic("selected planet mismatch at " + str(i))
+		}}
+	}}
+	if len(r.SrcFleets) != len(wantF) {{
+		panic("selected fleets len mismatch: got " + str(len(r.SrcFleets)) + " want " + str(len(wantF)))
+	}}
+	for i := 0; i < len(wantF); i++ {{
+		if r.SrcFleets[i] != wantF[i] {{
+			panic("selected fleet mismatch at " + str(i))
+		}}
+	}}
+	if len(wantP) > 0 && r.Pct != {best_pct} {{
+		panic("pct mismatch: got " + str(r.Pct) + " want {best_pct}")
+	}}
+}}""")
+            else:
+                send_mat = logits[1 : 1 + max_p * max_p].reshape(max_p, max_p)[:P, :P]
+                redir_mat = logits[1 + max_p * max_p :].reshape(max_f, max_p)[:F_own, :P]
+
+                cands = [(pass_logit, 0, -1, -1)]
+                for i in range(P):
+                    if pown_list[i] != 1 or pships_list[i] < 1.0:
+                        continue
+                    for j in range(P):
+                        if i == j:
+                            continue
+                        cands.append((float(send_mat[i, j]), 1, i, j))
+                for f in range(F_own):
+                    for j in range(P):
+                        if ftgt_list[f] == j:
+                            continue
+                        cands.append((float(redir_mat[f, j]), 2, f, j))
+                cands.sort(key=lambda t: t[0], reverse=True)
+                best_val, best_kind, best_src, best_dst = cands[0]
+
+                best_pct = 50
+                if best_kind == 1 and "pct_feat" in out:
+                    src_t = torch.tensor([[best_src]], dtype=torch.long)
+                    dst_t = torch.tensor([[best_dst]], dtype=torch.long)
+                    pl = q_model.score_pct(out["pct_feat"], src_t, dst_t)[0, 0].cpu().numpy()
+                    best_k = int(np.argmax(pl))
+                    best_pct = (best_k + 1) * 5
+
+                cases_vex.append(f"""func testParity_{cname}() {{
+	for !Init(50000) {{
+	}}
+	P := {P}
+	Fown := {F_own}
+	Fene := {F_ene}
+	px := []float{{{",".join(_fmt_float(x) for x in px_list)}}}
+	py := []float{{{",".join(_fmt_float(x) for x in py_list)}}}
+	pr := []float{{{",".join(_fmt_float(x) for x in pr_list)}}}
+	pMine := []float{{{",".join(_fmt_float(x) for x in pown_mine_f)}}}
+	pShips := []float{{{",".join(_fmt_float(x) for x in pships_list)}}}
+	pFeat := []float{{{",".join(_fmt_float(x) for x in pfeat_flat)}}}
+	fx := []float{{{",".join(_fmt_float(x) for x in fx_list)}}}
+	fy := []float{{{",".join(_fmt_float(x) for x in fy_list)}}}
+	fvx := []float{{{",".join(_fmt_float(x) for x in fvx_list)}}}
+	fvy := []float{{{",".join(_fmt_float(x) for x in fvy_list)}}}
+	ftgt := []float{{{",".join(str(x) for x in ftgt_list)}}}
+	fFeat := []float{{{",".join(_fmt_float(x) for x in ffeat_flat)}}}
+
+	t0 := millis()
+	r := Forward(P, Fown, Fene, px, py, pr, pMine, pShips, pFeat, fx, fy, fvx, fvy, ftgt, fFeat)
+	dt := millis() - t0
+	passDiff := abs(r.PassLogit - ({_fmt_float(pass_logit)}))
+	bestDiff := abs(r.BestLogit - ({_fmt_float(best_val)}))
+	valDiff := abs(r.Value - ({_fmt_float(val_expected)}))
+	println("parity {cname}: kind=", r.Kind, "src=", r.Src, "dst=", r.Dst, "pct=", r.Pct, "passDiff=", passDiff, "bestDiff=", bestDiff, "valDiff=", valDiff, "ms=", dt)
+	if passDiff > 0.002 {{
+		panic("pass logit diff too large: " + str(passDiff))
+	}}
+	if bestDiff > 0.002 {{
+		panic("best logit diff too large: " + str(bestDiff))
+	}}
+	if valDiff > 0.002 {{
+		panic("value diff too large: " + str(valDiff))
 	}}
 	if r.Kind != {best_kind} || r.Src != {best_src} || r.Dst != {best_dst} {{
 		panic("action mismatch: got (" + str(r.Kind) + "," + str(r.Src) + "," + str(r.Dst) + ") want ({best_kind},{best_src},{best_dst})")
@@ -552,24 +779,63 @@ def _write_parity_test(model: torch.jit.ScriptModule, meta: Dict[str, int], test
     test_path.write_text(test_src, encoding="utf-8")
 
 
+def _resolve_version_entry(version: str, out_dir: Path) -> Tuple[Optional[str], Optional[Path]]:
+    """Look up a GalconZero semver ID (e.g. '0.5.3' or 'v0.5.3') in g3_mod/galconzero_versions.json."""
+    norm_ver = version.lstrip("vV")
+    candidates = [
+        out_dir.parent / "galconzero_versions.json",
+        Path(__file__).resolve().parents[2] / "g3_mod" / "galconzero_versions.json",
+    ]
+    for reg_path in candidates:
+        if reg_path.is_file():
+            data = json.loads(reg_path.read_text(encoding="utf-8"))
+            versions = data.get("versions", {})
+            entry = versions.get(norm_ver) or versions.get(version)
+            if isinstance(entry, dict):
+                label = str(entry.get("display_name") or f"GalconZero v{norm_ver}")
+                run_dir = entry.get("run_dir")
+                ckpt = entry.get("checkpoint")
+                model_path: Optional[Path] = None
+                if run_dir and ckpt:
+                    for root in (Path("/home/evan/minizero_runs"), Path(r"\\wsl.localhost\Ubuntu\home\evan\minizero_runs")):
+                        cand = root / str(run_dir) / "model" / str(ckpt)
+                        if cand.is_file():
+                            model_path = cand
+                            break
+                return label, model_path
+    return f"GalconZero v{norm_ver}", None
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="Export MiniZero Entity Transformer (.pt) to pure VEX.")
+    parser = argparse.ArgumentParser(description="Export GalconZero Entity Transformer (.pt) to pure VEX.")
     parser.add_argument(
         "--model",
         type=Path,
-        default=Path(
-            r"\\wsl.localhost\Ubuntu\home\evan\minizero_runs\exp_6p_entity_tf_64d_redir_pct5\model\weight_iter_450000.pt"
-        ),
-        help="Path to TorchScript .pt checkpoint",
+        default=None,
+        help="Path to TorchScript .pt checkpoint (auto-resolved if --version is in galconzero_versions.json)",
     )
     parser.add_argument("--out", type=Path, default=Path("g3_mod/mznet"), help="Output VEX package directory")
-    parser.add_argument("--label", default="exp_6p_entity_tf_64d_redir_pct5@450k", help="Model label comment")
+    parser.add_argument("--version", default=None, help="GalconZero version ID (e.g. 'v1.0') from galconzero_versions.json")
+    parser.add_argument("--label", default=None, help="Display MODEL_LABEL (defaults to 'GalconZero <version>')")
     parser.add_argument("--parity", action="store_true", help="Also generate mznet_test.vex with PyTorch golden fixtures")
     args = parser.parse_args(argv)
 
-    out_path = export_model_to_vex(args.model, args.out, write_parity_test=args.parity, model_label=args.label)
+    model_path = args.model
+    model_label = args.label
+    if args.version:
+        reg_label, reg_model = _resolve_version_entry(args.version, args.out)
+        if model_label is None:
+            model_label = reg_label
+        if model_path is None:
+            model_path = reg_model
+    if model_path is None:
+        parser.error("--model is required unless --version resolves to an existing checkpoint in galconzero_versions.json")
+    if model_label is None:
+        model_label = "GalconZero"
+
+    out_path = export_model_to_vex(model_path, args.out, write_parity_test=args.parity, model_label=model_label)
     size_kb = out_path.stat().st_size / 1024.0
-    print(f"Exported {args.model} -> {out_path} ({size_kb:.1f} KiB)")
+    print(f"Exported {model_path} ({model_label}) -> {out_path} ({size_kb:.1f} KiB)")
     if args.parity:
         print(f"Wrote parity test suite -> {args.out / 'mznet_test.vex'}")
     return 0

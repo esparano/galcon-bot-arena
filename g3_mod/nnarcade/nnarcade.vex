@@ -69,30 +69,129 @@ const (
 	// SideSparkyN is native Sparky: the original v1.6 issuing every command of
 	// its turn every 0.2 s, as in Galcon 2 (SideSparky is the one-command-per-
 	// 0.25 s version the network trains against).
-	SideSparkyN    = 4
-	SideMzVex      = 5 // MiniZero Entity Transformer (pure VEX raw policy, standalone)
-	SideMzMcts     = 6 // MiniZero Entity Transformer (50-sim MCTS via bridge)
-	SideGen6       = 7 // AClaybrook Gen 6.5 Pure (via bridge)
-	SideGen6Search = 8 // AClaybrook Gen 6.5 Search (via bridge)
-	SideHiveMind   = 9 // galcon-bot-arena HiveMind (via bridge)
-	SideArena      = 10 // Any galcon-bot-arena bot named in ARENA BOT (via bridge)
+	SideSparkyN = 4
+	// SideLimited is the second net, the restricted-hands one (nn.PlayerLimited,
+	// nn/nnwtun.vex): it sends from one planet per command, never redirects a
+	// fleet in flight, and never sends straight to a planet when a planet of
+	// its own is on the way (the tunnel test, nn.TunnelLegal). Either side can
+	// be it; which net a side plays is that side's own setting (R.Blue, R.Red).
+	SideLimited = 5
+	// SideNoCounts is the third net, the one that reads no ship counts
+	// (nn.PlayerNoCounts, nn/nnwns.vex): not on planets, not in fleets, only
+	// both sides' totals. It plays with free hands, as the full net does.
+	SideNoCounts = 6
+	// GalconZero & external bridge bots
+	SideMzVex      = 7  // GalconZero v0.5.3 (pure VEX with 1-tick K=4 value reranker, standalone)
+	SideMzMcts     = 8  // GalconZero v0.5.3 (50-sim MCTS via bridge)
+	SideGen6       = 9  // AClaybrook Gen 6.5 Pure (via bridge)
+	SideGen6Search = 10 // AClaybrook Gen 6.5 Search (via bridge)
+	SideHiveMind   = 11 // galcon-bot-arena HiveMind (via bridge)
+	SideArena      = 12 // Any galcon-bot-arena bot named in ARENA BOT (via bridge)
 )
+
+// LimitedText is what the menu says about the limited net, and LimitedTip the
+// longer text shown when the pointer rests on its name. Both must say what
+// nn/nn.vex fwdHeadsLimited and nn/nnbot.vex applyLimited enforce.
+const LimitedText = "LIMITED NET: ONE PLANET PER ORDER, NO REDIRECTS, NO SENDS PAST ITS OWN PLANETS"
+const LimitedTip = "A second neural net that plays with tied hands. Each order sends ships from ONE planet. It never redirects a fleet in flight. And it never sends straight to a planet when one of its own planets is on the way: it hops from planet to planet instead."
+
+// NoCountsText is what the menu says about the no-counts net, and NoCountsTip
+// the longer text shown when the pointer rests on its name. Both must say
+// what the net's inputs are (data/bots/rl/model.py NOSHIP_COLS).
+const NoCountsText = "NO-COUNTS NET: READS NO SHIP COUNTS, ONLY BOTH SIDES' TOTALS"
+const NoCountsTip = "A third neural net that plays without reading ship counts. It does not see how many ships are on any planet or in any fleet, its own or yours: only each side's total. It still sees who owns what, where fleets are and where they are heading. It is much weaker than NEURAL NET."
+
+const MzText = "GALCONZERO v0.5.3: STANDALONE PURE-VEX ENTITY TRANSFORMER + 1-TICK VALUE RERANKER (NO BRIDGE)"
+const MzVexTip = "GalconZero v0.5.3: Multi-Select Entity Transformer with built-in 1-tick K=4 value-head reranker + opponent lookahead (~1810 Elo pure VEX, ~31 ms/move, no external bridge needed)."
+const MzMctsTip = "GalconZero v0.5.3 (MCTS-50): 50-simulation Sampled Gumbel MCTS (~2038 Elo; requires g3_mod/start_bridge.ps1)."
+const Gen6Tip = "AClaybrook Gen 6.5 Pure neural bot (requires g3_mod/start_bridge.ps1)."
+const Gen6SearchTip = "AClaybrook Gen 6.5 Search neural bot (requires g3_mod/start_bridge.ps1)."
+const HiveMindTip = "galcon-bot-arena HiveMind heuristic bot (requires g3_mod/start_bridge.ps1)."
+const ArenaTip = "Any galcon-bot-arena bot named in the ARENA BOT box below (requires g3_mod/start_bridge.ps1)."
+
+// isNet reports whether a side is played by one of Waffle's neural nets, and
+// netPlayer which one (nn.PlayerFull, nn.PlayerLimited or nn.PlayerNoCounts).
+func isNet(side int) bool {
+	return side == SideNet || side == SideLimited || side == SideNoCounts
+}
+
+func isBridgeSide(side int) bool {
+	return side == SideMzMcts || side == SideGen6 || side == SideGen6Search || side == SideHiveMind || side == SideArena
+}
+
+func isRateLimitedSide(side int) bool {
+	return isNet(side) || side == SideMzVex || isBridgeSide(side)
+}
+
+func bridgeKey(side int) string {
+	switch side {
+	case SideMzMcts:
+		return "mz_mcts"
+	case SideGen6:
+		return "gen6_pure"
+	case SideGen6Search:
+		return "gen6_search"
+	case SideHiveMind:
+		return "arena:hivemind"
+	case SideArena:
+		if len(R.ArenaBot) > 0 {
+			return R.ArenaBot
+		}
+		return "arena:waffleopt"
+	}
+	return ""
+}
+
+func netPlayer(side int) int {
+	if side == SideLimited {
+		return nn.PlayerLimited
+	}
+	if side == SideNoCounts {
+		return nn.PlayerNoCounts
+	}
+	return nn.PlayerFull
+}
+
+// menuSides lists the choices of a side's panel: you (blue only), the neural
+// nets (Waffle's + MiniZero + Gen 6.5), and the classic & bridge bots.
+func menuSides(blue bool) []int {
+	var sides []int
+	if blue {
+		sides = append(sides, SideYou)
+	}
+	sides = append(sides, SideNet)
+	if nn.HasLimited() {
+		sides = append(sides, SideLimited)
+	}
+	if nn.HasNoCounts() {
+		sides = append(sides, SideNoCounts)
+	}
+	return append(sides,
+		SideMzVex, SideMzMcts, SideGen6,
+		SideWaffle, SideSparky, SideSparkyN,
+		SideGen6Search, SideHiveMind, SideArena,
+	)
+}
 
 // SideName is how a side's player is named on the board and in results.
 func SideName(side int) string {
 	switch side {
 	case SideNet:
-		return "waffle nn"
+		return "neural net"
 	case SideWaffle:
 		return "waffle"
 	case SideSparky:
 		return "sparky"
 	case SideSparkyN:
 		return "sparky+"
+	case SideLimited:
+		return "limited net"
+	case SideNoCounts:
+		return "no-counts net"
 	case SideMzVex:
-		return "mz etf"
+		return "galconzero"
 	case SideMzMcts:
-		return "mz mcts"
+		return "galconzero mcts"
 	case SideGen6:
 		return "gen 6.5"
 	case SideGen6Search:
@@ -112,17 +211,21 @@ func SideName(side int) string {
 func SideLabel(side int) string {
 	switch side {
 	case SideNet:
-		return "WAFFLE NN"
+		return "NEURAL NET"
 	case SideWaffle:
 		return "WAFFLE"
 	case SideSparky:
 		return "SPARKY"
 	case SideSparkyN:
 		return "SPARKY+"
+	case SideLimited:
+		return "LIMITED NET"
+	case SideNoCounts:
+		return "NO-COUNTS NET"
 	case SideMzVex:
-		return "MZ ETF"
+		return "GALCONZERO"
 	case SideMzMcts:
-		return "MZ MCTS"
+		return "GALCONZERO MCTS"
 	case SideGen6:
 		return "GEN 6.5"
 	case SideGen6Search:
@@ -146,6 +249,10 @@ func SideKey(side int) string {
 		return "sparky"
 	case SideSparkyN:
 		return "sparkyn"
+	case SideLimited:
+		return "netlim"
+	case SideNoCounts:
+		return "netns"
 	case SideMzVex:
 		return "mzvex"
 	case SideMzMcts:
@@ -174,6 +281,16 @@ func sideOf(key string, fallback int) int {
 		return SideSparky
 	case "sparkyn":
 		return SideSparkyN
+	case "netlim":
+		if nn.HasLimited() {
+			return SideLimited
+		}
+		return SideNet
+	case "netns":
+		if nn.HasNoCounts() {
+			return SideNoCounts
+		}
+		return SideNet
 	case "mzvex":
 		return SideMzVex
 	case "mzmcts":
@@ -190,48 +307,49 @@ func sideOf(key string, fallback int) int {
 	return fallback
 }
 
-func isBridgeSide(side int) bool {
-	return side == SideMzMcts || side == SideGen6 || side == SideGen6Search || side == SideHiveMind || side == SideArena
-}
-
-func bridgeKey(side int) string {
-	switch side {
-	case SideMzMcts:
-		return "mz_mcts"
-	case SideGen6:
-		return "gen6_pure"
-	case SideGen6Search:
-		return "gen6_search"
-	case SideHiveMind:
-		return "arena:hivemind"
-	case SideArena:
-		if len(R.ArenaBot) > 0 {
-			return R.ArenaBot
-		}
-		return "arena:waffleopt"
-	}
-	return ""
-}
-
-// sideInterval is how often a side's bot decides, in game seconds.
-func sideInterval(side int) float {
+// sideInterval is how often a side's bot decides, in game seconds; apm is
+// that side's move rate (R.BlueAPM or R.RedAPM), which nets and bridge bots follow.
+func sideInterval(side int, apm int) float {
 	if side == SideSparkyN {
 		return 0.2
 	}
-	if side == SideNet || side == SideMzVex || isBridgeSide(side) {
-		return netInterval()
+	if isRateLimitedSide(side) {
+		return netInterval(apm)
 	}
 	return BotInterval
 }
 
-// netInterval is how often the network looks: every 0.25 s as trained, or
-// more often when NN APM is above 240 (untrained territory: each look may
-// move).
-func netInterval() float {
-	if R.NetAPM > 240 {
-		return 60 / float(R.NetAPM)
+// netInterval is how often a net with move rate apm looks: every 0.25 s as
+// trained, or more often when its side's APM is above 240 (untrained
+// territory: each look may move).
+func netInterval(apm int) float {
+	if apm > 240 {
+		return 60 / float(apm)
 	}
 	return BotInterval
+}
+
+// blueInterval and redInterval are how often each side's bot decides, each
+// by its own side's APM. The net that takes your side over from the pause
+// menu (NET PLAYS) plays at blue's.
+func blueInterval() float {
+	if R.TakeOver > 0 {
+		return netInterval(R.BlueAPM)
+	}
+	return sideInterval(R.Blue, R.BlueAPM)
+}
+
+func redInterval() float {
+	return sideInterval(R.Red, R.RedAPM)
+}
+
+// sideAPM is the move rate of the net moving for a side: red's (the Bot
+// user's) or blue's.
+func sideAPM(red bool) int {
+	if red {
+		return R.RedAPM
+	}
+	return R.BlueAPM
 }
 
 // classicKind is the classic package's bot kind for a side, 0 for none.
@@ -252,11 +370,11 @@ func classicKind(side int) int {
 // does; a fresh one per match.
 var BluePlayer, RedPlayer classic.Player
 
-// NNReady is true once Waffle's network weights are unpacked; MZReady is true
-// once MiniZero's Entity Transformer weights are unpacked.
+// NNReady is true once Waffle's default network weights are unpacked.
 var NNReady bool
+
+// MZReady is true once MiniZero's Entity Transformer weights are unpacked.
 var MZReady bool
-var mzForBot bool
 
 // Room is everything the room remembers between ticks.
 type Room struct {
@@ -281,7 +399,8 @@ type Room struct {
 	// in game time.
 	Speed float
 	// Countdown is how many seconds the map shows before the clock starts
-	// (0-5); the bots wait and the player's sends are taken back until then.
+	// (0-5); the bots wait, the player's sends are taken back (they may hold
+	// a drag ready) and no planet produces until then (holdProduction).
 	Countdown int
 	// The map generator: neutral production ProdMin-ProdMax and garrison
 	// (cost) CostMin-CostMax, each uniform; both homes have production 100 and
@@ -303,20 +422,21 @@ type Room struct {
 	// planet starts owned, half each (mirrored pairs on symmetric maps), with
 	// its cost as ships.
 	Frenzy bool
-	// NetAPM is a handicap: the network makes at most this many moves a
-	// minute (240 = its trained 4 a second). It still looks every 0.25 s,
-	// but after a move it sits out 60/NetAPM seconds. NetReadyBot and
+	// BlueAPM and RedAPM are each side's net's move rate, a handicap: a net
+	// on that side makes at most this many moves a minute (240 = its trained
+	// 4 a second). It still looks every 0.25 s, but after a move it sits out
+	// 60/APM seconds; above 240 it looks every 60/APM s instead. Each side
+	// has its own, so two nets can play each other at different rates; the
+	// net that takes your side over (NET PLAYS) uses blue's. NetReadyBot and
 	// NetReadyPlayer are when each side's net may move again.
-	NetAPM                      int
+	BlueAPM, RedAPM             int
 	NetReadyBot, NetReadyPlayer float
-	// WantBot and WantPlayer are Waffle network moves due; WantMzBot and
-	// WantMzPlayer are pure-VEX MiniZero Entity Transformer moves due.
-	WantBot, WantPlayer     bool
-	WantMzBot, WantMzPlayer bool
+	// Tab is the menu tab that is showing (Tab*).
+	Tab string
 	// ArenaBot is the galcon-bot-arena bot name used when SideArena is chosen
 	// (e.g. "waffleopt", "counter", "pressure", "expand", "mcts", "mz_raw").
 	ArenaBot string
-	// SeedInput is the seed entered on the main menu (empty = random each game).
+	// SeedInput is the seed entered on the menu (empty = random each game).
 	// LastSeed is the exact integer seed used to deal the current/last map.
 	// HasNextSeed / NextSeed specify an explicit seed for the next startGalcon.
 	SeedInput   string
@@ -324,6 +444,12 @@ type Room struct {
 	SeedSet     bool
 	HasNextSeed bool
 	NextSeed    int
+	// WantBot / WantPlayer are Waffle network moves due but not started yet.
+	WantBot, WantPlayer bool
+	// WantMzBot / WantMzPlayer are MiniZero pure-VEX moves due.
+	WantMzBot, WantMzPlayer bool
+	// WantBrBot / WantBrPlayer are external SQLite bridge moves due.
+	WantBrBot, WantBrPlayer bool
 	// Menu options: Classic maps (Galcon 2's generator, not symmetric)
 	// instead of the symmetric ones; NPlanets planets per map (4-32);
 	// LimitMin is the time limit in minutes, 0 = play to elimination. Set
@@ -367,18 +493,19 @@ func Tick(dt float) {
 	if !R.Paused {
 		R.T += dt
 	}
-	if !NNReady {
-		// unpack Waffle's network weights a few blocks per tick (~13 ticks)
-		NNReady = nn.Init(400)
-		if NNReady {
-			println("nnarcade: waffle network ready")
-		}
+	// unpack the networks' weights a few blocks per tick: the default net when
+	// the room starts (49 ticks, about 0.8 s), the limited and the no-counts
+	// net when a match first seats them (startGalcon asks; 49 ticks each).
+	// With nothing left to unpack the call returns at once.
+	nn.Init(400)
+	if !NNReady && nn.Ready() {
+		NNReady = true
+		println("nnarcade: network ready")
 	}
 	if !MZReady {
-		// unpack MiniZero Entity Transformer weights incrementally (~40 ticks)
-		MZReady = mznet.Init(1000)
+		MZReady = mznet.Init(400)
 		if MZReady {
-			println("nnarcade: minizero entity transformer ready")
+			println("nnarcade: mznet ready (" + mznet.MODEL_LABEL + ")")
 		}
 	}
 	var msg galcon.Message
@@ -408,8 +535,9 @@ func Handle(msg galcon.Message) {
 			R.Speed, R.Countdown = 1, 3
 			R.ProdMin, R.ProdMax, R.CostMin, R.CostMax, R.HomeShips = 15, 100, 0, 50, 100
 			R.RedHome = 100
-			R.NetAPM = 240
+			R.BlueAPM, R.RedAPM = 240, 240
 			R.SpacingPct, R.SizePct, R.WidePct = 100, 100, 100
+			R.Tab = TabPlayers
 			R.ArenaBot = "waffleopt"
 		}
 		send(galcon.Message{Action: "/chat", Value: "false"})
@@ -429,9 +557,13 @@ func Handle(msg galcon.Message) {
 			startGalcon()
 		}
 	case "/retry":
-		// Replay the seed in the seed box (pre-filled with R.LastSeed, or
-		// whatever initial seed the user typed in the results or pause menu).
+		// Replay the seed in the pause/results screen's seed box (pre-filled
+		// with R.LastSeed, or whatever seed the user typed).
 		if R.State == StateResults || R.State == StateMenu || R.State == StateGalcon {
+			wasGalcon := R.State == StateGalcon
+			if wasGalcon {
+				setPaused(false)
+			}
 			f := urldec(msg.Value)
 			if s, ok := parseSeed(f["seed"]); ok {
 				R.NextSeed, R.HasNextSeed = s, true
@@ -440,13 +572,40 @@ func Handle(msg galcon.Message) {
 			} else {
 				R.HasNextSeed = false
 			}
+			if wasGalcon {
+				send(galcon.Message{Action: "/state", Value: "_"})
+			}
 			startGalcon()
 		}
 	case "/newseed":
 		// Start a new match with a fresh random seed.
-		if R.State == StateResults || R.State == StateMenu || R.State == StateGalcon {
+		if R.State == StateResults || R.State == StateMenu || (R.State == StateGalcon && R.Ending == 0) {
+			wasGalcon := R.State == StateGalcon
+			if wasGalcon {
+				setPaused(false)
+				send(galcon.Message{Action: "/state", Value: "_"})
+			}
 			R.SeedInput = ""
 			R.HasNextSeed = false
+			startGalcon()
+		}
+	case "/tab-players", "/tab-map":
+		// a tab of the menu: its message brings the form of the tab that was
+		// showing, which is saved before the next tab is drawn from the
+		// room's settings (a tab that came with no form changes none)
+		if R.State == StateMenu {
+			readOptions(msg.Value)
+			R.Tab = tabOf(msg.Action)
+			send(galcon.Message{Action: "/grid", Value: jsonenc(MenuGrid(BestTime()))})
+		}
+	case "/newmap":
+		// the pause menu's NEW MAP: a new match at once on a fresh map, with
+		// every setting as it is.
+		if R.State == StateGalcon && R.Ending == 0 {
+			setPaused(false)
+			R.SeedInput = ""
+			R.HasNextSeed = false
+			send(galcon.Message{Action: "/state", Value: "_"})
 			startGalcon()
 		}
 	case "/nibbles":
@@ -492,8 +651,14 @@ func Handle(msg galcon.Message) {
 		if R.State == StateGalcon && R.Watch {
 			showMenu()
 		} else if R.State == StateGalcon {
+			// every planet of yours goes to red, ships and all, and your fleets
+			// in flight are taken off the board, so nothing of yours is left to
+			// land and take a planet back: you are out on the next tick (no
+			// planets and no fleets, tickGalcon), and the match ends as any lost
+			// match does, with its results screen and its recording
 			giveAll(Player, Bot)
 			giveAll(HoldPlayer, Bot)
+			removeFleets(Player)
 		}
 	case "/menu":
 		showMenu()
@@ -513,291 +678,393 @@ func showMenu() {
 	send(galcon.Message{Action: "/reset"})
 	send(galcon.Message{Action: "/simspeed", Value: "1"})
 	send(galcon.Message{Action: "/state", Value: "_"})
-	send(galcon.Message{Action: "/grid", Value: jsonenc(MenuGrid(BestTime(), BestNibbles()))})
+	send(galcon.Message{Action: "/grid", Value: jsonenc(MenuGrid(BestTime()))})
 }
 
-// MenuGrid is the arcade's front screen.
-func MenuGrid(bestTime, bestNibbles float) grid.Grid {
-	galconBest := ""
-	if bestTime > 0 {
-		galconBest = "BEST " + FormatSeconds(bestTime)
-	}
-	if bestNibbles < 0 {
-		galconBest = ""
-	}
-	items := []grid.Choice{
-		{
-			// A planet in the player's style, drawn by the game's planet
-			// shader: "shader:" embeds are built in, so nothing to publish.
-			// It plays the sides chosen below.
-			Type: grid.Button, X: 3, Y: 1, Cols: 6, Rows: 3,
-			Name: "action", Value: "/galcon",
-			Header: galconBest, Footer: "PLAY",
-			Embed: planetstyles.PreviewEmbed(planetstyles.Lookup(PlayerStyle), PlayerColor, 23, 0.8),
-			Color: grid.ColorGamma, Border: true, Yaw: -15,
-		},
-		{Type: grid.Label, Body: "BLUE", X: 0, Y: 4, Cols: 6, Rows: 1, Color: grid.ColorGamma, Disabled: true},
-		{Type: grid.Label, Body: "RED", X: 6, Y: 4, Cols: 6, Rows: 1, Color: grid.ColorGamma, Disabled: true},
-	}
-	// who plays each side: two compact sub-columns under BLUE (0..5) and RED (6..11)
-	for k, side := range []int{SideYou, SideNet, SideWaffle, SideSparky, SideSparkyN, SideArena} {
-		items = append(items, Choice("blue", SideKey(side), SideLabel(side), 0, 5+k, 2, side == R.Blue)...)
-	}
-	for k, side := range []int{SideMzVex, SideMzMcts, SideGen6, SideGen6Search, SideHiveMind} {
-		items = append(items, Choice("blue", SideKey(side), SideLabel(side), 3, 5+k, 2, side == R.Blue)...)
-	}
-	for k, side := range []int{SideNet, SideWaffle, SideSparky, SideSparkyN, SideArena} {
-		items = append(items, Choice("red", SideKey(side), SideLabel(side), 6, 5+k, 2, side == R.Red)...)
-	}
-	for k, side := range []int{SideMzVex, SideMzMcts, SideGen6, SideGen6Search, SideHiveMind} {
-		items = append(items, Choice("red", SideKey(side), SideLabel(side), 9, 5+k, 2, side == R.Red)...)
-	}
-	// ARENA BOT name input (row 10 right side: any galcon-bot-arena bot or bridge key)
-	arenaVal := R.ArenaBot
-	if len(arenaVal) == 0 {
-		arenaVal = "waffleopt"
-	}
-	items = append(items,
-		grid.Choice{
-			Type: grid.Label, Body: "ARENA:", X: 6, Y: 10, Cols: 2, Rows: 1,
-			Color: grid.ColorGamma, Disabled: true,
-		},
-		grid.Choice{
-			Type: grid.Input, Name: "arenabot", Value: arenaVal, Length: 24, X: 8, Y: 10, Cols: 4, Rows: 1,
-			Color: grid.ColorGamma, Border: true, Fill: grid.PanelFillColor,
-		},
-	)
-	items = append(items,
-		OptionLabel("SYMMETRIC MAPS", "SYMMETRIC", 11, "sym"),
-		grid.Choice{
-			Type: grid.Toggle, Name: "sym", Value: "1", Group: "sym", X: 4, Y: 11, Cols: 1, Rows: 1,
-			Checked: !R.Classic,
-		},
-		grid.Choice{
-			Type: grid.Label, Body: Label("SHOW ENEMY SHIPS", "ENEMY SHIPS"), NoWrap: true, Ellipsis: true, X: 6, Y: 11, Cols: 5, Rows: 1,
-			Color: grid.ColorGamma, Group: "ships",
-		},
-		grid.Choice{
-			Type: grid.Toggle, Name: "ships", Value: "1", Group: "ships", X: 11, Y: 11, Cols: 1, Rows: 1,
-			Checked: R.ShowShips,
-		},
-	)
-	items = append(items, SliderPair("PLANETS", "", "planets", R.NPlanets, 4, MaxPlanets, 2, 0, 12)...)
-	items = append(items, SliderPair("MINUTES", "", "limit", R.LimitMin, 0, 5, 1, 0, 13)...)
-	items = append(items, SliderPair("SPEED %", "", "speed", int(R.Speed*100+0.5), 25, 400, 25, 0, 14)...)
-	items = append(items, SliderPair("COUNTDOWN", "WAIT", "countdown", R.Countdown, 0, 5, 1, 0, 15)...)
-	items = append(items, SliderPair("BLUE HOME", "BLUE", "homeships", R.HomeShips, 0, 300, 10, 0, 16)...)
-	items = append(items, SliderPair("RED HOME", "RED", "redhome", R.RedHome, 0, 300, 10, 0, 17)...)
-	items = append(items, SliderPair("PROD MIN", "", "prodmin", R.ProdMin, 5, 200, 5, 6, 12)...)
-	items = append(items, SliderPair("PROD MAX", "", "prodmax", R.ProdMax, 5, 200, 5, 6, 13)...)
-	items = append(items, SliderPair("COST MIN", "", "costmin", R.CostMin, 0, 100, 5, 6, 14)...)
-	items = append(items, SliderPair("COST MAX", "", "costmax", R.CostMax, 0, 100, 5, 6, 15)...)
-	items = append(items, SliderPair("NN APM", "", "apm", R.NetAPM, 30, 480, 30, 6, 16)...)
-	// map shape (percent of the training maps)
-	items = append(items, SliderPair("SPACING %", "SPACE", "spacing", R.SpacingPct, 0, 300, 25, 6, 17)...)
-	items = append(items, SliderPair("MAP SIZE %", "SIZE", "size", R.SizePct, 50, 200, 10, 0, 18)...)
-	items = append(items, SliderPair("WIDE %", "WIDE", "wide", R.WidePct, 25, 400, 25, 6, 18)...)
-	items = append(items,
-		OptionLabel("COST BY PRODUCTION", "COST BY PROD", 19, "costprod"),
-		grid.Choice{
-			Type: grid.Toggle, Name: "costprod", Value: "1", Group: "costprod", X: 4, Y: 19, Cols: 1, Rows: 1,
-			Checked: R.CostByProd,
-		},
-		grid.Choice{
-			Type: grid.Label, Body: "FRENZY", X: 6, Y: 19, Cols: 5, Rows: 1,
-			Color: grid.ColorGamma, Group: "frenzy",
-		},
-		grid.Choice{
-			Type: grid.Toggle, Name: "frenzy", Value: "1", Group: "frenzy", X: 11, Y: 19, Cols: 1, Rows: 1,
-			Checked: R.Frenzy,
-		},
-	)
-	bridgeStatus := "BRIDGE: OFFLINE (MZ ETF/WAFFLE OK)"
-	if bridge.Online() {
-		bridgeStatus = "BRIDGE: ONLINE"
-	}
-	items = append(items,
-		grid.Choice{
-			Type: grid.Label, Body: bridgeStatus, NoWrap: true, Ellipsis: true, X: 0, Y: 20, Cols: 5, Rows: 2,
-			Color: grid.ColorGamma, Disabled: true,
-		},
-		grid.Choice{
-			Type: grid.Label, Body: "SEED:", Align: 1, NoWrap: true, Size: 14, X: 5, Y: 20, Cols: 2, Rows: 2,
-			Color: grid.ColorGamma, Disabled: true,
-		},
-		grid.Choice{
-			Type: grid.Input, Name: "seed", Value: R.SeedInput, Length: 16, Size: 16,
-			X: 7, Y: 20, Cols: 5, Rows: 2,
-			Color: grid.ColorGamma, Border: true, Fill: grid.PanelFillColor,
-		},
-	)
-	// The items above are laid out on 12 columns. The screen is drawn on 24
-	// half-columns, which stretch to fill a wide window (v0.0.53 on), and
-	// each slider takes one half-column from its name: 7 of 24 against 3 of
-	// 12, and wider again on a wide screen.
-	return grid.Grid{
-		Name: "menu", Title: "GALCON BOT ARENA", Effect: "zoomRow",
-		Quit: "/quit", QuitKind: "back", QuitLabel: "EXIT",
-		Cols: 24, Rows: 22,
-		Items: WidenMenu(items),
-	}
+// The menu's tabs (R.Tab): who plays and how the match runs, and the map.
+// Each tab's screen holds only its own controls, so a form only carries
+// those (readOptions). (A third tab, GAME, held the clock and the rules for
+// a few hours on 2026-12-08; they are on PLAYERS, where they are changed
+// together with the sides.)
+const (
+	TabPlayers = "players"
+	TabMap     = "map"
+)
+
+var (
+	MenuTabs      = []string{TabPlayers, TabMap}
+	MenuTabLabels = []string{"PLAYERS", "MAP"}
+	MenuTabIcons  = []string{"users", "globe"}
+)
+
+// tabAction is the message a tab sends, such as "/tab-map": an action alone,
+// with no argument, so the game sends the showing tab's form with it, as it
+// does for a button (the tab is a choice named "action" to the game). The
+// room saves that form before it shows the next tab; tabOf is the tab an
+// action names, "" for none.
+func tabAction(tab string) string {
+	return "/tab-" + tab
 }
 
-// WidenMenu turns a 12-column layout into the same layout on 24 half-columns
-// and gives every slider one half-column of the label on its left.
-func WidenMenu(items []grid.Choice) []grid.Choice {
-	for i := 0; i < len(items); i++ {
-		c := items[i]
-		c.X *= 2
-		c.Cols *= 2
-		items[i] = c
-	}
-	for i := 1; i < len(items); i++ {
-		c := items[i]
-		l := items[i-1]
-		if c.Type == grid.Slider && l.Type == grid.Label && l.Y == c.Y && l.X+l.Cols == c.X && l.Cols > 2 {
-			l.Cols -= 1
-			c.X -= 1
-			c.Cols += 1
-			items[i-1] = l
-			items[i] = c
+func tabOf(action string) string {
+	for _, tab := range MenuTabs {
+		if action == tabAction(tab) {
+			return tab
 		}
 	}
-	return items
+	return ""
 }
 
-// SideButton shows who plays a side; pressing it picks the next one.
-func SideButton(action, side string, who, x int) grid.Choice {
-	return grid.Choice{
-		Type: grid.Button, Name: "action", Value: action, X: x, Y: 4, Cols: 6, Rows: 1,
-		Body: Label(side+": "+SideLabel(who), side+": "+SideShort(who)), NoWrap: true, Ellipsis: true,
-		Color: grid.ColorGamma, Border: true,
+// The sides' colors on the PLAYERS tab (flat: each channel repeats its
+// nibble, see grid/style.vex), and the other tabs' accent.
+const (
+	BlueAccent = 0x5599ff
+	RedAccent  = 0xff5544
+	MenuAccent = grid.ColorGamma
+)
+
+// The longer texts shown when the pointer rests on a control.
+const (
+	APMTip       = "The most moves a minute a neural net on this side makes. 240 is as trained (4 a second). Lower is a handicap: about 120 is still strong, 60 is roughly Waffle. Above 240 it also looks more often, which it never trained for. Waffle, Sparky and you are not limited."
+	HomeTip      = "The ships this side's home planet starts with. Unequal homes are a handicap. Frenzy has no homes."
+	LimitTip     = "The time limit in minutes. At 0:00 the side with more production wins. 0 = no limit: play until one side is out."
+	CountdownTip = "Seconds the map shows before the clock starts."
+	FrenzyTip    = "No neutrals and no homes: every planet starts owned, half each."
+	ShipsTip     = "Shows the ship counts on red's planets. Watching always shows both sides' counts."
+	SymTip       = "On: the mirrored maps the nets trained on. Off: Galcon 2's classic maps."
+	CostProdTip  = "Scales each neutral's cost by its production, so big planets cost more."
+	ShapeTip     = "Percent of the training maps: 100 is as trained."
+	SeedTip      = "Fixed integer map seed. Leave blank for a fresh random map each match."
+	ArenaBotTip  = "Bot name for ARENA BOT seats (e.g. waffleopt, counter, pressure, expand, mz_raw, mz_mcts:100)."
+)
+
+// MenuGrid is the room's front screen: one of two tabs (R.Tab) between
+// the title and PLAY, which sits with the screen's actions at the bottom of
+// every tab. The body is laid out by tables (see mods/guidemo), so it fits
+// any window.
+func MenuGrid(bestTime float) grid.Grid {
+	tab := tabOf(tabAction(R.Tab))
+	if tab == "" {
+		tab = TabPlayers
 	}
+	m := grid.Grid{
+		Name: "menu", Title: "GALCON BOT ARENA", Effect: "zoomRow",
+		Quit: "/quit", QuitKind: "back", QuitLabel: "EXIT",
+		Cols: 12, Rows: 12,
+	}
+	for i, t := range MenuTabs {
+		m.Tabs = append(m.Tabs, grid.Tab{Label: MenuTabLabels[i], Value: tabAction(t), Icon: MenuTabIcons[i]})
+	}
+	m.ActiveTab = tabAction(tab)
+	// PLAY sends the showing tab's form with "/galcon"; the other tabs'
+	// settings are the room's (R).
+	m.Actions = []grid.ActionItem{
+		{Label: "play", Icon: "play", Value: "/galcon", Color: grid.ColorAlpha, Primary: true},
+	}
+	switch tab {
+	case TabMap:
+		mapTab(&m)
+	default:
+		playersTab(&m, bestTime)
+	}
+	return m
 }
 
-// SliderPair is a named slider in one of the menu's two slider columns
-// (x = 0 or 6): the name in 3 columns, the slider in the next 3.
-func SliderPair(text, short, name string, value, lo, hi, step, x, y int) []grid.Choice {
+// playersTab is who plays and how the match runs, everything that changes
+// from one match to the next on one screen: a panel a side, each with the
+// side's player, its net's move rate and its home's ships; under them the
+// match's clock and rules (gamePanels), which keep their own height while the
+// sides take what is spare; and last the notes lines.
+func playersTab(m *grid.Grid, bestTime float) {
+	sidePanel(m, "blue", "BLUE", BlueAccent, menuSides(true), R.Blue, "blueapm", R.BlueAPM, "homeships", R.HomeShips)
+	sidePanel(m, "red", "RED", RedAccent, menuSides(false), R.Red, "redapm", R.RedAPM, "redhome", R.RedHome)
+	gamePanels(m)
+	game := panelPair(m, "game", "clock", MenuAccent, "rules", MenuAccent)
+	game.Grow = 0
+	rows := []grid.Choice{panelPair(m, "sides", "blue", BlueAccent, "red", RedAccent), game}
+	var notes []grid.Choice
+	notes = append(notes, menuNote(MzText))
+	if nn.HasLimited() {
+		notes = append(notes, menuNote(LimitedText))
+	}
+	if nn.HasNoCounts() {
+		notes = append(notes, menuNote(NoCountsText))
+	}
+	bridgeStatus := "BRIDGE: OFFLINE (RUN g3_mod/start_bridge.ps1 FOR GALCONZERO MCTS / GEN 6.5 / HIVEMIND / ARENA)"
+	if bridge.Online() {
+		bridgeStatus = "BRIDGE: ONLINE (GALCONZERO MCTS / GEN 6.5 / GEN 6.5+ / HIVEMIND / ARENA READY)"
+	}
+	notes = append(notes, menuNote(bridgeStatus))
+	if bestTime > 0 {
+		notes = append(notes, menuNote("BEST WIN AGAINST NEURAL NET: "+FormatSeconds(bestTime)))
+	}
+	if len(notes) > 0 {
+		for i := range notes {
+			notes[i].Y = i
+		}
+		grid.AddTable(m, "notes", grid.Table{ExpandX: true, RowGap: grid.DenseGap, Items: notes})
+		rows = append(rows, grid.Choice{Type: grid.TableRef, Name: "notes"})
+	}
+	menuPage(m, rows)
+}
+
+// isRightColSide places classic bots and secondary bridge bots in the right
+// column of a side's panel so both columns stay balanced (6 rows each).
+func isRightColSide(side int) bool {
+	return classicKind(side) != 0 || side == SideGen6Search || side == SideHiveMind || side == SideArena
+}
+
+// sidePanel registers a side's panel as the table name: its choices of
+// player in two columns (you and the neural nets on the left, classic +
+// bridge bots on the right), then the side's own settings.
+// The radios are named name ("blue" or "red"), one group.
+func sidePanel(m *grid.Grid, name, title string, accent int, sides []int, chosen int, apmName string, apm int, homeName string, home int) {
+	who := grid.Table{RowGap: grid.ListGap}
+	leftRow, rightRow := 1, 1
+	for _, side := range sides {
+		x, y := 0, 0 // YOU: first, on a row of its own
+		if isRightColSide(side) {
+			x, y = 2, rightRow
+			rightRow++
+		} else if side != SideYou {
+			y = leftRow
+			leftRow++
+		}
+		who.Items = append(who.Items, sideChoice(name, side, x, y, side == chosen, accent)...)
+	}
+	if sides[0] != SideYou {
+		// red cannot be you: an empty first row keeps its rows level with blue's
+		who.Items = append(who.Items, grid.Choice{
+			Type: grid.Label, X: 1, Y: 0, MinHeight: grid.ToggleCellSize, Disabled: true, Ignore: true,
+		})
+	}
+	grid.AddTable(m, name+"-who", who)
+	items := []grid.Choice{
+		panelTitle(title, accent),
+		{Type: grid.TableRef, Name: name + "-who", Y: 1, Cols: 2},
+	}
+	items = append(items, sliderRow(title+" APM", apmName, apm, 30, 480, 30, 2, accent, APMTip)...)
+	items = append(items, sliderRow(title+" HOME", homeName, home, 0, 300, 10, 3, accent, HomeTip)...)
+	grid.AddTable(m, name, grid.Table{ExpandX: true, Pad: grid.PanelPad, RowGap: grid.StackGap, Items: items})
+}
+
+// sideChoice is one choice of player in a side's panel: the round radio
+// button and, in the next cell, its name, linked by Group so tapping the
+// name picks it too.
+func sideChoice(name string, side, x, y int, checked bool, accent int) []grid.Choice {
+	g := name + "-" + SideKey(side)
+	tip := ""
+	switch side {
+	case SideLimited:
+		tip = LimitedTip
+	case SideNoCounts:
+		tip = NoCountsTip
+	case SideMzVex:
+		tip = MzVexTip
+	case SideMzMcts:
+		tip = MzMctsTip
+	case SideGen6:
+		tip = Gen6Tip
+	case SideGen6Search:
+		tip = Gen6SearchTip
+	case SideHiveMind:
+		tip = HiveMindTip
+	case SideArena:
+		tip = ArenaTip
+	}
 	return []grid.Choice{
 		{
-			Type: grid.Label, Body: Label(text, short), NoWrap: true, Ellipsis: true, X: x, Y: y, Cols: 3, Rows: 1,
-			Color: grid.ColorGamma, Disabled: true,
+			Type: grid.RadioButton, Name: name, Value: SideKey(side), Group: g, X: x, Y: y, Checked: checked,
+			MinWidth: grid.ToggleCellSize, MinHeight: grid.ToggleCellSize, Color: accent, Active: accent, Tooltip: tip,
 		},
 		{
-			Type: grid.Slider, Name: name, Value: str(value), Min: lo, Max: hi, Step: step,
-			X: x + 3, Y: y, Cols: 3, Rows: 1, Color: grid.ColorGamma,
+			Type: grid.Label, Body: SideLabel(side), Group: g, X: x + 1, Y: y, Align: -1, NoWrap: true,
+			Size: grid.BodySize, Bold: true, Color: grid.InkColor, Tooltip: tip,
 		},
 	}
 }
 
-// ChoiceCols is the width of a side's name on the menu: one column for the
-// short ones, two for WAFFLE and SPARKY.
-func ChoiceCols(side int) int {
-	if side == SideWaffle || side == SideSparky {
-		return 2
-	}
-	return 1
+// mapTab is the map generator: how many planets and what they yield and
+// cost, and the map's layout (including optional fixed map seed).
+func mapTab(m *grid.Grid) {
+	planets := []grid.Choice{panelTitle("PLANETS", MenuAccent)}
+	planets = append(planets, sliderRow("PLANETS", "planets", R.NPlanets, 4, MaxPlanets, 2, 1, MenuAccent, "")...)
+	planets = append(planets, sliderRow("PROD MIN", "prodmin", R.ProdMin, 5, 200, 5, 2, MenuAccent, "")...)
+	planets = append(planets, sliderRow("PROD MAX", "prodmax", R.ProdMax, 5, 200, 5, 3, MenuAccent, "")...)
+	planets = append(planets, sliderRow("COST MIN", "costmin", R.CostMin, 0, 100, 5, 4, MenuAccent, "")...)
+	planets = append(planets, sliderRow("COST MAX", "costmax", R.CostMax, 0, 100, 5, 5, MenuAccent, "")...)
+	planets = append(planets, toggleRow("COST BY PRODUCTION", "costprod", R.CostByProd, 6, MenuAccent, CostProdTip)...)
+	grid.AddTable(m, "planets", grid.Table{ExpandX: true, Pad: grid.PanelPad, RowGap: grid.StackGap, Items: planets})
+	layout := []grid.Choice{panelTitle("LAYOUT", MenuAccent)}
+	layout = append(layout, toggleRow("SYMMETRIC MAPS", "sym", !R.Classic, 1, MenuAccent, SymTip)...)
+	layout = append(layout, sliderRow("SPACING %", "spacing", R.SpacingPct, 0, 300, 25, 2, MenuAccent, ShapeTip)...)
+	layout = append(layout, sliderRow("MAP SIZE %", "size", R.SizePct, 50, 200, 10, 3, MenuAccent, ShapeTip)...)
+	layout = append(layout, sliderRow("WIDE %", "wide", R.WidePct, 25, 400, 25, 4, MenuAccent, ShapeTip)...)
+	layout = append(layout, inputRow("SEED", "seed", R.SeedInput, 16, 5, MenuAccent, SeedTip)...)
+	grid.AddTable(m, "layout", grid.Table{ExpandX: true, Pad: grid.PanelPad, RowGap: grid.StackGap, Items: layout})
+	menuPage(m, []grid.Choice{panelPair(m, "map", "planets", MenuAccent, "layout", MenuAccent)})
 }
 
-// RowLabel names a row of choices on the menu's left.
-func RowLabel(text string, y int) grid.Choice {
-	return grid.Choice{
-		Type: grid.Label, Body: text, X: 0, Y: y, Cols: 2, Rows: 1,
-		Color: grid.ColorGamma, Disabled: true,
+// gamePanels registers the two low panels under the sides on the PLAYERS
+// tab: "clock" (MINUTES, SPEED %, SEED) and "rules" (COUNTDOWN, FRENZY +
+// SHOW ENEMY SHIPS, ARENA BOT).
+func gamePanels(m *grid.Grid) {
+	clock := sliderRow("MINUTES", "limit", R.LimitMin, 0, 5, 1, 0, MenuAccent, LimitTip)
+	clock = append(clock, sliderRow("SPEED %", "speed", int(R.Speed*100+0.5), 25, 400, 25, 1, MenuAccent, "")...)
+	clock = append(clock, inputRow("SEED", "seed", R.SeedInput, 16, 2, MenuAccent, SeedTip)...)
+	grid.AddTable(m, "clock", grid.Table{ExpandX: true, Pad: grid.PanelPad, RowGap: grid.StackGap, Items: clock})
+	boxes := toggleCell("FRENZY", "frenzy", R.Frenzy, 0, MenuAccent, FrenzyTip)
+	boxes = append(boxes, toggleCell("SHOW ENEMY SHIPS", "ships", R.ShowShips, 2, MenuAccent, ShipsTip)...)
+	grid.AddTable(m, "boxes", grid.Table{Items: boxes})
+	rules := sliderRow("COUNTDOWN", "countdown", R.Countdown, 0, 5, 1, 0, MenuAccent, CountdownTip)
+	rules = append(rules, grid.Choice{Type: grid.TableRef, Name: "boxes", Y: 1, Cols: 2, CellAlign: -1})
+	rules = append(rules, inputRow("ARENA BOT", "arenabot", R.ArenaBot, 32, 2, MenuAccent, ArenaBotTip)...)
+	grid.AddTable(m, "rules", grid.Table{ExpandX: true, Pad: grid.PanelPad, RowGap: grid.StackGap, Items: rules})
+}
+
+// inputRow is a panel's row y for an editable text field: its name on the left
+// and a bordered grid.Input taking the rest of the row.
+func inputRow(label, name, value string, maxLen, y, accent int, tip string) []grid.Choice {
+	l := grid.Text(label, 0, y, grid.CaptionSize, grid.LabelColor)
+	l.Group, l.Align, l.NoWrap, l.Tooltip = name, -1, true, tip
+	return []grid.Choice{l, {
+		Type: grid.Input, Name: name, Group: name, Value: value, Length: maxLen,
+		X: 1, Y: y, Grow: 1, Size: grid.BodySize, Color: accent, Border: true, Tooltip: tip,
+	}}
+}
+
+// toggleCell is a check box at column x of a one-row table with its name
+// after it (as the game's guidemo sets its boxes), linked by Group so
+// tapping the name ticks it too.
+func toggleCell(label, name string, checked bool, x, accent int, tip string) []grid.Choice {
+	box := grid.TableToggle(name, "1", name, x, 0, checked, false)
+	box.Color, box.Tooltip = accent, tip
+	return []grid.Choice{
+		box,
+		{
+			Type: grid.Label, Body: label, Group: name, X: x + 1, Y: 0, Align: -1, NoWrap: true,
+			Size: grid.CaptionSize, Bold: true, Color: grid.LabelColor, Tooltip: tip,
+		},
 	}
 }
 
-// Choice is one radio choice on the menu: the radio, right-aligned in its
-// cell so it sits against its name, and the name in the next cols cells,
-// linked by Group so tapping the name picks it too. Radios with the same name
-// are one group; the chosen value comes with the play button's form.
-func Choice(name, value, text string, x, y, cols int, checked bool) []grid.Choice {
-	g := name + "-" + value
+// panelPair registers two panels as the Split table name, side by side on a
+// wide screen and stacked on a tall one, each in a frame of its own color,
+// and returns the row that places it on the page.
+func panelPair(m *grid.Grid, name string, left string, leftAccent int, right string, rightAccent int) grid.Choice {
+	l := grid.PanelRef(left, 0, 0, 1, leftAccent)
+	r := grid.PanelRef(right, 1, 0, 1, rightAccent)
+	l.Grow, r.Grow = 1, 1
+	grid.AddTable(m, name, grid.Table{Split: true, RowGap: grid.SectionGap, Items: []grid.Choice{l, r}})
+	return grid.Choice{Type: grid.TableRef, Name: name, Grow: 1}
+}
+
+// panelTitle heads a panel, across its two columns.
+func panelTitle(title string, accent int) grid.Choice {
+	c := grid.Text(title, 0, 0, grid.HeadingSize, accent)
+	c.Cols = 2
+	return c
+}
+
+// sliderRow is a panel's row y for a number: its name on the left and the
+// slider, named name in the form, taking the rest of the row, as wide as the
+// panel's frame leaves (the game's guidemo sets its sliders the same way).
+//
+// Two things make it wide. Grow gives the slider's column the panel's spare
+// width (the panel's table has ExpandX and so fills its frame). And the
+// slider has no MinWidth: a choice with a MinWidth takes only that much of
+// its cell (or what its content needs, if more) and is docked in the rest,
+// which kept these sliders 64 points wide in panels several times that
+// until 2026-12-09. Without one a choice fills its whole cell. The game
+// itself keeps a slider from getting too short where room is tight: a
+// slider asks for at least 48 points, and for 22 of track beside its
+// number. The number is drawn inside the slider's own cell, and the name,
+// with NoWrap, always gets its whole width.
+func sliderRow(label, name string, value, lo, hi, step, y, accent int, tip string) []grid.Choice {
+	l := grid.Text(label, 0, y, grid.CaptionSize, grid.LabelColor)
+	l.Group, l.Align, l.NoWrap = name, -1, true
+	return []grid.Choice{l, {
+		Type: grid.Slider, Name: name, Group: name, Value: str(value), X: 1, Y: y, Grow: 1,
+		Min: lo, Max: hi, Step: step, Size: grid.BodySize, Color: accent, Tooltip: tip,
+	}}
+}
+
+// toggleRow is a panel's row y for a check box, named name in the form: its
+// name on the left, linked by Group so tapping the name ticks it too. A
+// checked box sends "1"; an unchecked one sends nothing (readOptions).
+func toggleRow(label, name string, checked bool, y, accent int, tip string) []grid.Choice {
+	box := grid.TableToggle(name, "1", name, 1, y, checked, false)
+	box.Color, box.CellAlign, box.Tooltip = accent, -1, tip
 	return []grid.Choice{
 		{
-			Type: grid.RadioButton, Name: name, Value: value, Group: g,
-			X: x, Y: y, Cols: 1, Rows: 1, Checked: checked,
-
+			Type: grid.Label, Body: label, Group: name, X: 0, Y: y, Align: -1, NoWrap: true,
+			Size: grid.CaptionSize, Bold: true, Color: grid.LabelColor, Tooltip: tip,
 		},
-		{
-			Type: grid.Label, Body: text, Group: g, Align: -1,
-			X: x + 1, Y: y, Cols: cols, Rows: 1, Color: grid.ColorGamma,
-		},
+		box,
 	}
 }
 
-// ShortLabels: Galcon v0.0.53 dropped the grid's Short text (a terser body drawn when the full one did not
-// fit). The menu's labels now stay on one line and end in an ellipsis when cut; set this to true to use
-// the terse names everywhere instead.
-var ShortLabels = false
-
-// Label is a menu label's text: the full name, or the terse one with ShortLabels.
-func Label(text, short string) string {
-	if ShortLabels {
-		return short
-	}
-	return text
+// menuNote is a line of quiet text under the PLAYERS tab's panels (a row of
+// its "notes" table).
+func menuNote(body string) grid.Choice {
+	return grid.Text(body, 0, 0, grid.CaptionSize, grid.LabelColor)
 }
 
-// SideShort is a side's name on the menu's choices.
-func SideShort(side int) string {
-	if side == SideNet {
-		return "NN"
+// menuPage stacks rows down a tab's body in one table, a row each (the game's
+// sample rooms' Page): a row with Grow takes the spare height.
+func menuPage(m *grid.Grid, rows []grid.Choice) {
+	grows := false
+	for i := range rows {
+		rows[i].Y = i
+		grows = grows || rows[i].Grow > 0
 	}
-	return SideLabel(side)
+	grid.AddTable(m, "page", grid.Table{ExpandX: true, ExpandY: grows, RowGap: grid.SectionGap, Items: rows})
+	m.Items = append(m.Items, grid.Choice{Type: grid.TableRef, Name: "page", Cols: m.Cols, Rows: m.Rows})
 }
 
-// The menu's options sit in rows under the tiles: a name on the left, the
-// control on the right. They send nothing themselves: their values come with
-// the play buttons' messages (readOptions).
-func OptionLabel(text, short string, y int, group string) grid.Choice {
-	return grid.Choice{
-		Type: grid.Label, Body: Label(text, short), NoWrap: true, Ellipsis: true, X: 0, Y: y, Cols: 4, Rows: 1,
-		Color: grid.ColorGamma, Group: group, Disabled: group == "",
-	}
-}
-
-func OptionSlider(name string, value, lo, hi, step, y int) grid.Choice {
-	return grid.Choice{
-		Type: grid.Slider, Name: name, Value: str(value), Min: lo, Max: hi, Step: step,
-		X: 4, Y: y, Cols: 8, Rows: 1, Color: grid.ColorGamma,
-	}
-}
-
-// readOptions takes the menu's settings from a play button's form, e.g.
-// "sym=1&planets=28&limit=3" (an unchecked box sends nothing). PLAY AGAIN
-// sends no form, so the settings stay as they were.
+// readOptions takes the menu's settings from a form: PLAY's, or a tab's when
+// the player leaves it for another (e.g. "blue=you&red=net&blueapm=240&
+// redapm=240&homeships=100&redhome=100" from PLAYERS). PLAY AGAIN sends no
+// form, so the settings stay as they were.
+//
+// A form carries only the controls of the tab that was showing, so only what
+// it carries is read, and everything else keeps its value. A slider or a
+// radio group that is missing is simply not read. A check box is the trap:
+// unchecked it sends nothing, exactly as when it is not on the tab at all.
+// So each tab's boxes are read only when the form also carries a slider of
+// that tab, which always sends its value: "planets" for MAP's boxes
+// (SYMMETRIC MAPS, COST BY PRODUCTION), "limit" (MINUTES) for the two on
+// PLAYERS (FRENZY, SHOW ENEMY SHIPS).
+//
+// The builds before the tabs sent the whole menu in one form, with one "apm"
+// for both sides' nets: that form still reads in full, "apm" into both rates.
 func readOptions(form string) {
 	f := urldec(form)
-	if f["planets"] == "" {
-		return
+	// PLAYERS
+	R.Blue = sideOf(f["blue"], R.Blue)
+	R.Red = sideOf(f["red"], R.Red)
+	if R.Red == SideYou {
+		R.Red = SideNet
 	}
-	R.Classic = f["sym"] == ""
-	R.ShowShips = f["ships"] != ""
-	R.NPlanets = clampi(atoi(f["planets"]), 4, MaxPlanets)
-	R.Frenzy = f["frenzy"] != ""
-	R.LimitMin = clampi(atoi(f["limit"]), 0, 5)
-	if v := atof(f["speed"]); v > 0 {
-		R.Speed = min(4, max(0.25, v/100))
+	R.BlueAPM = formInt(f, "apm", R.BlueAPM, 30, 480)
+	R.RedAPM = formInt(f, "apm", R.RedAPM, 30, 480)
+	R.BlueAPM = formInt(f, "blueapm", R.BlueAPM, 30, 480)
+	R.RedAPM = formInt(f, "redapm", R.RedAPM, 30, 480)
+	R.HomeShips = formInt(f, "homeships", R.HomeShips, 0, 300)
+	R.RedHome = formInt(f, "redhome", R.RedHome, 0, 300)
+	// MAP
+	R.NPlanets = formInt(f, "planets", R.NPlanets, 4, MaxPlanets)
+	R.ProdMin = formInt(f, "prodmin", R.ProdMin, 5, 200)
+	R.ProdMax = formInt(f, "prodmax", R.ProdMax, 5, 200)
+	R.CostMin = formInt(f, "costmin", R.CostMin, 0, 100)
+	R.CostMax = formInt(f, "costmax", R.CostMax, 0, 100)
+	R.SpacingPct = formInt(f, "spacing", R.SpacingPct, 0, 300)
+	R.SizePct = formInt(f, "size", R.SizePct, 50, 200)
+	R.WidePct = formInt(f, "wide", R.WidePct, 25, 400)
+	if f["planets"] != "" {
+		R.Classic = f["sym"] == ""
+		R.CostByProd = f["costprod"] != ""
 	}
-	R.Countdown = clampi(atoi(f["countdown"]), 0, 5)
-	R.ProdMin = clampi(atoi(f["prodmin"]), 5, 200)
-	R.ProdMax = clampi(atoi(f["prodmax"]), 5, 200)
-	R.CostMin = clampi(atoi(f["costmin"]), 0, 100)
-	R.CostMax = clampi(atoi(f["costmax"]), 0, 100)
-	R.HomeShips = clampi(atoi(f["homeships"]), 0, 300)
-	R.RedHome = clampi(atoi(f["redhome"]), 0, 300)
-	R.NetAPM = clampi(atoi(f["apm"]), 30, 480)
-	if f["spacing"] != "" {
-		R.SpacingPct = clampi(atoi(f["spacing"]), 0, 300)
-	}
-	if f["size"] != "" {
-		R.SizePct = clampi(atoi(f["size"]), 50, 200)
-	}
-	if f["wide"] != "" {
-		R.WidePct = clampi(atoi(f["wide"]), 25, 400)
-	}
-	R.CostByProd = f["costprod"] != ""
 	// each pair is the two ends of a range: a MIN above its MAX swaps (the
 	// sliders cannot hold each other back), and the menu shows them sorted
 	if R.ProdMin > R.ProdMax {
@@ -806,20 +1073,50 @@ func readOptions(form string) {
 	if R.CostMin > R.CostMax {
 		R.CostMin, R.CostMax = R.CostMax, R.CostMin
 	}
-	R.Blue = sideOf(f["blue"], R.Blue)
-	R.Red = sideOf(f["red"], R.Red)
-	if R.Red == SideYou {
-		R.Red = SideNet
+	// PLAYERS again: how the match runs
+	R.LimitMin = formInt(f, "limit", R.LimitMin, 0, 5)
+	if v := atof(f["speed"]); v > 0 {
+		R.Speed = min(4, max(0.25, v/100))
 	}
-	if len(f["arenabot"]) > 0 {
-		R.ArenaBot = f["arenabot"]
+	R.Countdown = formInt(f, "countdown", R.Countdown, 0, 5)
+	if f["limit"] != "" {
+		R.Frenzy = f["frenzy"] != ""
+		R.ShowShips = f["ships"] != ""
+		if ab := trimSpaces(f["arenabot"]); len(ab) > 0 {
+			R.ArenaBot = ab
+		}
 	}
-	R.SeedInput = trimSpaces(f["seed"])
-	if s, ok := parseSeed(R.SeedInput); ok {
-		R.NextSeed, R.HasNextSeed = s, true
-	} else {
-		R.HasNextSeed = false
+	if f["limit"] != "" || f["planets"] != "" || f["seed"] != "" {
+		R.SeedInput = trimSpaces(f["seed"])
+		if s, ok := parseSeed(R.SeedInput); ok {
+			R.NextSeed, R.HasNextSeed = s, true
+		} else {
+			R.HasNextSeed = false
+		}
 	}
+}
+
+// formInt is a form's whole number name kept within lo-hi, or old when the
+// form does not carry it.
+func formInt(f map[string]string, name string, old, lo, hi int) int {
+	if f[name] == "" {
+		return old
+	}
+	return clampi(atoi(f[name]), lo, hi)
+}
+
+// redPlayer and bluePlayer are which net moves for each side (nn.PlayerFull,
+// nn.PlayerLimited or nn.PlayerNoCounts): the side's own choice. The net that takes over your side
+// from the pause menu (NET PLAYS) is the full one.
+func redPlayer() int {
+	return netPlayer(R.Red)
+}
+
+func bluePlayer() int {
+	if R.TakeOver > 0 {
+		return nn.PlayerFull
+	}
+	return netPlayer(R.Blue)
 }
 
 func clampi(n, lo, hi int) int {
@@ -838,90 +1135,71 @@ func LimitSecs() float {
 	return float(R.LimitMin) * 60
 }
 
-// BodyActions is the grid package's helper of the same name, which Galcon v0.0.53 removed: the actions as a
-// centered stack of ordinary body buttons.
-func BodyActions(actions []grid.ActionItem, cols int, rows int) []grid.Choice {
-	items := []grid.Choice{}
-	if len(actions) == 0 || cols <= 0 || rows <= 0 {
-		return items
-	}
-	buttonCols := min(cols, int(8))
-	buttonRows := min(rows, int(2))
-	y := max((rows-len(actions)*buttonRows)/2, int(0))
-	x := (cols - buttonCols) / 2
-	for _, action := range actions {
-		if y >= rows {
-			break
-		}
-		name := action.Name
-		if name == "" {
-			name = "action"
-		}
-		itemRows := min(buttonRows, rows-y)
-		items = append(items, grid.Choice{
-			Type: grid.Button, Body: action.Label, Name: name, Value: action.Value,
-			Tooltip: action.Tooltip, Color: action.Color, Disabled: action.Disabled,
-			X: x, Y: y, Cols: buttonCols, Rows: itemRows, Size: 16,
-			Attention: action.Primary && !action.Disabled, MixedCase: action.MixedCase,
-		})
-		y += buttonRows
-	}
-	return items
-}
-
+// pauseGrid is the pause menu, in Waffle's pause palette (grid/style.vex),
+// extended with an editable SEED box, RETRY SEED, and NEW SEED (NEW MAP).
+// Pressing Esc or RESUME sends \resume so setPaused(false) unfreezes the board.
 func pauseGrid() grid.Grid {
-	items := []grid.Choice{
-		{
-			Type: grid.Button, Body: "resume", Icon: "play", Name: "action", Value: "\\resume",
-			Color: grid.ColorGamma, Attention: true,
-			X: 2, Y: 0, Cols: 8, Rows: 2, Size: 16,
-		},
-		{
-			Type: grid.Label, Body: "SEED:", Align: 1, NoWrap: true, Size: 16,
-			X: 1, Y: 2, Cols: 2, Rows: 2, Color: grid.ColorGamma, Disabled: true,
-		},
-		{
-			Type: grid.Input, Name: "seed", Value: str(R.LastSeed), Length: 16, Size: 18,
-			X: 3, Y: 2, Cols: 8, Rows: 2, Color: grid.ColorGamma, Border: true, Fill: grid.PanelFillColor,
-		},
-		{
-			Type: grid.Button, Body: "RETRY SEED", Name: "action", Value: "\\retry",
-			Color: grid.ColorBeta, Border: true,
-			X: 1, Y: 4, Cols: 5, Rows: 2, Size: 14,
-		},
-		{
-			Type: grid.Button, Body: "NEW SEED", Icon: "play", Name: "action", Value: "\\newseed",
-			Color: grid.ColorAlpha, Border: true,
-			X: 6, Y: 4, Cols: 5, Rows: 2, Size: 14,
-		},
-	}
-	y := 6
-	if !R.Watch {
-		items = append(items, grid.Choice{
-			Type: grid.Button, Body: "net plays", Name: "action", Value: "\\takeover",
-			Color: grid.ColorBeta,
-			X: 2, Y: y, Cols: 8, Rows: 2, Size: 16,
-		})
-		y += 2
-	}
-	items = append(items,
-		grid.Choice{
-			Type: grid.Button, Body: "surrender", Icon: "exit", Name: "action", Value: "\\surrender",
-			Color: grid.ColorAlpha,
-			X: 2, Y: y, Cols: 8, Rows: 2, Size: 16,
-		},
-		grid.Choice{
-			Type: grid.Button, Body: "menu", Icon: "list", Name: "action", Value: "\\menu",
-			Color: grid.ColorGamma,
-			X: 2, Y: y + 2, Cols: 8, Rows: 2, Size: 16,
-		},
-	)
-	return grid.Grid{
+	m := grid.Grid{
 		Name: "pause", Effect: "zoomRow", Fade: true,
 		Cols: 12, Rows: 12,
 		Quit: "\\menu", QuitResume: "\\resume", QuitKind: "back", QuitLabel: "MENU",
-		Items: items,
 	}
+	seedVal := ""
+	if R.SeedSet {
+		seedVal = str(R.LastSeed)
+	}
+	seedRow := grid.Table{
+		ExpandX: true,
+		Items: []grid.Choice{
+			{
+				Type: grid.Label, Body: "SEED:", X: 0, Y: 0, Align: -1, NoWrap: true,
+				Size: grid.CaptionSize, Bold: true, Color: grid.LabelColor, Disabled: true,
+			},
+			{
+				Type: grid.Input, Name: "seed", Value: seedVal, Length: 16,
+				X: 1, Y: 0, Grow: 1, Size: grid.BodySize, Color: grid.ColorGamma, Border: true,
+			},
+		},
+	}
+	grid.AddTable(&m, "pause-seed", seedRow)
+
+	menu := grid.Table{RowGap: grid.MenuGap}
+	y := 0
+	menu.Items = append(menu.Items, grid.MenuButton(grid.ResumeAction("\\resume"), y))
+	y++
+	menu.Items = append(menu.Items, grid.Choice{
+		Type: grid.TableRef, Name: "pause-seed", Y: y, MinWidth: grid.MenuButtonWidth,
+	})
+	y++
+	menu.Items = append(menu.Items, grid.MenuButton(
+		grid.ActionItem{Label: "retry seed", Icon: "replay", Value: "\\retry", Color: grid.MenuChoiceColor}, y,
+	))
+	y++
+	menu.Items = append(menu.Items, grid.MenuButton(
+		grid.ActionItem{Label: "new seed", Icon: "play", Value: "\\newseed", Color: grid.MenuChoiceColor}, y,
+	))
+	y++
+	if !R.Watch {
+		taken := R.TakeOver > 0
+		color := grid.MenuChoiceColor
+		if taken {
+			color = grid.MutedColor
+		}
+		menu.Items = append(menu.Items, grid.MenuButton(
+			grid.ActionItem{Label: "net plays", Value: "\\takeover", Color: color, Disabled: taken}, y,
+		))
+		y++
+		menu.Items = append(menu.Items, grid.MenuButton(grid.SurrenderAction(), y))
+		y++
+	}
+	menu.Items = append(menu.Items, grid.MenuButton(
+		grid.ActionItem{Label: "menu", Icon: "list", Value: "\\menu", Color: grid.MenuChoiceColor}, y,
+	))
+	grid.AddTable(&m, "pause-menu", menu)
+	m.Items = append(m.Items, grid.Choice{
+		Type: grid.TableRef, Name: "pause-menu", Cols: max(m.Cols, int(1)), Rows: max(m.Rows, int(1)),
+	})
+	return m
 }
 
 // ResultsGrid shows how a game ended, with the best so far.
@@ -951,19 +1229,19 @@ func GalconResultsGrid(title, body, best string, seed int) grid.Grid {
 		Quit: "/menu", QuitKind: "back", QuitLabel: "MENU",
 		Cols: 12, Rows: 12,
 		Items: []grid.Choice{
-			{Type: grid.Label, X: 0, Y: 1, Cols: 12, Rows: 3, Body: body, Size: 48},
-			Caption(best, 4),
+			{Type: grid.Label, X: 0, Y: 1, Cols: 12, Rows: 4, Body: body, Size: 48},
+			Caption(best, 5),
 			{
-				Type: grid.Label, Body: "SEED:", Align: 1, NoWrap: true, Size: 16,
-				X: 1, Y: 6, Cols: 2, Rows: 2, Color: grid.ColorGamma, Disabled: true,
+				Type: grid.Label, Body: "SEED:", Align: 1, NoWrap: true,
+				X: 1, Y: 6, Cols: 2, Rows: 2, Size: 14, Color: grid.ColorGamma, Disabled: true,
 			},
 			{
-				Type: grid.Input, Name: "seed", Value: str(seed), Length: 16, Size: 18,
-				X: 3, Y: 6, Cols: 8, Rows: 2, Color: grid.ColorGamma, Border: true, Fill: grid.PanelFillColor,
+				Type: grid.Input, Name: "seed", Value: str(seed), Length: 16,
+				X: 3, Y: 6, Cols: 7, Rows: 2, Size: 16, Color: grid.ColorGamma, Border: true,
 			},
 			{
 				Type: grid.Button, X: 1, Y: 9, Cols: 5, Rows: 2,
-				Name: "action", Value: "/retry", Body: "RETRY SEED",
+				Name: "action", Value: "/retry", Body: "RETRY SEED", Icon: "replay",
 				Color: grid.ColorBeta, Border: true,
 			},
 			{
@@ -984,56 +1262,67 @@ var seedNonce int
 
 func nextRandomSeed() int {
 	seedNonce++
-	// Keep intermediate values safely within 32-bit signed range.
-	a := (seedSalt + seedNonce*104729) % 99999998
-	b := (millis() % 99999998)
-	c := (int(R.T*1000) % 99999998)
-	s := (a*31 + b*17 + c*13 + seedNonce*7919) % 99999998
+	t := millis()
+	s := (seedSalt*1103515245 + seedNonce*2654435761 + t*1664525 + 1013904223) % 99999999
 	if s < 0 {
 		s = -s
 	}
-	s += 1
-	if s == R.LastSeed {
-		s = (s % 99999998) + 1
+	if s == 0 {
+		s = 1
 	}
 	return s
 }
 
 func trimSpaces(s string) string {
-	a := 0
-	for a < len(s) && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n') {
-		a++
+	lo, hi := 0, len(s)
+	for lo < hi && (s[lo] == ' ' || s[lo] == '\t' || s[lo] == '\n' || s[lo] == '\r') {
+		lo++
 	}
-	b := len(s)
-	for b > a && (s[b-1] == ' ' || s[b-1] == '\t' || s[b-1] == '\r' || s[b-1] == '\n') {
-		b--
+	for hi > lo && (s[hi-1] == ' ' || s[hi-1] == '\t' || s[hi-1] == '\n' || s[hi-1] == '\r') {
+		hi--
 	}
-	return s[a:b]
+	return s[lo:hi]
 }
 
-// parseSeed parses a user-entered seed string. Blank returns (0, false) for
-// random selection; pure non-negative integers up to 9 digits parse directly;
-// any other non-empty text hashes deterministically into [1, 99999998].
+// parseSeed parses a decimal integer seed, or hashes any non-empty text seed
+// deterministically into a positive integer (empty/whitespace returns false).
 func parseSeed(raw string) (int, bool) {
 	s := trimSpaces(raw)
 	if len(s) == 0 {
 		return 0, false
 	}
-	allDigits := true
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			allDigits = false
+	neg := false
+	i := 0
+	if s[0] == '-' {
+		neg = true
+		i = 1
+	} else if s[0] == '+' {
+		i = 1
+	}
+	isNum := i < len(s)
+	val := 0
+	for ; i < len(s); i++ {
+		c := s[i]
+		if c < '0' || c > '9' {
+			isNum = false
 			break
 		}
+		val = val*10 + int(c-'0')
 	}
-	if allDigits && len(s) <= 9 {
-		return atoi(s), true
+	if isNum {
+		if neg {
+			val = -val
+		}
+		return val, true
 	}
-	h := 5381
-	for i := 0; i < len(s); i++ {
-		h = (h*131 + int(s[i])) % 99999998
+	h := 2166136261
+	for j := 0; j < len(s); j++ {
+		h = ((h ^ int(s[j])) * 16777619) % 99999999
 	}
-	if h <= 0 {
+	if h < 0 {
+		h = -h
+	}
+	if h == 0 {
 		h = 1
 	}
 	return h, true
@@ -1106,14 +1395,16 @@ func ScoreText(score float) string {
 var Neutral, Player, Bot galcon.ID
 
 // The map shows for R.Countdown seconds before the match clock starts, so a
-// human can look it over: the bots wait, and any send the player makes is
-// taken back (cancelFleets).
+// human can look it over: the bots wait, any send the player makes is
+// taken back (cancelFleets), and no planet produces (holdProduction), so the
+// clock starts on the board exactly as dealt. The planets take the pointer
+// all through it: the player can press on a planet of theirs, drag to a
+// target and hold, and the release sends once the clock has started.
 
 func startGalcon() {
 	R.State = StateGalcon
 	R.Paused = false
-	planetsLocked = false
-	prodFrozen = false
+	prodHeld = false
 	R.NetReadyBot, R.NetReadyPlayer = 0, 0
 	R.Watch = R.Blue != SideYou
 	cd := R.Countdown
@@ -1124,10 +1415,19 @@ func startGalcon() {
 	R.BotT = R.Start + BotDelay
 	R.WantBot, R.WantPlayer = false, false
 	R.WantMzBot, R.WantMzPlayer = false, false
+	R.WantBrBot, R.WantBrPlayer = false, false
 	R.TakeOver = 0
 	nn.Cancel()
 	mznet.Cancel()
 	bridge.CancelAll()
+	// the nets this match seats: the limited and the no-counts net are
+	// unpacked the first time a match needs them, over the next ticks (Tick),
+	// which the countdown usually covers; until then that side waits
+	for _, side := range []int{R.Blue, R.Red} {
+		if isNet(side) {
+			nn.Want(netPlayer(side))
+		}
+	}
 	recOn, recPending = false, true
 	R.Bot2T = R.Start + BotDelay + BotInterval/2
 	if R.HasNextSeed {
@@ -1137,9 +1437,10 @@ func startGalcon() {
 		R.LastSeed = nextRandomSeed()
 	}
 	R.SeedSet = true
+	srand(R.LastSeed)
 	Deal(R.XID, R.Name)
 	if cd > 0 {
-		setProduction(false)
+		holdProduction() // until the clock starts (tickGalcon)
 	}
 	BluePlayer = classic.NewPlayer(classicKind(R.Blue), Player)
 	RedPlayer = classic.NewPlayer(classicKind(R.Red), Bot)
@@ -1158,13 +1459,7 @@ func startGalcon() {
 const Gap = 17.4
 
 func Deal(xid galcon.XID, name string) {
-	if !R.SeedSet {
-		R.LastSeed = nextRandomSeed()
-		R.SeedSet = true
-	}
-	srand(R.LastSeed)
 	galcon.Reset()
-	initShips = make(map[galcon.ID]float)
 	classic.G3Radius = nn.G3R == 1 // the classic bots size planets as dealt
 	// Team 0 is neutral: its planets never grow and show their ships.
 	Neutral = addUser(galcon.NeutralColor, "neutral", 0, 0, "classic", "")
@@ -1461,7 +1756,6 @@ func addPlanet(owner galcon.ID, at vec2, production, ships float) {
 	}
 	o.Radius = netRadius(production)
 	galcon.Insert(o)
-	initShips[o.N] = ships
 }
 
 // randomIn picks a point inside bounds (x, y, width, height).
@@ -1473,27 +1767,19 @@ func tickGalcon() {
 	elapsed := R.T - R.Start
 	if R.Ending == 0 {
 		if elapsed < 0 {
-			setProduction(false)
 			if Auto && int(R.T*60)%30 == 0 {
 				println("preview", elapsed)
 			}
 			send(galcon.Message{Action: "/title", Value: "GET READY " + str(int(-elapsed)+1)})
-			// the lock comes off a quarter second early, so a click can land
-			// as the clock starts; sends in that last moment stand
-			if elapsed < -0.25 {
-				lockPlanets(true)
-				cancelFleets(Player)
-				restoreInitShips()
-			} else {
-				lockPlanets(false)
-				if !hasAnyFleet() {
-					restoreInitShips()
-				}
+			if elapsed >= -ProdReleaseLead {
+				releaseProduction()
 			}
+			// nobody launches before the clock: a fleet the player releases
+			// now goes back to its planet, ships and all, on this tick
+			cancelFleets(Player)
 			return
 		}
-		setProduction(true)
-		lockPlanets(false)
+		releaseProduction() // the clock has started: planets produce from here
 		giveAll(HoldPlayer, Player)
 		giveAll(HoldBot, Bot)
 		if recPending {
@@ -1505,45 +1791,34 @@ func tickGalcon() {
 		} else {
 			send(galcon.Message{Action: "/title", Value: FormatClock(max(0, LimitSecs()-elapsed))})
 		}
-		// the blue side's bot: classic, Waffle NN, pure-VEX MiniZero ETF, or SQLite bridge bot
-		// (also when you hand your side over via /takeover)
+		// the blue side's bot: classic, MiniZero pure-VEX, bridge bot, or Waffle net (also on takeover)
 		if (R.Watch || R.TakeOver > 0) && R.T >= R.Bot2T {
-			blueSide := R.Blue
-			if R.TakeOver > 0 {
-				blueSide = SideNet
-			}
-			if classicKind(blueSide) != 0 {
-				R.Bot2T = R.T + sideInterval(blueSide)
+			if R.TakeOver == 0 && classicKind(R.Blue) != 0 {
+				R.Bot2T = R.T + blueInterval()
 				classic.Move(&BluePlayer)
-			} else if blueSide == SideMzVex {
+			} else if R.TakeOver == 0 && R.Blue == SideMzVex {
+				R.Bot2T = R.T + blueInterval()
 				if MZReady {
-					R.Bot2T = R.T + netInterval()
 					R.WantMzPlayer = R.T >= R.NetReadyPlayer
 				}
-			} else if isBridgeSide(blueSide) {
-				R.Bot2T = R.T + netInterval()
-				if R.T >= R.NetReadyPlayer && !bridge.Busy(1) {
-					bridge.Request(1, bridgeKey(blueSide), int(Player), elapsed, recW, recH, LimitSecs(), true)
-				}
+			} else if R.TakeOver == 0 && isBridgeSide(R.Blue) {
+				R.Bot2T = R.T + blueInterval()
+				R.WantBrPlayer = R.T >= R.NetReadyPlayer
 			} else if NNReady {
-				R.Bot2T = R.T + netInterval()
+				R.Bot2T = R.T + blueInterval()
 				R.WantPlayer = R.T >= R.NetReadyPlayer
 			}
 		}
 		if R.T >= R.BotT {
-			R.BotT = R.T + sideInterval(R.Red)
+			R.BotT = R.T + redInterval()
 			if classicKind(R.Red) != 0 {
 				classic.Move(&RedPlayer)
 			} else if R.Red == SideMzVex {
 				if MZReady {
 					R.WantMzBot = R.T >= R.NetReadyBot
-				} else {
-					BotMove(Bot)
 				}
 			} else if isBridgeSide(R.Red) {
-				if R.T >= R.NetReadyBot && !bridge.Busy(0) {
-					bridge.Request(0, bridgeKey(R.Red), int(Bot), elapsed, recW, recH, LimitSecs(), true)
-				}
+				R.WantBrBot = R.T >= R.NetReadyBot
 			} else if NNReady {
 				R.WantBot = R.T >= R.NetReadyBot
 			} else {
@@ -1562,23 +1837,22 @@ func tickGalcon() {
 				BotMove(Player)
 			}
 		}
-		// Waffle network's moves: one at a time, its forward pass spread over
-		// frames, at most MoveBudget of work per frame
+		// Waffle's networks: one at a time, forward pass spread over frames
 		if NNReady {
 			if !nn.Busy() && R.WantBot {
 				R.WantBot = false
 				nn.Mirror = MirrorBot
-				nn.Start(int(Bot), R.T-R.Start)
+				nn.StartAs(int(Bot), R.T-R.Start, redPlayer())
 				netForBot = true
 			}
 			if !nn.Busy() && R.WantPlayer {
 				R.WantPlayer = false
 				nn.Mirror = MirrorPlayer
-				nn.Start(int(Player), R.T-R.Start)
+				nn.StartAs(int(Player), R.T-R.Start, bluePlayer())
 				netForBot = false
 			}
-			if nn.Advance(MoveBudget) && nn.Applied > 0 && R.NetAPM < 240 {
-				wait := 60/float(R.NetAPM) - BotInterval/2
+			if nn.Advance(MoveBudget) && nn.Applied > 0 && sideAPM(netForBot) < 240 {
+				wait := 60/float(sideAPM(netForBot)) - BotInterval/2
 				if netForBot {
 					R.NetReadyBot = R.T + wait
 				} else {
@@ -1586,20 +1860,20 @@ func tickGalcon() {
 				}
 			}
 		}
-		// Pure-VEX MiniZero Entity Transformer moves (standalone, 2-4 ms)
+		// MiniZero Entity Transformer (pure VEX, staged over frames)
 		if MZReady {
 			if !mznet.Busy() && R.WantMzBot {
 				R.WantMzBot = false
-				mznet.Start(int(Bot), elapsed)
+				mznet.Start(int(Bot), R.T-R.Start)
 				mzForBot = true
 			}
 			if !mznet.Busy() && R.WantMzPlayer {
 				R.WantMzPlayer = false
-				mznet.Start(int(Player), elapsed)
+				mznet.Start(int(Player), R.T-R.Start)
 				mzForBot = false
 			}
-			if mznet.Advance(MoveBudget) && mznet.Applied > 0 && R.NetAPM < 240 {
-				wait := 60/float(R.NetAPM) - BotInterval/2
+			if mznet.Advance(MoveBudget) && mznet.Applied > 0 && sideAPM(mzForBot) < 240 {
+				wait := 60/float(sideAPM(mzForBot)) - BotInterval/2
 				if mzForBot {
 					R.NetReadyBot = R.T + wait
 				} else {
@@ -1607,12 +1881,20 @@ func tickGalcon() {
 				}
 			}
 		}
-		// External SQLite bridge bots (MiniZero MCTS, AClaybrook Gen 6.5, galcon-bot-arena bots)
-		if done0, applied0 := bridge.Poll(0); done0 && applied0 > 0 && R.NetAPM < 240 {
-			R.NetReadyBot = R.T + 60/float(R.NetAPM) - BotInterval/2
+		// External SQLite IPC bridge bots (non-blocking, independent red/blue slots)
+		if R.WantBrBot && !bridge.Busy(0) {
+			R.WantBrBot = false
+			bridge.Request(0, bridgeKey(R.Red), int(Bot), R.T-R.Start, recW, recH, LimitSecs(), true)
 		}
-		if done1, applied1 := bridge.Poll(1); done1 && applied1 > 0 && R.NetAPM < 240 {
-			R.NetReadyPlayer = R.T + 60/float(R.NetAPM) - BotInterval/2
+		if R.WantBrPlayer && !bridge.Busy(1) {
+			R.WantBrPlayer = false
+			bridge.Request(1, bridgeKey(R.Blue), int(Player), R.T-R.Start, recW, recH, LimitSecs(), true)
+		}
+		if done0, app0 := bridge.Poll(0); done0 && app0 > 0 && R.RedAPM < 240 {
+			R.NetReadyBot = R.T + 60/float(R.RedAPM) - BotInterval/2
+		}
+		if done1, app1 := bridge.Poll(1); done1 && app1 > 0 && R.BlueAPM < 240 {
+			R.NetReadyPlayer = R.T + 60/float(R.BlueAPM) - BotInterval/2
 		}
 		if R.Ending == 0 {
 			recTick(elapsed)
@@ -1672,7 +1954,7 @@ func tickGalcon() {
 		title = "DRAW"
 	} else if won {
 		title = "YOU WON"
-		if best := BestTime(); !R.TimedOut && R.TakeOver == 0 && R.Red == SideNet && R.NetAPM == 240 && R.RedHome == R.HomeShips && (best == 0 || took < best) {
+		if best := BestTime(); !R.TimedOut && R.TakeOver == 0 && R.Red == SideNet && R.RedAPM == 240 && R.RedHome == R.HomeShips && (best == 0 || took < best) {
 			SaveBest("galcon", took)
 		}
 	}
@@ -1728,7 +2010,9 @@ func Alive(user galcon.ID) bool {
 }
 
 // cancelFleets takes back every fleet user has in flight: its ships return to
-// the planet it left (the countdown: nobody may launch before the clock).
+// the planet it left (the countdown: nobody may launch before the clock). The
+// planets hold whole ships then and do not produce, so the refund restores
+// the dealt count exactly.
 func cancelFleets(user galcon.ID) {
 	var gone []galcon.ID
 	for id, o := range galcon.Items {
@@ -1746,24 +2030,13 @@ func cancelFleets(user galcon.ID) {
 	}
 }
 
-// netForBot: the network move in progress is the red bot's (else blue's).
+// netForBot: the Waffle network move in progress is the red bot's (else blue's).
 var netForBot bool
 
-// prodFrozen freezes user production multipliers during the countdown so
-// neither side grows ships before the clock starts.
-var prodFrozen bool
+// mzForBot: the MiniZero pure-VEX move in progress is the red bot's (else blue's).
+var mzForBot bool
 
-// initShips records each planet's starting ship count when dealt, used as a
-// backstop during the locked countdown window.
-var initShips map[galcon.ID]float
-
-func setUserProd(id galcon.ID, prod float) {
-	if o, ok := galcon.Items[id]; ok {
-		o.Production = prod
-		galcon.Items[id] = o
-	}
-}
-
+// setUserSpeed scales a user's fleet movement speed (0 while paused, 1 in play).
 func setUserSpeed(id galcon.ID, v float) {
 	if o, ok := galcon.Items[id]; ok {
 		o.V = v
@@ -1771,6 +2044,8 @@ func setUserSpeed(id galcon.ID, v float) {
 	}
 }
 
+// setPaused freezes or resumes clock, simulation speed, fleets, production,
+// and bots while the in-game pause menu is open.
 func setPaused(on bool) {
 	if R.Paused == on {
 		return
@@ -1778,7 +2053,7 @@ func setPaused(on bool) {
 	R.Paused = on
 	if on {
 		bridge.CancelAll()
-		setProduction(false)
+		holdProduction()
 		setUserSpeed(Player, 0)
 		setUserSpeed(Bot, 0)
 		setUserSpeed(HoldPlayer, 0)
@@ -1790,66 +2065,75 @@ func setPaused(on bool) {
 		setUserSpeed(HoldPlayer, 1)
 		setUserSpeed(HoldBot, 1)
 		if R.T >= R.Start {
-			setProduction(true)
+			releaseProduction()
 		}
 		send(galcon.Message{Action: "/simspeed", Value: str(R.Speed)})
 	}
 }
 
-func setProduction(on bool) {
-	if on == !prodFrozen {
+// Production waits for the clock. The game grows a planet each second by its
+// Production x 0.02 x its owner's Production (a user's multiplier: 1 from
+// galcon.NewUser), and not at all while that product is 0. Player and Bot own
+// every planet that grows (neutrals, team 0, never do), so for the countdown
+// their multipliers are 0: each planet keeps exactly the ships it was dealt.
+// The planets' own Production, which the nets, the classic bots, the results
+// and the recordings read, is never touched. prodPlayer and prodBot are the
+// multipliers to give back when the clock starts.
+var prodHeld bool
+var prodPlayer, prodBot float
+
+// ProdReleaseLead is how long before the clock starts production is released,
+// in seconds: 0, so the clock starts on exactly the ships dealt. Releasing
+// writes the two users (not the planets) on the tick the clock starts, which
+// may be while the player holds a drag begun during the countdown. Should
+// that write ever be found to disturb the drag, a lead moves it earlier (a
+// drag begun after it is then untouched) at the price of that much production
+// before the clock: 2 ships a second on a home.
+const ProdReleaseLead = 0.0
+
+// holdProduction stops both sides' planets producing (startGalcon, when there
+// is a countdown); releaseProduction starts them again (tickGalcon, on the
+// first tick of the match clock). Each does nothing if already done.
+func holdProduction() {
+	if prodHeld {
 		return
 	}
-	prodFrozen = !on
-	p := 0.0
-	if on {
-		p = 1.0
-	}
-	setUserProd(Player, p)
-	setUserProd(Bot, p)
-	setUserProd(HoldPlayer, p)
-	setUserProd(HoldBot, p)
+	prodHeld = true
+	prodPlayer = setUserProduction(Player, 0)
+	prodBot = setUserProduction(Bot, 0)
 }
 
-func hasAnyFleet() bool {
-	for _, o := range galcon.Items {
-		if o.Type == galcon.TypeFleet {
-			return true
-		}
-	}
-	return false
-}
-
-func restoreInitShips() {
-	for id, ships := range initShips {
-		if o, ok := galcon.Items[id]; ok && o.Type == galcon.TypePlanet && o.Ships != ships {
-			o.Ships = ships
-			galcon.Items[id] = o
-		}
-	}
-}
-
-// planetsLocked: the planets ignore the pointer (FlagNoHover), so during the
-// countdown the player can't select or target anything; cancelFleets stays as
-// the backstop for any send that gets through (keyboard select-all).
-var planetsLocked bool
-
-func lockPlanets(on bool) {
-	if on == planetsLocked {
+func releaseProduction() {
+	if !prodHeld {
 		return
 	}
-	planetsLocked = on
+	prodHeld = false
+	setUserProduction(Player, prodPlayer)
+	setUserProduction(Bot, prodBot)
+}
+
+// setUserProduction sets a user's production multiplier and returns the one
+// it had.
+func setUserProduction(user galcon.ID, mult float) float {
+	o := galcon.Items[user]
+	was := o.Production
+	o.Production = mult
+	galcon.Items[user] = o
+	return was
+}
+
+// removeFleets takes every fleet user has in flight off the board, ships and
+// all (SURRENDER: nothing of a side that gave up flies on). Unlike
+// cancelFleets nothing goes back to a planet.
+func removeFleets(user galcon.ID) {
+	var gone []galcon.ID
 	for id, o := range galcon.Items {
-		if o.Type == galcon.TypePlanet {
-			// (no &^: VEX compiles x &^= m as x &= m)
-			has := o.Flags&galcon.FlagNoHover != 0
-			if on && !has {
-				o.Flags += galcon.FlagNoHover
-			} else if !on && has {
-				o.Flags -= galcon.FlagNoHover
-			}
-			galcon.Items[id] = o
+		if o.Type == galcon.TypeFleet && o.Owner == user {
+			gone = append(gone, id)
 		}
+	}
+	for _, id := range gone {
+		delete(galcon.Items, id)
 	}
 }
 

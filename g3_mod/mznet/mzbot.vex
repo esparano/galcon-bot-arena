@@ -5,13 +5,45 @@ import (
 )
 
 // Game glue for MiniZero's Entity Transformer in Galcon Playtest (g3):
-// galcon.Items -> exact MiniZero entity features (GalconEnv::getEntityFeatures) -> Forward -> apply.
+// galcon.Items -> exact MiniZero entity features (GalconEnv::getEntityFeatures)
+// -> optional 1-tick K-candidate value-head reranker -> apply.
 
 const SPEED = 40.0
 const POS_SCALE = 1.0 / (4.0 * SPEED)
 const SHIP_RADIUS = 6.0
 const MAX_PLANETS = 64
 const MAX_FLEETS_SIDE = 50
+const SIM_TICK_DT = 0.25
+const SIM_SUBSTEPS = 5
+const PROD_DIVISOR = 50.0
+const PI = 3.14159265358979323846
+const SHIP_TURN_RATE = PI * 40.0 / 32.0
+
+// Calibrated DiscreteFlow FullAttack constants (matching GalconEnv::getEntityFeatures v3..v5)
+const FA_SIZE_LAG_SU = 0.15
+const FA_SIZE_LAG_RSRC = 16.4
+const FA_SIZE_PAD_SU = 3.51
+const FA_ASYM_DETOUR = 1.048
+const FA_ASYM_T_SLOPE = 0.763
+const FA_SMALL_PEAK = 1.41
+const FA_SMALL_DECAY = 4.17
+const FA_MAX_CORRIDOR_PAD = 36.0
+const FA_FLOW_DET_MULT = 0.55
+const FA_FLOW_LAG_MULT = 0.40
+const FA_FLOW_FRONT_SU = 8.0
+const FA_FLOW_TAIL_SU = 12.0
+const FA_FLOW_FRONT_OBS = 0.60
+const FA_FLOW_TAIL_OBS = 3.00
+const FA_RELAY_COST_SEC = 0.15
+const FA_TICKS = 48
+const FA_BINS = 24
+
+// 1-tick root value-head reranker settings (tuned on canonical 20p ladder):
+//   - RerankK = 4, RerankOpp = true, RerankPriorW = 0.05 -> ~1810 Elo (+162 Elo over raw policy, ~36-42 ms)
+//   - Set RerankK = 1 to revert to 0-sim raw policy (~6 ms, ~1650-1700 Elo).
+var RerankK = 4
+var RerankOpp = true
+var RerankPriorW = 0.05
 
 // Map extents (half-width / half-height in world units) and time horizon, set by SetMap.
 var HalfW = 240.0
@@ -54,7 +86,7 @@ func sortInt(a []int) {
 	}
 }
 
-// Sort fleet IDs descending by ships (tie-break ID ascending); if > MAX_FLEETS_SIDE,
+// Sort fleet indices descending by ships (tie-break ID ascending); if > MAX_FLEETS_SIDE,
 // keep top 35 by ships + top 15 by urgency ships/(eta+1) matching GalconEnv::collectSortedFleets.
 func rankFleets(ids []int, ships, eta []float) []int {
 	n := len(ids)
@@ -106,13 +138,9 @@ func rankFleets(ids []int, ships, eta []float) []int {
 			}
 			idx[j+1] = cur
 		}
-		n = MAX_FLEETS_SIDE
+		return idx[0:MAX_FLEETS_SIDE]
 	}
-	out := make([]int, n)
-	for i := 0; i < n; i++ {
-		out[i] = idx[i]
-	}
-	return out
+	return idx
 }
 
 func growInt(s []int, n int) []int {
@@ -122,18 +150,35 @@ func growInt(s []int, n int) []int {
 	return s
 }
 
-// Per-observation buffers (reused across ticks to keep Observe allocation-free)
+// Snapshot of galcon.Items captured once per move (side 1 = moveMe, side 2 = opponent, 0 = neutral).
+var snapP, snapF int
+var snapMaxFID int
+var snapOppAlive bool
+var snapSlotN []int
+var snapSlotOf map[int]int
+var snapPRawX, snapPRawY, snapPRawR, snapPProd, snapPShips []float
+var snapPOwn []int
+var snapFID, snapFOwn, snapFTgt []int
+var snapFX, snapFY, snapFR, snapFShips []float
+
+// 1-tick preview buffers
+var simPOwn []int
+var simPShips []float
+var simLiveF int
+var simFID, simFOwn, simFTgt []int
+var simFX, simFY, simFR, simFShips []float
+
+// Per-observation buffers (reused across passes to keep encoding allocation-light)
 var obsP, obsFown, obsFene int
 var obsSlotN []int
 var obsOwnFleetN []int
-var obsSlotOf map[int]int
+var obsOwnFleetIdx []int
 var obsPx, obsPy, obsPr, obsPMine, obsPShips, obsPFeat []float
 var obsFx, obsFy, obsFvx, obsFvy, obsFtgt, obsFFeat []float
-var obsPRawX, obsPRawY, obsPRawR, obsPProd []float
 var obsPOwn []int
 var obsIncFr, obsIncEn []float
 
-func Observe(me int, t float) {
+func snapshotBoard(me int) {
 	var pl []int
 	var fl []int
 	for _, o := range galcon.Items {
@@ -150,65 +195,130 @@ func Observe(me int, t float) {
 	if P > MAX_PLANETS {
 		P = MAX_PLANETS
 	}
-	obsP = P
+	snapP = P
+	snapSlotN = growInt(snapSlotN, P)
 	obsSlotN = growInt(obsSlotN, P)
-	if len(obsSlotOf) == 0 {
-		obsSlotOf = make(map[int]int, P)
+	if len(snapSlotOf) == 0 {
+		snapSlotOf = make(map[int]int, P)
 	} else {
-		clear(obsSlotOf)
+		clear(snapSlotOf)
 	}
-	slotOf := obsSlotOf
 	for i := 0; i < P; i++ {
+		snapSlotN[i] = pl[i]
 		obsSlotN[i] = pl[i]
-		slotOf[pl[i]] = i + 1
+		snapSlotOf[pl[i]] = i + 1
 	}
 
+	snapPRawX = grow(snapPRawX, P)
+	snapPRawY = grow(snapPRawY, P)
+	snapPRawR = grow(snapPRawR, P)
+	snapPProd = grow(snapPProd, P)
+	snapPShips = grow(snapPShips, P)
+	snapPOwn = growInt(snapPOwn, P)
+
+	snapOppAlive = false
+	for i := 0; i < P; i++ {
+		p := galcon.Items[galcon.ID(pl[i])]
+		snapPRawX[i] = p.X
+		snapPRawY[i] = p.Y
+		r := p.Radius
+		if r <= 0 {
+			r = (p.Production + 70.0) * 12.0 / 85.0
+		}
+		snapPRawR[i] = r
+		snapPProd[i] = max(0.0, p.Production)
+		snapPShips[i] = max(0.0, p.Ships)
+		if p.Owner == galcon.ID(me) {
+			snapPOwn[i] = 1
+		} else if isNeutral(p.Owner) {
+			snapPOwn[i] = 0
+		} else {
+			snapPOwn[i] = 2
+			snapOppAlive = true
+		}
+	}
+
+	nF := len(fl)
+	snapFID = growInt(snapFID, nF)
+	snapFOwn = growInt(snapFOwn, nF)
+	snapFTgt = growInt(snapFTgt, nF)
+	snapFX = grow(snapFX, nF)
+	snapFY = grow(snapFY, nF)
+	snapFR = grow(snapFR, nF)
+	snapFShips = grow(snapFShips, nF)
+
+	cnt := 0
+	maxFID := 1000
+	for k := 0; k < nF; k++ {
+		o := galcon.Items[galcon.ID(fl[k])]
+		ts := snapSlotOf[int(o.Target)]
+		if ts == 0 {
+			continue
+		}
+		rad := o.Radius
+		if rad < 0 {
+			rad = 0.0
+		}
+		if FEAT_VER <= 1 && rad <= 0 {
+			rad = SHIP_RADIUS
+		}
+		snapFID[cnt] = fl[k]
+		if fl[k] > maxFID {
+			maxFID = fl[k]
+		}
+		if o.Owner == galcon.ID(me) {
+			snapFOwn[cnt] = 1
+		} else {
+			snapFOwn[cnt] = 2
+			snapOppAlive = true
+		}
+		snapFTgt[cnt] = ts - 1
+		snapFX[cnt] = o.X
+		snapFY[cnt] = o.Y
+		snapFR[cnt] = rad
+		snapFShips[cnt] = max(0.0, o.Ships)
+		cnt++
+	}
+	snapF = cnt
+	snapMaxFID = maxFID
+}
+
+// encodeBoard builds MiniZero entity features from flat board arrays for perspective pov (1=me, 2=opp).
+func encodeBoard(
+	pov int, t float,
+	P int, pOwn []int, pShips []float,
+	F int, flID, flOwn, flTgt []int, flX, flY, flR, flShips []float,
+) {
+	obsP = P
 	obsPx = grow(obsPx, P)
 	obsPy = grow(obsPy, P)
 	obsPr = grow(obsPr, P)
 	obsPMine = grow(obsPMine, P)
 	clear(obsPMine[0:P])
 	obsPShips = grow(obsPShips, P)
-	obsPRawX = grow(obsPRawX, P)
-	obsPRawY = grow(obsPRawY, P)
-	obsPRawR = grow(obsPRawR, P)
 	obsPOwn = growInt(obsPOwn, P)
-	obsPProd = grow(obsPProd, P)
-	pRawX := obsPRawX[0:P]
-	pRawY := obsPRawY[0:P]
-	pRawR := obsPRawR[0:P]
-	pOwn := obsPOwn[0:P] // 1=mine, 2=enemy, 0=neutral
-	pProd := obsPProd[0:P]
 
 	totalAllShips, totalMyShips, totalEnShips := 0.0, 0.0, 0.0
 	totalAllProd, totalMyProd, totalEnProd := 0.0, 0.0, 0.0
 
 	for i := 0; i < P; i++ {
-		p := galcon.Items[galcon.ID(pl[i])]
-		pRawX[i] = p.X
-		pRawY[i] = p.Y
-		pRawR[i] = p.Radius
-		if pRawR[i] <= 0 {
-			pRawR[i] = (p.Production + 70.0) * 12.0 / 85.0
-		}
-		obsPx[i] = p.X * POS_SCALE
-		obsPy[i] = p.Y * POS_SCALE
-		obsPr[i] = pRawR[i] / SPEED
-		sh := max(0.0, p.Ships)
-		pr := max(0.0, p.Production)
+		obsPx[i] = snapPRawX[i] * POS_SCALE
+		obsPy[i] = snapPRawY[i] * POS_SCALE
+		obsPr[i] = snapPRawR[i] / SPEED
+		sh := max(0.0, pShips[i])
+		pr := snapPProd[i]
 		obsPShips[i] = sh
-		pProd[i] = pr
 		totalAllShips += sh
 		totalAllProd += pr
-		if p.Owner == galcon.ID(me) {
-			pOwn[i] = 1
+		if pOwn[i] == pov {
+			obsPOwn[i] = 1
 			obsPMine[i] = 1.0
 			totalMyShips += sh
 			totalMyProd += pr
-		} else if isNeutral(p.Owner) {
-			pOwn[i] = 0
+		} else if pOwn[i] == 0 {
+			obsPOwn[i] = 0
 		} else {
-			pOwn[i] = 2
+			obsPOwn[i] = 2
 			totalEnShips += sh
 			totalEnProd += pr
 		}
@@ -220,60 +330,69 @@ func Observe(me int, t float) {
 		bLo = BKT_LO_10
 		bHi = BKT_HI_10
 	}
-	obsIncFr = grow(obsIncFr, P*BUCKETS)
-	obsIncEn = grow(obsIncEn, P*BUCKETS)
-	incFr := obsIncFr[0 : P*BUCKETS]
-	incEn := obsIncEn[0 : P*BUCKETS]
-	clear(incFr)
-	clear(incEn)
+	var incFr, incEn []float
+	if FEAT_VER <= 1 && BUCKETS > 0 {
+		obsIncFr = grow(obsIncFr, P*BUCKETS)
+		obsIncEn = grow(obsIncEn, P*BUCKETS)
+		incFr = obsIncFr[0 : P*BUCKETS]
+		incEn = obsIncEn[0 : P*BUCKETS]
+		clear(incFr)
+		clear(incEn)
+	}
 
 	var frIDs, enIDs []int
+	var frSrcIdx, enSrcIdx []int
 	var frShips, frX, frY, frR, frEta []float
 	var frTgt []int
 	var enShips, enX, enY, enR, enEta []float
 	var enTgt []int
 
-	for k := 0; k < len(fl); k++ {
-		o := galcon.Items[galcon.ID(fl[k])]
-		ts := slotOf[int(o.Target)]
-		if ts == 0 {
+	for k := 0; k < F; k++ {
+		sh := flShips[k]
+		if sh <= 0 {
 			continue
 		}
-		ti := ts - 1
-		sh := max(0.0, o.Ships)
-		dx := pRawX[ti] - o.X
-		dy := pRawY[ti] - o.Y
+		ti := flTgt[k]
+		if ti < 0 || ti >= P {
+			continue
+		}
+		dx := snapPRawX[ti] - flX[k]
+		dy := snapPRawY[ti] - flY[k]
 		dist := sqrt(dx*dx + dy*dy)
-		eta := max(0.0, dist-pRawR[ti]-SHIP_RADIUS) / SPEED
-		isFr := o.Owner == galcon.ID(me)
+		eta := max(0.0, dist-snapPRawR[ti]-SHIP_RADIUS) / SPEED
+		isFr := flOwn[k] == pov
 		totalAllShips += sh
 		if isFr {
 			totalMyShips += sh
-			frIDs = append(frIDs, fl[k])
+			frIDs = append(frIDs, flID[k])
+			frSrcIdx = append(frSrcIdx, k)
 			frShips = append(frShips, sh)
-			frX = append(frX, o.X)
-			frY = append(frY, o.Y)
-			frR = append(frR, o.Radius)
+			frX = append(frX, flX[k])
+			frY = append(frY, flY[k])
+			frR = append(frR, flR[k])
 			frEta = append(frEta, eta)
 			frTgt = append(frTgt, ti)
 		} else {
 			totalEnShips += sh
-			enIDs = append(enIDs, fl[k])
+			enIDs = append(enIDs, flID[k])
+			enSrcIdx = append(enSrcIdx, k)
 			enShips = append(enShips, sh)
-			enX = append(enX, o.X)
-			enY = append(enY, o.Y)
-			enR = append(enR, o.Radius)
+			enX = append(enX, flX[k])
+			enY = append(enY, flY[k])
+			enR = append(enR, flR[k])
 			enEta = append(enEta, eta)
 			enTgt = append(enTgt, ti)
 		}
-		for b := 0; b < BUCKETS; b++ {
-			if eta >= bLo[b] && eta < bHi[b] {
-				if isFr {
-					incFr[ti*BUCKETS+b] += sh
-				} else {
-					incEn[ti*BUCKETS+b] += sh
+		if FEAT_VER <= 1 && BUCKETS > 0 {
+			for b := 0; b < BUCKETS; b++ {
+				if eta >= bLo[b] && eta < bHi[b] {
+					if isFr {
+						incFr[ti*BUCKETS+b] += sh
+					} else {
+						incEn[ti*BUCKETS+b] += sh
+					}
+					break
 				}
-				break
 			}
 		}
 	}
@@ -289,72 +408,112 @@ func Observe(me int, t float) {
 	}
 	stepFrac := clamp(t/max(1.0, horizon), 0.0, 1.0)
 	numPlanetsLog := log(float(max(2, P))) / log(64.0)
+	totalPlayerShipsLog := log(1.0+(totalMyShips+totalEnShips)/100.0) / 3.0
+	totalPlayerProdLog := log(1.0+(totalMyProd+totalEnProd)/200.0) / 3.0
 
 	obsPFeat = grow(obsPFeat, P*PF)
 	clear(obsPFeat[0 : P*PF])
 	for i := 0; i < P; i++ {
 		o := i * PF
-		if pOwn[i] == 1 {
+		if obsPOwn[i] == 1 {
 			obsPFeat[o+0] = 1.0
-		} else if pOwn[i] == 2 {
+		} else if obsPOwn[i] == 2 {
 			obsPFeat[o+1] = 1.0
 		} else {
 			obsPFeat[o+2] = 1.0
 		}
-		wallClear := max(0.0, min(HalfW-abs(pRawX[i]), HalfH-abs(pRawY[i]))) / SPEED
-		obsPFeat[o+3] = log(1.0+obsPShips[i]/25.0) / 3.0
+		wallClear := max(0.0, min(HalfW-abs(snapPRawX[i]), HalfH-abs(snapPRawY[i]))) / SPEED
+		shipsLog := log(1.0+obsPShips[i]/25.0) / 3.0
+		prodV := snapPProd[i] / 100.0
+		obsPFeat[o+3] = shipsLog
 		obsPFeat[o+4] = obsPShips[i] * invAllShips
 		obsPFeat[o+5] = obsPr[i]
-		obsPFeat[o+6] = stepFrac
-		obsPFeat[o+7] = pProd[i] / 100.0
-		obsPFeat[o+8] = pProd[i] * invAllProd
+		if FEAT_VER >= 2 {
+			obsPFeat[o+6] = totalPlayerShipsLog
+		} else {
+			obsPFeat[o+6] = stepFrac
+		}
+		obsPFeat[o+7] = prodV
+		obsPFeat[o+8] = snapPProd[i] * invAllProd
 		obsPFeat[o+9] = myShipsShare
 		obsPFeat[o+10] = myProdShare
 		obsPFeat[o+11] = numPlanetsLog
 		obsPFeat[o+12] = log(1.0+wallClear) / 3.0
-		for b := 0; b < BUCKETS; b++ {
-			obsPFeat[o+13+b] = log(1.0+incFr[i*BUCKETS+b]/25.0) / 3.0
-			obsPFeat[o+13+BUCKETS+b] = log(1.0+incEn[i*BUCKETS+b]/25.0) / 3.0
+		if FEAT_VER <= 1 {
+			for b := 0; b < BUCKETS; b++ {
+				obsPFeat[o+13+b] = log(1.0+incFr[i*BUCKETS+b]/25.0) / 3.0
+				obsPFeat[o+13+BUCKETS+b] = log(1.0+incEn[i*BUCKETS+b]/25.0) / 3.0
+			}
+		} else {
+			obsPFeat[o+13] = totalPlayerProdLog
+			if obsPOwn[i] == 1 {
+				obsPFeat[o+14] = shipsLog
+				obsPFeat[o+17] = prodV
+			} else if obsPOwn[i] == 2 {
+				obsPFeat[o+15] = shipsLog
+				obsPFeat[o+18] = prodV
+			} else {
+				obsPFeat[o+16] = shipsLog
+				obsPFeat[o+19] = prodV
+			}
 		}
+	}
+
+	if FEAT_VER >= 2 {
+		encodeV2Plus(P, frX, frY, frShips, frR, frTgt, enX, enY, enShips, enR, enTgt)
 	}
 
 	frOrder := rankFleets(frIDs, frShips, frEta)
 	enOrder := rankFleets(enIDs, enShips, enEta)
 	obsFown = len(frOrder)
 	obsFene = len(enOrder)
-	F := obsFown + obsFene
+	totF := obsFown + obsFene
 
 	obsOwnFleetN = growInt(obsOwnFleetN, obsFown)
-	obsFx = grow(obsFx, F)
-	obsFy = grow(obsFy, F)
-	obsFvx = grow(obsFvx, F)
-	obsFvy = grow(obsFvy, F)
-	obsFtgt = grow(obsFtgt, F)
-	obsFFeat = grow(obsFFeat, F*FF)
-	if F > 0 {
-		clear(obsFvx[0:F])
-		clear(obsFvy[0:F])
-		clear(obsFFeat[0 : F*FF])
+	obsOwnFleetIdx = growInt(obsOwnFleetIdx, obsFown)
+	obsFx = grow(obsFx, totF)
+	obsFy = grow(obsFy, totF)
+	obsFvx = grow(obsFvx, totF)
+	obsFvy = grow(obsFvy, totF)
+	obsFtgt = grow(obsFtgt, totF)
+	obsFFeat = grow(obsFFeat, totF*FF)
+	if totF > 0 {
+		clear(obsFvx[0:totF])
+		clear(obsFvy[0:totF])
+		clear(obsFFeat[0 : totF*FF])
+	}
+
+	flCh5 := 0.0
+	flCh9 := stepFrac
+	if FEAT_VER >= 2 {
+		flCh5 = totalPlayerProdLog
+		flCh9 = totalPlayerShipsLog
 	}
 
 	for s := 0; s < obsFown; s++ {
 		idx := frOrder[s]
 		obsOwnFleetN[s] = frIDs[idx]
+		obsOwnFleetIdx[s] = frSrcIdx[idx]
 		fillFleet(s, true, frX[idx], frY[idx], frShips[idx], frR[idx], frEta[idx], frTgt[idx],
-			pRawX, pRawY, pOwn, obsPShips, invAllShips, stepFrac, myShipsShare, myProdShare)
+			snapPRawX, snapPRawY, obsPOwn, obsPShips, invAllShips, flCh5, flCh9, myShipsShare, myProdShare)
 	}
 	for s := 0; s < obsFene; s++ {
 		idx := enOrder[s]
 		fillFleet(obsFown+s, false, enX[idx], enY[idx], enShips[idx], enR[idx], enEta[idx], enTgt[idx],
-			pRawX, pRawY, pOwn, obsPShips, invAllShips, stepFrac, myShipsShare, myProdShare)
+			snapPRawX, snapPRawY, obsPOwn, obsPShips, invAllShips, flCh5, flCh9, myShipsShare, myProdShare)
 	}
+}
+
+func Observe(me int, t float) {
+	snapshotBoard(me)
+	encodeBoard(1, t, snapP, snapPOwn, snapPShips, snapF, snapFID, snapFOwn, snapFTgt, snapFX, snapFY, snapFR, snapFShips)
 }
 
 func fillFleet(
 	slot int, isOwn bool,
 	fx, fy, ships, rad, eta float, ti int,
 	pRawX, pRawY []float, pOwn []int, pShips []float,
-	invAllShips, stepFrac, myShipsShare, myProdShare float,
+	invAllShips, flCh5, flCh9, myShipsShare, myProdShare float,
 ) {
 	obsFx[slot] = fx * POS_SCALE
 	obsFy[slot] = fy * POS_SCALE
@@ -373,11 +532,11 @@ func fillFleet(
 	} else {
 		obsFFeat[o+1] = 1.0
 	}
-	obsFFeat[o+2] = 0.0
+	obsFFeat[o+2] = flCh5
 	obsFFeat[o+3] = log(1.0+ships/25.0) / 3.0
 	obsFFeat[o+4] = ships * invAllShips
 	obsFFeat[o+5] = rad / SPEED
-	obsFFeat[o+6] = stepFrac
+	obsFFeat[o+6] = flCh9
 	obsFFeat[o+7] = log(1.0+eta) / 3.0
 	if pOwn[ti] == 1 {
 		obsFFeat[o+8] = 1.0
@@ -391,13 +550,1196 @@ func fillFleet(
 	obsFFeat[o+13] = myProdShare
 }
 
+// ------------------------------------------------------------------ v2..v5 feature encoder
+
+var SLICE_OFF = []float{-0.75, -0.25, 0.25, 0.85}
+var SLICE_WT = []float{0.20, 0.30, 0.30, 0.20}
+var TRAJ_T = []float{0.5, 1.0, 2.0, 3.5, 6.0, 10.0}
+var FA_BKT_LO = []int{0, 1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 19}
+var FA_BKT_HI = []int{1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 19, 24}
+
+func asinhVal(x float) float {
+	ax := abs(x)
+	r := log(ax + sqrt(ax*ax+1.0))
+	if x < 0.0 {
+		return -r
+	}
+	return r
+}
+
+func effectivePhysicalUnits(ships float) int {
+	if ships <= 1.5 {
+		return 1
+	}
+	a := int(ships)
+	b := int(sqrt(17.0 * ships))
+	m := a
+	if b < m {
+		m = b
+	}
+	if m < 1 {
+		return 1
+	}
+	return m
+}
+
+func findFB7(t float) int {
+	if t < 0.25 {
+		return 0
+	}
+	if t < 0.75 {
+		return 1
+	}
+	if t < 1.50 {
+		return 2
+	}
+	if t < 3.00 {
+		return 3
+	}
+	if t < 5.00 {
+		return 4
+	}
+	if t < 8.00 {
+		return 5
+	}
+	return 6
+}
+
+func findPB6(t float) int {
+	if t < 1.0 {
+		return 0
+	}
+	if t < 2.0 {
+		return 1
+	}
+	if t < 3.5 {
+		return 2
+	}
+	if t < 5.5 {
+		return 3
+	}
+	if t < 8.0 {
+		return 4
+	}
+	return 5
+}
+
+// Static per-map calibrated geometry cache (matching GalconEnv::MapCalibGeom)
+var cgP int
+var cgX, cgY, cgR []float
+var cgRawDV2, cgRawDCalib, cgDNom, cgDSmall []float
+var cgObsOff, cgObsCnt []int
+var cgObsRPhys, cgObsPerp, cgObsTMult []float
+
+func calibGeomValid(P int) bool {
+	if cgP != P || len(cgRawDV2) < P*P {
+		return false
+	}
+	for i := 0; i < P; i++ {
+		if cgX[i] != snapPRawX[i] || cgY[i] != snapPRawY[i] || cgR[i] != snapPRawR[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func evalDirParts(P, i, j int, sh float) (float, float, float) {
+	if i == j {
+		return 0.0, 0.0, 0.0
+	}
+	ij := i*P + j
+	rawD := cgRawDCalib[ij]
+	u := effectivePhysicalUnits(sh)
+	lag := 0.0
+	pad := 0.0
+	smallW := 1.0
+	if u > 1 {
+		su := sqrt(float(u - 1))
+		ri := cgR[i]
+		if ri < 10.0 {
+			ri = 10.0
+		}
+		lag = (FA_SIZE_LAG_SU + FA_SIZE_LAG_RSRC/ri) * su
+		pad = FA_SIZE_PAD_SU * su
+		if u <= 14 {
+			smallW = exp(-float(u-1) / FA_SMALL_DECAY)
+		} else {
+			smallW = 0.0
+		}
+	}
+	det := 0.0
+	o0 := cgObsOff[ij]
+	o1 := o0 + cgObsCnt[ij]
+	for o := o0; o < o1; o++ {
+		rPhys := cgObsRPhys[o]
+		perp := cgObsPerp[o]
+		tMult := cgObsTMult[o]
+		rEff := rPhys + pad
+		if perp < rEff {
+			det += FA_ASYM_DETOUR * rPhys * (1.0 - perp/rEff) * tMult
+		}
+		if smallW > 1e-3 && perp < rPhys {
+			pen0 := 1.0 - perp/rPhys
+			det += FA_SMALL_PEAK * smallW * rPhys * pen0 * pen0 * pen0
+		}
+	}
+	return rawD, lag, det
+}
+
+func ensureCalibGeom(P int) {
+	if calibGeomValid(P) {
+		return
+	}
+	tot := P * P
+	cgP = P
+	cgX = grow(cgX, P)
+	cgY = grow(cgY, P)
+	cgR = grow(cgR, P)
+	for i := 0; i < P; i++ {
+		cgX[i] = snapPRawX[i]
+		cgY[i] = snapPRawY[i]
+		cgR[i] = snapPRawR[i]
+	}
+	cgRawDV2 = grow(cgRawDV2, tot)
+	cgRawDCalib = grow(cgRawDCalib, tot)
+	cgDNom = grow(cgDNom, tot)
+	cgDSmall = grow(cgDSmall, tot)
+	cgObsOff = growInt(cgObsOff, tot)
+	cgObsCnt = growInt(cgObsCnt, tot)
+	clear(cgRawDV2[0:tot])
+	clear(cgRawDCalib[0:tot])
+	clear(cgDNom[0:tot])
+	clear(cgDSmall[0:tot])
+
+	cgObsRPhys = []float{}
+	cgObsPerp = []float{}
+	cgObsTMult = []float{}
+
+	for i := 0; i < P; i++ {
+		for j := 0; j < P; j++ {
+			ij := i*P + j
+			cgObsOff[ij] = len(cgObsRPhys)
+			cgObsCnt[ij] = 0
+			if i == j {
+				continue
+			}
+			dx := cgX[j] - cgX[i]
+			dy := cgY[j] - cgY[i]
+			cc := sqrt(dx*dx + dy*dy)
+			cgRawDV2[ij] = max(0.0, cc-cgR[i]-cgR[j])
+			cgRawDCalib[ij] = max(0.0, cc-cgR[i]-cgR[j]-2.0*SHIP_RADIUS)
+			if FEAT_VER >= 3 && FEAT_VER <= 5 && cc > 1e-3 {
+				invCC := 1.0 / cc
+				minProj := cgR[i] * 0.5
+				maxProj := cc - cgR[j]*0.5
+				for k := 0; k < P; k++ {
+					if k == i || k == j {
+						continue
+					}
+					wx := cgX[k] - cgX[i]
+					wy := cgY[k] - cgY[i]
+					proj := (wx*dx + wy*dy) * invCC
+					if proj > minProj && proj < maxProj {
+						perp := abs(wx*dy-wy*dx) * invCC
+						rPhys := cgR[k] + SHIP_RADIUS
+						if perp < rPhys+FA_MAX_CORRIDOR_PAD {
+							tMult := max(0.2, 1.0+FA_ASYM_T_SLOPE*(proj*invCC-0.5))
+							cgObsRPhys = append(cgObsRPhys, rPhys)
+							cgObsPerp = append(cgObsPerp, perp)
+							cgObsTMult = append(cgObsTMult, tMult)
+							cgObsCnt[ij]++
+						}
+					}
+				}
+				r0, l0, d0 := evalDirParts(P, i, j, 20.0)
+				cgDNom[ij] = r0 + l0 + d0
+				r1, l1, d1 := evalDirParts(P, i, j, 1.0)
+				cgDSmall[ij] = r1 + FA_FLOW_LAG_MULT*l1 + FA_FLOW_DET_MULT*d1
+			}
+		}
+	}
+}
+
+func depositFA(arr []float, base int, exactTick, amount float) {
+	if amount <= 0.0 {
+		return
+	}
+	u := exactTick - 0.5
+	if u <= 0.0 {
+		arr[base] += amount
+		return
+	}
+	k0 := int(floor(u))
+	frac := u - float(k0)
+	if k0 < FA_TICKS {
+		arr[base+k0] += amount * (1.0 - frac)
+	}
+	if k0+1 < FA_TICKS {
+		arr[base+k0+1] += amount * frac
+	}
+}
+
+// Reusable v2..v5 scratch buffers
+var v2IncFr, v2IncEn, v2NearFFr, v2NearFEn, v2NearPFr, v2NearPEn, v2En2s []float
+var faDistMy, faDistEn []float
+var faNhMy, faNhEn []int
+var faArrP, faArrTMy, faArrTEn []float
+var faPShips, faPProdTick, faPSmallTicks []float
+var faPOwn, faPDst, faSenders []int
+
+func encodeV2Plus(
+	P int,
+	frX, frY, frShips, frR []float, frTgt []int,
+	enX, enY, enShips, enR []float, enTgt []int,
+) {
+	ensureCalibGeom(P)
+
+	v2IncFr = grow(v2IncFr, P*7)
+	v2IncEn = grow(v2IncEn, P*7)
+	v2NearFFr = grow(v2NearFFr, P*7)
+	v2NearFEn = grow(v2NearFEn, P*7)
+	v2NearPFr = grow(v2NearPFr, P*6)
+	v2NearPEn = grow(v2NearPEn, P*6)
+	v2En2s = grow(v2En2s, P)
+	clear(v2IncFr[0 : P*7])
+	clear(v2IncEn[0 : P*7])
+	clear(v2NearFFr[0 : P*7])
+	clear(v2NearFEn[0 : P*7])
+	clear(v2NearPFr[0 : P*6])
+	clear(v2NearPEn[0 : P*6])
+	clear(v2En2s[0:P])
+
+	// Nearby planet ships (6 buckets)
+	for i := 0; i < P; i++ {
+		own := obsPOwn[i]
+		if own != 1 && own != 2 {
+			continue
+		}
+		sh := obsPShips[i]
+		if sh <= 0.0 {
+			continue
+		}
+		for j := 0; j < P; j++ {
+			if i == j {
+				continue
+			}
+			b := findPB6(cgRawDV2[i*P+j] / SPEED)
+			if own == 1 {
+				v2NearPFr[j*6+b] += sh
+			} else {
+				v2NearPEn[j*6+b] += sh
+			}
+		}
+	}
+
+	// 4-slice incoming & nearby fleets (with J_fixed circular-arc redirect turn delay)
+	for side := 0; side < 2; side++ {
+		isFr := side == 0
+		var fxArr, fyArr, fshArr, frArr []float
+		var ftArr []int
+		if isFr {
+			fxArr, fyArr, fshArr, frArr, ftArr = frX, frY, frShips, frR, frTgt
+		} else {
+			fxArr, fyArr, fshArr, frArr, ftArr = enX, enY, enShips, enR, enTgt
+		}
+		for fi := 0; fi < len(fshArr); fi++ {
+			sh := fshArr[fi]
+			if sh <= 0.0 {
+				continue
+			}
+			cx, cy, rad, ft := fxArr[fi], fyArr[fi], frArr[fi], ftArr[fi]
+			hx, hy := 0.0, 0.0
+			hasH := false
+			if ft >= 0 && ft < P {
+				tdx := snapPRawX[ft] - cx
+				tdy := snapPRawY[ft] - cy
+				td := sqrt(tdx*tdx + tdy*tdy)
+				if td > 1e-6 {
+					hx = tdx / td
+					hy = tdy / td
+					hasH = true
+				}
+			}
+			rT := max(0.0, rad) / SPEED
+			multi := sh >= 3.0 && rad > 1.5
+			for j := 0; j < P; j++ {
+				dx := snapPRawX[j] - cx
+				dy := snapPRawY[j] - cy
+				d := sqrt(dx*dx + dy*dy)
+				turnDt := 0.0
+				if hasH && j != ft && d > 1e-6 {
+					cosA := clamp((hx*dx+hy*dy)/d, -1.0, 1.0)
+					theta := acos(cosA)
+					turnDt = max(0.0, theta-sin(theta)) / SHIP_TURN_RATE
+				}
+				rawMid := max(0.0, d-snapPRawR[j]-SHIP_RADIUS) / SPEED
+				effMid := rawMid + turnDt*min(1.0, rawMid/0.5)
+				if !isFr && effMid < 2.0 && (FEAT_VER != 6 || ft != j) {
+					v2En2s[j] += sh
+				}
+				if multi {
+					for s := 0; s < 4; s++ {
+						rawE := max(0.0, rawMid+SLICE_OFF[s]*rT)
+						eNear := rawE + turnDt*min(1.0, rawE/0.5)
+						w := sh * SLICE_WT[s]
+						bn := findFB7(eNear)
+						if isFr {
+							v2NearFFr[j*7+bn] += w
+							if j == ft {
+								v2IncFr[j*7+findFB7(rawE)] += w
+							}
+						} else {
+							v2NearFEn[j*7+bn] += w
+							if j == ft {
+								v2IncEn[j*7+findFB7(rawE)] += w
+							}
+						}
+					}
+				} else {
+					bn := findFB7(effMid)
+					if isFr {
+						v2NearFFr[j*7+bn] += sh
+						if j == ft {
+							v2IncFr[j*7+findFB7(rawMid)] += sh
+						}
+					} else {
+						v2NearFEn[j*7+bn] += sh
+						if j == ft {
+							v2IncEn[j*7+findFB7(rawMid)] += sh
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// Write v2_core channels 23..62 -> obsPFeat offsets 20..59
+	for i := 0; i < P; i++ {
+		o := i * PF
+		for b := 0; b < 7; b++ {
+			obsPFeat[o+20+b] = log(1.0+v2IncFr[i*7+b]/25.0) / 3.0
+			obsPFeat[o+27+b] = log(1.0+v2IncEn[i*7+b]/25.0) / 3.0
+			obsPFeat[o+34+b] = log(1.0+v2NearFFr[i*7+b]/25.0) / 3.0
+			obsPFeat[o+41+b] = log(1.0+v2NearFEn[i*7+b]/25.0) / 3.0
+		}
+		for b := 0; b < 6; b++ {
+			obsPFeat[o+48+b] = log(1.0+v2NearPFr[i*6+b]/25.0) / 3.0
+			obsPFeat[o+54+b] = log(1.0+v2NearPEn[i*6+b]/25.0) / 3.0
+		}
+	}
+
+	// DiscreteFlow FullAttack (v3/v4/v5)
+	if FEAT_VER >= 3 && FEAT_VER <= 5 {
+		invTickDist := 1.0 / (SPEED * SIM_TICK_DT)
+		prodPerTick := SIM_TICK_DT / PROD_DIVISOR
+		relayDist := FA_RELAY_COST_SEC * SPEED
+		tot := P * P
+
+		faDistMy = grow(faDistMy, tot)
+		faDistEn = grow(faDistEn, tot)
+		faNhMy = growInt(faNhMy, tot)
+		faNhEn = growInt(faNhEn, tot)
+		for i := 0; i < P; i++ {
+			for j := 0; j < P; j++ {
+				ij := i*P + j
+				if i == j {
+					faDistMy[ij] = 0.0
+					faDistEn[ij] = 0.0
+					faNhMy[ij] = -1
+					faNhEn[ij] = -1
+				} else {
+					d := cgDNom[ij]
+					faDistMy[ij] = d
+					faDistEn[ij] = d
+					faNhMy[ij] = j
+					faNhEn[ij] = j
+				}
+			}
+		}
+		for k := 0; k < P; k++ {
+			ko := obsPOwn[k]
+			if ko != 1 && ko != 2 {
+				continue
+			}
+			dist := faDistMy
+			nh := faNhMy
+			if ko == 2 {
+				dist = faDistEn
+				nh = faNhEn
+			}
+			for i := 0; i < P; i++ {
+				if i == k {
+					continue
+				}
+				ikIdx := i*P + k
+				ik := dist[ikIdx] + relayDist
+				firstHop := nh[ikIdx]
+				for j := 0; j < P; j++ {
+					if j == k || j == i {
+						continue
+					}
+					ij := i*P + j
+					via := ik + dist[k*P+j]
+					if via < dist[ij] {
+						dist[ij] = via
+						nh[ij] = firstHop
+					}
+				}
+			}
+		}
+
+		// Collect all active fleets + unit headings once
+		nFr := len(frShips)
+		nEn := len(enShips)
+		nFaFl := nFr + nEn
+		var faFx, faFy, faFsh, faFr, faFhx, faFhy []float
+		var faFtgt, faFown []int
+		var faFhh []bool
+		if nFaFl > 0 {
+			faFx = make([]float, 0, nFaFl)
+			faFy = make([]float, 0, nFaFl)
+			faFsh = make([]float, 0, nFaFl)
+			faFr = make([]float, 0, nFaFl)
+			faFhx = make([]float, 0, nFaFl)
+			faFhy = make([]float, 0, nFaFl)
+			faFtgt = make([]int, 0, nFaFl)
+			faFown = make([]int, 0, nFaFl)
+			faFhh = make([]bool, 0, nFaFl)
+			for side := 0; side < 2; side++ {
+				var xA, yA, sA, rA []float
+				var tA []int
+				ownSign := 1
+				if side == 0 {
+					xA, yA, sA, rA, tA = frX, frY, frShips, frR, frTgt
+				} else {
+					xA, yA, sA, rA, tA = enX, enY, enShips, enR, enTgt
+					ownSign = -1
+				}
+				for fi := 0; fi < len(sA); fi++ {
+					if sA[fi] <= 0.0 {
+						continue
+					}
+					hx, hy := 0.0, 0.0
+					hh := false
+					ft := tA[fi]
+					if ft >= 0 && ft < P {
+						tdx := snapPRawX[ft] - xA[fi]
+						tdy := snapPRawY[ft] - yA[fi]
+						td := sqrt(tdx*tdx + tdy*tdy)
+						if td > 1e-6 {
+							hx = tdx / td
+							hy = tdy / td
+							hh = true
+						}
+					}
+					faFx = append(faFx, xA[fi])
+					faFy = append(faFy, yA[fi])
+					faFsh = append(faFsh, sA[fi])
+					faFr = append(faFr, rA[fi])
+					faFhx = append(faFhx, hx)
+					faFhy = append(faFhy, hy)
+					faFtgt = append(faFtgt, ft)
+					faFown = append(faFown, ownSign)
+					faFhh = append(faFhh, hh)
+				}
+			}
+		}
+
+		stride := FA_TICKS + 1
+		faArrP = grow(faArrP, P*stride)
+		faArrTMy = grow(faArrTMy, stride)
+		faArrTEn = grow(faArrTEn, stride)
+		faPShips = grow(faPShips, P)
+		faPProdTick = grow(faPProdTick, P)
+		faPSmallTicks = grow(faPSmallTicks, P)
+		faPOwn = growInt(faPOwn, P)
+		faPDst = growInt(faPDst, P)
+		faSenders = growInt(faSenders, P)
+		fa05s := make([]float, FA_BINS)
+
+		for t := 0; t < P; t++ {
+			clear(faArrTMy[0:stride])
+			clear(faArrTEn[0:stride])
+			nSenders := 0
+			for i := 0; i < P; i++ {
+				faPShips[i] = obsPShips[i]
+				faPProdTick[i] = snapPProd[i] * prodPerTick
+				o := obsPOwn[i]
+				if o == 1 {
+					faPOwn[i] = 1
+				} else if o == 2 {
+					faPOwn[i] = -1
+				} else {
+					faPOwn[i] = 0
+				}
+				if i != t && faPOwn[i] != 0 {
+					clear(faArrP[i*stride : (i+1)*stride])
+					it := i*P + t
+					dst := faNhMy[it]
+					if faPOwn[i] == -1 {
+						dst = faNhEn[it]
+					}
+					if dst < 0 || dst == i {
+						dst = t
+					}
+					faPDst[i] = dst
+					faPSmallTicks[i] = cgDSmall[i*P+dst] * invTickDist
+					faSenders[nSenders] = i
+					nSenders++
+				}
+			}
+
+			// Deposit mid-flight fleets onto target t
+			for fi := 0; fi < len(faFsh); fi++ {
+				dstArr := faArrTMy
+				if faFown[fi] < 0 {
+					dstArr = faArrTEn
+				}
+				vx := snapPRawX[t] - faFx[fi]
+				vy := snapPRawY[t] - faFy[fi]
+				segLen := sqrt(vx*vx + vy*vy)
+				rawD := max(0.0, segLen-snapPRawR[t]-SHIP_RADIUS)
+				rawEta := rawD / SPEED
+				obsD := 0.0
+				if segLen > 1e-6 {
+					ux := vx / segLen
+					uy := vy / segLen
+					maxProj := segLen - snapPRawR[t]*0.5
+					uCnt := effectivePhysicalUnits(faFsh[fi])
+					su := 0.0
+					if uCnt > 1 {
+						su = sqrt(float(uCnt - 1))
+					}
+					pad := FA_SIZE_PAD_SU * su
+					smallW := 0.0
+					if uCnt <= 14 {
+						smallW = exp(-float(uCnt-1) / FA_SMALL_DECAY)
+					}
+					for k := 0; k < P; k++ {
+						if k == t {
+							continue
+						}
+						wx := snapPRawX[k] - faFx[fi]
+						wy := snapPRawY[k] - faFy[fi]
+						proj := wx*ux + wy*uy
+						if proj <= 0.0 || proj >= maxProj {
+							continue
+						}
+						perp := abs(wx*uy - wy*ux)
+						rPhys := snapPRawR[k] + SHIP_RADIUS
+						rEff := rPhys + pad
+						if perp < rEff {
+							tMult := max(0.2, 1.0+FA_ASYM_T_SLOPE*(proj/segLen-0.5))
+							obsD += FA_ASYM_DETOUR * rPhys * (1.0 - perp/rEff) * tMult
+						}
+						if smallW > 1e-3 && perp < rPhys {
+							pen := 1.0 - perp/rPhys
+							obsD += FA_SMALL_PEAK * smallW * rPhys * pen * pen * pen
+						}
+					}
+				}
+				turnD := 0.0
+				if faFhh[fi] && faFtgt[fi] != t && segLen > 1e-6 {
+					cosA := clamp((faFhx[fi]*vx+faFhy[fi]*vy)/segLen, -1.0, 1.0)
+					theta := acos(cosA)
+					turnDt := max(0.0, theta-sin(theta)) / SHIP_TURN_RATE
+					turnD = turnDt * min(1.0, rawEta/0.5) * SPEED
+				}
+				r := faFr[fi]
+				dMid := rawD + FA_FLOW_DET_MULT*obsD + turnD + 0.14*r
+				hfD := 1.96*r + 0.87*obsD
+				htD := 2.01*r + 1.98*obsD
+				s := faFsh[fi]
+				if s >= 4.0 && (hfD > 1.5 || htD > 1.5) {
+					depositFA(dstArr, 0, max(0.0, dMid-0.65*hfD)*invTickDist, 0.25*s)
+					depositFA(dstArr, 0, dMid*invTickDist, 0.50*s)
+					depositFA(dstArr, 0, (dMid+0.85*htD)*invTickDist, 0.25*s)
+				} else {
+					depositFA(dstArr, 0, dMid*invTickDist, s)
+				}
+			}
+
+			// 48-tick (12.0s) tunnel-tree flow
+			curOwner := faPOwn[t]
+			curShips := faPShips[t]
+			tProdTick := faPProdTick[t]
+			everMy := curOwner == 1
+			minNet := 1e30
+			if everMy {
+				minNet = curShips
+			}
+			binIdx := 0
+
+			for tk := 0; tk < FA_TICKS; tk++ {
+				for sIdx := 0; sIdx < nSenders; sIdx++ {
+					i := faSenders[sIdx]
+					sh := faPShips[i]
+					if sh >= 1.0 {
+						toSend := floor(sh)
+						faPShips[i] = sh - toSend
+						dst := faPDst[i]
+						var dstArr []float
+						dstBase := 0
+						if dst == t {
+							if faPOwn[i] == 1 {
+								dstArr = faArrTMy
+							} else {
+								dstArr = faArrTEn
+							}
+						} else {
+							dstArr = faArrP
+							dstBase = dst * stride
+						}
+						if toSend < 2.5 {
+							depositFA(dstArr, dstBase, float(tk)+faPSmallTicks[i], toSend)
+						} else {
+							rawD, lagD, detD := evalDirParts(P, i, dst, toSend)
+							dMid := rawD + FA_FLOW_LAG_MULT*lagD + FA_FLOW_DET_MULT*detD
+							u := effectivePhysicalUnits(toSend)
+							if dMid > 1e-3 && u >= 3 && toSend >= 6.0 {
+								su := sqrt(float(u - 1))
+								hf := min(dMid*0.45, FA_FLOW_FRONT_SU*su+FA_FLOW_FRONT_OBS*detD)
+								ht := FA_FLOW_TAIL_SU*su + FA_FLOW_TAIL_OBS*detD
+								base := float(tk)
+								depositFA(dstArr, dstBase, base+max(0.0, dMid-0.85*hf)*invTickDist, 0.12*toSend)
+								depositFA(dstArr, dstBase, base+max(0.0, dMid-0.35*hf)*invTickDist, 0.26*toSend)
+								depositFA(dstArr, dstBase, base+dMid*invTickDist, 0.28*toSend)
+								depositFA(dstArr, dstBase, base+(dMid+0.50*ht)*invTickDist, 0.22*toSend)
+								depositFA(dstArr, dstBase, base+(dMid+1.15*ht)*invTickDist, 0.12*toSend)
+							} else {
+								depositFA(dstArr, dstBase, float(tk)+dMid*invTickDist, toSend)
+							}
+						}
+					}
+				}
+				for sIdx := 0; sIdx < nSenders; sIdx++ {
+					i := faSenders[sIdx]
+					faPShips[i] += faPProdTick[i] + faArrP[i*stride+tk]
+				}
+				aMy := faArrTMy[tk]
+				aEn := faArrTEn[tk]
+				if curOwner != 0 {
+					signedS := curShips
+					halfP := 0.5 * tProdTick
+					if curOwner < 0 {
+						signedS = -curShips
+						halfP = -halfP
+					}
+					signedS += halfP + (aMy - aEn)
+					if signedS > 0.0 {
+						curOwner = 1
+						curShips = signedS + 0.5*tProdTick
+					} else if signedS < 0.0 {
+						curOwner = -1
+						curShips = -signedS + 0.5*tProdTick
+					} else {
+						curShips = 0.5 * tProdTick
+					}
+				} else {
+					totA := aMy + aEn
+					if totA >= curShips {
+						rem := 0.0
+						if totA > 1e-6 {
+							rem = max(0.0, 1.0-curShips/totA)
+						}
+						net := aMy - aEn
+						if net >= 0.0 {
+							curOwner = 1
+							curShips = net*rem + tProdTick*rem
+						} else {
+							curOwner = -1
+							curShips = (-net)*rem + tProdTick*rem
+						}
+					} else {
+						curShips -= totA
+					}
+				}
+				signedNow := 0.0
+				if curOwner == 1 {
+					signedNow = curShips
+					everMy = true
+					if curShips < minNet {
+						minNet = curShips
+					}
+				} else if curOwner == -1 {
+					signedNow = -curShips
+					if everMy && signedNow < minNet {
+						minNet = signedNow
+					}
+				} else if everMy && 0.0 < minNet {
+					minNet = 0.0
+				}
+				if (tk+1)%2 == 0 && binIdx < FA_BINS {
+					fa05s[binIdx] = signedNow
+					binIdx++
+				}
+			}
+
+			endNet := fa05s[FA_BINS-1]
+			finalMinNet := endNet
+			if everMy {
+				finalMinNet = minNet
+			}
+			ot := t * PF
+			obsPFeat[ot+60] = 0.25 * asinhVal(finalMinNet/25.0) / 3.0
+			obsPFeat[ot+61] = 0.25 * asinhVal(endNet/25.0) / 3.0
+			if FEAT_VER == 4 {
+				obsPFeat[ot+72] = 0.25 * asinhVal(fa05s[5]/25.0) / 3.0
+				obsPFeat[ot+73] = 0.25 * asinhVal(fa05s[11]/25.0) / 3.0
+			} else if FEAT_VER == 5 {
+				for b := 0; b < 12; b++ {
+					lo := FA_BKT_LO[b]
+					hi := FA_BKT_HI[b]
+					acc := 0.0
+					for k := lo; k < hi; k++ {
+						acc += 0.25 * asinhVal(fa05s[k]/25.0) / 3.0
+					}
+					obsPFeat[ot+73+b] = acc / float(hi-lo)
+				}
+			}
+		}
+	}
+
+	// Exact do-nothing PlanetTimeline + safe sendable surplus (v4/v5/v6)
+	if FEAT_VER >= 4 && FEAT_VER <= 6 {
+		prodPsScale := 1.0 / PROD_DIVISOR
+		tlOff := 62
+		tlScale := 0.25
+		surplusOff := 74
+		if FEAT_VER == 5 {
+			surplusOff = 72
+		} else if FEAT_VER == 6 {
+			tlOff = 60
+			tlScale = 1.0
+			surplusOff = 70
+		}
+		for t := 0; t < P; t++ {
+			var arrEta, arrSh []float
+			var arrOwn []int
+			for side := 0; side < 2; side++ {
+				var xA, yA, sA, rA []float
+				var tA []int
+				ownSign := 1
+				if side == 0 {
+					xA, yA, sA, rA, tA = frX, frY, frShips, frR, frTgt
+				} else {
+					xA, yA, sA, rA, tA = enX, enY, enShips, enR, enTgt
+					ownSign = -1
+				}
+				for fi := 0; fi < len(sA); fi++ {
+					if sA[fi] <= 0.0 || tA[fi] != t {
+						continue
+					}
+					dx := snapPRawX[t] - xA[fi]
+					dy := snapPRawY[t] - yA[fi]
+					d := sqrt(dx*dx + dy*dy)
+					etaMid := max(0.0, d-snapPRawR[t]-SHIP_RADIUS) / SPEED
+					rT := max(0.0, rA[fi]) / SPEED
+					if sA[fi] >= 3.0 && rA[fi] > 1.5 {
+						for s := 0; s < 4; s++ {
+							arrEta = append(arrEta, max(0.0, etaMid+SLICE_OFF[s]*rT))
+							arrSh = append(arrSh, sA[fi]*SLICE_WT[s])
+							arrOwn = append(arrOwn, ownSign)
+						}
+					} else {
+						arrEta = append(arrEta, etaMid)
+						arrSh = append(arrSh, sA[fi])
+						arrOwn = append(arrOwn, ownSign)
+					}
+				}
+			}
+			// Insertion sort arrivals ascending by eta
+			for i := 1; i < len(arrEta); i++ {
+				ve, vs, vo := arrEta[i], arrSh[i], arrOwn[i]
+				j := i - 1
+				for j >= 0 && arrEta[j] > ve {
+					arrEta[j+1] = arrEta[j]
+					arrSh[j+1] = arrSh[j]
+					arrOwn[j+1] = arrOwn[j]
+					j--
+				}
+				arrEta[j+1] = ve
+				arrSh[j+1] = vs
+				arrOwn[j+1] = vo
+			}
+
+			curOwner := 0
+			if obsPOwn[t] == 1 {
+				curOwner = 1
+			} else if obsPOwn[t] == 2 {
+				curOwner = -1
+			}
+			curShips := obsPShips[t]
+			prodPs := snapPProd[t] * prodPsScale
+			curT := 0.0
+			everMy := curOwner == 1
+			minNet := 1e30
+			if everMy {
+				minNet = curShips
+			}
+			firstEn := 1e9
+			traj := []float{0, 0, 0, 0, 0, 0}
+			nextK := 0
+
+			for ai := 0; ai < len(arrEta); ai++ {
+				aEta := arrEta[ai]
+				aSh := arrSh[ai]
+				aOwn := arrOwn[ai]
+				if aOwn == -1 && aEta < firstEn {
+					firstEn = aEta
+				}
+				for nextK < 6 && TRAJ_T[nextK] <= aEta {
+					dt := TRAJ_T[nextK] - curT
+					if dt > 1e-5 && curOwner != 0 {
+						curShips += prodPs * dt
+					}
+					curT = TRAJ_T[nextK]
+					if curOwner == 1 {
+						traj[nextK] = curShips
+					} else if curOwner == -1 {
+						traj[nextK] = -curShips
+					} else {
+						traj[nextK] = 0.0
+					}
+					nextK++
+				}
+				dt := aEta - curT
+				if dt > 1e-5 && curOwner != 0 {
+					curShips += prodPs * dt
+				}
+				curT = aEta
+
+				if curOwner == 0 {
+					if aSh >= curShips {
+						curShips = aSh - curShips
+						curOwner = aOwn
+					} else {
+						curShips -= aSh
+					}
+				} else if curOwner == aOwn {
+					curShips += aSh
+				} else {
+					if aSh > curShips {
+						curShips = aSh - curShips
+						curOwner = aOwn
+					} else {
+						curShips -= aSh
+					}
+				}
+				if curOwner == 1 {
+					everMy = true
+					if curShips < minNet {
+						minNet = curShips
+					}
+				} else if everMy {
+					neg := -curShips
+					if neg < minNet {
+						minNet = neg
+					}
+				}
+			}
+
+			endTSim := curT
+			neuRem := 0.0
+			if curOwner == 0 {
+				neuRem = curShips
+			}
+			endNet := -curShips
+			if curOwner == 1 {
+				endNet = curShips
+			}
+			tlMin := endNet
+			if everMy {
+				tlMin = minNet
+			}
+			if nextK < 6 {
+				targetT := max(endTSim, TRAJ_T[5])
+				for nextK < 6 && TRAJ_T[nextK] <= targetT {
+					dt := TRAJ_T[nextK] - curT
+					if dt > 1e-5 && curOwner != 0 {
+						curShips += prodPs * dt
+					}
+					curT = TRAJ_T[nextK]
+					if curOwner == 1 {
+						traj[nextK] = curShips
+					} else if curOwner == -1 {
+						traj[nextK] = -curShips
+					} else {
+						traj[nextK] = 0.0
+					}
+					nextK++
+				}
+				for nextK < 6 {
+					if curOwner == 1 {
+						traj[nextK] = curShips
+					} else if curOwner == -1 {
+						traj[nextK] = -curShips
+					} else {
+						traj[nextK] = 0.0
+					}
+					nextK++
+				}
+			}
+
+			ot := t * PF
+			obsPFeat[ot+tlOff+0] = tlScale * asinhVal(tlMin/25.0) / 3.0
+			obsPFeat[ot+tlOff+1] = tlScale * asinhVal(endNet/25.0) / 3.0
+			obsPFeat[ot+tlOff+2] = tlScale * log(1.0+neuRem/25.0) / 3.0
+			if firstEn < 1e8 {
+				obsPFeat[ot+tlOff+3] = tlScale * exp(-firstEn/4.0)
+			} else {
+				obsPFeat[ot+tlOff+3] = 0.0
+			}
+			for k := 0; k < 6; k++ {
+				obsPFeat[ot+tlOff+4+k] = tlScale * asinhVal(traj[k]/25.0) / 3.0
+			}
+			surplus := 0.0
+			if obsPOwn[t] == 1 {
+				baseSafe := min(obsPShips[t], max(0.0, tlMin))
+				surplus = tlScale * asinhVal((baseSafe-v2En2s[t])/25.0) / 3.0
+			}
+			obsPFeat[ot+surplusOff] = surplus
+		}
+	}
+}
+
+// ------------------------------------------------------------------ 1-tick preview sim
+
+func applySimAction(side int, r Result, ownFleetIdx []int, curF int, nextFID int) (int, int) {
+	if r.Kind == 0 || r.Dst < 0 || r.Dst >= snapP {
+		return curF, nextFID
+	}
+	dst := r.Dst
+	if r.Kind == 3 {
+		for i := 0; i < len(r.SrcPlanets); i++ {
+			si := r.SrcPlanets[i]
+			if si < 0 || si >= snapP || si == dst || simPOwn[si] != side {
+				continue
+			}
+			ships := floor(simPShips[si] * float(r.Pct) / 100.0)
+			if ships < 1.0 {
+				continue
+			}
+			simPShips[si] -= ships
+			sx, sy := snapPRawX[si], snapPRawY[si]
+			dx := snapPRawX[dst] - sx
+			dy := snapPRawY[dst] - sy
+			dist := sqrt(dx*dx + dy*dy)
+			spawnOff := snapPRawR[si] + SHIP_RADIUS
+			if dist > spawnOff {
+				sx += dx * (spawnOff / dist)
+				sy += dy * (spawnOff / dist)
+			}
+			simFID = growInt(simFID, curF+1)
+			simFOwn = growInt(simFOwn, curF+1)
+			simFTgt = growInt(simFTgt, curF+1)
+			simFX = grow(simFX, curF+1)
+			simFY = grow(simFY, curF+1)
+			simFR = grow(simFR, curF+1)
+			simFShips = grow(simFShips, curF+1)
+			simFID[curF] = nextFID
+			simFOwn[curF] = side
+			simFTgt[curF] = dst
+			simFX[curF] = sx
+			simFY[curF] = sy
+			simFR[curF] = SHIP_RADIUS
+			simFShips[curF] = ships
+			curF++
+			nextFID++
+		}
+		for i := 0; i < len(r.SrcFleets); i++ {
+			s := r.SrcFleets[i]
+			if s < 0 || s >= len(ownFleetIdx) {
+				continue
+			}
+			fi := ownFleetIdx[s]
+			if fi >= 0 && fi < snapF && simFOwn[fi] == side && simFTgt[fi] != dst {
+				simFTgt[fi] = dst
+			}
+		}
+		return curF, nextFID
+	}
+	if r.Kind == 1 && r.Src >= 0 && r.Src < snapP && r.Src != dst && simPOwn[r.Src] == side {
+		ships := floor(simPShips[r.Src]*float(r.Pct)/100.0 + 0.5)
+		if ships >= 1.0 {
+			simPShips[r.Src] -= ships
+			sx, sy := snapPRawX[r.Src], snapPRawY[r.Src]
+			dx := snapPRawX[dst] - sx
+			dy := snapPRawY[dst] - sy
+			dist := sqrt(dx*dx + dy*dy)
+			spawnOff := snapPRawR[r.Src] + SHIP_RADIUS
+			if dist > spawnOff {
+				sx += dx * (spawnOff / dist)
+				sy += dy * (spawnOff / dist)
+			}
+			simFID = growInt(simFID, curF+1)
+			simFOwn = growInt(simFOwn, curF+1)
+			simFTgt = growInt(simFTgt, curF+1)
+			simFX = grow(simFX, curF+1)
+			simFY = grow(simFY, curF+1)
+			simFR = grow(simFR, curF+1)
+			simFShips = grow(simFShips, curF+1)
+			simFID[curF] = nextFID
+			simFOwn[curF] = side
+			simFTgt[curF] = dst
+			simFX[curF] = sx
+			simFY[curF] = sy
+			simFR[curF] = SHIP_RADIUS
+			simFShips[curF] = ships
+			curF++
+			nextFID++
+		}
+	} else if r.Kind == 2 && r.Src >= 0 && r.Src < len(ownFleetIdx) {
+		fi := ownFleetIdx[r.Src]
+		if fi >= 0 && fi < snapF && simFOwn[fi] == side && simFTgt[fi] != dst {
+			simFTgt[fi] = dst
+		}
+	}
+	return curF, nextFID
+}
+
+// stepPreview simulates 1 full simultaneous tick (0.25s = 5 x 0.05s substeps) from the root snapshot.
+// Returns +1 if me wins, -1 if opp wins, 0 if game is still ongoing.
+func stepPreview(myRes Result, hasOpp bool, oppRes Result) int {
+	P := snapP
+	simPOwn = growInt(simPOwn, P)
+	simPShips = grow(simPShips, P)
+	for i := 0; i < P; i++ {
+		simPOwn[i] = snapPOwn[i]
+		simPShips[i] = snapPShips[i]
+	}
+
+	initCap := snapF + P + 8
+	simFID = growInt(simFID, initCap)
+	simFOwn = growInt(simFOwn, initCap)
+	simFTgt = growInt(simFTgt, initCap)
+	simFX = grow(simFX, initCap)
+	simFY = grow(simFY, initCap)
+	simFR = grow(simFR, initCap)
+	simFShips = grow(simFShips, initCap)
+	for f := 0; f < snapF; f++ {
+		simFID[f] = snapFID[f]
+		simFOwn[f] = snapFOwn[f]
+		simFTgt[f] = snapFTgt[f]
+		simFX[f] = snapFX[f]
+		simFY[f] = snapFY[f]
+		simFR[f] = snapFR[f]
+		simFShips[f] = snapFShips[f]
+	}
+
+	curF := snapF
+	nextFID := snapMaxFID + 1
+	curF, nextFID = applySimAction(1, myRes, rootMyFleetIdx, curF, nextFID)
+	if hasOpp {
+		curF, nextFID = applySimAction(2, oppRes, rootOppFleetIdx, curF, nextFID)
+	}
+
+	subDt := SIM_TICK_DT / float(SIM_SUBSTEPS)
+	stepDist := SPEED * subDt
+	for sub := 0; sub < SIM_SUBSTEPS; sub++ {
+		for i := 0; i < P; i++ {
+			if simPOwn[i] != 0 {
+				simPShips[i] += snapPProd[i] * subDt / PROD_DIVISOR
+			}
+		}
+		for f := 0; f < curF; f++ {
+			sh := simFShips[f]
+			if sh <= 0 {
+				continue
+			}
+			ti := simFTgt[f]
+			dx := snapPRawX[ti] - simFX[f]
+			dy := snapPRawY[ti] - simFY[f]
+			dist := sqrt(dx*dx + dy*dy)
+			landR := snapPRawR[ti] + SHIP_RADIUS
+			if dist <= landR+stepDist {
+				if simFOwn[f] == simPOwn[ti] {
+					simPShips[ti] += sh
+				} else {
+					simPShips[ti] -= sh
+					if simPShips[ti] < 0 {
+						simPShips[ti] = -simPShips[ti]
+						simPOwn[ti] = simFOwn[f]
+					}
+				}
+				simFShips[f] = 0
+			} else if dist > 1e-9 {
+				s := stepDist / dist
+				simFX[f] += dx * s
+				simFY[f] += dy * s
+			}
+		}
+	}
+
+	// Compact surviving fleets and check terminal state
+	live := 0
+	meAlive := false
+	oppAlive := false
+	for i := 0; i < P; i++ {
+		if simPOwn[i] == 1 {
+			meAlive = true
+		} else if simPOwn[i] == 2 {
+			oppAlive = true
+		}
+	}
+	for f := 0; f < curF; f++ {
+		if simFShips[f] > 0 {
+			if simFOwn[f] == 1 {
+				meAlive = true
+			} else if simFOwn[f] == 2 {
+				oppAlive = true
+			}
+			if live != f {
+				simFID[live] = simFID[f]
+				simFOwn[live] = simFOwn[f]
+				simFTgt[live] = simFTgt[f]
+				simFX[live] = simFX[f]
+				simFY[live] = simFY[f]
+				simFR[live] = simFR[f]
+				simFShips[live] = simFShips[f]
+			}
+			live++
+		}
+	}
+	simLiveF = live
+	if meAlive && !oppAlive {
+		return 1
+	}
+	if !meAlive && oppAlive {
+		return -1
+	}
+	return 0
+}
+
+// ------------------------------------------------------------------ staged game-loop API
+
 // Staged game-loop interface matching nn.Start / nn.Advance / nn.Busy / nn.Cancel
 var moveMe int
+var moveT float
 var moving bool
 var Applied int
 
+// Reranker state across staged frames
+var rrPhase int // 0 = raw single pass, 1 = root top-K pass, 2 = opp greedy pass, 3 = child value pass
+var rrCands []Result
+var rrCandVal []float
+var rrCandIdx int
+var rrHasOpp bool
+var rrOppRes Result
+var rootOwnFleetN []int
+var rootMyFleetIdx []int
+var rootOppFleetIdx []int
+
 func Busy() bool { return moving }
-func Cancel()    { moving = false }
+func Cancel()    { moving = false; rrPhase = 0 }
+
+func copyIntSlice(src []int, n int) []int {
+	dst := make([]int, n)
+	for i := 0; i < n; i++ {
+		dst[i] = src[i]
+	}
+	return dst
+}
 
 func Start(me int, t float) bool {
 	if !ready || moving {
@@ -405,7 +1747,7 @@ func Start(me int, t float) bool {
 	}
 	owns := false
 	for _, o := range galcon.Items {
-		if o.Type == galcon.TypePlanet && o.Owner == galcon.ID(me) {
+		if o.Owner == galcon.ID(me) && (o.Type == galcon.TypePlanet || (REDIR == 1 && o.Type == galcon.TypeFleet)) {
 			owns = true
 			break
 		}
@@ -417,10 +1759,103 @@ func Start(me int, t float) bool {
 	if obsP == 0 {
 		return false
 	}
-	Begin(obsP, obsFown, obsFene, obsPx, obsPy, obsPr, obsPMine, obsPShips, obsPFeat,
-		obsFx, obsFy, obsFvx, obsFvy, obsFtgt, obsFFeat)
-	moveMe, moving = me, true
+	moveMe, moveT, moving = me, t, true
+	rootOwnFleetN = copyIntSlice(obsOwnFleetN, obsFown)
+	rootMyFleetIdx = copyIntSlice(obsOwnFleetIdx, obsFown)
+	rrHasOpp = false
+
+	if RerankK > 1 && VALH > 0 && MS == 1 {
+		rrPhase = 1
+		BeginTopK(RerankK, obsP, obsFown, obsFene, obsPx, obsPy, obsPr, obsPMine, obsPShips, obsPFeat,
+			obsFx, obsFy, obsFvx, obsFvy, obsFtgt, obsFFeat)
+	} else {
+		rrPhase = 0
+		Begin(obsP, obsFown, obsFene, obsPx, obsPy, obsPr, obsPMine, obsPShips, obsPFeat,
+			obsFx, obsFy, obsFvx, obsFvy, obsFtgt, obsFFeat)
+	}
 	return true
+}
+
+func startNextChild() bool {
+	for rrCandIdx < len(rrCands) {
+		term := stepPreview(rrCands[rrCandIdx], rrHasOpp, rrOppRes)
+		if term != 0 {
+			rrCandVal[rrCandIdx] = float(term)
+			rrCandIdx++
+			continue
+		}
+		encodeBoard(1, moveT+SIM_TICK_DT, snapP, simPOwn, simPShips, simLiveF,
+			simFID, simFOwn, simFTgt, simFX, simFY, simFR, simFShips)
+		BeginValue(obsP, obsFown, obsFene, obsPx, obsPy, obsPr, obsPMine, obsPShips, obsPFeat,
+			obsFx, obsFy, obsFvx, obsFvy, obsFtgt, obsFFeat)
+		return false
+	}
+	// All candidates scored -> pick argmax(V + RerankPriorW * prior_logit)
+	bestIdx := 0
+	bestScore := -1e30
+	for i := 0; i < len(rrCands); i++ {
+		sc := rrCandVal[i] + RerankPriorW*rrCands[i].BestLogit
+		if sc > bestScore {
+			bestScore = sc
+			bestIdx = i
+		}
+	}
+	// Restore root slot/fleet ID mappings before applying to live galcon.Items
+	obsP = snapP
+	obsFown = len(rootOwnFleetN)
+	obsOwnFleetN = rootOwnFleetN
+	Res = rrCands[bestIdx]
+	moving = false
+	rrPhase = 0
+	Applied = apply(moveMe, Res)
+	return true
+}
+
+func finishPhase() bool {
+	if rrPhase == 0 {
+		moving = false
+		Applied = apply(moveMe, Res)
+		return true
+	}
+	if rrPhase == 1 {
+		rrCands = TopKRes
+		if len(rrCands) <= 1 {
+			moving = false
+			rrPhase = 0
+			if len(rrCands) == 1 {
+				Res = rrCands[0]
+				Applied = apply(moveMe, Res)
+			} else {
+				Applied = 0
+			}
+			return true
+		}
+		rrCandVal = make([]float, len(rrCands))
+		if RerankOpp && snapOppAlive {
+			encodeBoard(2, moveT, snapP, snapPOwn, snapPShips, snapF,
+				snapFID, snapFOwn, snapFTgt, snapFX, snapFY, snapFR, snapFShips)
+			rootOppFleetIdx = copyIntSlice(obsOwnFleetIdx, obsFown)
+			rrPhase = 2
+			Begin(obsP, obsFown, obsFene, obsPx, obsPy, obsPr, obsPMine, obsPShips, obsPFeat,
+				obsFx, obsFy, obsFvx, obsFvy, obsFtgt, obsFFeat)
+			return false
+		}
+		rrHasOpp = false
+		rrCandIdx = 0
+		rrPhase = 3
+		return startNextChild()
+	}
+	if rrPhase == 2 {
+		rrOppRes = Res
+		rrHasOpp = true
+		rrCandIdx = 0
+		rrPhase = 3
+		return startNextChild()
+	}
+	// rrPhase == 3: finished one child value evaluation
+	rrCandVal[rrCandIdx] = ResValue
+	rrCandIdx++
+	return startNextChild()
 }
 
 func Advance(budget int) bool {
@@ -435,9 +1870,9 @@ func Advance(budget int) bool {
 		}
 		used += c
 		if Step() {
-			moving = false
-			Applied = apply(moveMe, Res)
-			return true
+			if finishPhase() {
+				return true
+			}
 		}
 	}
 	return false
@@ -496,6 +1931,53 @@ func apply(me int, r Result) int {
 		f.Target = galcon.ID(tn)
 		galcon.Items[galcon.ID(fn)] = f
 		return 1
+	}
+	if r.Kind == 3 {
+		applied := 0
+		meTeam := galcon.Items[galcon.ID(me)].Team
+		for i := 0; i < len(r.SrcPlanets); i++ {
+			si := r.SrcPlanets[i]
+			if si < 0 || si >= obsP || si == r.Dst {
+				continue
+			}
+			pn := obsSlotN[si]
+			p, ok := galcon.Items[galcon.ID(pn)]
+			if !ok || p.Owner != galcon.ID(me) {
+				continue
+			}
+			ships := floor(p.Ships * float(r.Pct) / 100.0)
+			if ships <= 0 {
+				continue
+			}
+			p.Ships -= ships
+			galcon.Items[galcon.ID(pn)] = p
+			galcon.Insert(galcon.Item{
+				Type:   galcon.TypeFleet,
+				Owner:  galcon.ID(me),
+				Team:   meTeam,
+				Ships:  ships,
+				Source: galcon.ID(pn),
+				Target: galcon.ID(tn),
+				X:      p.X,
+				Y:      p.Y,
+			})
+			applied++
+		}
+		for i := 0; i < len(r.SrcFleets); i++ {
+			fi := r.SrcFleets[i]
+			if fi < 0 || fi >= obsFown {
+				continue
+			}
+			fn := obsOwnFleetN[fi]
+			f, ok := galcon.Items[galcon.ID(fn)]
+			if !ok || f.Owner != galcon.ID(me) || f.Target == galcon.ID(tn) {
+				continue
+			}
+			f.Target = galcon.ID(tn)
+			galcon.Items[galcon.ID(fn)] = f
+			applied++
+		}
+		return applied
 	}
 	return 0
 }

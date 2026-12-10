@@ -1,0 +1,133 @@
+package mznet
+
+import (
+	"galcon"
+)
+
+func buildTest20pBoard() (int, int) {
+	galcon.Reset()
+	// Neutral user (Team=0), Player 1 (Team=1), Player 2 (Team=2)
+	neu := galcon.Insert(galcon.Item{Type: galcon.TypeUser, Team: 0})
+	p1 := galcon.Insert(galcon.Item{Type: galcon.TypeUser, Team: 1})
+	p2 := galcon.Insert(galcon.Item{Type: galcon.TypeUser, Team: 2})
+
+	// 20 symmetric planets inside 542x361 (-271..+271, -180.5..+180.5)
+	xs := []float{-210, 210, -140, 140, -150, 150, -70, 70, -80, 80, -20, 20, -180, 180, -110, 110, -40, 40, -10, 10}
+	ys := []float{-30, 30, -110, 110, 85, -85, -130, 130, 35, -35, -70, 70, 130, -130, -15, 15, 110, -110, 15, -15}
+	prods := []float{100, 100, 72, 72, 65, 65, 50, 50, 85, 85, 40, 40, 55, 55, 90, 90, 60, 60, 45, 45}
+	ships := []float{78, 82, 42, 38, 12, 12, 24, 24, 18, 18, 9, 9, 30, 30, 55, 50, 22, 22, 15, 15}
+	owns := []galcon.ID{p1, p2, p1, p2, neu, neu, neu, neu, p1, p2, neu, neu, neu, neu, p1, p2, neu, neu, neu, neu}
+
+	pids := make([]galcon.ID, len(xs))
+	for i := 0; i < len(xs); i++ {
+		pids[i] = galcon.Insert(galcon.Item{
+			Type:       galcon.TypePlanet,
+			Owner:      owns[i],
+			Team:       galcon.Items[owns[i]].Team,
+			X:          xs[i],
+			Y:          ys[i],
+			Radius:     galcon.ProductionToRadius(prods[i]),
+			Production: prods[i],
+			Ships:      ships[i],
+		})
+	}
+
+	// Add 3 own fleets + 3 enemy fleets in flight
+	galcon.Insert(galcon.Item{Type: galcon.TypeFleet, Owner: p1, Team: 1, Source: pids[0], Target: pids[4], X: -180, Y: 25, Radius: SHIP_RADIUS, Ships: 20})
+	galcon.Insert(galcon.Item{Type: galcon.TypeFleet, Owner: p1, Team: 1, Source: pids[8], Target: pids[10], X: -55, Y: -15, Radius: SHIP_RADIUS, Ships: 14})
+	galcon.Insert(galcon.Item{Type: galcon.TypeFleet, Owner: p1, Team: 1, Source: pids[14], Target: pids[15], X: -20, Y: 0, Radius: SHIP_RADIUS, Ships: 25})
+	galcon.Insert(galcon.Item{Type: galcon.TypeFleet, Owner: p2, Team: 2, Source: pids[1], Target: pids[5], X: 180, Y: -25, Radius: SHIP_RADIUS, Ships: 18})
+	galcon.Insert(galcon.Item{Type: galcon.TypeFleet, Owner: p2, Team: 2, Source: pids[9], Target: pids[11], X: 55, Y: 15, Radius: SHIP_RADIUS, Ships: 16})
+	galcon.Insert(galcon.Item{Type: galcon.TypeFleet, Owner: p2, Team: 2, Source: pids[15], Target: pids[14], X: 25, Y: 5, Radius: SHIP_RADIUS, Ships: 22})
+
+	SetMap(542.0, 361.0, 60.0)
+	return int(p1), int(p2)
+}
+
+func testRerank20pEndToEnd() {
+	for !Init(50000) {
+	}
+
+	// 1. Raw K=1 benchmark
+	p1, _ := buildTest20pBoard()
+	RerankK = 1
+	t0 := millis()
+	appRaw := Act(p1, 15.0)
+	dtRaw := millis() - t0
+	resRaw := Res
+	println("20p raw    (K=1): kind=", resRaw.Kind, "dst=", resRaw.Dst, "pct=", resRaw.Pct, "applied=", appRaw, "val=", resRaw.Value, "ms=", dtRaw)
+
+	// 2. 1-tick K=4 opp=greedy pw=0.05 via one-shot Act()
+	p1, _ = buildTest20pBoard()
+	RerankK = 4
+	RerankOpp = true
+	RerankPriorW = 0.05
+	t1 := millis()
+	appRR := Act(p1, 15.0)
+	dtRR := millis() - t1
+	resRR := Res
+	println("20p rerank (K=4, opp=greedy, pw=0.05) Act: kind=", resRR.Kind, "dst=", resRR.Dst, "pct=", resRR.Pct, "applied=", appRR, "ms=", dtRR)
+	println("  opp greedy: kind=", rrOppRes.Kind, "dst=", rrOppRes.Dst, "pct=", rrOppRes.Pct, "srcP=", rrOppRes.SrcPlanets, "srcF=", rrOppRes.SrcFleets)
+	for i := 0; i < len(rrCands); i++ {
+		c := rrCands[i]
+		println("  cand", i, ": kind=", c.Kind, "dst=", c.Dst, "pct=", c.Pct, "srcP=", c.SrcPlanets, "srcF=", c.SrcFleets, "logit=", c.BestLogit, "V_child=", rrCandVal[i], "score=", rrCandVal[i]+RerankPriorW*c.BestLogit)
+	}
+
+	// 3. Same board via staged Start() + Advance(150) (nnarcade MoveBudget)
+	p1, _ = buildTest20pBoard()
+	initCount := len(galcon.Items)
+	if !Start(p1, 15.0) {
+		panic("Start returned false")
+	}
+	frames := 0
+	for {
+		frames++
+		done := Advance(150)
+		if !done {
+			// Verify live board was NOT mutated mid-search
+			if len(galcon.Items) != initCount {
+				panic("galcon.Items mutated before Advance finished")
+			}
+			if frames > 50 {
+				panic("Advance took too many frames: " + str(frames))
+			}
+			continue
+		}
+		break
+	}
+	resStaged := Res
+	println("20p rerank staged (budget=150): frames=", frames, "kind=", resStaged.Kind, "dst=", resStaged.Dst, "pct=", resStaged.Pct, "applied=", Applied)
+
+	if resStaged.Kind != resRR.Kind || resStaged.Dst != resRR.Dst || resStaged.Pct != resRR.Pct || Applied != appRR {
+		panic("staged Advance(150) result differed from one-shot Act()")
+	}
+	if Busy() {
+		panic("Busy() still true after completion")
+	}
+
+	// 4. Verify Cancel() mid-search leaves board untouched
+	p1, _ = buildTest20pBoard()
+	initCount = len(galcon.Items)
+	Start(p1, 15.0)
+	Advance(150)
+	Cancel()
+	if Busy() {
+		panic("Busy() still true after Cancel()")
+	}
+	if len(galcon.Items) != initCount {
+		panic("galcon.Items mutated on Cancel()")
+	}
+
+	// 5. Verify opp=pass mode (RerankOpp=false) runs cleanly too
+	p1, _ = buildTest20pBoard()
+	RerankOpp = false
+	t2 := millis()
+	appNoOpp := Act(p1, 15.0)
+	dtNoOpp := millis() - t2
+	println("20p rerank (K=4, opp=pass, pw=0.05): kind=", Res.Kind, "dst=", Res.Dst, "pct=", Res.Pct, "applied=", appNoOpp, "ms=", dtNoOpp)
+
+	// Restore default settings
+	RerankK = 4
+	RerankOpp = true
+	RerankPriorW = 0.05
+}

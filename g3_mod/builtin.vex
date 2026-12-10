@@ -25,6 +25,11 @@ import (
 //     clock and at most one live status)
 //   - "/caption"  : Set the standing caption centered right under the title
 //     (progress, what is happening); "" clears it
+//   - "/banner"   : "RRGGBB [@IMAGE ]WORDS" says how a board went in a box
+//     over the middle of play, in that color, said by whoever IMAGE shows
+//     (as on "/tooltip"); planet notes, guides and the tip wait while it
+//     shows. The next "/reset" clears it (it goes on its own after three
+//     seconds); "" clears it
 //   - "/tooltip"  : "ID TEXT" pins a tooltip to item ID that never fades and
 //     opens on whichever side fits clear of the other planets; "ID" alone
 //     removes it, "" removes all. "ID @IMAGE TEXT" is said by whoever

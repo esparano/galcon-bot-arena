@@ -111,7 +111,8 @@ type Choice struct {
 	Body   string `json:"body,omitempty"`
 	Footer string `json:"footer,omitempty"`
 	// Reserve is other text the choice may show in place of Body, a line
-	// each: a table keeps its cell wide enough for the widest.
+	// each: a table keeps its cell wide enough for the widest, and tall
+	// enough for the tallest wrapped words.
 	Reserve string `json:"reserve,omitempty"`
 	// Tooltip is fancy text shown after the pointer rests on this choice.
 	// It supports the same colors, emoji, and newlines as other grid text.
@@ -342,6 +343,11 @@ type Grid struct {
 	QuitKind      string `json:"quitKind,omitempty"`
 	QuitLabel     string `json:"quitLabel,omitempty"`
 	QuitDisabled  bool   `json:"quitDisabled,omitempty"`
+	// NoBottomQuit keeps the quit corner in its corner alone. Every other
+	// screen with a quit corner also shows it as a button at the bottom, with
+	// the screen's own buttons; the sign-in screen and the hubs, whose corner
+	// leaves the game, set this.
+	NoBottomQuit bool `json:"noBottomQuit,omitempty"`
 	// ZoomOut is the action a close-up screen sends when the player pinches
 	// or scrolls out: the wider view it was opened from.
 	ZoomOut string `json:"zoomOut,omitempty"`

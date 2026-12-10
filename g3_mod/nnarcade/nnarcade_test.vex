@@ -17,11 +17,22 @@ func initTestRoom() {
 	R.ProdMin, R.ProdMax = 15, 100
 	R.CostMin, R.CostMax = 0, 50
 	R.HomeShips, R.RedHome = 100, 100
-	R.NetAPM = 240
+	R.BlueAPM, R.RedAPM = 240, 240
 	R.SpacingPct, R.SizePct, R.WidePct = 100, 100, 100
+	R.Tab = TabPlayers
+	R.ArenaBot = "waffleopt"
 	R.Classic = false
 	R.Frenzy = false
 	R.T = 10.0
+}
+
+func collectChoices(g grid.Grid) []grid.Choice {
+	out := make([]grid.Choice, 0, len(g.Items))
+	out = append(out, g.Items...)
+	for _, t := range g.Tables {
+		out = append(out, t.Items...)
+	}
+	return out
 }
 
 func snapshotPlanets() []float {
@@ -72,31 +83,18 @@ func testCountdownFreezesProduction() {
 		panic("production should be 0 immediately after startGalcon during countdown")
 	}
 
-	// Mid-countdown (locked): simulate stray ship increment and verify restoreInitShips resets it
+	// Mid-countdown: production remains frozen (0) until clock start
 	R.T = R.Start - 1.5
-	for id, o := range galcon.Items {
-		if o.Type == galcon.TypePlanet && o.Owner == Player {
-			o.Ships += 5.0
-			galcon.Items[id] = o
-		}
-	}
 	tickGalcon()
 	if galcon.Items[Player].Production != 0 || galcon.Items[Bot].Production != 0 {
 		panic("production should stay 0 during countdown")
 	}
-	for _, o := range galcon.Items {
-		if o.Type == galcon.TypePlanet && o.Owner == Player {
-			if abs(o.Ships-float(R.HomeShips)) > 1e-6 {
-				panic("player home ships drifted during countdown: " + str(o.Ships))
-			}
-		}
-	}
 
-	// Last 0.25s unlock window: planets unlocked, production still 0
+	// Last 0.1s before clock start: production still 0
 	R.T = R.Start - 0.1
 	tickGalcon()
 	if galcon.Items[Player].Production != 0 || galcon.Items[Bot].Production != 0 {
-		panic("production should remain 0 during final 0.25s before clock start")
+		panic("production should remain 0 during final 0.1s before clock start")
 	}
 
 	// Clock starts (elapsed >= 0): production must re-enable to 1
@@ -229,29 +227,67 @@ func testParseSeedAndFlows() {
 		panic("expected in-game /newseed to pick a fresh seed distinct from 777")
 	}
 
-	// Verify MenuGrid, pauseGrid, and GalconResultsGrid have editable seed inputs and no "PLAYS SEED ABOVE" footer
-	mg := MenuGrid(0, 0)
-	foundMenuSeed := false
-	for _, c := range mg.Items {
+	// Tab switch preserves seed & arena bot & side selections across PLAYERS <-> MAP
+	initTestRoom()
+	R.State = StateMenu
+	Handle(galcon.Message{
+		Action: "/tab-map",
+		Value:  "blue=you&red=mzvex&blueapm=240&redapm=240&homeships=100&redhome=100&limit=3&speed=100&countdown=3&seed=777&arenabot=counter",
+	})
+	if R.Tab != TabMap || R.Red != SideMzVex || R.SeedInput != "777" || R.ArenaBot != "counter" {
+		panic("tab switch to MAP lost PLAYERS state")
+	}
+	Handle(galcon.Message{
+		Action: "/galcon",
+		Value:  "planets=20&prodmin=15&prodmax=100&costmin=0&costmax=50&sym=1&spacing=100&size=100&wide=100&seed=777",
+	})
+	if R.LastSeed != 777 || R.Red != SideMzVex {
+		panic("expected LastSeed=777 and Red=SideMzVex from MAP tab PLAY, got " + str(R.LastSeed))
+	}
+
+	// Verify MenuGrid (both tabs), pauseGrid, and GalconResultsGrid have editable seed inputs and no "PLAYS SEED ABOVE" footer
+	R.Tab = TabPlayers
+	mgPlayers := MenuGrid(0)
+	foundPlayersSeed, foundMzVex := false, false
+	for _, c := range collectChoices(mgPlayers) {
 		if c.Type == grid.Input && c.Length <= 0 {
-			panic("MenuGrid input " + c.Name + " must set Length > 0")
+			panic("MenuGrid(players) input " + c.Name + " must set Length > 0")
 		}
-		if c.Type == grid.Input && c.Name == "seed" && c.Rows >= 2 {
-			foundMenuSeed = true
+		if c.Type == grid.Input && c.Name == "seed" {
+			foundPlayersSeed = true
+		}
+		if c.Type == grid.RadioButton && c.Value == "mzvex" {
+			foundMzVex = true
 		}
 	}
-	if !foundMenuSeed {
-		panic("MenuGrid missing sized seed input")
+	if !foundPlayersSeed || !foundMzVex {
+		panic("MenuGrid(players) missing seed input or mzvex radio")
+	}
+
+	R.Tab = TabMap
+	mgMap := MenuGrid(0)
+	foundMapSeed := false
+	for _, c := range collectChoices(mgMap) {
+		if c.Type == grid.Input && c.Length <= 0 {
+			panic("MenuGrid(map) input " + c.Name + " must set Length > 0")
+		}
+		if c.Type == grid.Input && c.Name == "seed" {
+			foundMapSeed = true
+		}
+	}
+	if !foundMapSeed {
+		panic("MenuGrid(map) missing seed input")
 	}
 
 	R.LastSeed = 777
+	R.SeedSet = true
 	pg := pauseGrid()
 	foundPauseSeed, foundPauseRetry, foundPauseNew := false, false, false
-	for _, c := range pg.Items {
+	for _, c := range collectChoices(pg) {
 		if c.Type == grid.Input && c.Length <= 0 {
 			panic("pauseGrid input " + c.Name + " must set Length > 0")
 		}
-		if c.Type == grid.Input && c.Name == "seed" && c.Value == "777" && c.Rows >= 2 {
+		if c.Type == grid.Input && c.Name == "seed" && c.Value == "777" {
 			foundPauseSeed = true
 		}
 		if c.Type == grid.Button && c.Value == "\\retry" {
@@ -354,7 +390,7 @@ func testPauseFreezesGameAndResumes() {
 		panic("pauseGrid QuitResume must be \\resume")
 	}
 	foundResumeBtn := false
-	for _, c := range pg.Items {
+	for _, c := range collectChoices(pg) {
 		if c.Type == grid.Button && c.Value == "\\resume" {
 			foundResumeBtn = true
 		}

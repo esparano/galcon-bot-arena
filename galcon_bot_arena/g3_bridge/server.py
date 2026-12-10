@@ -67,7 +67,18 @@ def _latest_weight_in(model_dir: Path) -> Optional[Path]:
 
 
 def _default_mz_model() -> str:
+    preferred = [
+        Path("/home/evan/minizero_runs/exp_20p_ms_explore_v2_pct/model/weight_iter_346500.pt"),
+        Path(
+            r"\\wsl.localhost\Ubuntu\home\evan\minizero_runs\exp_20p_ms_explore_v2_pct\model\weight_iter_346500.pt"
+        ),
+    ]
+    for p in preferred:
+        if p.is_file():
+            return str(p)
     run_dirs = [
+        Path("/home/evan/minizero_runs/exp_20p_ms_explore_v2_pct/model"),
+        Path(r"\\wsl.localhost\Ubuntu\home\evan\minizero_runs\exp_20p_ms_explore_v2_pct\model"),
         Path("/home/evan/minizero_runs/exp_20p_etf_4l80_sim025_vs010_aux/model"),
         Path(r"\\wsl.localhost\Ubuntu\home\evan\minizero_runs\exp_20p_etf_4l80_sim025_vs010_aux\model"),
     ]

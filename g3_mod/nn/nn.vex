@@ -13,15 +13,57 @@ package nn
 // the same architecture is net 1. Init unpacks both; Use(k) points the
 // forward pass at one of them, and NetFor says which should play at a given
 // match time (the opening net before SWAPT seconds, when Opening is on).
+//
+// A second player (nnwtun.vex, TUNRULES != 0): the restricted-hands net, of
+// the same architecture (LimitedNet is its index once unpacked). It plays
+// through its own head stage, fwdHeadsLimited: one source planet per command,
+// no redirects, tunnel only (see there). The default player's code path does
+// not read any of it.
+//
+// A third player (nnwns.vex, NSNET != ""): the no-ship-counts net, of the same
+// architecture (NoCountsNet is its index once unpacked). It reads no ship
+// counts except both sides' totals in the global token: its first-layer
+// weights for the token columns that carry or derive from ship counts are
+// exactly zero (model.py NOSHIP_COLS; checked on the written file by
+// data/bots/rl/export_vex_ns.py), so it needs no code of its own: it plays
+// through the default path, Forward / Begin, on the ordinary observation.
+//
+// Loading: Init unpacks the first NETS nets (the default player) and then
+// reports Ready. The second and third players' nets are unpacked only once
+// someone asks for them (Want, or a StartAs for that player), by further Init
+// calls, each about 2 MB of floats: three unpacked nets left the headless
+// runner's 16 MB allowance too little room (g3mods/parity2 and nntimetun
+// ended with "memory limit exceeded"), and a room that never seats them does
+// not pay for them. A net is unpacked into buffers of its own, so this can
+// go on between, and during, the moves of the nets already loaded.
 
 // ------------------------------------------------------------------ weights
 var WF []float   // every linear layer, layer k at WLT[4k+2] as [in][out]
 var BF []float   // biases, layer k at WLT[4k+3]
 var WQKV []float // q, k and v weights per layer and head, [D][dh] each
 var ONES []float
-var ready bool
+var ready bool // the first NETS nets are unpacked: the default player can move
 var initLayer int
 var initBlock int
+
+// the net Init is unpacking: its packed weights, block scales and biases, its
+// layernorm, slope and edge weights, and the floats unpacked so far. Kept
+// apart from the active net's (WF, BF, WLN, ...).
+var uOn bool
+var uPlayer int // whose net: PlayerFull (one of the first NETS), PlayerLimited, PlayerNoCounts
+var uWF []float
+var uWP []float
+var uWSC []float
+var uWB []float
+var uLN []float
+var uSlope []float
+var uRel []float
+
+// the second and third players' nets: asked for, and their index once unpacked
+var wantLimited bool
+var wantNoCounts bool
+var limIdx = -1
+var ncIdx = -1
 
 // every net's unpacked weights, [0] = main, [1] = opening (if any)
 var netWF [][]float
@@ -63,6 +105,69 @@ func Use(k int) {
 	WREL = netRel[k]
 }
 
+// HasLimited reports whether this build carries the restricted-hands net.
+func HasLimited() bool {
+	return TUNRULES != 0
+}
+
+// LimitedNet is the restricted-hands net's index for Use, -1 if there is
+// none or it is not unpacked yet (Want asks for it).
+func LimitedNet() int {
+	return limIdx
+}
+
+// LimitedName is the restricted-hands net's name ("" if there is none).
+func LimitedName() string {
+	if TUNRULES != 0 {
+		return TUNNET
+	}
+	return ""
+}
+
+// HasNoCounts reports whether this build carries the no-ship-counts net.
+func HasNoCounts() bool {
+	return NSNET != ""
+}
+
+// NoCountsNet is the no-ship-counts net's index for Use, -1 if there is none
+// or it is not unpacked yet (Want asks for it).
+func NoCountsNet() int {
+	return ncIdx
+}
+
+// Want asks for a player's net (PlayerLimited or PlayerNoCounts; the default
+// player's is always loaded): the next Init calls unpack it. Nothing happens
+// if the build has no such net or it is there already.
+func Want(player int) {
+	if player == PlayerLimited && TUNRULES != 0 {
+		wantLimited = true
+	}
+	if player == PlayerNoCounts && NSNET != "" {
+		wantNoCounts = true
+	}
+}
+
+// Loaded reports whether a player's net is unpacked, so that it can move.
+func Loaded(player int) bool {
+	if player == PlayerLimited {
+		return limIdx >= 0
+	}
+	if player == PlayerNoCounts {
+		return ncIdx >= 0
+	}
+	return ready
+}
+
+// Ready reports whether the default player's nets are unpacked.
+func Ready() bool {
+	return ready
+}
+
+// NoCountsName is the no-ship-counts net's name ("" if there is none).
+func NoCountsName() string {
+	return NSNET
+}
+
 // NetFor is the net that plays at match time t.
 func NetFor(t float) int {
 	if Opening && NETS > 1 && t < SWAPT {
@@ -91,106 +196,151 @@ func bOff(k int) int {
 	return int(WLT[k*4+3])
 }
 
-// Init unpacks up to `budget` weight blocks; returns true when done.
+// Init unpacks up to `budget` weight blocks; returns true when nothing is
+// left to unpack: the first NETS nets, then the nets asked for with Want, one
+// after the other. Call it every tick: with nothing to do it returns at once.
 func Init(budget int) bool {
-	if ready {
-		return true
-	}
-	if len(WF) == 0 {
-		total := 0
-		for k := 0; k < nLinear(); k++ {
-			total += nIn(k) * nOut(k)
-		}
-		WF = make([]float, total)
-		initLayer, initBlock = 0, 0
-	}
 	done := 0
-	for initLayer < nLinear() && done < budget {
-		k := initLayer
-		nin4 := int(WLT[k*4])
-		qo := wOff(k)
-		blk := initBlock
-		sc := WSC[int(WSO[k])+blk] // one scale per 4x4 block
-		// block blk is outputs 4ob.., inputs 4ib..; its element e is mat4
-		// column e/4 (input), row e%4 (output); stored at [input][output]
-		nout := 4 * int(WLT[k*4+1])
-		at := qo + 4*(blk%nin4)*nout + 4*int(blk/nin4)
-		for e := 0; e < 16; e++ {
-			g := qo + blk*16 + e
-			p := WP[int(g/3)]
-			r := g % 3
-			v := 0.0
-			if r == 0 {
-				v = p % 256
-			} else if r == 1 {
-				v = floor(p/256) % 256
-			} else {
-				v = floor(p / 65536)
-			}
-			WF[at+int(e/4)*nout+e%4] = (v - 128) * sc
+	for {
+		if !uOn && !nextNet() {
+			return true
 		}
-		done++
-		initBlock++
-		if initBlock >= nin4*int(WLT[k*4+1]) {
-			initBlock = 0
-			initLayer++
+		if done >= budget {
+			return false
+		}
+		for initLayer < nLinear() && done < budget {
+			k := initLayer
+			nin4 := int(WLT[k*4])
+			qo := wOff(k)
+			blk := initBlock
+			sc := uWSC[int(WSO[k])+blk] // one scale per 4x4 block
+			// block blk is outputs 4ob.., inputs 4ib..; its element e is mat4
+			// column e/4 (input), row e%4 (output); stored at [input][output]
+			nout := 4 * int(WLT[k*4+1])
+			at := qo + 4*(blk%nin4)*nout + 4*int(blk/nin4)
+			for e := 0; e < 16; e++ {
+				g := qo + blk*16 + e
+				p := uWP[int(g/3)]
+				r := g % 3
+				v := 0.0
+				if r == 0 {
+					v = p % 256
+				} else if r == 1 {
+					v = floor(p/256) % 256
+				} else {
+					v = floor(p / 65536)
+				}
+				uWF[at+int(e/4)*nout+e%4] = (v - 128) * sc
+			}
+			done++
+			initBlock++
+			if initBlock >= nin4*int(WLT[k*4+1]) {
+				initBlock = 0
+				initLayer++
+			}
+		}
+		if initLayer >= nLinear() {
+			finishNet()
 		}
 	}
-	if initLayer >= nLinear() {
-		arrange()
-		netWF = append(netWF, WF)
-		netBF = append(netBF, BF)
-		netQKV = append(netQKV, WQKV)
-		netLN = append(netLN, WLN)
-		netSlope = append(netSlope, WSLOPE)
-		netRel = append(netRel, WREL)
-		if len(netWF) < NETS {
-			// next: the opening net's packed weights (same layer table)
-			WP = WP2
-			WSC = WSC2
-			WB = WB2
-			WLN = WLN2
-			WSLOPE = WSLOPE2
-			WREL = WREL2
-			WF = []float{}
+	return false
+}
+
+// nextNet points the unpacker at the next net there is to unpack: false if
+// there is none.
+func nextNet() bool {
+	if len(netWF) < NETS {
+		uPlayer = PlayerFull
+		if len(netWF) == 0 {
+			// the main net (nnw.vex): its arrays are under the active names
+			// until the first Use
+			uWP, uWSC, uWB, uLN, uSlope, uRel = WP, WSC, WB, WLN, WSLOPE, WREL
 		} else {
-			WP = []float{} // the packed copies are no longer needed
+			// the opening net (nnw2.vex, the same layer table)
+			uWP, uWSC, uWB, uLN, uSlope, uRel = WP2, WSC2, WB2, WLN2, WSLOPE2, WREL2
+		}
+	} else if wantLimited && limIdx < 0 {
+		// the restricted-hands net (nnwtun.vex, the same layer table)
+		uPlayer = PlayerLimited
+		uWP, uWSC, uWB, uLN, uSlope, uRel = WPT, WSCT, WBT, WLNT, WSLOPET, WRELT
+	} else if wantNoCounts && ncIdx < 0 {
+		// the no-ship-counts net (nnwns.vex, the same layer table)
+		uPlayer = PlayerNoCounts
+		uWP, uWSC, uWB, uLN, uSlope, uRel = WPN, WSCN, WBN, WLNN, WSLOPEN, WRELN
+	} else {
+		return false
+	}
+	total := 0
+	for k := 0; k < nLinear(); k++ {
+		total += nIn(k) * nOut(k)
+	}
+	uWF = make([]float, total)
+	initLayer, initBlock = 0, 0
+	uOn = true
+	return true
+}
+
+// finishNet files the net just unpacked and drops its packed copy.
+func finishNet() {
+	bf, qkv := arrange(uWF, uWB)
+	netWF = append(netWF, uWF)
+	netBF = append(netBF, bf)
+	netQKV = append(netQKV, qkv)
+	netLN = append(netLN, uLN)
+	netSlope = append(netSlope, uSlope)
+	netRel = append(netRel, uRel)
+	k := len(netWF) - 1
+	if uPlayer == PlayerLimited {
+		limIdx = k
+		WPT = []float{}
+	} else if uPlayer == PlayerNoCounts {
+		ncIdx = k
+		WPN = []float{}
+	} else {
+		if k == 0 {
+			WP = []float{}
+		} else {
 			WP2 = []float{}
+		}
+		if len(netWF) == NETS {
 			Use(0)
 			ready = true
 		}
 	}
-	return ready
+	uWF, uWP, uWSC, uWB = []float{}, []float{}, []float{}, []float{}
+	uOn = false
 }
 
 // arrange splits the qkv layers' weights by head, so each head's q, k and v
 // weights are a contiguous [D][dh] block, and folds the attention scale into
-// the query weights and biases. In [in][out] order the other layers whose
-// input arrives in pieces (attention output by head, selection by input
-// group) are already contiguous row ranges.
-func arrange() {
+// the query weights and biases; returns the net's biases and its q, k, v
+// weights. In [in][out] order the other layers whose input arrives in pieces
+// (attention output by head, selection by input group) are already
+// contiguous row ranges.
+func arrange(wf []float, wb []float) ([]float, []float) {
 	dh := int(D / HEADS)
-	BF = make([]float, len(WB))
-	copy(BF, WB)
+	bf := make([]float, len(wb))
+	copy(bf, wb)
 	scale := 1.0 / sqrt(float(dh))
-	WQKV = make([]float, LAYERS*3*HEADS*D*dh)
+	qkv := make([]float, LAYERS*3*HEADS*D*dh)
 	for l := 0; l < LAYERS; l++ {
 		kq := 4 + l*4
-		w := WF[wOff(kq) : wOff(kq)+D*3*D]
+		w := wf[wOff(kq) : wOff(kq)+D*3*D]
 		for p := 0; p < 3; p++ {
 			for h := 0; h < HEADS; h++ {
 				at := qkvOff(l, p, h)
 				for i := 0; i < D; i++ {
 					c := i*3*D + p*D + h*dh
-					copy(WQKV[at+i*dh:at+i*dh+dh], w[c:c+dh])
+					copy(qkv[at+i*dh:at+i*dh+dh], w[c:c+dh])
 				}
 			}
 		}
-		q := WQKV[qkvOff(l, 0, 0) : qkvOff(l, 0, 0)+D*D]
+		q := qkv[qkvOff(l, 0, 0) : qkvOff(l, 0, 0)+D*D]
 		copy(q, q*scale)
-		qb := BF[bOff(kq) : bOff(kq)+D]
+		qb := bf[bOff(kq) : bOff(kq)+D]
 		copy(qb, qb*scale)
 	}
+	return bf, qkv
 }
 
 // qkvOff is where part p (0 q, 1 k, 2 v) of head h of layer l starts in WQKV.
@@ -286,6 +436,13 @@ type Result struct {
 	Pct float
 	Sel []float
 	Tl  []float // target logits: P planets then hold (diagnostics/parity)
+	// the restricted-hands player only (fwdHeadsLimited): Src is the one source
+	// planet slot (-1 none; Sel then holds that one planet), Pick the target
+	// chosen before the source was (-1 hold) and SelLogit the best legal
+	// source's logit ("none" is 0), for diagnostics/parity
+	Src      float
+	Pick     float
+	SelLogit float
 }
 
 // activations, grown to the largest board seen
@@ -528,6 +685,222 @@ func fwdHeads(P, F int, ftgt []float, selok []float) Result {
 	return r
 }
 
+// ------------------------------------------ the restricted-hands player
+// The second player (nnwtun.vex) was trained under three rules, all enforced
+// here and again when its command is applied (nnbot.vex applyLimited):
+//   - one source: a command launches from ONE of its planets;
+//   - no redirects: its fleets in flight are never selected;
+//   - tunnel only: planet s may send straight to planet t only if no other
+//     planet of its own, p, is a stepping stone on the way by Waffle's test:
+//     d(s,p) < d(s,t), d(p,t) < d(s,t) and d(s,p) + d(p,t) - 2 r(p) < d(s,t).
+// Its outputs (data/bots/rl/model.py with tun = 7, tunsel = 2, the deployed
+// argmax): targets that none of its planets may send to are not targets;
+// after the target, ONE choice among the sources that are legal for it and
+// "none" (logit 0), and "none" is no command; then the percent as usual.
+
+// TunMasked is the logit Result.Tl shows for a target nobody may send to.
+const TunMasked = -1e9
+
+var LEG []float  // P x P: LEG[s*P+t] = 1, planet s may send straight to planet t
+var LEGT []float // P: some planet may send to t
+var tunD []float // P x P distances in map units (only its own planets' rows are filled)
+var tunX []float
+var tunY []float
+var tunOwn []float // the slots of its own planets
+
+// TunLegal fills LEG and LEGT from the planet tokens, as model.tun_legal
+// does: positions are columns 5 and 6 times the training field (480 x 320),
+// "own" is column 2, twice the radius is 60 x column 10, and a source needs
+// at least one ship (column 8 x 100 >= 1). Stepping stones need no ships.
+func TunLegal(P int, tok []float) {
+	LEG = grow(LEG, P*P)
+	LEGT = grow(LEGT, P)
+	tunD = grow(tunD, P*P)
+	tunX = grow(tunX, P)
+	tunY = grow(tunY, P)
+	tunOwn = grow(tunOwn, P)
+	leg := LEG[0 : P*P]
+	legt := LEGT[0:P]
+	clear(leg)
+	clear(legt)
+	no := 0
+	for i := 0; i < P; i++ {
+		tunX[i] = tok[i*TF+5] * 480
+		tunY[i] = tok[i*TF+6] * 320
+		if tok[i*TF+2] > 0.5 {
+			tunOwn[no] = float(i)
+			no++
+		}
+	}
+	for a := 0; a < no; a++ {
+		s := int(tunOwn[a])
+		x, y := tunX[s], tunY[s]
+		for t := 0; t < P; t++ {
+			dx := x - tunX[t]
+			dy := y - tunY[t]
+			tunD[s*P+t] = sqrt(dx*dx + dy*dy)
+		}
+	}
+	for a := 0; a < no; a++ {
+		s := int(tunOwn[a])
+		if tok[s*TF+8]*100 < 1.0 {
+			continue // under one ship: not a source
+		}
+		for t := 0; t < P; t++ {
+			if t == s {
+				continue
+			}
+			ft := tunD[s*P+t]
+			ok := true
+			for b := 0; b < no; b++ {
+				p := int(tunOwn[b])
+				fp := tunD[s*P+p]
+				if fp >= ft || p == s || p == t {
+					continue
+				}
+				pt := tunD[p*P+t]
+				if pt < ft && fp+pt-60*tok[p*TF+10] < ft {
+					ok = false
+					break
+				}
+			}
+			if ok {
+				leg[s*P+t] = 1
+				legt[t] = 1
+			}
+		}
+	}
+}
+
+// ForwardLimited runs a whole pass of the restricted-hands player at once (the
+// parity test); the caller points the pass at its net first.
+func ForwardLimited(P, F int, tok []float, ftgt []float, selok []float, glob []float) Result {
+	fwdPrep(P, F, tok, glob)
+	for l := 0; l < LAYERS; l++ {
+		fwdLayer(l, P, F, ftgt)
+	}
+	return fwdHeadsLimited(P, F, tok, selok)
+}
+
+// fwdHeadsLimited is fwdHeads for the restricted-hands player: the same heads
+// (target / hold, selection, percent) read under its rules.
+func fwdHeadsLimited(P, F int, tok []float, selok []float) Result {
+	T := 1 + P + F
+	h := H[0 : T*D]
+	hn := HN[0 : T*D]
+	dist := DIST[0 : T*T]
+	layernormInto(2*LAYERS, hn, h, T) // final hidden
+	kh := 4 + LAYERS*4
+	TunLegal(P, tok)
+	leg := LEG[0 : P*P]
+	legt := LEGT[0:P]
+
+	var r Result
+	r.Tl = make([]float, P+1)
+	// target head on planet tokens 1..P, hold head on token 0; a planet that
+	// none of its planets may send to is not a target
+	th := scratch(2, P*D)
+	linear(kh, th, hn[D:(1+P)*D], P)
+	gelu(th)
+	to := scratch(3, P*4)
+	linear(kh+1, to, th, P)
+	hh := scratch(4, D)
+	linear(kh+2, hh, hn[0:D], 1)
+	gelu(hh)
+	ho := scratch(5, 4)
+	linear(kh+3, ho, hh, 1)
+	best, bv := -1, ho[0]
+	for p := 0; p < P; p++ {
+		if legt[p] == 0 {
+			r.Tl[p] = TunMasked
+			continue
+		}
+		r.Tl[p] = to[p*4]
+		if to[p*4] > bv {
+			best, bv = p, to[p*4]
+		}
+	}
+	r.Tl[P] = ho[0]
+	if MarginHold {
+		best = MarginTarget(r.Tl, P)
+	}
+	r.Tgt, r.Pct, r.Src, r.Pick = -1, 100, -1, float(best)
+	r.Sel = make([]float, P+F)
+	if best < 0 {
+		return r
+	}
+	// the candidates: its planets that can launch (selok) and may send
+	// straight to the target. Fleets are never candidates.
+	cand := scratch(11, P)
+	nc := 0
+	for s := 0; s < P; s++ {
+		if selok[s] != 0 && leg[s*P+best] != 0 {
+			cand[nc] = float(s)
+			nc++
+		}
+	}
+	if nc == 0 {
+		return r // nothing to send from: no command
+	}
+	// selection head, conditioned on the target, on the candidates' rows only
+	// (each token's logit depends on its own row alone): [own, target,
+	// own * target, distance, aimed], and a planet is never "aimed"
+	ti := 1 + best
+	ks := kh + 6
+	ht := hn[ti*D : ti*D+D]
+	hc := scratch(12, nc*D)
+	ex := scratch(13, nc*4)
+	clear(ex)
+	for c := 0; c < nc; c++ {
+		s := 1 + int(cand[c])
+		copy(hc[c*D:c*D+D], hn[s*D:s*D+D])
+		ex[c*4] = dist[s*T+ti]
+	}
+	pr := scratch(14, nc*D)
+	sh := scratch(15, nc*D)
+	ws := wOff(ks)      // input rows: own, target, own * target ([D][D] each), extras
+	tb := scratch(6, D) // bias plus the target's share: the same for every token
+	copy(tb, matmul(ht, WF[ws+D*D:ws+2*D*D], 1, D, D)+BF[bOff(ks):bOff(ks)+D])
+	copy(pr, matmul(ONES, ht, nc, 1, D)*hc) // own * target
+	copy(sh, matmul(ONES, tb, nc, 1, D)+matmul(hc, WF[ws:ws+D*D], nc, D, D)+matmul(pr, WF[ws+2*D*D:ws+3*D*D], nc, D, D)+matmul(ex, WF[ws+3*D*D:ws+3*D*D+4*D], nc, 4, D))
+	gelu(sh)
+	so := scratch(7, nc*4)
+	linear(ks+1, so, sh, nc)
+	// one choice among the candidates and "none" (logit 0): the first of the
+	// highest logits, and a candidate at exactly 0 comes before "none"
+	bc, bs := 0, so[0]
+	for c := 1; c < nc; c++ {
+		if so[c*4] > bs {
+			bc, bs = c, so[c*4]
+		}
+	}
+	r.SelLogit = bs
+	if bs < 0 {
+		return r // "none": no command
+	}
+	// percent head on [global, target]
+	pi := scratch(8, 2*D)
+	copy(pi[0:D], hn[0:D])
+	copy(pi[D:2*D], ht)
+	ph := scratch(9, D)
+	linear(kh+4, ph, pi, 1)
+	gelu(ph)
+	po := scratch(10, nOut(kh+5))
+	linear(kh+5, po, ph, 1)
+	bi, bp := 0, po[0]
+	for i := 0; i < 20; i++ {
+		if po[i] > bp {
+			bi, bp = i, po[i]
+		}
+	}
+	src := int(cand[bc])
+	r.Sel[src] = 1
+	r.Src = float(src)
+	r.Tgt = float(best)
+	r.Pct = float((bi + 1) * 5)
+	return r
+}
+
 // ------------------------------------------------------- staged interface
 // nnbot.vex spreads a move over server frames through Begin / Step /
 // StageCost. On 32-planet maps a pass is a few ms and runs in one frame; at
@@ -556,13 +929,29 @@ func StageCost(k int) int {
 func Begin(P, F int, tok []float, ftgt []float, selok []float, glob []float) {
 	fP, fF, fTok, fFtgt, fSelok, fGlob = P, F, tok, ftgt, selok, glob
 	fStage = 0
+	fLimited = false
 }
+
+// BeginLimited is Begin for the restricted-hands player: the same stages, with
+// fwdHeadsLimited as the last. The caller points the pass at its net first
+// (Use(LimitedNet())).
+func BeginLimited(P, F int, tok []float, ftgt []float, selok []float, glob []float) {
+	Begin(P, F, tok, ftgt, selok, glob)
+	fLimited = true
+}
+
+// fLimited: the pass in progress is the restricted-hands player's.
+var fLimited bool
 
 func Step() bool {
 	if fStage == 0 {
 		fwdPrep(fP, fF, fTok, fGlob)
 	} else if fStage <= LAYERS {
 		fwdLayer(fStage-1, fP, fF, fFtgt)
+	} else if fLimited {
+		Res = fwdHeadsLimited(fP, fF, fTok, fSelok)
+		fStage = 0
+		return true
 	} else {
 		Res = fwdHeads(fP, fF, fFtgt, fSelok)
 		fStage = 0

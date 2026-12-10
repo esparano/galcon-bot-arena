@@ -1,23 +1,43 @@
-Galcon vs Neural Net -- a Galcon Playtest mod (net: im5_ctl)
-Needs Galcon Playtest v0.0.53 or later (older copies of this mod no longer load there).
+Galcon vs Neural Net -- a Galcon Playtest mod (nets: im7_ctl, tun2 as LIMITED NET, ns1 as NO-COUNTS NET)
+Needs the Galcon Playtest build of 8 December 2026 (v0.0.53-126) or later: the mod uses that build's
+shortest-path builtins (minplus, argminplus). Older copies of this mod no longer load there.
 
 1. Unzip this folder anywhere you can write to (the mod saves its data beside itself).
 2. Start Galcon Playtest. On the sign-in screen, tap the diskette at the top right
    and pick the nnarcade folder inside this one.
    (Or from a terminal: galcon -mod <path>/galcon_nn_mod/nnarcade)
-3. GALCON plays a 1v1. Pick who plays each side in the BLUE and RED rows:
-   you, the neural net, or the classic bots Waffle, Sparky and Sparky+ (blue = a bot:
-   you watch). The other options set symmetric or classic maps, whether you
-   see red's ship counts, the planet count (4-100),
-   frenzy mode (every planet starts owned, half each), the time limit (0-5
-   minutes, 0 = none), the game speed (25-400%), the countdown before the
-   clock starts, and the map generator (neutral production and cost ranges,
-   home ships, and the map shape: SPACING % between planets, MAP SIZE %,
-   WIDE % (stretch sideways), COST BY PRODUCTION; the defaults are the maps
-   the net trained on).
-   Handicaps: NN APM caps the net's moves per minute (240 = full strength;
-   about 120 = strong, 60 = roughly Waffle, 30 = weaker than Waffle), and
-   BLUE HOME / RED HOME set each side's starting ships.
+3. PLAY (at the bottom of the menu) plays a 1v1. The menu has two tabs,
+   PLAYERS and MAP; PLAY is on both, and what you set on one tab stays set
+   when you open the other.
+   PLAYERS: pick who plays each side in the BLUE and RED panels:
+   you, the neural net, the limited net, the no-counts net, or the classic
+   bots Waffle, Sparky and Sparky+ (blue = a bot: you watch). Each side has
+   its own two sliders there, its APM and its HOME ships.
+   LIMITED NET is a second neural net that plays with tied hands: each order
+   sends from ONE planet, it never redirects a fleet in flight, and it never
+   sends straight to a planet when one of its own planets is on the way (it
+   hops from planet to planet). It is weaker than NEURAL NET.
+   NO-COUNTS NET is a third neural net that reads no ship counts: not on
+   planets, not in fleets, its own or yours, only each side's total. It
+   still sees who owns what and where fleets are going. It is much weaker
+   than NEURAL NET (about level with Waffle).
+   Under the two panels, still on PLAYERS: the time limit (MINUTES, 0-5,
+   0 = none), the game speed (25-400%), the COUNTDOWN before the clock
+   starts, FRENZY (every planet starts owned, half each), and SHOW ENEMY
+   SHIPS (whether you see red's ship counts).
+   MAP: the planet count (4-100), the neutrals' production and cost ranges,
+   COST BY PRODUCTION, symmetric or classic maps, and the map's shape:
+   SPACING % between planets, MAP SIZE %, WIDE % (stretch sideways). The
+   defaults are the maps the net trained on.
+   Handicaps (PLAYERS tab): BLUE APM / RED APM cap the moves per minute of a
+   net on that side (240 = full strength; about 120 = strong, 60 = roughly
+   Waffle, 30 = weaker than Waffle). Each side has its own, so two nets can
+   play each other at different rates (blue a bot: you watch). BLUE HOME /
+   RED HOME set each side's starting ships.
+   In a match, esc opens the pause menu: RESUME; NEW MAP (a new match at
+   once on a fresh map, same settings); NET PLAYS (a net takes your side
+   over); SURRENDER (red gets your planets, your fleets are removed, the
+   match ends as a loss); MENU.
 
 Your games are recorded in nnarcade/local.sqlite. If you beat
 it, sending that file (with local.sqlite-wal / -shm if present, game closed)

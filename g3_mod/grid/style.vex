@@ -44,6 +44,17 @@ const (
 	MenuButtonWidth  = 160.0
 	MenuButtonHeight = 30.0
 	MenuGap          = 8.0
+	MenuDebugHeight  = 20.0
+
+	// Every pause menu speaks one palette, so a pause reads the same in every
+	// room: RESUME, the way back to play, comes first in the primary blue and
+	// pulses; every other choice is the secondary pink; a choice that gives
+	// the game up wears the warning color. White is every colored button's
+	// hover face, so no menu button rests in white: it would look hovered
+	// and never answer a hover.
+	MenuResumeColor = ColorAlpha
+	MenuChoiceColor = ColorBeta
+	MenuGiveUpColor = WarnColor
 )
 
 // PanelRef places a data table on a dark panel inside one glowing frame in
@@ -230,19 +241,51 @@ func PageLabel(page int, pageSize int, total int) string {
 func Menu(m *Grid, name string, actions []ActionItem) {
 	menu := Table{RowGap: MenuGap}
 	for i, action := range actions {
-		value := action.Name
-		if value == "" {
-			value = "action"
-		}
-		menu.Items = append(menu.Items, Choice{
-			Type: Button, Body: action.Label, Icon: action.Icon, Name: value, Value: action.Value, Y: i,
-			Tooltip: action.Tooltip, Color: action.Color, Disabled: action.Disabled,
-			Size: MenuButtonSize, MinWidth: MenuButtonWidth, MinHeight: MenuButtonHeight,
-			Attention: action.Primary && !action.Disabled, MixedCase: action.MixedCase,
-		})
+		menu.Items = append(menu.Items, MenuButton(action, i))
 	}
 	AddTable(m, name, menu)
 	m.Items = append(m.Items, Choice{Type: TableRef, Name: name, Cols: max(m.Cols, int(1)), Rows: max(m.Rows, int(1))})
+}
+
+// MenuButton is one thumb-sized button of a Menu, in row y.
+func MenuButton(action ActionItem, y int) Choice {
+	value := action.Name
+	if value == "" {
+		value = "action"
+	}
+	return Choice{
+		Type: Button, Body: action.Label, Icon: action.Icon, Name: value, Value: action.Value, Y: y,
+		Tooltip: action.Tooltip, Color: action.Color, Disabled: action.Disabled,
+		Size: MenuButtonSize, MinWidth: MenuButtonWidth, MinHeight: MenuButtonHeight,
+		Attention: action.Primary && !action.Disabled, MixedCase: action.MixedCase,
+	}
+}
+
+// ResumeAction is a pause menu's first choice: back to play, pulsing.
+func ResumeAction(value string) ActionItem {
+	return ActionItem{Label: "resume", Icon: "play", Value: value, Color: MenuResumeColor, Primary: true}
+}
+
+// SurrenderAction gives the game up from a pause menu.
+func SurrenderAction() ActionItem {
+	return ActionItem{Label: "surrender", Icon: "surrender", Value: "\\surrender", Color: MenuGiveUpColor}
+}
+
+// MenuDebugRow adds an admin's result shortcuts as one row of small grey
+// buttons under menu's buttons, so they never pass for a player's choice.
+func MenuDebugRow(m *Grid, menu string, name string, actions []ActionItem) {
+	row := Table{ExpandX: true}
+	for i, action := range actions {
+		button := MenuButton(action, 0)
+		button.X, button.Grow = i, 1
+		button.Color = LabelColor
+		button.Size, button.MinWidth, button.MinHeight = BodySize, 0, MenuDebugHeight
+		row.Items = append(row.Items, button)
+	}
+	AddTable(m, name, row)
+	table := m.Tables[menu]
+	table.Items = append(table.Items, Choice{Type: TableRef, Name: name, Y: len(table.Items)})
+	m.Tables[menu] = table
 }
 
 // Trim keeps a name to limit characters so table columns stay narrow.
