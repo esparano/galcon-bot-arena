@@ -266,8 +266,9 @@ class HiveMindBot:
         for mind in self.minds:
             mind.prepare(ctx)
 
-        # Phase 2: Iterative Propose -> Grade -> Execute loop on live state.
+        # Phase 2: Iterative Propose -> Augment -> Consolidate -> Grade -> Execute loop on live state.
         first_round_candidates: List[Action] = []
+        trace_rounds: List[Tuple[List[Action], Optional[Action]]] = []
         chosen: List[Action] = []
         pass_floor = mind_weights.get("Pass", default_mw).propose_bias
 
@@ -329,6 +330,7 @@ class HiveMindBot:
                 first_round_candidates = candidates
 
             executed = False
+            round_winner: Optional[Action] = None
             for action in candidates:
                 if action.action_type == "pass" or action.overall_priority() <= pass_floor:
                     break
@@ -337,8 +339,12 @@ class HiveMindBot:
                     if action.on_executed is not None:
                         action.on_executed(ctx)
                     chosen.append(action)
+                    round_winner = action
                     executed = True
                     break
+
+            if self.record_trace:
+                trace_rounds.append((list(candidates), round_winner))
 
             if not executed:
                 break
@@ -352,6 +358,7 @@ class HiveMindBot:
                 orders=list(ctx.orders),
                 features=features,
                 mind_weights=dict(mind_weights),
+                rounds=trace_rounds,
             )
 
         return ctx.orders

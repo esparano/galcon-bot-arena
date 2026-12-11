@@ -243,7 +243,7 @@ class Action:
 
 @dataclass
 class DecisionTrace:
-    """Optional diagnostic record of one tick's Propose + Grade deliberation."""
+    """Optional diagnostic record of one tick's Propose + Consolidate + Grade deliberation."""
 
     tick: int
     player: int
@@ -252,6 +252,8 @@ class DecisionTrace:
     orders: List[Order]
     features: Optional[GameFeatures] = None
     mind_weights: Dict[str, MindWeights] = field(default_factory=dict)
+    # Per-round ranked candidates & winning Action: [(ranked_candidates, chosen_or_none), ...]
+    rounds: List[Tuple[List[Action], Optional[Action]]] = field(default_factory=list)
 
 
 @dataclass
@@ -528,6 +530,8 @@ def merge_two_actions(a: Action, b: Action, ctx: HiveContext) -> Optional[Action
 
     merged_meta = dict(prim.meta)
     for k, v in sec.meta.items():
+        if k == "consolidation":
+            continue
         if k == "branch_total_prod" and k in merged_meta:
             merged_meta[k] = float(merged_meta[k]) + float(v)
         elif k == "min_margin" and k in merged_meta:
@@ -537,6 +541,30 @@ def merge_two_actions(a: Action, b: Action, ctx: HiveContext) -> Optional[Action
                 merged_meta[k] = f"{merged_meta[k]}+{v}"
         elif k not in merged_meta:
             merged_meta[k] = v
+
+    def _extract_parts(act: Action) -> List[Dict[str, Any]]:
+        prev = act.meta.get("consolidation")
+        if isinstance(prev, dict) and isinstance(prev.get("parts"), list):
+            return list(prev["parts"])
+        return [
+            {
+                "mind": act.mind_name,
+                "target_id": act.target_id,
+                "legs": [(lg.src_id, round(float(lg.desired_ships), 1)) for lg in act.send_legs],
+                "ships": round(sum(float(lg.desired_ships) for lg in act.send_legs), 1),
+                "p0": round(float(act.initial_priority), 2),
+                "ship_merge": act.ship_merge,
+                "prio_merge": act.prio_merge,
+                "combine_only": bool(act.combine_only),
+                "desc": act.description,
+            }
+        ]
+
+    merged_meta["consolidation"] = {
+        "ship_mode": s_mode,
+        "prio_mode": p_mode,
+        "parts": _extract_parts(prim) + _extract_parts(sec),
+    }
 
     cb_a = prim.on_executed
     cb_b = sec.on_executed

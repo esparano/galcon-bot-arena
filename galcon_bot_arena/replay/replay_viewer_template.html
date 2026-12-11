@@ -46,24 +46,26 @@
     <!-- Main Viewer Card -->
     <div class="bg-[var(--card,#111827)] border border-[var(--border,#1e293b)] rounded-xl overflow-hidden shadow-sm">
       <!-- Scoreboard HUD -->
-      <div class="px-4 py-2.5 border-b border-[var(--border,#1e293b)] flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div class="flex items-center gap-2 min-w-0">
-          <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:#4A9EFF"></span>
-          <span id="hudP1Name" class="font-semibold truncate text-[var(--foreground,#e2e8f0)]">P1</span>
-          <span id="hudP1Stats" class="font-mono tabular-nums text-[var(--muted-foreground,#94a3b8)]"></span>
-          <span id="hudP1Val" class="hidden px-1.5 py-0.5 rounded font-mono tabular-nums text-[11px] font-semibold border"></span>
+      <div class="px-4 py-2 border-b border-[var(--border,#1e293b)] flex flex-col gap-1.5 text-xs">
+        <div class="grid grid-cols-2 items-center gap-3 h-6">
+          <div class="flex items-center gap-2 min-w-0 overflow-hidden">
+            <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:#4A9EFF"></span>
+            <span id="hudP1Name" class="font-semibold truncate min-w-0 text-[var(--foreground,#e2e8f0)]">P1</span>
+            <span id="hudP1Stats" class="font-mono tabular-nums whitespace-nowrap shrink-0 min-w-[118px] text-[var(--muted-foreground,#94a3b8)]"></span>
+            <span id="hudP1Val" class="hidden px-1.5 py-0.5 rounded font-mono tabular-nums text-[11px] font-semibold border whitespace-nowrap shrink-0 w-[78px] text-center"></span>
+          </div>
+          <div class="flex items-center justify-end gap-2 min-w-0 overflow-hidden">
+            <span id="hudP2Val" class="hidden px-1.5 py-0.5 rounded font-mono tabular-nums text-[11px] font-semibold border whitespace-nowrap shrink-0 w-[78px] text-center"></span>
+            <span id="hudP2Stats" class="font-mono tabular-nums whitespace-nowrap shrink-0 min-w-[118px] text-right text-[var(--muted-foreground,#94a3b8)]"></span>
+            <span id="hudP2Name" class="font-semibold truncate min-w-0 text-[var(--foreground,#e2e8f0)]">P2</span>
+            <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:#FF5C5C"></span>
+          </div>
         </div>
-        <div class="flex items-center gap-2 font-mono tabular-nums text-[var(--foreground,#e2e8f0)] font-medium">
-          <span id="hudStep">Step 0 / 100</span>
-          <span class="text-[var(--muted-foreground,#94a3b8)]">•</span>
-          <span id="hudTime">0.00s</span>
-          <span id="hudLastAction" class="hidden sm:inline px-2 py-0.5 rounded bg-[var(--background,#0b0f19)] border border-[var(--border,#1e293b)] text-[var(--muted-foreground,#94a3b8)]"></span>
-        </div>
-        <div class="flex items-center gap-2 min-w-0">
-          <span id="hudP2Val" class="hidden px-1.5 py-0.5 rounded font-mono tabular-nums text-[11px] font-semibold border"></span>
-          <span id="hudP2Stats" class="font-mono tabular-nums text-[var(--muted-foreground,#94a3b8)]"></span>
-          <span id="hudP2Name" class="font-semibold truncate text-[var(--foreground,#e2e8f0)]">P2</span>
-          <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:#FF5C5C"></span>
+        <div class="flex items-center justify-center gap-2 h-6 font-mono tabular-nums text-[var(--foreground,#e2e8f0)] font-medium overflow-hidden">
+          <span id="hudStep" class="whitespace-nowrap shrink-0 min-w-[104px] text-right">Step 0 / 100</span>
+          <span class="text-[var(--muted-foreground,#94a3b8)] shrink-0">•</span>
+          <span id="hudTime" class="whitespace-nowrap shrink-0 min-w-[52px] text-left">0.00s</span>
+          <span id="hudLastAction" class="hidden sm:inline-block w-[240px] max-w-[55vw] text-center truncate px-2 py-0.5 rounded bg-[var(--background,#0b0f19)] border border-[var(--border,#1e293b)] text-[var(--muted-foreground,#94a3b8)] shrink-0"></span>
         </div>
       </div>
 
@@ -79,9 +81,9 @@
       <div class="p-3.5 border-t border-[var(--border,#1e293b)] space-y-3">
         <!-- Ship Count Sparkline -->
         <div class="space-y-1">
-          <div class="flex items-center justify-between text-xs text-[var(--muted-foreground,#94a3b8)]">
-            <span>Total Ships Over Time (click or drag to scrub)</span>
-            <span id="hudFlockUnits" class="font-mono tabular-nums">0 ships in flight</span>
+          <div class="flex items-center justify-between gap-2 h-4 text-xs text-[var(--muted-foreground,#94a3b8)]">
+            <span class="truncate min-w-0">Total Ships Over Time (click or drag to scrub)</span>
+            <span id="hudFlockUnits" class="font-mono tabular-nums whitespace-nowrap shrink-0">0 ships in flight</span>
           </div>
           <div class="relative rounded-lg overflow-hidden border border-[var(--border,#1e293b)] bg-[var(--background,#0b0f19)] cursor-pointer">
             <canvas id="sparkCanvas" class="w-full h-14"></canvas>
@@ -90,9 +92,9 @@
 
         <!-- Estimated Value Sparkline (shown when replay includes per-side value estimates) -->
         <div id="valueSparkWrap" class="hidden space-y-1">
-          <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--muted-foreground,#94a3b8)]">
-            <span id="valueSparkTitle">Estimated Value by Both Sides (own POV, [-1, +1])</span>
-            <span id="hudValReadout" class="font-mono tabular-nums"></span>
+          <div class="flex items-center justify-between gap-2 h-4 text-xs text-[var(--muted-foreground,#94a3b8)]">
+            <span id="valueSparkTitle" class="truncate min-w-0">Estimated Value by Both Sides (own POV, [-1, +1])</span>
+            <span id="hudValReadout" class="font-mono tabular-nums whitespace-nowrap shrink-0"></span>
           </div>
           <div class="relative rounded-lg overflow-hidden border border-[var(--border,#1e293b)] bg-[var(--background,#0b0f19)] cursor-pointer">
             <canvas id="valueSparkCanvas" class="w-full h-16"></canvas>
@@ -101,16 +103,16 @@
 
         <!-- Transport Bar -->
         <div class="flex flex-wrap items-center gap-2">
-          <button id="btnPlay" class="px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--primary,#3b82f6)] text-[var(--primary-foreground,#ffffff)] hover:opacity-90 transition min-w-[74px]">
+          <button id="btnPlay" class="px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--primary,#3b82f6)] text-[var(--primary-foreground,#ffffff)] hover:opacity-90 transition min-w-[74px] whitespace-nowrap shrink-0">
             Pause
           </button>
-          <button id="btnPrev" class="px-2.5 py-1.5 rounded-lg text-xs font-mono bg-[var(--secondary,#1e293b)] text-[var(--secondary-foreground,#cbd5e1)] border border-[var(--border,#334155)] hover:opacity-85" title="Previous 0.05s substep (Shift: 0.25s tick)">
+          <button id="btnPrev" class="px-2.5 py-1.5 rounded-lg text-xs font-mono bg-[var(--secondary,#1e293b)] text-[var(--secondary-foreground,#cbd5e1)] border border-[var(--border,#334155)] hover:opacity-85 whitespace-nowrap shrink-0" title="Previous 0.05s substep (Shift: 0.25s tick)">
             ◀
           </button>
-          <button id="btnNext" class="px-2.5 py-1.5 rounded-lg text-xs font-mono bg-[var(--secondary,#1e293b)] text-[var(--secondary-foreground,#cbd5e1)] border border-[var(--border,#334155)] hover:opacity-85" title="Next 0.05s substep (Shift: 0.25s tick)">
+          <button id="btnNext" class="px-2.5 py-1.5 rounded-lg text-xs font-mono bg-[var(--secondary,#1e293b)] text-[var(--secondary-foreground,#cbd5e1)] border border-[var(--border,#334155)] hover:opacity-85 whitespace-nowrap shrink-0" title="Next 0.05s substep (Shift: 0.25s tick)">
             ▶
           </button>
-          <button id="btnRestart" class="px-2.5 py-1.5 rounded-lg text-xs bg-[var(--secondary,#1e293b)] text-[var(--secondary-foreground,#cbd5e1)] border border-[var(--border,#334155)] hover:opacity-85" title="Restart">
+          <button id="btnRestart" class="px-2.5 py-1.5 rounded-lg text-xs bg-[var(--secondary,#1e293b)] text-[var(--secondary-foreground,#cbd5e1)] border border-[var(--border,#334155)] hover:opacity-85 whitespace-nowrap shrink-0" title="Restart">
             ↺
           </button>
 
@@ -159,6 +161,10 @@
               <input id="chkGrid" type="checkbox" class="accent-[var(--primary,#3b82f6)]" />
               8×8 policy grid
             </label>
+            <label id="chkMindSuggestionsWrap" class="hidden flex items-center gap-1.5 cursor-pointer select-none">
+              <input id="chkMindSuggestions" type="checkbox" checked class="accent-[var(--primary,#3b82f6)]" />
+              Mind suggestions
+            </label>
           </div>
           <div class="flex items-center gap-2 font-mono text-[11px]">
             <span>Space: Play</span>
@@ -171,19 +177,40 @@
       </div>
     </div>
 
-    <!-- Compact Match Summary -->
-    <div class="bg-[var(--card,#111827)] border border-[var(--border,#1e293b)] rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3">
-      <div class="space-y-0.5 min-w-0">
-        <div id="infoCategory" class="text-xs font-mono uppercase tracking-wider text-[var(--muted-foreground,#94a3b8)]"></div>
-        <h2 id="infoTitle" class="text-sm font-semibold text-[var(--foreground,#e2e8f0)]"></h2>
-        <p id="infoSubtitle" class="text-xs text-[var(--muted-foreground,#94a3b8)]"></p>
-      </div>
-      <div class="flex flex-wrap items-center gap-2 text-xs">
-        <div class="px-3 py-2 rounded-lg bg-[var(--background,#0b0f19)] border border-[var(--border,#1e293b)]">
-          <div class="text-[var(--muted-foreground,#94a3b8)]">Seed / Peak Units</div>
-          <div id="infoSeedUnits" class="font-mono font-semibold text-[var(--foreground,#e2e8f0)] mt-0.5"></div>
+    <!-- HiveMind Deliberation Panel (auto-shown when replay includes per-step decision traces) -->
+    <div id="mindPanelWrap" class="hidden bg-[var(--card,#111827)] border border-[var(--border,#1e293b)] rounded-xl overflow-hidden shadow-sm">
+      <div class="px-4 py-2.5 border-b border-[var(--border,#1e293b)] flex flex-wrap items-center justify-between gap-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <h2 class="text-xs font-semibold uppercase tracking-wider text-[var(--foreground,#e2e8f0)]">
+            HiveMind Suggested Actions
+          </h2>
+          <span id="mindTickBadge" class="px-2 py-0.5 rounded font-mono text-[11px] bg-[var(--background,#0b0f19)] border border-[var(--border,#334155)] text-[var(--muted-foreground,#94a3b8)]"></span>
+          <span class="text-[11px] text-[var(--muted-foreground,#94a3b8)] hidden sm:inline">(hover a row to isolate on map)</span>
         </div>
-        <div class="px-3 py-2 rounded-lg bg-[var(--background,#0b0f19)] border border-[var(--border,#1e293b)]">
+        <div class="flex flex-wrap items-center gap-2">
+          <div id="mindPlayerBtns" class="hidden flex items-center gap-1"></div>
+          <div id="mindRoundBtns" class="flex items-center gap-1"></div>
+        </div>
+      </div>
+      <!-- Selected Action Summary -->
+      <div id="mindSelectedSummary" class="px-4 py-2 border-b border-[var(--border,#1e293b)] bg-[rgba(16,185,129,0.06)] text-xs"></div>
+      <!-- Ranked Candidate List -->
+      <div id="mindCandList" class="divide-y divide-[var(--border,#1e293b)] max-h-[380px] overflow-y-auto"></div>
+    </div>
+
+    <!-- Compact Match Summary -->
+    <div class="bg-[var(--card,#111827)] border border-[var(--border,#1e293b)] rounded-xl p-3.5 flex flex-wrap md:flex-nowrap items-center justify-between gap-3">
+      <div class="space-y-0.5 min-w-0 flex-1">
+        <div id="infoCategory" class="text-xs font-mono uppercase tracking-wider text-[var(--muted-foreground,#94a3b8)] truncate min-h-[16px]"></div>
+        <h2 id="infoTitle" class="text-sm font-semibold text-[var(--foreground,#e2e8f0)] truncate min-h-[20px]"></h2>
+        <p id="infoSubtitle" class="text-xs text-[var(--muted-foreground,#94a3b8)] truncate min-h-[16px]"></p>
+      </div>
+      <div class="flex items-center gap-2 text-xs shrink-0">
+        <div class="px-3 py-2 rounded-lg bg-[var(--background,#0b0f19)] border border-[var(--border,#1e293b)] whitespace-nowrap">
+          <div class="text-[var(--muted-foreground,#94a3b8)]">Seed / Peak Units</div>
+          <div id="infoSeedUnits" class="font-mono font-semibold tabular-nums text-[var(--foreground,#e2e8f0)] mt-0.5"></div>
+        </div>
+        <div class="px-3 py-2 rounded-lg bg-[var(--background,#0b0f19)] border border-[var(--border,#1e293b)] whitespace-nowrap">
           <div class="text-[var(--muted-foreground,#94a3b8)]">Outcome</div>
           <div id="infoOutcome" class="font-semibold text-[var(--foreground,#e2e8f0)] mt-0.5"></div>
         </div>
@@ -259,7 +286,20 @@
     const elChkCounts = document.getElementById('chkCounts');
     const elChkProd = document.getElementById('chkProd');
     const elChkGrid = document.getElementById('chkGrid');
+    const elChkMindSuggestionsWrap = document.getElementById('chkMindSuggestionsWrap');
+    const elChkMindSuggestions = document.getElementById('chkMindSuggestions');
+    const elMindPanelWrap = document.getElementById('mindPanelWrap');
+    const elMindTickBadge = document.getElementById('mindTickBadge');
+    const elMindPlayerBtns = document.getElementById('mindPlayerBtns');
+    const elMindRoundBtns = document.getElementById('mindRoundBtns');
+    const elMindSelectedSummary = document.getElementById('mindSelectedSummary');
+    const elMindCandList = document.getElementById('mindCandList');
     const elBannerAfter = document.getElementById('bannerAfter');
+
+    let activeTracePlayer = '1';
+    let activeTraceRound = 0;
+    let hoveredCandIdx = -1;
+    let lastTraceRenderKey = '';
 
     function ownerColor(owner) {
       if (owner === 1) return COLOR_P1;
@@ -318,11 +358,19 @@
       elScrubber.max = String(r.frames.length - 1);
       elScrubber.value = '0';
 
-      document.getElementById('hudP1Name').textContent = r.p1_name;
-      document.getElementById('hudP2Name').textContent = r.p2_name;
+      const elP1Name = document.getElementById('hudP1Name');
+      const elP2Name = document.getElementById('hudP2Name');
+      elP1Name.textContent = r.p1_name;
+      elP1Name.title = r.p1_name;
+      elP2Name.textContent = r.p2_name;
+      elP2Name.title = r.p2_name;
       document.getElementById('infoCategory').textContent = r.category;
-      document.getElementById('infoTitle').textContent = r.title;
-      document.getElementById('infoSubtitle').textContent = r.subtitle;
+      const elInfoTitle = document.getElementById('infoTitle');
+      const elInfoSub = document.getElementById('infoSubtitle');
+      elInfoTitle.textContent = r.title;
+      elInfoTitle.title = r.title;
+      elInfoSub.textContent = r.subtitle;
+      elInfoSub.title = r.subtitle;
       const redirNote = r.redirects
         ? ` • ${r.redirects[0]}/${r.redirects[1]} redirs`
         : '';
@@ -332,16 +380,451 @@
         r.winner === 2 ? `${r.p2_name} wins` : 'Draw';
 
       bakeSmoothedVelocityAngles(r, currentIdx);
+      const hasTraces = replayHasTraces(r);
+      if (elMindPanelWrap) elMindPanelWrap.classList.toggle('hidden', !hasTraces);
+      if (elChkMindSuggestionsWrap) elChkMindSuggestionsWrap.classList.toggle('hidden', !hasTraces);
+      activeTracePlayer = defaultTracePlayer(r);
+      activeTraceRound = 0;
+      hoveredCandIdx = -1;
+      lastTraceRenderKey = '';
+
       const hasVals = replayHasValues(r);
       if (valueSparkWrap) valueSparkWrap.classList.toggle('hidden', !hasVals);
       if (elHudP1Val) elHudP1Val.classList.toggle('hidden', !hasVals);
       if (elHudP2Val) elHudP2Val.classList.toggle('hidden', !hasVals);
       if (elValueSparkTitle) {
         const thr = getResignThreshold(r);
-        elValueSparkTitle.textContent = r.value_label || `Estimated Value by Both Sides (own POV, [-1, +1] • resign ≤ ${thr.toFixed(2)})`;
+        const titleTxt = r.value_label || `Estimated Value by Both Sides (own POV, [-1, +1] • resign ≤ ${thr.toFixed(2)})`;
+        elValueSparkTitle.textContent = titleTxt;
+        elValueSparkTitle.title = titleTxt;
       }
       buildTabs();
       renderAll();
+    }
+
+    function replayHasTraces(r) {
+      return Boolean(r && r.traces && Object.keys(r.traces).length > 0);
+    }
+
+    function replayTracePlayers(r) {
+      if (!replayHasTraces(r)) return [];
+      const found = new Set();
+      Object.values(r.traces).forEach(st => {
+        if (st['1']) found.add('1');
+        if (st['2']) found.add('2');
+      });
+      return Array.from(found).sort();
+    }
+
+    function defaultTracePlayer(r) {
+      const ps = replayTracePlayers(r);
+      return ps.length ? ps[0] : '1';
+    }
+
+    function getActiveTraceStepKey(r, f0Idx) {
+      if (!r || !r.frames || !r.frames.length) return '1';
+      const f0 = r.frames[Math.min(f0Idx, r.frames.length - 1)];
+      // Frame 0 (Step 0, t=0.00s) previews Tick 0's decision (stored at step_key='1')
+      const k = f0.k === 0 ? 1 : f0.k;
+      return String(k);
+    }
+
+    function getActivePlayerTrace(r, f0Idx) {
+      if (!replayHasTraces(r)) return null;
+      const stepKey = getActiveTraceStepKey(r, f0Idx);
+      const st = r.traces[stepKey];
+      if (!st) return null;
+      const tr = st[activeTracePlayer] || st['1'] || st['2'] || null;
+      return tr ? { stepKey, tr } : null;
+    }
+
+    function mindColor(mindName, isConsolidated) {
+      if (isConsolidated) return '#34d399'; // emerald for consolidated
+      const m = String(mindName || '');
+      if (m.startsWith('Expand')) return '#38bdf8';       // sky
+      if (m.startsWith('Feed')) return '#2dd4bf';         // teal
+      if (m.startsWith('Defend') || m.startsWith('FloatDef')) return '#fbbf24'; // amber
+      if (m.startsWith('Attack') || m.startsWith('Snipe') || m.startsWith('Exploit')) return '#fb7185'; // rose
+      if (m.startsWith('Float') || m.startsWith('Evac')) return '#a78bfa'; // violet
+      return '#94a3b8';
+    }
+
+    function escapeHtml(s) {
+      return String(s || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function formatActionRoute(c) {
+      if (c.ty === 'pass') return 'PASS (hold)';
+      const dst = c.tid !== null && c.tid !== undefined ? `P${c.tid}` : '?';
+      if (c.ty === 'send') {
+        const srcs = (c.lg || []).map(l => `P${l[1]}(${Math.round(l[2])}s)`).join('+');
+        return `${srcs || '?'} → ${dst} (${Math.round(c.sh)}s)`;
+      }
+      if (c.ty === 'redirect') {
+        const fls = (c.fl || []).map(f => `F${f[0]}`).join('+');
+        return `↪ ${fls || 'fleet'} → ${dst} (${Math.round(c.sh)}s)`;
+      }
+      return `${c.ty} → ${dst}`;
+    }
+
+    function drawMindSuggestions(ctx, r, f0Idx, wx, wy, scale, dpr) {
+      if (!elChkMindSuggestions || !elChkMindSuggestions.checked) return;
+      const info = getActivePlayerTrace(r, f0Idx);
+      if (!info || !info.tr || !info.tr.rs || !info.tr.rs.length) return;
+      const rIdx = Math.max(0, Math.min(info.tr.rs.length - 1, activeTraceRound));
+      const rd = info.tr.rs[rIdx];
+      if (!rd || !rd.c || !rd.c.length) return;
+
+      // Collect non-pass candidates to visualize (top 6 + any selected + any hovered)
+      const visIdxs = [];
+      for (let i = 0; i < rd.c.length; i++) {
+        const c = rd.c[i];
+        if (c.ty === 'pass') continue;
+        if (visIdxs.length < 6 || c.sel === 1 || i === hoveredCandIdx) {
+          visIdxs.push(i);
+        }
+      }
+      if (!visIdxs.length) return;
+
+      // Track curves per (srcKey -> dstIdx) so overlapping arrows (e.g. P1->P10 90s vs P1->P10 2s) fan apart cleanly!
+      const pairCounts = {};
+      const pairSeen = {};
+      visIdxs.forEach(ci => {
+        const c = rd.c[ci];
+        if (c.ty === 'send' && c.lg && c.ti !== null && c.ti !== undefined) {
+          c.lg.forEach(l => {
+            const pk = `${l[0]}:${c.ti}`;
+            pairCounts[pk] = (pairCounts[pk] || 0) + 1;
+          });
+        }
+      });
+
+      // Draw non-selected first, then selected / hovered on top
+      const drawOrder = visIdxs.slice().sort((a, b) => {
+        const sa = (a === hoveredCandIdx ? 2 : (rd.c[a].sel ? 1 : 0));
+        const sb = (b === hoveredCandIdx ? 2 : (rd.c[b].sel ? 1 : 0));
+        return sa - sb;
+      });
+
+      function drawArrowWithLabel(sx, sy, sr, tx, ty, tr, col, isSel, isHover, isDim, bowPx, labelText) {
+        const dx = tx - sx;
+        const dy = ty - sy;
+        const dist = Math.hypot(dx, dy);
+        if (dist < 4) return;
+        const ux = dx / dist;
+        const uy = dy / dist;
+        const startX = sx + ux * (sr + 2 * dpr);
+        const startY = sy + uy * (sr + 2 * dpr);
+        const endX = tx - ux * (tr + 4 * dpr);
+        const endY = ty - uy * (tr + 4 * dpr);
+        const nx = -uy;
+        const ny = ux;
+        const cpx = (startX + endX) * 0.5 + nx * bowPx;
+        const cpy = (startY + endY) * 0.5 + ny * bowPx;
+
+        const baseAlpha = isHover ? 0.98 : (isDim ? 0.14 : (isSel ? 0.92 : 0.48));
+        const lw = (isHover ? 3.2 : (isSel ? 2.6 : 1.5)) * dpr;
+
+        ctx.save();
+        if (isSel || isHover) {
+          ctx.shadowColor = col;
+          ctx.shadowBlur = 8 * dpr;
+        }
+        ctx.strokeStyle = col;
+        ctx.globalAlpha = baseAlpha;
+        ctx.lineWidth = lw;
+        if (!isSel && !isHover) ctx.setLineDash([5.5 * dpr, 4.5 * dpr]);
+        ctx.beginPath();
+        ctx.moveTo(startX, startY);
+        ctx.quadraticCurveTo(cpx, cpy, endX, endY);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Arrowhead
+        const tang = Math.atan2(endY - cpy, endX - cpx);
+        const head = (isSel || isHover ? 8.0 : 6.0) * dpr;
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.moveTo(endX, endY);
+        ctx.lineTo(endX - head * Math.cos(tang - 0.38), endY - head * Math.sin(tang - 0.38));
+        ctx.lineTo(endX - head * Math.cos(tang + 0.38), endY - head * Math.sin(tang + 0.38));
+        ctx.closePath();
+        ctx.fill();
+        ctx.shadowBlur = 0;
+
+        // Pill badge at quadratic midpoint (t=0.5)
+        if (labelText && !isDim) {
+          const mx = 0.25 * startX + 0.5 * cpx + 0.25 * endX;
+          const my = 0.25 * startY + 0.5 * cpy + 0.25 * endY;
+          ctx.font = `${isSel || isHover ? '700' : '600'} ${Math.round((isSel || isHover ? 9.5 : 8.5) * dpr)}px ui-monospace, monospace`;
+          const tw = ctx.measureText(labelText).width;
+          const bw = tw + 8 * dpr;
+          const bh = 14 * dpr;
+          ctx.globalAlpha = isSel || isHover ? 0.92 : 0.72;
+          ctx.fillStyle = 'rgba(9, 13, 24, 0.88)';
+          ctx.strokeStyle = col;
+          ctx.lineWidth = (isSel || isHover ? 1.3 : 0.9) * dpr;
+          ctx.beginPath();
+          ctx.roundRect(mx - bw * 0.5, my - bh * 0.5, bw, bh, 4 * dpr);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = isSel || isHover ? '#ffffff' : '#e2e8f0';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(labelText, mx, my + 0.5 * dpr);
+        }
+        ctx.restore();
+      }
+
+      drawOrder.forEach(ci => {
+        const c = rd.c[ci];
+        if (c.ti === null || c.ti === undefined) return;
+        const tp = r.planets[c.ti];
+        if (!tp) return;
+        const tx = wx(tp[1]);
+        const ty = wy(tp[2]);
+        const tr = tp[4] * scale;
+        const isSel = c.sel === 1;
+        const isHover = ci === hoveredCandIdx;
+        const isDim = hoveredCandIdx >= 0 && !isHover;
+        const isCons = Boolean(c.cb);
+        const col = mindColor(c.m, isCons);
+        const tag = `${isSel ? '★' : ''}#${ci + 1} ${isCons ? c.ms.map(x => x.slice(0, 4)).join('+') : c.m.slice(0, 6)} ${Math.round(c.sh)}s (${c.p.toFixed(1)})`;
+
+        if (c.ty === 'send' && c.lg) {
+          c.lg.forEach((l, li) => {
+            const sp = r.planets[l[0]];
+            if (!sp) return;
+            const pk = `${l[0]}:${c.ti}`;
+            const cnt = pairCounts[pk] || 1;
+            const slot = pairSeen[pk] || 0;
+            pairSeen[pk] = slot + 1;
+            const bow = cnt > 1 ? ((slot - (cnt - 1) * 0.5) * 24 * dpr) : 0;
+            drawArrowWithLabel(wx(sp[1]), wy(sp[2]), sp[4] * scale, tx, ty, tr, col, isSel, isHover, isDim, bow, li === 0 ? tag : '');
+          });
+        } else if (c.ty === 'redirect' && c.fl) {
+          c.fl.forEach((f, fi) => {
+            const fx = wx(f[1]);
+            const fy = wy(f[2]);
+            drawArrowWithLabel(fx, fy, 4 * dpr, tx, ty, tr, col, isSel, isHover, isDim, 14 * dpr, fi === 0 ? tag : '');
+          });
+        }
+      });
+    }
+
+    function renderMindPanel() {
+      const r = REPLAYS[currentIdx];
+      if (!r || !elMindPanelWrap || !replayHasTraces(r)) return;
+      const maxIdx = r.frames.length - 1;
+      const f0Idx = Math.min(maxIdx, Math.floor(playFrame));
+      const stepKey = getActiveTraceStepKey(r, f0Idx);
+      const players = replayTracePlayers(r);
+      if (players.length && !players.includes(activeTracePlayer)) {
+        activeTracePlayer = players[0];
+      }
+      const info = getActivePlayerTrace(r, f0Idx);
+      const rsLen = info && info.tr && info.tr.rs ? info.tr.rs.length : 0;
+      if (activeTraceRound >= rsLen) activeTraceRound = 0;
+
+      const renderKey = `${currentIdx}:${stepKey}:${activeTracePlayer}:${activeTraceRound}`;
+      if (renderKey === lastTraceRenderKey) return;
+      lastTraceRenderKey = renderKey;
+      hoveredCandIdx = -1;
+
+      // Player switcher buttons (when both sides have traces)
+      if (elMindPlayerBtns) {
+        if (players.length > 1) {
+          elMindPlayerBtns.classList.remove('hidden');
+          elMindPlayerBtns.innerHTML = '';
+          players.forEach(pStr => {
+            const btn = document.createElement('button');
+            const active = pStr === activeTracePlayer;
+            const pName = pStr === '1' ? `P1 (${r.p1_name})` : `P2 (${r.p2_name})`;
+            btn.className = `px-2 py-0.5 rounded text-[11px] font-mono border transition ${
+              active
+                ? 'bg-[var(--primary,#3b82f6)] text-white border-[var(--primary,#3b82f6)]'
+                : 'bg-[var(--background,#0b0f19)] text-[var(--muted-foreground,#94a3b8)] border-[var(--border,#334155)] hover:text-white'
+            }`;
+            btn.textContent = pName;
+            btn.onclick = () => {
+              activeTracePlayer = pStr;
+              activeTraceRound = 0;
+              lastTraceRenderKey = '';
+              renderAll();
+            };
+            elMindPlayerBtns.appendChild(btn);
+          });
+        } else {
+          elMindPlayerBtns.classList.add('hidden');
+        }
+      }
+
+      if (!info || !info.tr || !info.tr.rs || !info.tr.rs.length) {
+        if (elMindTickBadge) elMindTickBadge.textContent = `Step ${stepKey} • no trace`;
+        if (elMindRoundBtns) elMindRoundBtns.innerHTML = '';
+        if (elMindSelectedSummary) elMindSelectedSummary.innerHTML = '<span class="text-[var(--muted-foreground,#94a3b8)]">No deliberation trace recorded for this step.</span>';
+        if (elMindCandList) elMindCandList.innerHTML = '';
+        return;
+      }
+
+      const tr = info.tr;
+      const tickNum = tr.tk;
+      if (elMindTickBadge) {
+        elMindTickBadge.textContent = `Tick ${tickNum} (Step ${stepKey} • ${(tickNum * r.tick_seconds).toFixed(2)}s) • P${tr.p}`;
+      }
+
+      // Round selector pills
+      if (elMindRoundBtns) {
+        elMindRoundBtns.innerHTML = '';
+        tr.rs.forEach((rd, idx) => {
+          const btn = document.createElement('button');
+          const active = idx === activeTraceRound;
+          const hasWinner = rd.ci >= 0;
+          btn.className = `px-2 py-0.5 rounded text-[11px] font-mono border transition ${
+            active
+              ? 'bg-[var(--secondary,#1e293b)] text-white border-[var(--primary,#3b82f6)]'
+              : 'bg-[var(--background,#0b0f19)] text-[var(--muted-foreground,#94a3b8)] border-[var(--border,#334155)] hover:text-white'
+          }`;
+          btn.textContent = `R${rd.r}${hasWinner ? ' ★' : ''}`;
+          btn.onclick = () => {
+            activeTraceRound = idx;
+            lastTraceRenderKey = '';
+            renderAll();
+          };
+          elMindRoundBtns.appendChild(btn);
+        });
+      }
+
+      // Final Selected Action(s) summary across all rounds on this tick
+      if (elMindSelectedSummary) {
+        const winners = [];
+        tr.rs.forEach(rd => {
+          if (rd.ci >= 0 && rd.c[rd.ci]) winners.push({ r: rd.r, act: rd.c[rd.ci] });
+        });
+        if (!winners.length) {
+          elMindSelectedSummary.innerHTML =
+            '<span class="font-mono text-[var(--muted-foreground,#94a3b8)]">Selected: <strong>PASS</strong> (no action exceeded Pass floor)</span>';
+        } else {
+          elMindSelectedSummary.innerHTML = winners.map(({ r: rNum, act }) => {
+            const isCons = Boolean(act.cb);
+            const col = mindColor(act.m, isCons);
+            const mindsTxt = (act.ms || [act.m]).join(' + ');
+            const combBadge = isCons
+              ? `<span class="ml-1.5 px-1.5 py-0.5 rounded text-[10px] font-mono bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">COMBINED (${escapeHtml(act.cb.sm)} ships • ${escapeHtml(act.cb.pm)} prio)</span>`
+              : '';
+            return `<div class="flex flex-wrap items-center justify-between gap-2 py-0.5">
+              <div class="flex flex-wrap items-center gap-1.5 min-w-0">
+                <span class="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">SELECTED R${rNum}</span>
+                <span class="px-1.5 py-0.5 rounded text-[11px] font-semibold" style="background:${col}22;color:${col};border:1px solid ${col}55">${escapeHtml(mindsTxt)}</span>
+                <span class="font-mono font-semibold text-white">${escapeHtml(formatActionRoute(act))}</span>
+                ${combBadge}
+              </div>
+              <div class="font-mono text-[11px] tabular-nums shrink-0 text-emerald-300">
+                p0 ${act.p0.toFixed(1)} → <strong class="text-white">${act.p.toFixed(1)}</strong>
+              </div>
+            </div>`;
+          }).join('');
+        }
+      }
+
+      // Ranked Candidates list for active round
+      if (elMindCandList) {
+        const rd = tr.rs[activeTraceRound];
+        elMindCandList.innerHTML = '';
+        rd.c.forEach((c, idx) => {
+          const isSel = c.sel === 1;
+          const isCons = Boolean(c.cb);
+          const col = mindColor(c.m, isCons);
+          const row = document.createElement('div');
+          row.className = `px-4 py-2.5 text-xs transition cursor-pointer ${
+            isSel
+              ? 'bg-[rgba(52,211,153,0.08)] border-l-2 border-l-emerald-400'
+              : 'hover:bg-[rgba(148,163,184,0.06)] border-l-2 border-l-transparent'
+          }`;
+
+          // Mind badges
+          const mindPills = (c.ms || [c.m]).map(mn => {
+            const mc = mindColor(mn, false);
+            return `<span class="px-1.5 py-0.5 rounded text-[10px] font-semibold" style="background:${mc}20;color:${mc};border:1px solid ${mc}44">${escapeHtml(mn)}</span>`;
+          }).join('<span class="text-[10px] text-slate-500 mx-0.5">+</span>');
+
+          // Opinions chips
+          const opsHtml = (c.op && c.op.length)
+            ? `<div class="flex flex-wrap items-center gap-1 mt-1.5">${c.op.map(op => {
+                const pos = op[1] >= 0;
+                const oc = pos ? 'bg-sky-500/15 text-sky-300 border-sky-500/30' : 'bg-rose-500/15 text-rose-300 border-rose-500/30';
+                return `<span class="px-1.5 py-0.5 rounded text-[10px] font-mono border ${oc}" title="${escapeHtml(op[2])}">${escapeHtml(op[0])} ${pos ? '+' : ''}${op[1].toFixed(1)} <span class="opacity-70">(${escapeHtml(op[2])})</span></span>`;
+              }).join('')}</div>`
+            : '';
+
+          // Consolidation / combination details box
+          let combHtml = '';
+          if (isCons && c.cb && c.cb.pt && c.cb.pt.length) {
+            const partsRows = c.cb.pt.map((pt, pi) => {
+              const pc = mindColor(pt.m, false);
+              const legsTxt = (pt.lg || []).map(l => `P${l[0]}:${Math.round(l[1])}s`).join(', ');
+              const coTag = pt.co ? ' <span class="text-[9px] uppercase px-1 rounded bg-slate-700/70 text-slate-300">combine-only</span>' : '';
+              return `<div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <div class="flex flex-wrap items-center gap-1.5 min-w-0">
+                  <span class="font-mono text-slate-500">${pi === 0 ? '•' : '+'}</span>
+                  <span class="font-semibold" style="color:${pc}">${escapeHtml(pt.m)}</span>${coTag}
+                  <span class="font-mono text-slate-300">${escapeHtml(legsTxt)} → P${pt.tid}</span>
+                  <span class="text-slate-400 truncate max-w-[340px]" title="${escapeHtml(pt.d)}">— ${escapeHtml(pt.d)}</span>
+                </div>
+                <div class="font-mono text-slate-300 tabular-nums shrink-0">
+                  p0 ${pt.p0.toFixed(1)} <span class="text-[10px] text-slate-500">(${escapeHtml(pt.sm)}/${escapeHtml(pt.pm)})</span>
+                </div>
+              </div>`;
+            }).join('');
+            combHtml = `<div class="mt-2 p-2 rounded-lg bg-[var(--background,#0b0f19)] border border-emerald-500/30 space-y-1">
+              <div class="flex items-center justify-between text-[10px] font-mono uppercase tracking-wider text-emerald-300">
+                <span>Action Combination Details</span>
+                <span>ship_merge: ${escapeHtml(c.cb.sm)} • prio_merge: ${escapeHtml(c.cb.pm)}</span>
+              </div>
+              ${partsRows}
+            </div>`;
+          }
+
+          const delta = c.p - c.p0;
+          const deltaStr = Math.abs(delta) > 0.01 ? ` (${delta >= 0 ? '+' : ''}${delta.toFixed(1)})` : '';
+
+          row.innerHTML = `
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex flex-wrap items-center gap-1.5 min-w-0">
+                <span class="font-mono font-bold w-6 text-[11px] ${isSel ? 'text-emerald-300' : 'text-[var(--muted-foreground,#94a3b8)]'}">#${idx + 1}</span>
+                ${isSel ? '<span class="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">SELECTED</span>' : ''}
+                ${mindPills}
+                <span class="font-mono font-semibold text-[var(--foreground,#e2e8f0)]">${escapeHtml(formatActionRoute(c))}</span>
+                ${isCons ? '<span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-emerald-500/15 text-emerald-300 border border-emerald-500/35">CONSOLIDATED</span>' : ''}
+              </div>
+              <div class="font-mono text-[11px] tabular-nums shrink-0">
+                <span class="text-[var(--muted-foreground,#94a3b8)]">p0 ${c.p0.toFixed(1)}${deltaStr} →</span>
+                <span class="font-bold ml-1" style="color:${isSel ? '#34d399' : col}">${c.p.toFixed(1)}</span>
+              </div>
+            </div>
+            <div class="text-[11px] text-[var(--muted-foreground,#94a3b8)] mt-0.5 truncate pl-7" title="${escapeHtml(c.d)}">${escapeHtml(c.d)}</div>
+            <div class="pl-7">${opsHtml}${combHtml}</div>
+          `;
+
+          row.addEventListener('mouseenter', () => {
+            if (hoveredCandIdx !== idx) {
+              hoveredCandIdx = idx;
+              renderArenas();
+            }
+          });
+          row.addEventListener('mouseleave', () => {
+            if (hoveredCandIdx !== -1) {
+              hoveredCandIdx = -1;
+              renderArenas();
+            }
+          });
+          elMindCandList.appendChild(row);
+        });
+      }
     }
 
     function getResignThreshold(r) {
@@ -1013,6 +1496,9 @@
         ctx.restore();
       }
 
+      // Draw HiveMind suggested action vectors & priority badges on the map
+      drawMindSuggestions(ctx, r, f0Idx, wx, wy, scale, dpr);
+
       if (f0Idx >= maxIdx) {
         bannerEl.classList.remove('hidden');
         if (r.winner === 1) {
@@ -1060,9 +1546,9 @@
           const p1Warn = (v1 !== null && v1 <= thr) ? ' ⚠' : '';
           const p2Warn = (v2 !== null && v2 <= thr) ? ' ⚠' : '';
           elHudValReadout.innerHTML =
-            `<span style="color:${COLOR_P1}">P1: ${formatSignedVal(v1)}${p1Warn}</span>` +
+            `<span class="inline-block min-w-[78px] text-right" style="color:${COLOR_P1}">P1: ${formatSignedVal(v1)}${p1Warn}</span>` +
             ` <span style="opacity:0.45">•</span> ` +
-            `<span style="color:${COLOR_P2}">P2: ${formatSignedVal(v2)}${p2Warn}</span>` +
+            `<span class="inline-block min-w-[78px] text-right" style="color:${COLOR_P2}">P2: ${formatSignedVal(v2)}${p2Warn}</span>` +
             ` <span style="opacity:0.45">•</span> ` +
             `<span style="color:#fb7185">thresh ${thr.toFixed(2)}</span>`;
         }
@@ -1091,6 +1577,7 @@
         elAct.textContent = 'pass';
         elAct.style.color = 'var(--muted-foreground, #94a3b8)';
       }
+      elAct.title = elAct.textContent;
     }
 
     function renderSparkline() {
@@ -1265,6 +1752,7 @@
     }
 
     function renderAll() {
+      renderMindPanel();
       renderArenas();
       renderSparkline();
       renderValueSparkline();
@@ -1337,6 +1825,9 @@
     elSpeed.onchange = () => {
       speed = parseFloat(elSpeed.value) || 1.0;
     };
+    if (elChkMindSuggestions) {
+      elChkMindSuggestions.onchange = () => renderArenas();
+    }
 
     function scrubCanvasFromEvent(e, targetCanvas, padLeftPx = 0, padRightPx = 0) {
       const r = REPLAYS[currentIdx];

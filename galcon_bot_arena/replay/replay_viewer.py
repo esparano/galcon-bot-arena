@@ -427,6 +427,126 @@ def _sim_compact_snapshot(
     )
 
 
+def _serialize_decision_trace(
+    trace: Any,
+    sim: GalconSim,
+    pid_to_idx: Dict[int, int],
+    ox: float,
+    oy: float,
+    max_cands: int = 12,
+) -> Optional[Dict[str, Any]]:
+    """Serialize a HiveMind ``DecisionTrace`` into a compact JSON-ready dict for the replay viewer."""
+    if trace is None:
+        return None
+    raw_rounds = getattr(trace, "rounds", None)
+    if not raw_rounds:
+        cands0 = list(getattr(trace, "candidates", ()) or ())
+        chosen0 = list(getattr(trace, "chosen", ()) or ())
+        if not cands0 and not chosen0:
+            return None
+        raw_rounds = [(cands0, chosen0[0] if chosen0 else None)]
+
+    def _ser_action(act: Any, is_sel: bool) -> Dict[str, Any]:
+        tid = getattr(act, "target_id", None)
+        t_idx = int(pid_to_idx[tid]) if (tid is not None and tid in pid_to_idx) else None
+        aty = str(getattr(act, "action_type", "pass"))
+        legs_out: List[List[Any]] = []
+        fls_out: List[List[Any]] = []
+        tot_sh = 0.0
+        if aty == "send":
+            for lg in getattr(act, "send_legs", ()) or ():
+                sid = int(lg.src_id)
+                s_idx = int(pid_to_idx[sid]) if sid in pid_to_idx else -1
+                sh = round(float(lg.desired_ships), 1)
+                tot_sh += sh
+                legs_out.append([s_idx, sid, sh])
+        elif aty == "redirect":
+            for fid in getattr(act, "fleet_ids", ()) or ():
+                fl = sim.fleets.get(int(fid))
+                if fl is None:
+                    continue
+                sh = round(float(fl.ships), 1)
+                tot_sh += sh
+                old_idx = int(pid_to_idx.get(fl.target, -1))
+                fls_out.append([
+                    int(fl.id),
+                    round(float(fl.x - ox), 1),
+                    round(float(fl.y - oy), 1),
+                    old_idx,
+                    sh,
+                ])
+        contrib_fn = getattr(act, "contributing_minds", None)
+        minds = list(contrib_fn()) if callable(contrib_fn) else [str(getattr(act, "mind_name", ""))]
+        ops_out = [
+            [str(op.mind), round(float(op.delta), 2), str(op.reason)]
+            for op in (getattr(act, "opinions", ()) or ())
+            if abs(float(op.delta)) > 1e-4
+        ]
+        p0 = round(float(getattr(act, "initial_priority", 0.0)), 2)
+        p_tot = round(float(act.overall_priority()), 2) if hasattr(act, "overall_priority") else p0
+        rec: Dict[str, Any] = {
+            "m": str(getattr(act, "mind_name", "")),
+            "ms": minds,
+            "ty": aty,
+            "ti": t_idx,
+            "tid": int(tid) if tid is not None else None,
+            "sh": round(tot_sh, 1),
+            "p0": p0,
+            "p": p_tot,
+            "sel": 1 if is_sel else 0,
+            "d": str(getattr(act, "description", "")),
+        }
+        if legs_out:
+            rec["lg"] = legs_out
+        if fls_out:
+            rec["fl"] = fls_out
+        if ops_out:
+            rec["op"] = ops_out
+        tags = list(getattr(act, "tags", ()) or ())
+        if tags:
+            rec["tg"] = tags[:6]
+        meta = getattr(act, "meta", None) or {}
+        comb = meta.get("consolidation")
+        if isinstance(comb, dict) and comb.get("parts"):
+            parts_out = []
+            for pt in comb["parts"]:
+                parts_out.append({
+                    "m": str(pt.get("mind", "")),
+                    "tid": pt.get("target_id"),
+                    "lg": [[int(s), round(float(sh), 1)] for s, sh in (pt.get("legs") or ())],
+                    "sh": round(float(pt.get("ships", 0.0)), 1),
+                    "p0": round(float(pt.get("p0", 0.0)), 2),
+                    "sm": str(pt.get("ship_merge", "none")),
+                    "pm": str(pt.get("prio_merge", "none")),
+                    "co": 1 if pt.get("combine_only") else 0,
+                    "d": str(pt.get("desc", "")),
+                })
+            rec["cb"] = {
+                "sm": str(comb.get("ship_mode", "sum")),
+                "pm": str(comb.get("prio_mode", "sum")),
+                "pt": parts_out,
+            }
+        return rec
+
+    rounds_out: List[Dict[str, Any]] = []
+    for r_idx, (cands, winner) in enumerate(raw_rounds):
+        if not cands:
+            continue
+        selected_list: List[Any] = list(cands[:max_cands])
+        if winner is not None and winner not in selected_list:
+            selected_list.append(winner)
+        ser_cands = [_ser_action(a, a is winner) for a in selected_list]
+        chosen_i = next((i for i, a in enumerate(selected_list) if a is winner), -1)
+        rounds_out.append({"r": r_idx, "ci": chosen_i, "c": ser_cands})
+    if not rounds_out:
+        return None
+    return {
+        "tk": int(getattr(trace, "tick", sim.tick)),
+        "p": int(getattr(trace, "player", 1)),
+        "rs": rounds_out,
+    }
+
+
 def record_sim_match_20hz(
     bot1_fn: Callable[[GalconSim, int], Sequence[Order]],
     bot2_fn: Callable[[GalconSim, int], Sequence[Order]],
@@ -459,6 +579,7 @@ def record_sim_match_20hz(
     value_fn: Optional[Callable[[GalconSim], Sequence[Optional[float]]]] = None,
     resign_threshold: float = -0.95,
     value_label: Optional[str] = None,
+    record_traces: bool = True,
 ) -> Dict[str, Any]:
     """Record a simultaneous-tick ``GalconSim`` match at exact 20 Hz substep resolution."""
     resolved_w, resolved_h = resolve_map_dimensions(
@@ -552,11 +673,36 @@ def record_sim_match_20hz(
     sends = {1: 0, 2: 0}
     redirects = {1: 0, 2: 0}
     max_units = 0
+    traces: Dict[str, Dict[str, Any]] = {}
 
-    while not sim.done and sim.tick < sim.max_ticks:
+    b1_obj = getattr(bot1_fn, "__self__", None)
+    b2_obj = getattr(bot2_fn, "__self__", None)
+    prev_rt1 = getattr(b1_obj, "record_trace", None) if (record_traces and b1_obj is not None and hasattr(b1_obj, "record_trace")) else None
+    prev_rt2 = getattr(b2_obj, "record_trace", None) if (record_traces and b2_obj is not None and hasattr(b2_obj, "record_trace")) else None
+    if prev_rt1 is not None:
+        b1_obj.record_trace = True
+    if prev_rt2 is not None:
+        b2_obj.record_trace = True
+
+    try:
+      while not sim.done and sim.tick < sim.max_ticks:
         o1 = list(bot1_fn(sim, 1) or ())
         o2 = list(bot2_fn(sim, 2) or ())
         tick_vals = _read_tick_values()
+
+        if record_traces:
+            step_key = str(sim.tick + 1)
+            step_traces: Dict[str, Any] = {}
+            if prev_rt1 is not None:
+                tr1 = _serialize_decision_trace(getattr(b1_obj, "last_decision_trace", None), sim, pid_to_idx, ox, oy)
+                if tr1 is not None:
+                    step_traces["1"] = tr1
+            if prev_rt2 is not None:
+                tr2 = _serialize_decision_trace(getattr(b2_obj, "last_decision_trace", None), sim, pid_to_idx, ox, oy)
+                if tr2 is not None:
+                    step_traces["2"] = tr2
+            if step_traces:
+                traces[step_key] = step_traces
 
         act_rec: Optional[List[int]] = None
         all_sends: List[List[int]] = []
@@ -642,6 +788,11 @@ def record_sim_match_20hz(
         sim.physics_substeps = saved_sub
         sim.tick += 1
         sim._check_terminal()
+    finally:
+        if prev_rt1 is not None and b1_obj is not None:
+            b1_obj.record_trace = prev_rt1
+        if prev_rt2 is not None and b2_obj is not None:
+            b2_obj.record_trace = prev_rt2
 
     w = sim.winner()
     winner_norm = int(w) if w in (1, 2) else -1
@@ -668,6 +819,7 @@ def record_sim_match_20hz(
         "max_units": int(max_units),
         "resign_threshold": float(resign_threshold),
         **({"value_label": str(value_label)} if value_label else {}),
+        **({"traces": traces} if traces else {}),
         "planets": planets_static,
         "frames": frames,
     }
