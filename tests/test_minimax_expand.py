@@ -2542,6 +2542,24 @@ def test_rush_punish_mind_standalone_and_coexists_with_minimax_expand() -> None:
         f"{[(c.mind_name, c.target_id, c.description) for c in r0_cands]}"
     )
 
+    # 4. No arbitrary 15-ship surplus cutoff or 50-prod target cutoff:
+    #    - Small landed surplus (6s) backed by an in-flight wave still rushes P2 cleanly.
+    #    - Enemy planet with prod=35 (< 50) alongside a bigger defended enemy planet is still rushed.
+    planets_small = [
+        Planet(1, 1, 6.0, 120.0, 200.0, 100.0, 24.0),    # Only 6s landed (< 15s!)
+        Planet(2, 2, 55.0, 500.0, 120.0, 100.0, 24.0),   # Distant enemy home (prod=100)
+        Planet(3, 2, 10.0, 210.0, 200.0, 35.0, 18.0),    # Vulnerable enemy outpost (prod=35 < 50!)
+    ]
+    fl_backup = Fleet(id=911, owner=1, ships=75.0, x=95.0, y=200.0, source=1, target=1, radius=6.0, num_units=10)
+    sim_sm = GalconSim(planets_small, [fl_backup], width=560.0, height=360.0, allow_redirect=False, use_cpp=True)
+    rp_sm = RushMind()
+    bot_sm = HiveMindBot(minds=[rp_sm, PassMind()], params=HiveMindParams())
+    o_sm = bot_sm.act(sim_sm, 1)
+    assert any(isinstance(o, SendOrder) and o.src_id == 1 and o.dst_id == 3 for o in o_sm), (
+        f"Expected RushMind to rush prod=35 enemy P3 even with only 6s landed surplus, got {o_sm}"
+    )
+    assert rp_sm.last_plan_stats.get("rush_punish_target") == 3
+
 
 
 

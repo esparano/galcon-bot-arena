@@ -65,7 +65,7 @@ def try_rush_punish_action(
                     )
                 )
                 total_send += av
-    if not legs or total_send < 15.0:
+    if not legs:
         return None
 
     stats: Dict[str, object] = {

@@ -877,7 +877,7 @@ def _check_condition3_rush_punish(
         return None
 
     my_surplus = sum(max(0.0, root.ships[i] - tctx.reserved_by_idx[i]) for i in my_idxs)
-    if my_surplus < 15.0:
+    if my_surplus < 1.0 - 1e-6:
         return None
 
     my_avail_all = my_surplus + sum(root.inflight_ships[i] for i in my_idxs)
@@ -894,8 +894,6 @@ def _check_condition3_rush_punish(
     best_via_neutral: Optional[int] = None
 
     for ei in en_sorted:
-        if tctx.prod[ei] < 50.0 and len(en_idxs) > 1:
-            continue
         # Run FullAttack from enemy's perspective as defender
         en_owns, base_en_end, _en_min, _lost, t_end = _simulate_full_attack_state(
             tctx, root, opp, ei, root_player=player, redir_fork_scale=redir_fork_scale
