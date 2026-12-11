@@ -332,10 +332,14 @@ def step2_pick_next(
             Tuple[bool, float, int],
         ]
     ] = None,
+    root_scores_out: Optional[Dict[int, float]] = None,
 ) -> Tuple[Optional[int], float, float, float, List[int]]:
     """Phase 3 Step 2 selector: solo-gain ordering + 2-consecutive-passes minimax in ship units.
 
     Returns ``(best_idx, best_val, pass_val, best_wmin, nash_pv_my_idxs)``.
+    When ``root_scores_out`` is provided, populates ``{cand_idx: max(0.0, val - pass_val)}``
+    using apples-to-apples root evaluations so multi-step emitted actions share a consistent
+    starting-board priority scale.
     """
     search_depth = max(2, int(depth))
     eff_w_ship = float(w_ship)
@@ -345,6 +349,14 @@ def step2_pick_next(
     eff_pass_delay_sec = tctx.tick_dt if pass_delay_sec is None else pass_delay_sec
     pass_delay_dist = eff_pass_delay_sec * speed
     ply_step_dist = tctx.tick_dt * speed
+    # Track neutrals where enemy already has an in-flight fleet capturing them in commit_world.
+    # Delaying capture on deeper plies past enemy's arrival distance forfeits the race to enemy!
+    enemy_inflight_caps: Dict[int, float] = {}
+    if commit_world is not None:
+        _tc_cw, _rt_cw, _m_cw = commit_world
+        for _j in range(tctx.n):
+            if state.owner[_j] == 0 and _rt_cw.owner[_j] == opp:
+                enemy_inflight_caps[_j] = _rt_cw.cap_dist[_j]
     if safety_cache is None:
         safety_cache = {}
     if commit_safety_cache is None:
@@ -427,6 +439,11 @@ def step2_pick_next(
             if applied is None:
                 continue
             nxt, _ = applied
+            # Race urgency: if enemy already has an in-flight fleet heading to `ci` and waiting
+            # until this ply makes us arrive slower than enemy's fleet, enemy wins `ci` first!
+            if pl == max_player and ci in enemy_inflight_caps:
+                if nxt.cap_dist[ci] >= enemy_inflight_caps[ci] - 1e-3:
+                    continue
             safe, _wmin, _ = cached_cond1(nxt, pl, gained_idx=ci, gained_cost=st.ships[ci])
             if safe:
                 hit = (ci, nxt)
@@ -884,6 +901,9 @@ def step2_pick_next(
         if ply2_incomplete or val == float("inf"):
             break
 
+        if root_scores_out is not None:
+            root_scores_out[ci] = max(0.0, val - pass_val)
+
         if best_idx is None:
             if val >= pass_val - 1e-6:
                 best_val = val
@@ -1002,6 +1022,7 @@ def plan_expansion_sequence(
     total_hard_deadline = total_deadline + grace_sec
     total_cond1_calls = 0.0
     saved_nash_pv: List[int] = []
+    root_cand_adv: Dict[int, float] = {}
     for step_i in range(max(1, int(max_steps))):
         if time.perf_counter() >= total_deadline:
             break
@@ -1039,6 +1060,7 @@ def plan_expansion_sequence(
             budget_state=step_budget,
             commit_world=step_commit_world,
             commit_safety_cache=commit_shared_cache,
+            root_scores_out=(root_cand_adv if step_i == 0 else None),
         )
         total_cond1_calls = step_budget[0]
         if best_idx is None:
@@ -1058,7 +1080,12 @@ def plan_expansion_sequence(
             app_c = _apply_expand(tc_commit, cur_commit, ctx.player, ctx.player, best_idx)
             if app_c is not None:
                 cur_commit = app_c[0]
-        plan_entries.append((best_idx, "step2", max(0.0, best_val - pass_val), best_wmin))
+        step_adv = (
+            root_cand_adv[best_idx]
+            if best_idx in root_cand_adv
+            else max(0.0, best_val - pass_val)
+        )
+        plan_entries.append((best_idx, "step2", step_adv, best_wmin))
         cur = nxt
 
     stats: Dict[str, object] = {

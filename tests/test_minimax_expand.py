@@ -2422,6 +2422,57 @@ def test_feedfront_deferred_expand_reserves_and_100pct_when_clear() -> None:
     )
 
 
+def test_minimax_race_urgency_and_fair_root_scoring() -> None:
+    """Verify two MinimaxExpandMind priority fixes on seed=2002:
+    1. Race urgency against in-flight enemy captures: on Tick 2 (after P1->P10 90%, P2->P9 10%,
+       P1->P6 100%, P2->P5 10%), Blue's P10->P9 (44.3u) beats Red's in-flight fleet to P9 (49.7u)
+       ONLY if sent immediately — delaying 1 tick to take P4 first forfeits P9 to Red!
+       Minimax must therefore rank P9 #1 SEL strictly ahead of P4 and P5 and send P10->P9.
+    2. Fair apples-to-apples starting-board scoring: multi-step emitted candidates must not inflate
+       Step 1 with the combined multi-step PV while leaving Step 2/3 with tiny leftover scores.
+    """
+    from galcon_bot_arena.bots.hivemind.minds import (
+        CenterControlMind,
+        ClusterControlMind,
+        FeedFrontMind,
+        PassMind,
+    )
+    from galcon_bot_arena.bots.hivemind.minimax_expand import MinimaxExpandMind
+    from galcon_bot_arena.bots.hivemind.params import HiveMindParams
+
+    planets = generate_galcon_map(seed=2002, num_planets=16)
+    sim = GalconSim(planets, [], allow_redirect=True, max_ticks=20, use_cpp=True)
+    sim.step({1: [SendOrder(1, 10, 90)], 2: [SendOrder(2, 9, 10)]})
+    sim.step({1: [SendOrder(1, 6, 100)], 2: [SendOrder(2, 5, 10)]})
+
+    bot = HiveMindBot(
+        minds=[
+            MinimaxExpandMind(time_budget_ms=100.0),
+            FeedFrontMind(),
+            CenterControlMind(),
+            ClusterControlMind(),
+            PassMind(),
+        ],
+        params=HiveMindParams(),
+        record_trace=True,
+    )
+    bot.reset()
+    ords = bot.act(sim, 1)
+    assert any(isinstance(o, SendOrder) and o.src_id == 10 and o.dst_id == 9 for o in ords), (
+        f"Expected immediate P10->P9 race capture on Tick 2, got {ords}"
+    )
+    tr = bot.last_decision_trace
+    assert tr is not None and tr.rounds
+    r0_cands = tr.rounds[0][0]
+    p9_c = next((c for c in r0_cands if c.action_type == "send" and c.target_id == 9), None)
+    p4_c = next((c for c in r0_cands if c.action_type == "send" and c.target_id == 4), None)
+    assert p9_c is not None and p4_c is not None, f"Expected both P9 and P4 candidates, got {[c.description for c in r0_cands[:5]]}"
+    assert p9_c.overall_priority() > p4_c.overall_priority() + 5.0, (
+        f"Expected P9 ({p9_c.overall_priority():.2f}) cleanly above P4 ({p4_c.overall_priority():.2f})"
+    )
+
+
+
 
 
 
