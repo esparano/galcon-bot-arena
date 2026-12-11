@@ -12,7 +12,7 @@ import time
 from typing import Dict, List, Optional, Set, Tuple
 
 from ..core import Action, HiveContext, Mind, Opinion
-from ..tunnels import TunnelCache
+from ..tunnels import TunnelCache, fleet_calibrated_eta
 from .combat import _check_condition3_rush_punish
 from .execution import try_rush_punish_action
 from .feint import _active_enemy_neutral_commitments
@@ -252,16 +252,20 @@ class RushMind(Mind):
         return []
 
     def grade_action(self, action: Action, ctx: HiveContext) -> Optional[Opinion]:
-        """Softly vote against pulling active rush waves or ships away from a winning Full-Attack rush.
+        """Softly vote against diverting ships off the entire tunnel path toward an active rush target.
 
         Pure physics-based ship-equivalent cost (no hard locks):
-        - Pulling ``S`` ships off the active rush target costs ``S`` direct ships plus the
-          2x production-swing on ``en_target`` during the time ``S / my_prod_rate`` needed
-          for our economy to replace them: ``S * (1 + 2 * prod(E_T) / max(my_prod, prod(E_T)))``.
-        - If ``S`` exceeds the rush's win margin (breaking the winning rush), adds the lost
-          rush margin + target production value.
-        - Emergency defenses (higher priority) or non-rushing ticks (``_active_rush_target is None``)
-          are never hard-blocked.
+        - Covers BOTH redirects of fleets currently feeding the rush tunnel network (fleets heading
+          to ``en_target``, its neutral tunnel hop, or any owned planet feeding into the tunnel)
+          AND off-path planet sends not moving along the tunnel hop toward ``en_target``.
+        - Forward-tunnel shortcuts that reach ``en_target`` faster (or sends along the tunnel hop
+          toward ``en_target``) receive zero penalty.
+        - Pulling ``S`` ships off the rush path costs ``S`` direct ships plus the 2x production
+          swing on ``en_target`` while our economy replaces them:
+          ``S * (1 + 2 * prod(E_T) / max(my_prod, prod(E_T)))``, plus the lost rush margin and
+          ``0.5 * prod(E_T)`` if ``S`` exceeds our rush win margin and breaks the winning rush.
+        - Emergency ``defend`` actions and non-rushing ticks (``_active_rush_target is None``)
+          are never penalized.
         """
         if self._active_rush_target is None or action.action_type == "pass":
             return None
@@ -273,31 +277,71 @@ class RushMind(Mind):
         if en_p is None or en_p.owner != ctx.opp:
             return None
 
-        rush_dsts = {en_pid}
-        if self._active_rush_via is not None:
-            rush_dsts.add(self._active_rush_via)
+        rush_hop_dst = self._active_rush_via if self._active_rush_via is not None else en_pid
+        rush_dsts = {en_pid, rush_hop_dst}
         if action.target_id in rush_dsts:
             return None
 
         en_prod = max(0.0, float(en_p.production))
         my_prod = max(en_prod, float(ctx.my_total_prod), 1.0)
         swing_mult = 1.0 + (2.0 * en_prod) / my_prod
+        speed = max(1e-6, float(sim.fleet_speed))
+        tunnels = ctx.tunnels
 
+        def _eta_to_rush_from_planet(pid: int, ships: float) -> float:
+            if pid == en_pid:
+                return 0.0
+            if tunnels is None:
+                p_cur = sim.planets.get(pid)
+                if p_cur is None:
+                    return 0.0
+                dx = p_cur.x - en_p.x
+                dy = p_cur.y - en_p.y
+                return (dx * dx + dy * dy) ** 0.5 / speed
+            if pid == rush_hop_dst:
+                return tunnels.direct_dist_for_ships(pid, en_pid, max(1.0, ships)) / speed
+            return tunnels.dist_for_ships(pid, en_pid, max(1.0, ships)) / speed
+
+        pulled = 0.0
         if action.action_type == "redirect":
-            pulled = 0.0
+            new_tp = sim.planets.get(action.target_id) if action.target_id is not None else None
             for fid in action.fleet_ids:
                 fl = sim.fleets.get(fid)
-                if fl is not None and fl.owner == ctx.player and fl.target in rush_dsts:
-                    pulled += float(fl.ships)
-            if pulled <= 1e-6:
-                return None
-            pen = pulled * swing_mult
-            if pulled >= self._active_rush_margin:
-                pen += max(0.0, self._active_rush_margin) + 0.5 * en_prod
-            return Opinion(
-                delta=-pen,
-                mind=self.name,
-                reason=f"pulls {pulled:.0f}s off active rush P{en_pid}",
-            )
+                if fl is None or fl.owner != ctx.player or fl.ships <= 1e-6:
+                    continue
+                cur_tp = sim.planets.get(fl.target)
+                if cur_tp is None:
+                    continue
+                # Any fleet heading to the rush target/hop OR landing on an owned planet feeds
+                # the Full-Attack tunnel network toward E.
+                if cur_tp.id not in rush_dsts and cur_tp.owner != ctx.player:
+                    continue
+                # Never penalize a forward-tunnel redirect to an owned planet that reaches E faster!
+                if new_tp is not None and new_tp.owner == ctx.player:
+                    t_before = fleet_calibrated_eta(fl, cur_tp, sim, include_turn=False) + _eta_to_rush_from_planet(
+                        cur_tp.id, float(fl.ships)
+                    )
+                    t_after = fleet_calibrated_eta(fl, new_tp, sim, include_turn=True) + _eta_to_rush_from_planet(
+                        new_tp.id, float(fl.ships)
+                    )
+                    if t_after <= t_before + 0.05:
+                        continue
+                pulled += float(fl.ships)
+        elif action.action_type == "send" and action.target_id is not None:
+            for lg in action.send_legs:
+                hop = tunnels.alias_id(lg.src_id, rush_hop_dst) if tunnels is not None else rush_hop_dst
+                if action.target_id == hop:
+                    continue
+                live_av = float(ctx.live_ships.get(lg.src_id, lg.desired_ships))
+                pulled += min(float(lg.desired_ships), max(0.0, live_av))
 
-        return None
+        if pulled <= 1e-6:
+            return None
+        pen = pulled * swing_mult
+        if pulled >= self._active_rush_margin:
+            pen += max(0.0, self._active_rush_margin) + 0.5 * en_prod
+        return Opinion(
+            delta=-pen,
+            mind=self.name,
+            reason=f"diverts {pulled:.0f}s off rush path to P{en_pid}",
+        )

@@ -2590,23 +2590,44 @@ def test_rush_punish_mind_standalone_and_coexists_with_minimax_expand() -> None:
             )
         sim_g.step({1: o_t, 2: []})
 
-    # Direct grade_action checks: penalizes redirect off active rush, skips defend & idle ticks
+    # Direct grade_action checks: protects direct rush fleets, tunnel-ferry fleets, and off-path sends,
+    # while exempting on-tunnel feeds, forward-tunnel shortcuts, defend actions, and non-rushing ticks!
+    from galcon_bot_arena.bots.hivemind.tunnels import MapTunnels, StaticMapGeometry
+
     rp_g = RushMind()
     rp_g._active_rush_target = 2
     rp_g._active_rush_margin = 20.0
     p_g = [
-        Planet(1, 1, 10.0, 100.0, 200.0, 100.0, 24.0),
-        Planet(2, 2, 50.0, 400.0, 200.0, 100.0, 24.0),
-        Planet(3, 0, 1.0, 250.0, 140.0, 60.0, 18.0),
+        Planet(1, 1, 20.0, 80.0, 200.0, 100.0, 24.0),    # Rear home
+        Planet(10, 1, 20.0, 240.0, 200.0, 60.0, 20.0),   # Mid-tunnel hub on P1 -> P10 -> P2
+        Planet(2, 2, 50.0, 420.0, 200.0, 100.0, 24.0),   # Active rush target E
+        Planet(3, 0, 1.0, 240.0, 90.0, 60.0, 18.0),      # Off-path side neutral
     ]
-    fl_rush = Fleet(id=777, owner=1, ships=12.0, x=220.0, y=200.0, source=1, target=2, radius=5.0, num_units=12)
-    sim_u = GalconSim(p_g, [fl_rush], width=520.0, height=360.0, allow_redirect=True, use_cpp=True)
+    fl_rush = Fleet(id=777, owner=1, ships=12.0, x=320.0, y=200.0, source=10, target=2, radius=5.0, num_units=12)
+    fl_ferry = Fleet(id=778, owner=1, ships=35.0, x=160.0, y=200.0, source=1, target=10, radius=6.0, num_units=12)
+    sim_u = GalconSim(p_g, [fl_rush, fl_ferry], width=520.0, height=360.0, allow_redirect=True, use_cpp=True)
+    tuns_u = MapTunnels(StaticMapGeometry(p_g), [1, 10])
+    assert tuns_u.alias_id(1, 2) == 10, f"Precondition: expected P1->P2 to tunnel via P10, got {tuns_u.alias_id(1, 2)}"
     ctx_u = HiveContext(
-        sim=sim_u, player=1, opp=2, tunnels=None, timelines=build_planet_timelines(sim_u, 1),  # type: ignore[arg-type]
-        my_total_prod=160.0, en_total_prod=100.0,
+        sim=sim_u, player=1, opp=2, tunnels=tuns_u, timelines=build_planet_timelines(sim_u, 1),
+        live_ships={1: 20.0, 10: 20.0}, my_total_prod=160.0, en_total_prod=100.0,
     )
+    # 1. Redirecting direct rush fleet off P2 -> penalized
     op_peel = rp_g.grade_action(Action.make_redirect(priority=15.0, mind="Expand", description="peel", target_id=3, fleet_ids=[777]), ctx_u)
     assert op_peel is not None and op_peel.delta < -20.0, f"Expected strong negative vote for pulling 12s off P2, got {op_peel}"
+    # 2. Redirecting tunnel-ferry fleet (P1->P10) off-path to neutral P3 -> strongly penalized (breaks rush!)
+    op_ferry_peel = rp_g.grade_action(Action.make_redirect(priority=15.0, mind="Expand", description="peel-ferry", target_id=3, fleet_ids=[778]), ctx_u)
+    assert op_ferry_peel is not None and op_ferry_peel.delta < -100.0, f"Expected massive penalty for diverting 35s ferry off tunnel path, got {op_ferry_peel}"
+    # 3. Forwarding that ferry directly onto P2 -> 0 penalty!
+    op_ferry_fwd = rp_g.grade_action(Action.make_redirect(priority=10.0, mind="FeedFront", description="fwd", target_id=2, fleet_ids=[778]), ctx_u)
+    assert op_ferry_fwd is None, f"Forwarding tunnel ferry onto rush target P2 must not be penalized, got {op_ferry_fwd}"
+    # 4. Sending P1 -> P10 (along tunnel hop toward P2) -> 0 penalty; sending P10 -> P3 (off-path) -> penalized!
+    from galcon_bot_arena.bots.hivemind.core import SendLeg
+    op_on_tun = rp_g.grade_action(Action.make_send(priority=5.0, mind="FeedFront", description="feed", target_id=10, legs=[SendLeg(1, 15.0)]), ctx_u)
+    assert op_on_tun is None, f"On-tunnel send P1->P10 toward P2 must not be penalized, got {op_on_tun}"
+    op_off_path = rp_g.grade_action(Action.make_send(priority=25.0, mind="Expand", description="side", target_id=3, legs=[SendLeg(10, 8.0)]), ctx_u)
+    assert op_off_path is not None and op_off_path.delta < -15.0, f"Off-path send P10->P3 during rush should be penalized, got {op_off_path}"
+    # 5. Defend actions and non-rushing ticks -> never penalized
     op_def = rp_g.grade_action(Action.make_redirect(priority=60.0, mind="Defend", description="save", target_id=1, fleet_ids=[777], tags=("defend",)), ctx_u)
     assert op_def is None, f"Defend actions must never be penalized by RushMind, got {op_def}"
     rp_g._active_rush_target = None
