@@ -36,6 +36,7 @@ MIND_NAMES: Tuple[str, ...] = (
     "DefendRush",
     "FeedFront",
     "Expand",
+    "RushPunish",
     "ExploitEmpty",
     "Attack",
     "Float",

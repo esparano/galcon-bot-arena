@@ -320,6 +320,7 @@ class HiveContext:
     features: Optional[GameFeatures] = None
     mind_weights: Dict[str, MindWeights] = field(default_factory=dict)
     full_attack_cache: Dict[int, FullAttackResult] = field(default_factory=dict)
+    expand_state_cache: Dict[Any, Any] = field(default_factory=dict)
     my_tunnels: Optional[MapTunnels] = None
     en_tunnels: Optional[MapTunnels] = None
     tunnel_cache: Optional[TunnelCache] = None
@@ -392,6 +393,7 @@ class HiveContext:
             eta_final = self.tunnels.dist_for_ships(src_id, dst_id, sent) / speed
             self.extra_defend_waves.setdefault(dst_id, []).append((eta_final, sent))
         self.full_attack_cache.clear()
+        self.expand_state_cache.clear()
         return sent
 
     def issue_redirect(self, fleet: Fleet, new_dst_id: int) -> bool:
@@ -411,6 +413,7 @@ class HiveContext:
         eta_new = fleet_calibrated_eta(fleet, new_tp, self.sim, include_turn=True)
         self.extra_defend_waves.setdefault(new_dst_id, []).append((eta_new, float(fleet.ships)))
         self.full_attack_cache.clear()
+        self.expand_state_cache.clear()
         return True
 
     def get_full_attack(self, target_id: int) -> FullAttackResult:

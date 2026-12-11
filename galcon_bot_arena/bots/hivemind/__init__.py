@@ -8,9 +8,10 @@ from .bot import (
     HiveMindBot,
     default_minds,
     load_default_params,
+    minimax_default_minds,
 )
 from .core import Action, DecisionTrace, HiveContext, Mind, Opinion, Plan, SendLeg
-from .expand import MinimaxExpandMind
+from .expand import MinimaxExpandMind, RushPunishMind
 from .minds import (
     AttackMind,
     CenterControlMind,
@@ -49,6 +50,7 @@ __all__ = [
     "PROFILES_DIR",
     "HiveMindBot",
     "default_minds",
+    "minimax_default_minds",
     "load_default_params",
     "Action",
     "DecisionTrace",
@@ -75,6 +77,7 @@ __all__ = [
     "FeedFrontMind",
     "ExpandMind",
     "MinimaxExpandMind",
+    "RushPunishMind",
     "ExploitEmptyMind",
     "AttackMind",
     "FloatMind",

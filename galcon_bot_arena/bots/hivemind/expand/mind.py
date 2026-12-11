@@ -42,7 +42,7 @@ class MinimaxExpandMind(Mind):
         top_k: int = 6,
         inner_top_k: int = 2,
         pass_delay_sec: Optional[float] = None,
-        enable_rush_punish: bool = True,
+        enable_rush_punish: bool = False,
         rush_win_margin: object = _UNSET,
         enable_planned_tunneling: bool = True,
         redir_fork_scale: object = _UNSET,
@@ -231,7 +231,17 @@ class MinimaxExpandMind(Mind):
         horizon_T: Optional[float] = None,
     ) -> Tuple[_TickExpandCtx, _ExpandState]:
         eff_h = self._effective_horizon(ctx) if horizon_T is None else float(horizon_T)
-        return build_expand_state(
+        ckey = (
+            round(float(eff_h), 4),
+            round(float(self.full_attack_horizon_mult), 4),
+            absorb_enemy_neutrals,
+            frozenset(absorb_enemy_pids) if absorb_enemy_pids else frozenset(),
+            frozenset(self._conditional_mirror_pids),
+        )
+        cached = ctx.expand_state_cache.get(ckey)
+        if cached is not None:
+            return cached
+        res = build_expand_state(
             ctx,
             self._get_tunnel_cache(ctx),
             horizon_T=eff_h,
@@ -240,6 +250,8 @@ class MinimaxExpandMind(Mind):
             absorb_enemy_neutrals=absorb_enemy_neutrals,
             absorb_enemy_pids=absorb_enemy_pids,
         )
+        ctx.expand_state_cache[ckey] = res
+        return res
 
     def _step2_pick_next(
         self,
