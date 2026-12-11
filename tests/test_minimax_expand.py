@@ -2048,3 +2048,45 @@ def test_minimax_no_dist_filter_no_root_gate_and_2x_recuperation() -> None:
         assert safe_r == expect_safe, (
             f"2x recuperation (cost={cost_p3}, def_prod={dp_box[0]:.2f}): expected safe={expect_safe}, got {safe_r}"
         )
+
+
+def test_minimax_dual_world_safety_blocks_commit_unsafe_expand_and_rush() -> None:
+    """Under Redirects ON with active enemy neutral captures, MinimaxExpandMind must verify BOTH:
+    1. Feint world (enemy redirects their in-flight fleets back to attack/defend), AND
+    2. Commit world (enemy lets their fleets capture those neutrals and uses the extra prod/tunnels).
+
+    Regression on seed=2002 (16p, Redir ON):
+    - Tick 0: Blue sends 5% to P6, Red sends 10% to P9.
+    - Tick 1: P4 (cost=7, prod=87) looks safe in the feint world (where Red's P9 isn't absorbed)
+      but loses P1 (-6.2) in the commit world (where Red finishes capturing P9). Must veto P4
+      and pick P10 instead!
+    - Tick 2: After Blue sends to P10 and Red sends to P5, Blue must NOT trigger a fake
+      rush-punish into P2 (which only looked winning because Red's P9+P5 hadn't landed yet).
+    """
+    from galcon_bot_arena.bots.hivemind.minds import PassMind
+    from galcon_bot_arena.bots.hivemind.minimax_expand import MinimaxExpandMind
+    from galcon_bot_arena.bots.hivemind.params import HiveMindParams
+
+    planets = generate_galcon_map(seed=2002, num_planets=16)
+    sim = GalconSim(planets, [], allow_redirect=True, max_ticks=40, use_cpp=True)
+    mm = MinimaxExpandMind(time_budget_ms=50.0)
+    bot = HiveMindBot(minds=[mm, PassMind()], params=HiveMindParams(), record_trace=True)
+    bot.reset()
+
+    # Tick 0: Blue -> P6, Red -> P9
+    sim.step({1: [SendOrder(1, 6, 5)], 2: [SendOrder(2, 9, 10)]})
+
+    # Tick 1: Must reject commit-unsafe P4 and pick P10!
+    ords_t1 = bot.act(sim, 1)
+    t1_dsts = [o.dst_id for o in ords_t1 if isinstance(o, SendOrder)]
+    assert 4 not in t1_dsts, f"Commit-unsafe P4 should be vetoed while Red is capturing P9, got {ords_t1}"
+    assert 10 in t1_dsts, f"Expected Blue to pick P10 on Tick 1 once P4 is vetoed, got {ords_t1}"
+
+    # Tick 1 step: Red mirrors with P5
+    sim.step({1: ords_t1, 2: [SendOrder(2, 5, 10)]})
+
+    # Tick 2: Must NOT hallucinate a rush-punish into P2 while Red's P9+P5 are in flight!
+    ords_t2 = bot.act(sim, 1)
+    t2_dsts = [o.dst_id for o in ords_t2 if isinstance(o, SendOrder)]
+    assert 2 not in t2_dsts, f"Must not rush-punish P2 when Red's in-flight P9+P5 defeat the rush, got {ords_t2}"
+

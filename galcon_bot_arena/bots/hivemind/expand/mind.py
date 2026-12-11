@@ -295,6 +295,7 @@ class MinimaxExpandMind(Mind):
         *,
         budget_ms_override: Optional[float] = None,
         max_steps: int = 4,
+        commit_world: Optional[Tuple[_TickExpandCtx, _ExpandState, float]] = None,
     ) -> Tuple[List[Tuple[int, str, float, float]], _ExpandState]:
         plan_entries, cur, saved_nash_pv, stats = _plan_expansion_sequence(
             ctx,
@@ -318,6 +319,7 @@ class MinimaxExpandMind(Mind):
             budget_grace_max_calls=self.budget_grace_max_calls,
             budget_ms_override=budget_ms_override,
             max_steps=max_steps,
+            commit_world=commit_world,
         )
         self._last_nash_pv_my_idxs = saved_nash_pv
         self.last_plan_stats = stats
@@ -392,6 +394,9 @@ class MinimaxExpandMind(Mind):
                 return actions
 
         # Phase 0 (Condition 3 — Rush Punish)
+        # Under Redirects ON with active enemy neutral captures, verify a rush wins in BOTH worlds
+        # (enemy redirects home AND enemy finishes capturing their neutrals).
+        strict_commit_world = _get_commit_world() if (sim.allow_redirect and en_commitments) else None
         if self.enable_rush_punish:
             rush_res = try_rush_punish_action(
                 ctx,
@@ -402,6 +407,7 @@ class MinimaxExpandMind(Mind):
                 t_start=t_start,
                 rush_win_margin=self.rush_win_margin,
                 redir_fork_scale=self.redir_fork_scale,
+                commit_world=strict_commit_world,
             )
             if rush_res is not None:
                 action, stats = rush_res
@@ -420,9 +426,17 @@ class MinimaxExpandMind(Mind):
             return []
 
         # Phase 1 + Phase 3: Step 1 + Step 2 expansion plan
+        # Under Redirects ON with active enemy neutral captures, verify safety against BOTH the
+        # feint world (enemy redirects back) AND the commit world (enemy completes their captures).
         strict_budget_ms = (0.65 * self.time_budget_ms) if (sim.allow_redirect and en_commitments) else self.time_budget_ms
         plan_entries, final_state = self.plan_expansion_sequence(
-            ctx, tctx, root, horizon_T, margin, budget_ms_override=strict_budget_ms
+            ctx,
+            tctx,
+            root,
+            horizon_T,
+            margin,
+            budget_ms_override=strict_budget_ms,
+            commit_world=strict_commit_world,
         )
         strict_nash_pv = list(self._last_nash_pv_my_idxs)
 

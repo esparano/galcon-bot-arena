@@ -24,6 +24,7 @@ def try_rush_punish_action(
     t_start: float,
     rush_win_margin: float,
     redir_fork_scale: float,
+    commit_world: Optional[Tuple[_TickExpandCtx, _ExpandState, float]] = None,
 ) -> Optional[Tuple[Action, Dict[str, object]]]:
     """Phase 0 (Condition 3): Build an all-out tunnel-routed Rush-Punish Action if enemy over-expanded."""
     rush = _check_condition3_rush_punish(
@@ -36,6 +37,18 @@ def try_rush_punish_action(
     if rush is None:
         return None
     en_idx, win_m, via_n_idx = rush
+    if commit_world is not None:
+        tc_c, rt_c, _m_c = commit_world
+        rush_c = _check_condition3_rush_punish(
+            tc_c,
+            rt_c,
+            ctx.player,
+            rush_win_margin=rush_win_margin,
+            redir_fork_scale=redir_fork_scale,
+        )
+        if rush_c is None:
+            return None
+        win_m = min(win_m, rush_c[1])
     en_pid = tctx.planet_ids[en_idx]
     target_pid = tctx.planet_ids[via_n_idx] if via_n_idx is not None else en_pid
     legs: List[SendLeg] = []

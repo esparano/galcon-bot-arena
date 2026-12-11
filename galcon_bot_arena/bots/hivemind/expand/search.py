@@ -321,6 +321,13 @@ def step2_pick_next(
         ]
     ] = None,
     budget_state: Optional[List[float]] = None,
+    commit_world: Optional[Tuple[_TickExpandCtx, _ExpandState, float]] = None,
+    commit_safety_cache: Optional[
+        Dict[
+            Tuple[int, int, Tuple[int, ...], Tuple[int, ...], Tuple[int, ...], Tuple[int, ...]],
+            Tuple[bool, float, int],
+        ]
+    ] = None,
 ) -> Tuple[Optional[int], float, float, float, List[int]]:
     """Phase 3 Step 2 selector: solo-gain ordering + 2-consecutive-passes minimax in ship units.
 
@@ -335,6 +342,8 @@ def step2_pick_next(
     ply_step_dist = tctx.tick_dt * speed
     if safety_cache is None:
         safety_cache = {}
+    if commit_safety_cache is None:
+        commit_safety_cache = {}
     has_inflight = any(s > 1e-6 for s in tctx.init_owned_inc_ships)
     # budget_state = [cond1_calls_used, soft_deadline, hard_deadline]
     grace_sec = min(budget_grace_max_ms, time_budget_ms * budget_grace_frac) * 0.001
@@ -550,6 +559,47 @@ def step2_pick_next(
         safe, wmin, _ = cached_cond1(nxt, max_player, gained_idx=ci, gained_cost=state.ships[ci])
         if not safe:
             continue
+        # Dual-world safety check (Redirects ON): when enemy has in-flight neutral captures,
+        # require unconditional expansions to survive BOTH the feint world (enemy redirects back)
+        # AND the commit world (enemy completes their captures and attacks with the extra prod/tunnels).
+        if commit_world is not None:
+            tc_c, rt_c, m_c = commit_world
+            if rt_c.owner[ci] == 0:
+                app_c = _apply_expand(tc_c, rt_c, max_player, max_player, ci, 0.0)
+                if app_c is None:
+                    continue
+                nxt_c, _ = app_c
+                ck_c = (
+                    max_player,
+                    ci,
+                    tuple(nxt_c.owner),
+                    tuple(int(d * 2.0) for d in nxt_c.cap_dist),
+                    tuple(int(s * 2.0) for s in nxt_c.ships),
+                    tuple(int(s * 2.0) for s in nxt_c.inflight_ships) if any(s > 1e-6 for s in tc_c.init_owned_inc_ships) else (),
+                )
+                cached_c = commit_safety_cache.get(ck_c)
+                if cached_c is None:
+                    budget_state[0] += 1.0
+                    cached_c = _check_condition1_safety(
+                        tc_c,
+                        nxt_c,
+                        max_player,
+                        m_c,
+                        root_player=max_player,
+                        gained_idx=ci,
+                        gained_cost=rt_c.ships[ci],
+                        redir_fork_scale=redir_fork_scale,
+                        tunnel_bound_cushion=tunnel_bound_cushion,
+                    )
+                    commit_safety_cache[ck_c] = cached_c
+                safe_c, wmin_c, _ = cached_c
+                if not safe_c:
+                    continue
+                if wmin_c < wmin:
+                    wmin = wmin_c
+            elif rt_c.owner[ci] == opp and nxt.cap_dist[ci] >= rt_c.cap_dist[ci] - 1e-3:
+                # Enemy already has a faster uncontested fleet capturing `ci` in the commit world.
+                continue
         root_safe_moves.append((ci, nxt, sg, wmin))
 
     if not root_safe_moves:
@@ -826,9 +876,13 @@ def plan_expansion_sequence(
     budget_grace_max_calls: int,
     budget_ms_override: Optional[float] = None,
     max_steps: int = 4,
+    commit_world: Optional[Tuple[_TickExpandCtx, _ExpandState, float]] = None,
 ) -> Tuple[List[Tuple[int, str, float, float]], _ExpandState, List[int], Dict[str, object]]:
     """Build the full ordered expansion plan: Step 1 (guaranteed) then Step 2 (2-pass minimax)."""
     cur = root
+    tc_commit: Optional[_TickExpandCtx] = commit_world[0] if commit_world is not None else None
+    cur_commit: Optional[_ExpandState] = commit_world[1] if commit_world is not None else None
+    m_commit: float = commit_world[2] if commit_world is not None else margin
     plan_entries: List[Tuple[int, str, float, float]] = []
 
     # Phase 1 (Step 1): Take all neutrals that produce more than their true cost before enemy arrives!
@@ -840,12 +894,37 @@ def plan_expansion_sequence(
         if applied is None:
             break
         nxt, _ = applied
+        if tc_commit is not None and cur_commit is not None:
+            if cur_commit.owner[s1_idx] != 0:
+                break
+            app_c = _apply_expand(tc_commit, cur_commit, ctx.player, ctx.player, s1_idx)
+            if app_c is None:
+                break
+            nxt_c, _ = app_c
+            ok_c, _, _ = _check_condition1_safety(
+                tc_commit,
+                nxt_c,
+                ctx.player,
+                m_commit,
+                root_player=ctx.player,
+                gained_idx=s1_idx,
+                gained_cost=cur_commit.ships[s1_idx],
+                redir_fork_scale=redir_fork_scale,
+                tunnel_bound_cushion=tunnel_bound_cushion,
+            )
+            if not ok_c:
+                break
+            cur_commit = nxt_c
         plan_entries.append((s1_idx, "step1", 15.0, 99.0))
         cur = nxt
 
     # Phase 3 (Step 2): Continue adding best-to-worst until Conditions 1 or 2 stop us,
     # sharing Full-Attack safety cache and 10 ms time budget across iterations!
     shared_cache: Dict[
+        Tuple[int, int, Tuple[int, ...], Tuple[int, ...], Tuple[int, ...], Tuple[int, ...]],
+        Tuple[bool, float, int],
+    ] = {}
+    commit_shared_cache: Dict[
         Tuple[int, int, Tuple[int, ...], Tuple[int, ...], Tuple[int, ...], Tuple[int, ...]],
         Tuple[bool, float, int],
     ] = {}
@@ -868,6 +947,7 @@ def plan_expansion_sequence(
             step_soft_deadline = total_deadline
             step_hard_deadline = total_hard_deadline
         step_budget = [total_cond1_calls, step_soft_deadline, step_hard_deadline]
+        step_commit_world = (tc_commit, cur_commit, m_commit) if (tc_commit is not None and cur_commit is not None) else None
         best_idx, best_val, pass_val, best_wmin, nash_my = step2_pick_next(
             tctx,
             cur,
@@ -890,6 +970,8 @@ def plan_expansion_sequence(
             budget_grace_max_calls=budget_grace_max_calls,
             safety_cache=shared_cache,
             budget_state=step_budget,
+            commit_world=step_commit_world,
+            commit_safety_cache=commit_shared_cache,
         )
         total_cond1_calls = step_budget[0]
         if best_idx is None:
@@ -905,6 +987,10 @@ def plan_expansion_sequence(
         if applied is None:
             break
         nxt, _ = applied
+        if tc_commit is not None and cur_commit is not None and cur_commit.owner[best_idx] == 0:
+            app_c = _apply_expand(tc_commit, cur_commit, ctx.player, ctx.player, best_idx)
+            if app_c is not None:
+                cur_commit = app_c[0]
         plan_entries.append((best_idx, "step2", max(0.0, best_val - pass_val), best_wmin))
         cur = nxt
 
