@@ -1,10 +1,10 @@
-GalconZero v0.5.3 — Standalone Pure-VEX Bot for Galcon Playtest (g3)
+GalconZero v0.7.4 — Standalone Pure-VEX Bot for Galcon Playtest (g3)
 ====================================================================
 
 Files in this package (`mznet/`):
   - mznet.vex       : Pure-VEX Entity Transformer forward pass (policy + value heads)
   - mzbot.vex       : Game glue, feature encoder (v1-v6 auto-selected), and 1-tick K=4 value reranker
-  - mzw.vex         : Int8 group-quantized weights (`MODEL_LABEL = "GalconZero v0.5.3"`)
+  - mzw.vex         : Int8 group-quantized weights (`MODEL_LABEL = "GalconZero v0.7.4"`, `weight_iter_78400.pt`, v6 76ch)
   - mznet_test.vex  : Optional PyTorch->VEX numerical parity tests (`vexigo test mznet`)
   - mzbot_test.vex  : Optional end-to-end 20p staged/one-shot tests (`vexigo test mznet`)
 

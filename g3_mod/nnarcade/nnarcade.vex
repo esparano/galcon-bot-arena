@@ -81,8 +81,8 @@ const (
 	// both sides' totals. It plays with free hands, as the full net does.
 	SideNoCounts = 6
 	// GalconZero & external bridge bots
-	SideMzVex      = 7  // GalconZero v0.5.3 (pure VEX with 1-tick K=4 value reranker, standalone)
-	SideMzMcts     = 8  // GalconZero v0.5.3 (50-sim MCTS via bridge)
+	SideMzVex      = 7  // GalconZero v0.7.4 (pure VEX with 1-tick K=4 value reranker, standalone)
+	SideMzMcts     = 8  // GalconZero v0.7.4 (14-sim <=50ms Gumbel MCTS via bridge)
 	SideGen6       = 9  // AClaybrook Gen 6.5 Pure (via bridge)
 	SideGen6Search = 10 // AClaybrook Gen 6.5 Search (via bridge)
 	SideHiveMind   = 11 // galcon-bot-arena HiveMind (via bridge)
@@ -101,9 +101,9 @@ const LimitedTip = "A second neural net that plays with tied hands. Each order s
 const NoCountsText = "NO-COUNTS NET: READS NO SHIP COUNTS, ONLY BOTH SIDES' TOTALS"
 const NoCountsTip = "A third neural net that plays without reading ship counts. It does not see how many ships are on any planet or in any fleet, its own or yours: only each side's total. It still sees who owns what, where fleets are and where they are heading. It is much weaker than NEURAL NET."
 
-const MzText = "GALCONZERO v0.5.3: STANDALONE PURE-VEX ENTITY TRANSFORMER + 1-TICK VALUE RERANKER (NO BRIDGE)"
-const MzVexTip = "GalconZero v0.5.3: Multi-Select Entity Transformer with built-in 1-tick K=4 value-head reranker + opponent lookahead (~1810 Elo pure VEX, ~31 ms/move, no external bridge needed)."
-const MzMctsTip = "GalconZero v0.5.3 (MCTS-50): 50-simulation Sampled Gumbel MCTS (~2038 Elo; requires g3_mod/start_bridge.ps1)."
+const MzText = "GALCONZERO v0.7.4: STANDALONE PURE-VEX v6 ENTITY TRANSFORMER + 1-TICK VALUE RERANKER (NO BRIDGE)"
+const MzVexTip = "GalconZero v0.7.4 (v6 76ch): Multi-Select Entity Transformer with built-in 1-tick K=4 value-head reranker + opponent lookahead (~32 ms/move pure VEX, no external bridge needed)."
+const MzMctsTip = "GalconZero v0.7.4 (MCTS-14 <=50ms): 14-sim Sampled Gumbel MCTS (K=4, m=4, c_scale=0.5, <=50 ms/move CPU; ~2369 Elo @ 50-sim; requires g3_mod/start_bridge.ps1)."
 const Gen6Tip = "AClaybrook Gen 6.5 Pure neural bot (requires g3_mod/start_bridge.ps1)."
 const Gen6SearchTip = "AClaybrook Gen 6.5 Search neural bot (requires g3_mod/start_bridge.ps1)."
 const HiveMindTip = "galcon-bot-arena HiveMind heuristic bot (requires g3_mod/start_bridge.ps1)."

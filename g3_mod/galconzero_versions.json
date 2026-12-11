@@ -1,7 +1,7 @@
 {
   "schema": "galconzero_versions_v2",
   "versioning": "0.X.Y — X = main feature/architecture experiment family, Y = run/variant within that family (pre-1.0).",
-  "current": "0.5.3",
+  "current": "0.7.4",
   "series": {
     "0.1": "CNN Baselines, Capacity & Discount Sweeps (6p grid)",
     "0.2": "Fleet Redirection & 5% Send-Percentage Head (6p grid)",
@@ -178,6 +178,29 @@
       "tensorboard_name": "gz_v0.7.3_20p_v6_pcr_deep",
       "feature_version": 6,
       "notes": "v6 76ch fast entity schema (v2_core + 1.0x PlanetTimeline + fixed safe_surplus + 1.0x log1p K obs edge, no FullAttack) + deep PCR."
+    },
+    "0.7.4": {
+      "display_name": "GalconZero v0.7.4",
+      "run_dir": "exp_20p_v6_pcr_deep_boot_wafflenn",
+      "tensorboard_name": "gz_v0.7.4_20p_v6_pcr_deep_boot_wafflenn",
+      "checkpoint": "weight_iter_78400.pt",
+      "iteration": 78400,
+      "feature_version": 6,
+      "architecture": "4L x 80d Fast Bipartite Entity Transformer (v6 76ch schema, multiselect + 5%..100% pct + value head)",
+      "elo_20p_mcts50": 2368.6,
+      "mcts_50ms_defaults": {
+        "simulations": 14,
+        "sample_k": 4,
+        "gumbel_m": 4,
+        "c_scale": 0.5,
+        "think_batch_size": 1
+      },
+      "vex_rerank": {
+        "k": 4,
+        "opp_greedy": true,
+        "prior_weight": 0.05
+      },
+      "notes": "Current champion: v6 76ch Entity Transformer bootstrapped via 6k offline BC from wafflenn_av1_s5 then continued with deep PCR RL (2368.6 +- 50.2 Elo @ 50-sim MCTS, 84.8% vs wafflenn_av1_s5 at iter 69,600; latest checkpoint iter 78,400; tuned <=50ms CPU defaults: S=14, K=4, m=4, c_scale=0.5)."
     }
   }
 }

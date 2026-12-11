@@ -18,10 +18,44 @@ import torch
 from galcon_bot_arena.sim.sim import Fleet, GalconSim, Order, Planet, RedirOrder, SendOrder
 
 SHIP_RADIUS = 6.0
+SHIP_TURN_RATE = math.pi * 40.0 / 32.0
 BKT_LO_7 = (0.0, 1.0, 2.0, 4.0, 6.0, 8.0, 10.0)
 BKT_HI_7 = (1.0, 2.0, 4.0, 6.0, 8.0, 10.0, float("inf"))
 BKT_LO_10 = (0.0, 0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 11.0, 15.0)
 BKT_HI_10 = (0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 11.0, 15.0, float("inf"))
+_V2_SLICE_OFF = (-0.75, -0.25, 0.25, 0.85)
+_V2_SLICE_WT = (0.20, 0.30, 0.30, 0.20)
+_TL_TRAJ_T = (0.5, 1.0, 2.0, 3.5, 6.0, 10.0)
+
+
+def _find_fb7(t: float) -> int:
+    if t < 0.25:
+        return 0
+    if t < 0.75:
+        return 1
+    if t < 1.50:
+        return 2
+    if t < 3.00:
+        return 3
+    if t < 5.00:
+        return 4
+    if t < 8.00:
+        return 5
+    return 6
+
+
+def _find_pb6(t: float) -> int:
+    if t < 1.0:
+        return 0
+    if t < 2.0:
+        return 1
+    if t < 3.5:
+        return 2
+    if t < 5.5:
+        return 3
+    if t < 8.0:
+        return 4
+    return 5
 
 
 def _rank_fleets(
@@ -54,7 +88,10 @@ def encode_entity_features(
     Returns ``(state_tensor, planet_ids_in_slot_order, own_fleet_ids_in_slot_order)``.
     """
     ent_ch = num_input_channels - 2
-    n_buckets = (ent_ch - 16) // 2
+    feat_ver = {63: 2, 65: 3, 78: 4, 88: 5, 74: 6}.get(ent_ch, 1)
+    is_v2_plus = feat_ver >= 2
+    is_v6 = feat_ver == 6
+    n_buckets = 0 if is_v2_plus else (ent_ch - 16) // 2
     b_lo = BKT_LO_10 if n_buckets == 10 else BKT_LO_7
     b_hi = BKT_HI_10 if n_buckets == 10 else BKT_HI_7
     n_tok = max_planets + 2 * max_fleets_per_side
@@ -66,6 +103,7 @@ def encode_entity_features(
     half_w = 0.5 * float(sim.width)
     half_h = 0.5 * float(sim.height)
     speed = max(1e-6, float(sim.fleet_speed))
+    inv_speed = 1.0 / speed
     pos_scale = 1.0 / (4.0 * speed)
 
     pids = sorted(sim.planets.keys())[:max_planets]
@@ -101,8 +139,8 @@ def encode_entity_features(
             total_en_ships += sh
             total_en_prod += pd
 
-    inc_fr = np.zeros((np_cnt, n_buckets), dtype=np.float64)
-    inc_en = np.zeros((np_cnt, n_buckets), dtype=np.float64)
+    inc_fr = np.zeros((np_cnt, max(1, n_buckets)), dtype=np.float64)
+    inc_en = np.zeros((np_cnt, max(1, n_buckets)), dtype=np.float64)
     fr_list: List[Tuple[int, float, float, float, float, int, float]] = []
     en_list: List[Tuple[int, float, float, float, float, int, float]] = []
 
@@ -124,13 +162,14 @@ def encode_entity_features(
         else:
             total_en_ships += sh
             en_list.append((int(f.id), sh, cx, cy, float(f.radius), ti, eta))
-        for b in range(n_buckets):
-            if b_lo[b] <= eta < b_hi[b]:
-                if is_fr:
-                    inc_fr[ti, b] += sh
-                else:
-                    inc_en[ti, b] += sh
-                break
+        if not is_v2_plus:
+            for b in range(n_buckets):
+                if b_lo[b] <= eta < b_hi[b]:
+                    if is_fr:
+                        inc_fr[ti, b] += sh
+                    else:
+                        inc_en[ti, b] += sh
+                    break
 
     fr_ranked = _rank_fleets(fr_list, max_fleets_per_side)
     en_ranked = _rank_fleets(en_list, max_fleets_per_side)
@@ -144,30 +183,222 @@ def encode_entity_features(
         horizon_s = float(sim.max_ticks) * float(sim.tick_dt)
         if np_cnt <= 8 and horizon_s > 60.0:
             horizon_s = 25.0
-    step_frac = min(1.0, max(0.0, t_now / max(1.0, horizon_s)))
+    step_frac = 0.0 if not is_v2_plus else min(1.0, max(0.0, t_now / max(1.0, horizon_s)))
     num_planets_log = math.log(max(2, np_cnt)) / math.log(64.0)
+    total_player_ships_log = math.log1p((total_my_ships + total_en_ships) / 100.0) / 3.0
+    total_player_prod_log = math.log1p((total_my_prod + total_en_prod) / 200.0) / 3.0
 
     for i in range(np_cnt):
         wall_clear = max(0.0, min(half_w - abs(px[i]), half_h - abs(py[i]))) / speed
+        ships_log_v = math.log1p(pships[i] / 25.0) / 3.0
+        prod_v = pprod[i] / 100.0
         feat[0, i] = 1.0
         feat[1, i] = px[i] * pos_scale
         feat[2, i] = py[i] * pos_scale
         feat[3, i] = 1.0 if pown[i] == cur_player else 0.0
         feat[4, i] = 1.0 if pown[i] == opp_player else 0.0
         feat[5, i] = 1.0 if pown[i] == 0 else 0.0
-        feat[6, i] = math.log1p(pships[i] / 25.0) / 3.0
+        feat[6, i] = ships_log_v
         feat[7, i] = pships[i] * inv_all_ships
         feat[8, i] = pr[i] / speed
-        feat[9, i] = step_frac
-        feat[10, i] = pprod[i] / 100.0
+        feat[9, i] = total_player_ships_log if is_v2_plus else step_frac
+        feat[10, i] = prod_v
         feat[11, i] = pprod[i] * inv_all_prod
         feat[12, i] = my_ships_share
         feat[13, i] = my_prod_share
         feat[14, i] = num_planets_log
         feat[15, i] = math.log1p(wall_clear) / 3.0
-        for b in range(n_buckets):
-            feat[16 + b, i] = math.log1p(inc_fr[i, b] / 25.0) / 3.0
-            feat[16 + n_buckets + b, i] = math.log1p(inc_en[i, b] / 25.0) / 3.0
+        if not is_v2_plus:
+            for b in range(n_buckets):
+                feat[16 + b, i] = math.log1p(inc_fr[i, b] / 25.0) / 3.0
+                feat[16 + n_buckets + b, i] = math.log1p(inc_en[i, b] / 25.0) / 3.0
+        else:
+            feat[16, i] = total_player_prod_log
+            feat[17, i] = ships_log_v if pown[i] == cur_player else 0.0
+            feat[18, i] = ships_log_v if pown[i] == opp_player else 0.0
+            feat[19, i] = ships_log_v if pown[i] == 0 else 0.0
+            feat[20, i] = prod_v if pown[i] == cur_player else 0.0
+            feat[21, i] = prod_v if pown[i] == opp_player else 0.0
+            feat[22, i] = prod_v if pown[i] == 0 else 0.0
+
+    if is_v2_plus:
+        inc4_fr = np.zeros((np_cnt, 7), dtype=np.float64)
+        inc4_en = np.zeros((np_cnt, 7), dtype=np.float64)
+        near_f_fr = np.zeros((np_cnt, 7), dtype=np.float64)
+        near_f_en = np.zeros((np_cnt, 7), dtype=np.float64)
+        near_p_fr = np.zeros((np_cnt, 6), dtype=np.float64)
+        near_p_en = np.zeros((np_cnt, 6), dtype=np.float64)
+        en_2s_threat = np.zeros(np_cnt, dtype=np.float64)
+
+        for i in range(np_cnt):
+            own = int(pown[i])
+            if own != cur_player and own != opp_player:
+                continue
+            sh = float(pships[i])
+            if sh <= 0.0:
+                continue
+            dst_arr = near_p_fr if own == cur_player else near_p_en
+            for j in range(np_cnt):
+                if i == j:
+                    continue
+                raw_d = max(0.0, math.hypot(px[j] - px[i], py[j] - py[i]) - pr[i] - pr[j])
+                dst_arr[j, _find_pb6(raw_d * inv_speed)] += sh
+
+        inv_turn_rate = 1.0 / SHIP_TURN_RATE
+        for fls, is_fr in ((fr_list, True), (en_list, False)):
+            near_arr = near_f_fr if is_fr else near_f_en
+            inc_arr = inc4_fr if is_fr else inc4_en
+            for _fid, sh, cx, cy, rad, ti, _eta in fls:
+                if sh <= 0.0:
+                    continue
+                hx = hy = 0.0
+                has_heading = False
+                if 0 <= ti < np_cnt:
+                    tdx = px[ti] - cx
+                    tdy = py[ti] - cy
+                    td2 = tdx * tdx + tdy * tdy
+                    if td2 > 1e-12:
+                        inv_td = 1.0 / math.sqrt(td2)
+                        hx = tdx * inv_td
+                        hy = tdy * inv_td
+                        has_heading = True
+                r_t = max(0.0, rad) * inv_speed
+                multi = (sh >= 3.0) and (rad > 1.5)
+                for j in range(np_cnt):
+                    dx = px[j] - cx
+                    dy = py[j] - cy
+                    d = math.hypot(dx, dy)
+                    turn_dt = 0.0
+                    if has_heading and j != ti and d > 1e-6:
+                        cos_a = max(-1.0, min(1.0, (hx * dx + hy * dy) / d))
+                        if cos_a < 0.999999:
+                            theta = math.acos(cos_a)
+                            sin_a = math.sqrt(max(0.0, 1.0 - cos_a * cos_a))
+                            turn_dt = max(0.0, theta - sin_a) * inv_turn_rate
+                    raw_eta_mid = max(0.0, d - pr[j] - SHIP_RADIUS) * inv_speed
+                    eff_mid_eta = raw_eta_mid + turn_dt * min(1.0, raw_eta_mid * 2.0)
+                    if (not is_fr) and eff_mid_eta < 2.0 and ((not is_v6) or ti != j):
+                        en_2s_threat[j] += sh
+                    if multi:
+                        for s_i in range(4):
+                            raw_e = max(0.0, raw_eta_mid + _V2_SLICE_OFF[s_i] * r_t)
+                            e_near = raw_e + turn_dt * min(1.0, raw_e * 2.0)
+                            w = sh * _V2_SLICE_WT[s_i]
+                            near_arr[j, _find_fb7(e_near)] += w
+                            if j == ti:
+                                inc_arr[j, _find_fb7(raw_e)] += w
+                    else:
+                        near_arr[j, _find_fb7(eff_mid_eta)] += sh
+                        if j == ti:
+                            inc_arr[j, _find_fb7(raw_eta_mid)] += sh
+
+        for i in range(np_cnt):
+            for b in range(7):
+                if inc4_fr[i, b] > 0.0:
+                    feat[23 + b, i] = math.log1p(inc4_fr[i, b] * 0.04) / 3.0
+                if inc4_en[i, b] > 0.0:
+                    feat[30 + b, i] = math.log1p(inc4_en[i, b] * 0.04) / 3.0
+                if near_f_fr[i, b] > 0.0:
+                    feat[37 + b, i] = math.log1p(near_f_fr[i, b] * 0.04) / 3.0
+                if near_f_en[i, b] > 0.0:
+                    feat[44 + b, i] = math.log1p(near_f_en[i, b] * 0.04) / 3.0
+            for b in range(6):
+                if near_p_fr[i, b] > 0.0:
+                    feat[51 + b, i] = math.log1p(near_p_fr[i, b] * 0.04) / 3.0
+                if near_p_en[i, b] > 0.0:
+                    feat[57 + b, i] = math.log1p(near_p_en[i, b] * 0.04) / 3.0
+
+        if is_v6:
+            tl_by_planet: List[List[Tuple[float, float, int]]] = [[] for _ in range(np_cnt)]
+            for fls, own_s in ((fr_list, 1), (en_list, -1)):
+                for _fid, sh, cx, cy, rad, ti, eta_mid in fls:
+                    if sh <= 0.0 or not (0 <= ti < np_cnt):
+                        continue
+                    r_t = max(0.0, rad) * inv_speed
+                    if sh >= 3.0 and rad > 1.5:
+                        for s_i in range(4):
+                            e = max(0.0, eta_mid + _V2_SLICE_OFF[s_i] * r_t)
+                            tl_by_planet[ti].append((e, sh * _V2_SLICE_WT[s_i], own_s))
+                    else:
+                        tl_by_planet[ti].append((eta_mid, sh, own_s))
+
+            for t in range(np_cnt):
+                arr = tl_by_planet[t]
+                arr.sort(key=lambda x: x[0])
+                t_own_raw = int(pown[t])
+                cur_owner = 1 if t_own_raw == cur_player else (-1 if t_own_raw == opp_player else 0)
+                cur_ships = float(pships[t])
+                prod_ps = float(pprod[t]) / 50.0
+                cur_t = 0.0
+                ever_my = cur_owner == 1
+                min_net = cur_ships if ever_my else float("inf")
+                first_en = 1e9
+                traj = [0.0] * 6
+                next_k = 0
+
+                def _cur_signed() -> float:
+                    return cur_ships if cur_owner == 1 else (-cur_ships if cur_owner == -1 else 0.0)
+
+                def _adv_to(target_t: float) -> None:
+                    nonlocal cur_t, cur_ships, next_k
+                    while next_k < 6 and _TL_TRAJ_T[next_k] <= target_t:
+                        dt = _TL_TRAJ_T[next_k] - cur_t
+                        if dt > 1e-5 and cur_owner != 0:
+                            cur_ships += prod_ps * dt
+                        cur_t = _TL_TRAJ_T[next_k]
+                        traj[next_k] = _cur_signed()
+                        next_k += 1
+                    dt = target_t - cur_t
+                    if dt > 1e-5 and cur_owner != 0:
+                        cur_ships += prod_ps * dt
+                    cur_t = target_t
+
+                for a_eta, a_sh, a_own in arr:
+                    if a_own == -1 and a_eta < first_en:
+                        first_en = a_eta
+                    _adv_to(a_eta)
+                    if cur_owner == 0:
+                        if a_sh >= cur_ships:
+                            cur_ships = a_sh - cur_ships
+                            cur_owner = a_own
+                        else:
+                            cur_ships -= a_sh
+                    elif cur_owner == a_own:
+                        cur_ships += a_sh
+                    else:
+                        if a_sh > cur_ships:
+                            cur_ships = a_sh - cur_ships
+                            cur_owner = a_own
+                        else:
+                            cur_ships -= a_sh
+                    if cur_owner == 1:
+                        ever_my = True
+                        if cur_ships < min_net:
+                            min_net = cur_ships
+                    elif ever_my:
+                        neg = -cur_ships
+                        if neg < min_net:
+                            min_net = neg
+
+                end_t_sim = cur_t
+                neu_rem = cur_ships if cur_owner == 0 else 0.0
+                end_net = cur_ships if cur_owner == 1 else -cur_ships
+                tl_min = min_net if ever_my else end_net
+                if next_k < 6:
+                    _adv_to(max(end_t_sim, _TL_TRAJ_T[5]))
+                    while next_k < 6:
+                        traj[next_k] = _cur_signed()
+                        next_k += 1
+
+                feat[63, t] = math.asinh(tl_min / 25.0) / 3.0
+                feat[64, t] = math.asinh(end_net / 25.0) / 3.0
+                feat[65, t] = math.log1p(neu_rem / 25.0) / 3.0
+                feat[66, t] = math.exp(-first_en / 4.0) if first_en < 1e8 else 0.0
+                for k_i in range(6):
+                    feat[67 + k_i, t] = math.asinh(traj[k_i] / 25.0) / 3.0
+                if t_own_raw == cur_player:
+                    base_safe = min(float(pships[t]), max(0.0, tl_min))
+                    feat[73, t] = math.asinh((base_safe - float(en_2s_threat[t])) / 25.0) / 3.0
 
     def _write_fleets(ranked: List[Tuple[int, float, float, float, float, int, float]], offset: int, is_fr: bool) -> None:
         for s, (_fid, sh, cx, cy, rad, ti, eta) in enumerate(ranked):
@@ -182,11 +413,11 @@ def encode_entity_features(
             feat[2, tok] = cy * pos_scale
             feat[3, tok] = 1.0 if is_fr else 0.0
             feat[4, tok] = 0.0 if is_fr else 1.0
-            feat[5, tok] = 0.0
+            feat[5, tok] = total_player_prod_log if is_v2_plus else 0.0
             feat[6, tok] = math.log1p(sh / 25.0) / 3.0
             feat[7, tok] = sh * inv_all_ships
             feat[8, tok] = rad / speed
-            feat[9, tok] = step_frac
+            feat[9, tok] = total_player_ships_log if is_v2_plus else step_frac
             feat[10, tok] = vx
             feat[11, tok] = vy
             feat[12, tok] = math.log1p(eta) / 3.0
@@ -233,19 +464,19 @@ class MiniZeroEntityMCTSPlayer:
     """Plays any MiniZero Entity Transformer TorchScript checkpoint (.pt) on a live GalconSim.
 
     Supports both ``simulations=0`` (raw policy + conditional pct head) and ``simulations>0``
-    (Sampled Gumbel AlphaZero MCTS with ``K=8`` sampled actions per node, sequential halving at
-    root, ``gamma=0.995``, and exact C++ ``GalconSim`` rollouts).
+    (Sampled Gumbel AlphaZero MCTS defaulting to the calibrated ``<= 50 ms`` 1-thread CPU sweet
+    spot: ``simulations=14``, ``sample_k=4``, ``c_scale=0.5``, ``gamma=0.995``).
     """
 
     def __init__(
         self,
         model_path: str | Path,
         *,
-        simulations: int = 50,
-        sample_k: int = 8,
+        simulations: int = 14,
+        sample_k: int = 4,
         gamma: float = 0.995,
         c_visit: float = 50.0,
-        c_scale: float = 1.0,
+        c_scale: float = 0.5,
         device: str = "cpu",
     ) -> None:
         self.model_path = Path(model_path)

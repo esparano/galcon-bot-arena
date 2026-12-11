@@ -68,6 +68,10 @@ def _latest_weight_in(model_dir: Path) -> Optional[Path]:
 
 def _default_mz_model() -> str:
     preferred = [
+        Path("/home/evan/minizero_runs/exp_20p_v6_pcr_deep_boot_wafflenn/model/weight_iter_78400.pt"),
+        Path(
+            r"\\wsl.localhost\Ubuntu\home\evan\minizero_runs\exp_20p_v6_pcr_deep_boot_wafflenn\model\weight_iter_78400.pt"
+        ),
         Path("/home/evan/minizero_runs/exp_20p_ms_explore_v2_pct/model/weight_iter_346500.pt"),
         Path(
             r"\\wsl.localhost\Ubuntu\home\evan\minizero_runs\exp_20p_ms_explore_v2_pct\model\weight_iter_346500.pt"
@@ -77,6 +81,8 @@ def _default_mz_model() -> str:
         if p.is_file():
             return str(p)
     run_dirs = [
+        Path("/home/evan/minizero_runs/exp_20p_v6_pcr_deep_boot_wafflenn/model"),
+        Path(r"\\wsl.localhost\Ubuntu\home\evan\minizero_runs\exp_20p_v6_pcr_deep_boot_wafflenn\model"),
         Path("/home/evan/minizero_runs/exp_20p_ms_explore_v2_pct/model"),
         Path(r"\\wsl.localhost\Ubuntu\home\evan\minizero_runs\exp_20p_ms_explore_v2_pct\model"),
         Path("/home/evan/minizero_runs/exp_20p_etf_4l80_sim025_vs010_aux/model"),
@@ -116,12 +122,16 @@ class G3BotDispatcher:
         self,
         *,
         mz_model: Optional[str] = None,
-        mz_sims: int = 50,
+        mz_sims: int = 14,
+        mz_sample_k: int = 4,
+        mz_c_scale: float = 0.5,
         aclaybrook_root: Optional[str] = None,
         device: str = "cpu",
     ) -> None:
         self.mz_model = mz_model or _default_mz_model()
         self.mz_sims = int(mz_sims)
+        self.mz_sample_k = int(mz_sample_k)
+        self.mz_c_scale = float(mz_c_scale)
         self.aclaybrook_root = aclaybrook_root or _default_aclaybrook_root()
         self.device = str(device)
         # Keyed by (bot_key, seat_or_None): stateless neural models share one
@@ -273,7 +283,13 @@ class G3BotDispatcher:
             sims = 0 if k == "mz_raw" else self.mz_sims
             if k.startswith("mz_mcts:"):
                 sims = int(k.split(":", 1)[1])
-            player = MiniZeroEntityMCTSPlayer(self.mz_model, simulations=sims, device=self.device)
+            player = MiniZeroEntityMCTSPlayer(
+                self.mz_model,
+                simulations=sims,
+                sample_k=self.mz_sample_k,
+                c_scale=self.mz_c_scale,
+                device=self.device,
+            )
             self._cache[cache_key] = ("mz", player)
             return self._cache[cache_key]
 
@@ -590,7 +606,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=17420)
     parser.add_argument("--mz-model", default=None, help="MiniZero Entity Transformer TorchScript .pt path")
-    parser.add_argument("--mz-sims", type=int, default=50, help="MCTS simulations for mz_mcts (0=raw)")
+    parser.add_argument("--mz-sims", type=int, default=14, help="MCTS simulations for mz_mcts (0=raw, default 14 <=50ms)")
+    parser.add_argument("--mz-sample-k", type=int, default=4, help="Sampled MCTS K for mz_mcts (default 4)")
+    parser.add_argument("--mz-c-scale", type=float, default=0.5, help="Gumbel sigma c_scale for mz_mcts (default 0.5)")
     parser.add_argument("--aclaybrook-root", default=None, help="Path to AClaybrook-galcon repo")
     parser.add_argument("--device", default="cpu", help="PyTorch device (cpu or cuda)")
     parser.add_argument("--poll-ms", type=float, default=4.0, help="SQLite poll interval in ms")
@@ -606,6 +624,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     dispatcher = G3BotDispatcher(
         mz_model=args.mz_model,
         mz_sims=args.mz_sims,
+        mz_sample_k=args.mz_sample_k,
+        mz_c_scale=args.mz_c_scale,
         aclaybrook_root=args.aclaybrook_root,
         device=args.device,
     )

@@ -8,6 +8,7 @@ from pathlib import Path
 SUITE_DIR = Path(__file__).resolve().parent.parent / "bot_suite"
 
 EXPECTED_BOTS = [
+    "minizero_exp_20p_v6_pcr_deep_boot_wafflenn_iter78400",
     "minizero_exp_20p_ms_explore_v2_pct_iter346500",
     "wafflenn_im5_ctl",
     "wafflenn_im7_ctl",
@@ -57,6 +58,18 @@ def test_bot_suite_wafflenn_all_languages() -> None:
 
 
 def test_bot_suite_minizero_all_languages() -> None:
+    mz_v74 = SUITE_DIR / "minizero_exp_20p_v6_pcr_deep_boot_wafflenn_iter78400"
+    assert (mz_v74 / "cpp" / "exp_20p_v6_pcr_deep_boot_wafflenn.cfg").is_file()
+    assert (mz_v74 / "python" / "bot.py").is_file()
+    for fn in ("mznet.vex", "mzbot.vex", "mzw.vex", "mznet_test.vex"):
+        assert (mz_v74 / "vex" / fn).is_file()
+
+    spec = importlib.util.spec_from_file_location("suite_mz_v74", mz_v74 / "python" / "bot.py")
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.BOT_ID == "minizero_exp_20p_v6_pcr_deep_boot_wafflenn_iter78400"
+
     mz = SUITE_DIR / "minizero_exp_20p_ms_explore_v2_pct_iter346500"
     assert (mz / "cpp" / "exp_20p_ms_explore_v2_pct.cfg").is_file()
     assert (mz / "python" / "bot.py").is_file()

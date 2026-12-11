@@ -40,6 +40,7 @@ WAFFLE_BOTS = [
 ]
 
 ALL_BOTS = [
+    "minizero_exp_20p_v6_pcr_deep_boot_wafflenn_iter78400",
     "minizero_exp_20p_ms_explore_v2_pct_iter346500",
     "wafflenn_im5_ctl",
     "wafflenn_im7_ctl",
@@ -578,9 +579,15 @@ def run_parity(states: List[GalconSim]) -> bool:
             all_ok = all_ok and v_ok
             print(f"  [{'PASS' if v_ok else 'FAIL'}] {name:46s} VEX vs Python (4 states):  {v_detail}")
 
-    # 2. MiniZero C++ vs Python AND PyTorch vs VEX parity
-    mz_pt = Path(os.environ.get("MZ_BEST_MODEL_PT", "/home/evan/minizero_runs/exp_20p_ms_explore_v2_pct/model/weight_iter_346500.pt"))
-    mz_cfg = SUITE_DIR / "minizero_exp_20p_ms_explore_v2_pct_iter346500" / "cpp" / "exp_20p_ms_explore_v2_pct.cfg"
+    # 2. MiniZero C++ vs Python AND PyTorch vs VEX parity (latest published GalconZero v0.7.4)
+    mz_bot_id = "minizero_exp_20p_v6_pcr_deep_boot_wafflenn_iter78400"
+    mz_pt = Path(
+        os.environ.get(
+            "MZ_BEST_MODEL_PT",
+            "/home/evan/minizero_runs/exp_20p_v6_pcr_deep_boot_wafflenn/model/weight_iter_78400.pt",
+        )
+    )
+    mz_cfg = SUITE_DIR / mz_bot_id / "cpp" / "exp_20p_v6_pcr_deep_boot_wafflenn.cfg"
     mz_tools = Path("/home/evan/MiniZero/tools")
     mz_build = Path("/home/evan/MiniZero/build/galcon")
     if mz_pt.is_file() and mz_cfg.is_file() and (mz_build / "minizero_galcon").is_file() and mz_tools.is_dir():
@@ -626,11 +633,11 @@ def run_parity(states: List[GalconSim]) -> bool:
             ok_mz_cpp = mz_matches == mz_steps
             all_ok = all_ok and ok_mz_cpp
             print(
-                f"  [{'PASS' if ok_mz_cpp else 'FAIL'}] {'minizero_exp_20p_ms_explore_v2_pct_iter346500':46s} "
+                f"  [{'PASS' if ok_mz_cpp else 'FAIL'}] {mz_bot_id:46s} "
                 f"C++ vs Python ({mz_steps} ticks): exact_matches={mz_matches}/{mz_steps}"
             )
         except Exception as exc:
-            print(f"  [SKIP] {'minizero_exp_20p_ms_explore_v2_pct_iter346500':46s} C++ vs Python ({exc})")
+            print(f"  [SKIP] {mz_bot_id:46s} C++ vs Python ({exc})")
     if vexigo is not None:
         # Run mznet_test.vex inside g3_mod/mznet (where vex.mod lives)
         mz_vex_dir = REPO_ROOT / "g3_mod" / "mznet"
@@ -644,7 +651,7 @@ def run_parity(states: List[GalconSim]) -> bool:
         status = "PASS" if ok else "FAIL"
         summary_line = [ln for ln in (proc.stdout + "\n" + proc.stderr).splitlines() if "PASS:" in ln or "parity" in ln]
         tail = summary_line[-1] if summary_line else f"rc={proc.returncode}"
-        print(f"  [{status}] {'minizero_exp_20p_ms_explore_v2_pct_iter346500':46s} PyTorch vs VEX (mznet_test.vex): {tail}")
+        print(f"  [{status}] {mz_bot_id:46s} PyTorch vs VEX (mznet_test.vex): {tail}")
     else:
         print("  [SKIP] vexigo not found; skipping VEX test execution.")
 

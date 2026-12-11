@@ -2,12 +2,12 @@
 
 Based on Waffle's `galcon_nn_mod` (`im7_ctl`, `tun2` Limited Net, `ns1` No-Counts Net, two-tab PLAYERS/MAP menu, mod v0.0.53-126+), extended with:
 
-1. **Standalone Pure-VEX `GalconZero v0.5.3` (`GALCONZERO`, ~1810 Elo)**
+1. **Standalone Pure-VEX `GalconZero v0.7.4` (`GALCONZERO`)**
    - Package: `mznet/` (`mznet.vex`, `mzbot.vex`, `mzw.vex`) — see `galconzero_versions.json` for the full `0.X.Y` version-to-checkpoint mapping.
-   - `GalconZero v0.5.3`: `4L × 80d` Fast Bipartite Entity Transformer, target-first multi-select (`P(d) * Subset(S | d) * P(q | S, d)`), joint planet+fleet selection, 5%..100% conditional send-percentage head + value head (**~1810 Elo** in pure VEX with `K=4, opp=greedy, pw=0.05` 1-tick reranking; **~2038 Elo** with 50-sim MCTS).
-   - Runs **100% inside Galcon Playtest** in **~31 ms/move** (~7 frames at `MoveBudget=150`, ~4–5 ms/frame) with zero external daemon (`< 5e-6` float32 parity with PyTorch on both policy and value heads). Set `mznet.RerankK = 1` for ~5 ms raw-policy mode.
+   - `GalconZero v0.7.4`: `4L × 80d` Fast Bipartite Entity Transformer (`v6` 76ch schema, `exp_20p_v6_pcr_deep_boot_wafflenn` @ `weight_iter_78400.pt`), target-first multi-select (`P(d) * Subset(S | d) * P(q | S, d)`), joint planet+fleet selection, 5%..100% conditional send-percentage head + value head (**~2369 Elo** @ 50-sim MCTS, `84.8%` vs `wafflenn_av1_s5`).
+   - Runs **100% inside Galcon Playtest** in **~32 ms/move** (~8 frames at `MoveBudget=150`, ~4–5 ms/frame) with zero external daemon (`< 2.1e-6` float32 parity with PyTorch on both policy and value heads). Set `mznet.RerankK = 1` for ~6 ms raw-policy mode.
 2. **External SQLite IPC Bridge (`bridge/` + `galcon_bot_arena.g3_bridge`)**
-   - **`GALCONZERO MCTS`**: `GalconZero v0.5.3` with **50-sim Sampled Gumbel MCTS** (~2038 Elo; hot-swappable checkpoints via `--mz-model` and `--mz-sims`).
+   - **`GALCONZERO MCTS`**: `GalconZero v0.7.4` with calibrated **`<= 50 ms` Sampled Gumbel MCTS defaults (`S=14, K=4, m=4, c_scale=0.5`, ~45.5 ms/move on 1 CPU thread)**; hot-swappable checkpoints & sim budgets via `--mz-model`, `--mz-sims`, `--mz-sample-k`, and `--mz-c-scale`.
    - **`GEN 6.5` / `GEN 6.5+`**: AClaybrook Gen 6.5 Pure and Gen 6.5 Search (`AClaybrook-galcon/checkpoints/galcon_gen6_pure.pt`).
    - **`HIVEMIND`**: `galcon-bot-arena` HiveMind bot.
    - **`ARENA BOT`**: Type **any** `galcon-bot-arena` bot name right in the menu (`waffleopt`, `counter`, `pressure`, `expand`, `greedy`, `arcade`, `wafflenn_im5`, `wafflenn`, `wafflenn_main`, `waffle`, `sparky`, `sparkyn`, `mcts`, `random`, `pass`, or `mz_raw`, `mz_mcts:100`, `ac:w31_search`).
@@ -42,7 +42,7 @@ Based on Waffle's `galcon_nn_mod` (`im7_ctl`, `tun2` Limited Net, `ns1` No-Count
 
 ```powershell
 # Export a registered version from g3_mod/galconzero_versions.json:
-python -m galcon_bot_arena.g3_bridge.export_minizero_vex --version 0.5.3 --out g3_mod\mznet --parity
+python -m galcon_bot_arena.g3_bridge.export_minizero_vex --version 0.7.4 --out g3_mod\mznet --parity
 
 # Or export any checkpoint directly (v1, v2, v3, v4, v5, or v6 auto-detected):
 python -m galcon_bot_arena.g3_bridge.export_minizero_vex `

@@ -17,7 +17,7 @@
 #>
 param(
     [switch]$Local,
-    [int]$MzSims = 50,
+    [int]$MzSims = 14,
     [string]$MzModel = "",
     [string]$Device = "cpu",
     [int]$Port = 17420,
