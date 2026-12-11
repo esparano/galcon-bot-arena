@@ -1957,3 +1957,94 @@ def test_minimax_bugs18_to_21_budget_tunnels_cache_cleanups() -> None:
     for pf in tctx_20.fleets:
         for k, tup in pf.redir_cache.items():
             assert len(tup) == 4, f"Bug #20: expected uniform 4-tuple in redir_cache[{k}], got len={len(tup)}: {tup}"
+
+
+def test_minimax_no_dist_filter_no_root_gate_and_2x_recuperation() -> None:
+    """Verify:
+    1. Removing enemy-distance filter: P10 on seed=2002 is NOT dropped after expanding to far-right P6,
+       and a 0-ship neutral next to a 1-ship enemy outpost is still considered.
+    2. Removing root_safe hard gate: on seed=2002 Tick 0 (where standing still barely misses margin_r1),
+       MinimaxExpandMind still expands to safe cheap neutrals immediately on Tick 0, 1, 2 (P6, P4, P10).
+    3. 2x-cost recuperation rule: a cheap neutral that flips to the enemy at the end of Full-Attack
+       still passes Condition 1 if summed defender production on that neutral >= 2*cost + 1.0 AND
+       all remaining core planets hold (even with enemy tunneling through it), while expensive neutrals
+       that fail to recuperate 2*cost are rejected.
+    """
+    from galcon_bot_arena.bots.hivemind.core import HiveContext
+    from galcon_bot_arena.bots.hivemind.expand.combat import _check_condition1_safety, _simulate_full_attack_state
+    from galcon_bot_arena.bots.hivemind.expand.search import _candidate_neutrals
+    from galcon_bot_arena.bots.hivemind.expand.state import _apply_expand
+    from galcon_bot_arena.bots.hivemind.minds import PassMind
+    from galcon_bot_arena.bots.hivemind.minimax_expand import MinimaxExpandMind
+    from galcon_bot_arena.bots.hivemind.params import HiveMindParams
+    from galcon_bot_arena.bots.hivemind.tunnels import StaticMapGeometry, TunnelCache
+
+    # 1 & 2: seed=2002 (16p, Redir ON) — expands on Tick 0, and grabs P6, P4, P10 in T0..T2!
+    planets_2002 = generate_galcon_map(seed=2002, num_planets=16)
+    sim = GalconSim(planets_2002, [], allow_redirect=True, max_ticks=40, use_cpp=True)
+    mm = MinimaxExpandMind(time_budget_ms=50.0)
+    bot = HiveMindBot(minds=[mm, PassMind()], params=HiveMindParams())
+    bot.reset()
+    first3_targets = []
+    for tk in range(3):
+        ords = bot.act(sim, 1)
+        assert ords, f"Expected immediate expansion on seed=2002 tick {tk} (root_safe gate removed), got []"
+        first3_targets.extend(o.dst_id for o in ords if isinstance(o, SendOrder))
+        sim.step({1: ords, 2: []})
+    assert 10 in first3_targets, (
+        f"Expected P10 to be captured within T0..T2 (not pruned by far-right P6), got {first3_targets}"
+    )
+
+    # 1b: 0-ship neutral right next to a 1-ship enemy outpost is still in _candidate_neutrals
+    planets_outpost = [
+        Planet(1, 1, 80.0, 100.0, 200.0, 100.0, 24.0),  # Blue home
+        Planet(3, 0, 0.0, 260.0, 200.0, 90.0, 22.0),    # Free 0-ship neutral
+        Planet(4, 2, 1.0, 295.0, 200.0, 15.0, 14.0),    # Tiny 1-ship enemy outpost right next to P3
+        Planet(2, 2, 80.0, 480.0, 200.0, 100.0, 24.0),  # Enemy home far away
+    ]
+    sim_o = GalconSim(planets_outpost, [], width=560.0, height=360.0, allow_redirect=True, use_cpp=True)
+    tc_o = TunnelCache(StaticMapGeometry(planets_outpost))
+    ctx_o = HiveContext(
+        sim=sim_o, player=1, opp=2, tunnels=tc_o.get([1, 2, 4]),
+        timelines=build_planet_timelines(sim_o, 1), reservations=ShipReservations(),
+        live_ships={1: 80.0}, my_tunnels=tc_o.get([1]), en_tunnels=tc_o.get([2, 4]), tunnel_cache=tc_o,
+        my_total_ships=80.0, en_total_ships=81.0, my_total_prod=100.0, en_total_prod=115.0,
+    )
+    tctx_o, root_o = mm._build_state(ctx_o)
+    cand_pids = [tctx_o.planet_ids[i] for i, _ in _candidate_neutrals(tctx_o, root_o, 1, 1, 12.0, top_k=None, w_ship=0.5)]
+    assert 3 in cand_pids, f"Expected 0-ship neutral P3 next to 1-ship outpost to remain a candidate, got {cand_pids}"
+
+    # 3: 2x-cost recuperation rule:
+    #    Blue P1 (90s) is close to neutral P3 (1.5s away, 120 prod) while Red has a bigger far army
+    #    P2 (130s, 7.5s away) that eventually retakes P3 at the end of Full-Attack (owns=False),
+    #    yet Blue holds P3 for ~6s (~14 ships produced) while P1 itself holds easily!
+    #    - When P3 costs 1 ship (2*1 + 1 = 3.0 <= ~14): MUST PASS Condition 1!
+    #    - When P3 costs 15 ships (2*15 + 1 = 31.0 > ~14): MUST FAIL Condition 1!
+    for cost_p3, expect_safe in ((1.0, True), (15.0, False)):
+        planets_rec = [
+            Planet(1, 1, 145.0, 40.0, 120.0, 180.0, 24.0),   # Blue home (holds easily even if Red tunnels via P3)
+            Planet(3, 0, cost_p3, 200.0, 320.0, 120.0, 23.0),  # Contested wing neutral near Blue
+            Planet(2, 2, 200.0, 640.0, 120.0, 120.0, 24.0),  # Larger Red army farther away (retakes P3 late)
+        ]
+        sim_r = GalconSim(planets_rec, [], width=700.0, height=420.0, allow_redirect=True, use_cpp=True)
+        tc_r = TunnelCache(StaticMapGeometry(planets_rec))
+        ctx_r = HiveContext(
+            sim=sim_r, player=1, opp=2, tunnels=tc_r.get([1, 2]),
+            timelines=build_planet_timelines(sim_r, 1), reservations=ShipReservations(),
+            live_ships={1: 145.0}, my_tunnels=tc_r.get([1]), en_tunnels=tc_r.get([2]), tunnel_cache=tc_r,
+            my_total_ships=145.0, en_total_ships=200.0, my_total_prod=180.0, en_total_prod=120.0,
+        )
+        tctx_r, root_r = mm._build_state(ctx_r)
+        i3 = tctx_r.id_to_idx[3]
+        st3, _ = _apply_expand(tctx_r, root_r, 1, 1, i3)
+        dp_box = [0.0]
+        owns3, end3, _, _, _ = _simulate_full_attack_state(
+            tctx_r, st3, defender=1, target_idx=i3, root_player=1, out_def_prod=dp_box
+        )
+        assert not owns3, f"Precondition: Red should eventually retake P3 (cost={cost_p3}), got owns={owns3}, end={end3:.2f}"
+        safe_r, _, _ = _check_condition1_safety(
+            tctx_r, st3, 1, margin=4.5, gained_idx=i3, gained_cost=cost_p3, root_player=1
+        )
+        assert safe_r == expect_safe, (
+            f"2x recuperation (cost={cost_p3}, def_prod={dp_box[0]:.2f}): expected safe={expect_safe}, got {safe_r}"
+        )

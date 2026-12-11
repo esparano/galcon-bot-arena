@@ -39,6 +39,7 @@ def _simulate_full_attack_state(
     root_player: int = 0,
     att_tunnels_override: Optional[MapTunnels] = None,
     redir_fork_scale: float = 1.0,
+    out_def_prod: Optional[List[float]] = None,
 ) -> Tuple[bool, float, float, bool, float]:
     """Calibrated 0.25s DiscreteFlow v5 tunnel-tree FullAttackSimulation on ``_ExpandState``.
 
@@ -451,6 +452,7 @@ def _simulate_full_attack_state(
     ever_lost = False
     enemy_engaged = False
     min_net = float("inf")
+    def_prod_on_target = 0.0
 
     for tk in range(n_ticks):
         ftk = float(tk)
@@ -516,9 +518,12 @@ def _simulate_full_attack_state(
 
         if not is_neutral:
             # First half-tick production by current owner
+            if def_owns:
+                def_prod_on_target += 0.5 * target_prod_tick
             signed_s = net_ships + (0.5 * target_prod_tick if def_owns else -0.5 * target_prod_tick) + (a_def - a_att)
             if signed_s > 0.0:
                 def_owns = True
+                def_prod_on_target += 0.5 * target_prod_tick
                 net_ships = signed_s + 0.5 * target_prod_tick
             elif signed_s < 0.0:
                 if def_owns:
@@ -526,6 +531,8 @@ def _simulate_full_attack_state(
                 def_owns = False
                 net_ships = signed_s - 0.5 * target_prod_tick
             else:
+                if def_owns:
+                    def_prod_on_target += 0.5 * target_prod_tick
                 net_ships = 0.5 * target_prod_tick if def_owns else -0.5 * target_prod_tick
         else:
             # Neutral target: defender arrivals pay neutral cost; attacker arrivals buffer until flip
@@ -537,6 +544,7 @@ def _simulate_full_attack_state(
                 att_buf = 0.0
                 if net_ships >= 0.0:
                     def_owns = True
+                    def_prod_on_target += 0.5 * target_prod_tick
                     net_ships += 0.5 * target_prod_tick
                 else:
                     def_owns = False
@@ -549,6 +557,8 @@ def _simulate_full_attack_state(
     end_net = (net_ships - att_buf) if is_neutral else net_ships
     if min_net == float("inf"):
         min_net = end_net
+    if out_def_prod is not None:
+        out_def_prod[0] = def_prod_on_target
     return def_owns, end_net, min_net, ever_lost, t_end
 
 
@@ -695,13 +705,24 @@ def _check_condition1_safety(
             en_to_neutral_d[ni] = best_dn
 
     for ci in crits:
+        def_prod_box: Optional[List[float]] = [0.0] if ci == gained_idx else None
         owns, end_net, _min_net, _lost, t_end = _simulate_full_attack_state(
-            tctx, state, player, ci, root_player=root_player, redir_fork_scale=redir_fork_scale
+            tctx,
+            state,
+            player,
+            ci,
+            root_player=root_player,
+            redir_fork_scale=redir_fork_scale,
+            out_def_prod=def_prod_box,
         )
         eff = end_net if owns else min(end_net, -1.0)
+        min_def_prod = def_prod_box[0] if def_prod_box is not None else 0.0
 
-        # Enclosing-circle pessimistic bound for enemy rush-tunnel neutrals N (only if base passed!)
-        if eff >= margin and en_to_neutral_d:
+        recup_thresh = (2.0 * max(0.0, gained_cost) + 1.0) if ci == gained_idx else float("inf")
+        need_recup_rush = (ci == gained_idx and eff < margin and min_def_prod >= recup_thresh)
+
+        # Enclosing-circle pessimistic bound for enemy rush-tunnel neutrals N
+        if (eff >= margin or need_recup_rush) and en_to_neutral_d:
             bound_suspects: List[Tuple[float, int]] = []
             for ni, d_E_N in en_to_neutral_d.items():
                 d_n_c = dd_raw[ni][ci]
@@ -720,7 +741,7 @@ def _check_condition1_safety(
                     - (my_proj_prod * prod_rate) * time_saved
                     - (tctx.prod[ni] * prod_rate) * max(0.0, t_end - t_via_N)
                 )
-                if pess_end >= margin + tunnel_bound_cushion:
+                if not need_recup_rush and pess_end >= margin + tunnel_bound_cushion:
                     tctx.enemy_tunnel_bound_skips += 1
                 else:
                     bound_suspects.append((pess_end, ni))
@@ -733,13 +754,22 @@ def _check_condition1_safety(
                         continue
                     st_en, _ = applied_en
                     tctx.enemy_tunnel_exact_calls += 1
+                    dp_t: Optional[List[float]] = [0.0] if ci == gained_idx else None
                     owns_t, end_t, _min_t, _lost_t, _tend_t = _simulate_full_attack_state(
-                        tctx, st_en, player, ci, root_player=root_player, redir_fork_scale=redir_fork_scale
+                        tctx,
+                        st_en,
+                        player,
+                        ci,
+                        root_player=root_player,
+                        redir_fork_scale=redir_fork_scale,
+                        out_def_prod=dp_t,
                     )
                     eff_t = end_t if owns_t else min(end_t, -1.0)
+                    if dp_t is not None and dp_t[0] < min_def_prod:
+                        min_def_prod = dp_t[0]
                     if eff_t < eff:
                         eff = eff_t
-                    if eff < margin:
+                    if eff < margin and (ci != gained_idx or min_def_prod < recup_thresh):
                         break
 
         if eff < worst_eff:
@@ -748,6 +778,13 @@ def _check_condition1_safety(
 
         if eff < margin:
             if ci == gained_idx:
+                # 2x-cost recuperation rule: even if the enemy eventually retakes the neutral,
+                # capturing it is strictly ship-positive if summed production while holding it
+                # (including back-and-forth captures) covers 2x the neutral cost (+1 ship buffer),
+                # provided all remaining core planets still hold even if enemy tunnels through it!
+                if min_def_prod >= recup_thresh:
+                    insignificant_failed.append(ci)
+                    continue
                 return False, eff, ci
             # Existing planet failed: is it significant vs what we gain?
             if gained_idx < 0 or ci in core_set or (2.0 * tctx.prod[ci] >= 0.65 * gained_prod):

@@ -91,18 +91,15 @@ def _candidate_neutrals(
 ) -> List[Tuple[int, float]]:
     """Return affordable reachable neutrals as ``[(idx, solo_gain), ...]`` sorted descending (highest = best).
 
-    Reachable filter uses production-weighted average tunnel distance for both players:
-        d_my(p) <= 1.15 * d_en(p) + 25.0
+    No enemy-distance cutoff is applied here — cheap/free neutrals near an enemy planet or
+    outpost stay in the candidate pool and are vetted by the exact Full-Attack + recuperation
+    check in ``step2_pick_next``.
     Ordering uses the exact same ship-unit formula as the leaf evaluation (single-move gain
     with ``d_CoM_new`` including ``p`` and all currently pondered planets):
         solo_gain(p) = (prod_p / 50) * max(0, d_CoM_new(p) - t_cap(p)) - w_ship * ships_p
     Candidates with ``solo_gain <= 0`` are skipped automatically before Full-Attack.
     """
     opp = 2 if player == 1 else 1
-    t_own = state.t1 if player == 1 else state.t2
-    t_opp = state.t2 if player == 1 else state.t1
-    td_my = t_own.tunnel_dist
-    td_en = t_opp.tunnel_dist
     res_arr = tctx.reserved_by_idx
     prod = tctx.prod
     xs = tctx.xs
@@ -140,7 +137,6 @@ def _candidate_neutrals(
 
     speed = tctx.speed
     prod_rate = 1.0 / float(PRODUCTION_DIVISOR)
-    inv_my_p = 1.0 / max(1.0, my_prod_sum)
     inv_en_p = 1.0 / max(1.0, en_prod_sum) if en_idxs else 0.0
     ex = en_wx * inv_en_p if en_idxs else 0.0
     ey = en_wy * inv_en_p if en_idxs else 0.0
@@ -153,18 +149,6 @@ def _candidate_neutrals(
         cost_ships = state.ships[i]
         if cost_ships + 1.0 > avail + 1e-4:
             continue
-        d_my = 0.0
-        for mi in my_idxs:
-            d_my += max(1.0, prod[mi]) * (state.cap_dist[mi] + td_my[mi][i])
-        d_my *= inv_my_p
-
-        if en_idxs:
-            d_en = 0.0
-            for ei in en_idxs:
-                d_en += max(1.0, prod[ei]) * (state.cap_dist[ei] + td_en[ei][i])
-            d_en *= inv_en_p
-            if d_my > d_en * 1.15 + 25.0:
-                continue
 
         d_cap = _pooled_cap_dist(tctx, state, player, root_player, i, fast_nom=True)
         if d_cap is None:
@@ -537,17 +521,28 @@ def step2_pick_next(
         return pass_v if pass_v < best else best
 
     root_safe, root_wmin, _ = cached_cond1(state, max_player)
-    if not root_safe:
-        return None, 0.0, 0.0, root_wmin, []
-
-    # Collect up to `top_k` (default 6) safe root candidates in solo-gain order (unsafe never consume slots!)
+    # Collect up to `top_k` (default 6) safe root candidates in solo-gain order (unsafe never consume slots!).
+    # Even when standing still (root) barely misses `margin`, a cheap high-prod neutral can raise
+    # Full-Attack survival strictly above `margin` — but skip expensive neutrals that cannot even
+    # pay back their own ship cost before the enemy attack window ends (O(1) fast filter).
     raw_root = _candidate_neutrals(tctx, state, max_player, max_player, horizon_T, top_k=None, w_ship=eff_w_ship)
+    t_payback_win = 0.0
+    if not root_safe and raw_root:
+        t_payback_win = _state_d_com(tctx, state, max_player) + (tctx.settle_dist / tctx.speed)
+    prod_rate = 1.0 / float(PRODUCTION_DIVISOR)
     root_safe_moves: List[Tuple[int, _ExpandState, float, float]] = []
     for ci, sg in raw_root:
         if len(root_safe_moves) >= top_k:
             break
         if root_safe_moves and soft_budget_exhausted():
             break
+        if not root_safe:
+            d_cap_ci = _pooled_cap_dist(tctx, state, max_player, max_player, ci, fast_nom=True)
+            if d_cap_ci is None:
+                continue
+            t_cap_ci = d_cap_ci / tctx.speed
+            if (tctx.prod[ci] * prod_rate) * max(0.0, t_payback_win - t_cap_ci) < state.ships[ci] - 1e-4:
+                continue
         applied = _apply_expand(tctx, state, max_player, max_player, ci, 0.0)
         if applied is None:
             continue
