@@ -28,7 +28,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from galcon_bot_arena.sim import GalconSim, Order
 
-from .core import Action, DecisionTrace, HiveContext, Mind, Opinion
+from .core import Action, DecisionTrace, HiveContext, Mind, Opinion, consolidate_actions
 from .expand import MinimaxExpandMind
 from .future import ShipReservations, build_planet_timelines
 from .minds import (
@@ -288,9 +288,29 @@ class HiveMindBot:
             if not candidates:
                 break
 
+            # Companion proposals (order-independent) before universal move consolidation
+            base_snapshot = list(candidates)
+            for mind in self.minds:
+                is_fixed = mind.name in FIXED_MIND_NAMES
+                mw = default_mw if is_fixed else mind_weights.get(mind.name, default_mw)
+                if not is_fixed and mind.name != "Pass" and mw.propose_weight <= 1e-9 and abs(mw.propose_bias) <= 1e-9:
+                    continue
+                aug = mind.augment_candidates(base_snapshot, ctx)
+                if aug:
+                    if not is_fixed and (mw.propose_weight != 1.0 or mw.propose_bias != 0.0):
+                        for action in aug:
+                            action.initial_priority = mw.propose_weight * action.initial_priority + mw.propose_bias
+                    candidates.extend(aug)
+
+            # Universal consolidation (same-tunnel & cross-mind compatible sends), dropping uncombined combine_only
+            candidates = consolidate_actions(candidates, ctx)
+            if not candidates:
+                break
+
             for action in candidates:
+                contrib = set(action.contributing_minds())
                 for mind in self.minds:
-                    if mind.name == action.mind_name:
+                    if mind.name in contrib:
                         continue
                     is_fixed = mind.name in FIXED_MIND_NAMES
                     mw = default_mw if is_fixed else mind_weights.get(mind.name, default_mw)
@@ -313,7 +333,7 @@ class HiveMindBot:
                 if action.action_type == "pass" or action.overall_priority() <= pass_floor:
                     break
                 if self._try_execute_action(action, ctx):
-                    ctx.acted_minds.add(action.mind_name)
+                    ctx.acted_minds.update(action.contributing_minds())
                     if action.on_executed is not None:
                         action.on_executed(ctx)
                     chosen.append(action)

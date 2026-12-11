@@ -4348,6 +4348,8 @@ class FeedFrontMind(Mind):
                     target_id=target_id,
                     legs=[SendLeg(src_id=p.id, desired_ships=send_amt, use_tunnel=False)],
                     tags=("feed",),
+                    ship_merge="sum",
+                    prio_merge="sum",
                 )
             )
 
@@ -4553,6 +4555,117 @@ class FeedFrontMind(Mind):
                     )
 
         return actions
+
+    def augment_candidates(self, candidates: List[Action], ctx: HiveContext) -> List[Action]:
+        """Propose combine-only forward-shuttling companions for front-advancing neutral expansions.
+
+        When an ExpandMind candidate captures a neutral ``T`` that becomes a new front and turns
+        its source planet ``S`` into a rear planet (e.g. P1 -> P10 on seed=2002), FeedFrontMind
+        proposes a ``combine_only=True`` companion send from ``S`` to ``T`` so HiveMindBot's
+        universal ``consolidate_actions()`` merges Expand + FeedFront into one unified forward
+        stack *before* grading (while keeping the standalone minimal expand available if graders
+        prefer keeping ships at home).
+        """
+        if ctx.surrender_active:
+            return []
+        sim = ctx.sim
+        par = ctx.params
+        speed = max(1e-6, float(sim.fleet_speed))
+
+        # Collect distinct neutral expansion targets proposed this round that permit consolidation.
+        expand_by_tid: Dict[int, Dict[int, float]] = {}  # tid -> {src_id: min_expand_ships}
+        for act in candidates:
+            if (
+                act.action_type != "send"
+                or act.target_id is None
+                or act.combine_only
+                or act.ship_merge == "none"
+                or act.prio_merge == "none"
+                or not act.has_tag("expand")
+            ):
+                continue
+            tp = sim.planets.get(act.target_id)
+            if tp is None or tp.owner != 0:
+                continue
+            smap = expand_by_tid.setdefault(act.target_id, {})
+            for lg in act.send_legs:
+                prev = smap.get(lg.src_id)
+                if prev is None or lg.desired_ships < prev:
+                    smap[lg.src_id] = lg.desired_ships
+
+        if not expand_by_tid:
+            return []
+
+        base_planned = set(ctx.planned_captures.keys())
+        for p in sim.planets.values():
+            if p.owner == 0 and p.id not in base_planned:
+                tl = ctx.timelines[p.id]
+                if tl.final_owner == ctx.player and tl.inc_enemy == 0.0:
+                    base_planned.add(p.id)
+
+        out: List[Action] = []
+        for tid, src_map in expand_by_tid.items():
+            planned_with_t = base_planned | {tid}
+            if ctx.tunnel_cache is not None:
+                t_view = ctx.tunnels
+                for pid in sorted(planned_with_t):
+                    if not t_view.is_tunnelable(pid):
+                        t_view = ctx.tunnel_cache.with_planet(t_view, pid)
+            else:
+                t_view = ctx.tunnels.copy()
+                for pid in planned_with_t:
+                    t_view.set_tunnelable(pid)
+            new_front_ids = {fp.id for fp in t_view.front_planets(sim, ctx.player, planned_with_t)}
+            if tid not in new_front_ids:
+                continue
+
+            for sid, exp_amt in src_map.items():
+                if sid in new_front_ids:
+                    continue
+                sp = sim.planets.get(sid)
+                if sp is None or sp.owner != ctx.player:
+                    continue
+                tl_s = ctx.timelines.get(sid)
+                if tl_s is not None and tl_s.inc_enemy > 1e-3:
+                    continue
+                if ctx.redir_def_deficit.get(sid, 0.0) >= 1.0:
+                    continue
+
+                avail = ctx.surplus_ships(sid)
+                keep = (
+                    max(
+                        par.feed_neutral_home_keep_min,
+                        ctx.live_ships.get(sid, 0.0) * par.feed_neutral_home_keep_frac,
+                    )
+                    if sim.allow_redirect
+                    else 0.0
+                )
+                extra_send = max(0.0, avail - exp_amt - keep)
+                if extra_send < 1.0:
+                    continue
+
+                hop_eta = ctx.tunnels.direct_dist_for_ships(sid, tid, extra_send + exp_amt) / speed
+                prio = (
+                    par.feed_base_bias
+                    + par.feed_ship_weight
+                    * (extra_send ** par.feed_ship_exp)
+                    * (1.0 + par.feed_front_need_weight)
+                    - par.feed_eta_penalty * hop_eta
+                )
+                out.append(
+                    Action.make_send(
+                        priority=prio,
+                        mind=self.name,
+                        description=f"feed-front P{sid}->P{tid} (+{extra_send:.0f}s)",
+                        target_id=tid,
+                        legs=[SendLeg(src_id=sid, desired_ships=extra_send, use_tunnel=False)],
+                        tags=("feed", "feed_expand_companion"),
+                        ship_merge="sum",
+                        prio_merge="sum",
+                        combine_only=True,
+                    )
+                )
+        return out
 
     def grade_action(self, action: Action, ctx: HiveContext) -> Optional[Opinion]:
         if action.action_type == "pass" or action.target_id is None or not ctx.front_weights:

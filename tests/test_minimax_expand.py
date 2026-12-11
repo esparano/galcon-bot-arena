@@ -2136,3 +2136,130 @@ def test_minimax_5pct_ship_commitment_conserves_ships_and_models_delay() -> None
     assert abs(st68.ships[i6] - 1.0) < 1e-6, f"Expected P6 to keep 1 ship after relaying 4 to P8, got {st68.ships[i6]}"
 
 
+def test_action_consolidation_policies_tunnel_and_feedfront() -> None:
+    """Verify universal move consolidation (core.consolidate_actions + HiveMindBot):
+    1. Merge policies (sum/max/cap/none): most-restrictive wins; Defend(cap) + FeedFront(sum)
+       stacks priorities without increasing ships past Defend's cap; none disallows merging.
+    2. Same-mind tunnel bundling: Expand(P6) + Expand(P8 via P6, combine_only=True) naturally
+       consolidates into one P1->P6 send with summed ships, summed priority, and both plans,
+       while uncombined combine_only actions are dropped.
+    3. Cross-mind Expand + FeedFront on seed=2002 Tick 0: MinimaxExpandMind emits BOTH P6 and P10
+       (no top_prod-15 cutoff), FeedFrontMind augments front-advancing P10 (not back-corner P6),
+       and consolidated Expand+FeedFront wins Tick 0 as ONE single SendOrder(1 -> 10, 90%)!
+    """
+    from galcon_bot_arena.bots.hivemind.core import (
+        Action,
+        HiveContext,
+        Plan,
+        SendLeg,
+        consolidate_actions,
+        merge_two_actions,
+    )
+    from galcon_bot_arena.bots.hivemind.minds import (
+        CenterControlMind,
+        ClusterControlMind,
+        FeedFrontMind,
+        PassMind,
+    )
+    from galcon_bot_arena.bots.hivemind.minimax_expand import MinimaxExpandMind
+    from galcon_bot_arena.bots.hivemind.params import HiveMindParams
+    from galcon_bot_arena.bots.hivemind.tunnels import StaticMapGeometry, TunnelCache
+
+    planets = generate_galcon_map(seed=2002, num_planets=16)
+    sim = GalconSim(planets, [], allow_redirect=True, max_ticks=40, use_cpp=True)
+    tc = TunnelCache(StaticMapGeometry(planets))
+    ctx = HiveContext(
+        sim=sim, player=1, opp=2, tunnels=tc.get([1, 2]),
+        timelines=build_planet_timelines(sim, 1), reservations=ShipReservations(),
+        live_ships={1: 100.0}, my_tunnels=tc.get([1]), en_tunnels=tc.get([2]), tunnel_cache=tc,
+        my_total_ships=100.0, en_total_ships=100.0, my_total_prod=100.0, en_total_prod=100.0,
+    )
+
+    # 1. Policy checks: cap vs sum, max vs sum, none vs sum
+    a_def_cap = Action.make_send(
+        priority=20.0, mind="Defend", description="def cap", target_id=10,
+        legs=[SendLeg(src_id=1, desired_ships=30.0, use_tunnel=False)],
+        tags=("defend",), ship_merge="cap", prio_merge="sum",
+    )
+    a_feed = Action.make_send(
+        priority=12.0, mind="FeedFront", description="feed", target_id=10,
+        legs=[SendLeg(src_id=1, desired_ships=60.0, use_tunnel=False)],
+        tags=("feed",), ship_merge="sum", prio_merge="sum",
+    )
+    m_cap = merge_two_actions(a_def_cap, a_feed, ctx)
+    assert m_cap is not None
+    assert abs(m_cap.send_legs[0].desired_ships - 30.0) < 1e-6, "cap must not exceed Defend's 30s"
+    assert abs(m_cap.initial_priority - 32.0) < 1e-6, "prio_merge=sum should stack 20+12=32"
+    assert set(m_cap.contributing_minds()) == {"Defend", "FeedFront"}
+
+    a_def_max = Action.make_send(
+        priority=20.0, mind="Defend", description="def max", target_id=10,
+        legs=[SendLeg(src_id=1, desired_ships=30.0, use_tunnel=False)],
+        tags=("defend",), ship_merge="max", prio_merge="max",
+    )
+    m_max = merge_two_actions(a_def_max, a_feed, ctx)
+    assert m_max is not None
+    assert abs(m_max.send_legs[0].desired_ships - 60.0) < 1e-6, "max(30, 60) == 60"
+    assert abs(m_max.initial_priority - 20.0) < 1e-6, "prio_merge=max -> max(20, 12) == 20"
+
+    a_none = Action.make_send(
+        priority=15.0, mind="Attack", description="atk none", target_id=10,
+        legs=[SendLeg(src_id=1, desired_ships=25.0, use_tunnel=False)],
+        ship_merge="none", prio_merge="sum",
+    )
+    assert merge_two_actions(a_none, a_feed, ctx) is None
+
+    # 2. Same-mind tunnel bundling + dropping orphan combine_only
+    a_p6 = Action.make_send(
+        priority=18.0, mind="Expand", description="P6", target_id=6,
+        legs=[SendLeg(src_id=1, desired_ships=1.0, use_tunnel=False)],
+        plans=[Plan(mind="Expand", kind="expand_capture", target_id=6)],
+        tags=("expand",), ship_merge="sum", prio_merge="sum",
+    )
+    a_p8_via_p6 = Action.make_send(
+        priority=7.0, mind="Expand", description="P8 via P6", target_id=6,
+        legs=[SendLeg(src_id=1, desired_ships=4.0, use_tunnel=False)],
+        plans=[Plan(mind="Expand", kind="expand_relay", target_id=8, data={"hop_id": 6})],
+        tags=("expand",), ship_merge="sum", prio_merge="sum", combine_only=True,
+    )
+    a_orphan = Action.make_send(
+        priority=99.0, mind="Expand", description="orphan relay", target_id=4,
+        legs=[SendLeg(src_id=1, desired_ships=5.0, use_tunnel=False)],
+        plans=[Plan(mind="Expand", kind="expand_relay", target_id=12, data={"hop_id": 4})],
+        tags=("expand",), ship_merge="sum", prio_merge="sum", combine_only=True,
+    )
+    cons = consolidate_actions([a_p6, a_p8_via_p6, a_orphan], ctx)
+    assert all(not a.combine_only for a in cons), "Orphan combine_only actions must be filtered out"
+    assert all(a.target_id != 4 for a in cons), "Orphan relay on P4 must not survive"
+    bundled = [a for a in cons if a.has_tag("consolidated") and a.target_id == 6]
+    assert len(bundled) == 1
+    assert abs(bundled[0].send_legs[0].desired_ships - 5.0) < 1e-6
+    assert abs(bundled[0].initial_priority - 25.0) < 1e-6
+    assert {(pl.kind, pl.target_id) for pl in bundled[0].plans} == {
+        ("expand_capture", 6),
+        ("expand_relay", 8),
+    }
+
+    # 3. Full HiveMindBot Tick 0 on seed=2002 with Expand + FeedFront + CenterControl + ClusterControl
+    bot = HiveMindBot(
+        minds=[MinimaxExpandMind(time_budget_ms=50.0), FeedFrontMind(), CenterControlMind(), ClusterControlMind(), PassMind()],
+        params=HiveMindParams(),
+        record_trace=True,
+    )
+    bot.reset()
+    ords = bot.act(sim, 1)
+    assert len(ords) == 1 and isinstance(ords[0], SendOrder), f"Expected 1 unified send on Tick 0, got {ords}"
+    assert ords[0].src_id == 1 and ords[0].dst_id == 10 and ords[0].percent >= 80, (
+        f"Expected consolidated Expand+FeedFront forward stack to P10, got {ords}"
+    )
+    tr = bot.last_decision_trace
+    assert tr is not None
+    cand_tids = {c.target_id for c in tr.candidates if c.action_type == "send"}
+    assert {6, 10}.issubset(cand_tids), f"Both P6 and P10 must be emitted for voting (no top_prod-15 cutoff), got {cand_tids}"
+    assert set(tr.chosen[0].contributing_minds()) == {"Expand", "FeedFront"}
+    # Contributing minds must NOT double-grade their own consolidated action!
+    grader_minds = {op.mind for op in tr.chosen[0].opinions}
+    assert "Expand" not in grader_minds and "FeedFront" not in grader_minds
+
+
+

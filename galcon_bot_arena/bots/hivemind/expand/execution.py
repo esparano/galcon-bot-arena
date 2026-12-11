@@ -136,13 +136,13 @@ def build_bundled_expand_action(
                 if sur >= 1.0 - 1e-6:
                     avail_inflight[i] = (root.cap_dist[i], sur)
 
-    # Group immediate sends by first-hop destination: hop_idx -> {src_idx: ships, ...}
-    bundled_legs: Dict[int, Dict[int, float]] = {}
-    bundled_plans: Dict[int, List[Plan]] = {}
-    bundled_meta: Dict[int, Tuple[float, float, str]] = {}  # hop_idx -> (max_adv, min_wmin, desc_parts)
-    bundled_targets: Dict[int, set] = {}  # hop_idx -> set of planned target_idx in this branch
-    # Deferred relay updates per branch (committed ONLY via Action.on_executed for the winning branch!)
-    pending_relays_by_hop: Dict[int, Tuple[int, int, float, int, bool]] = {}
+    # Atomic per-target records: emitted individually with their first-hop target_id so
+    # HiveMindBot's universal consolidate_actions() naturally combines same-tunnel captures+relays
+    # (e.g. P6 + P8 via P6) and cross-mind companions (e.g. Expand P10 + FeedFront P10).
+    atomic_specs: List[Dict[str, object]] = []
+    # Track all planned source ship needs per target_pid so on_executed reserves deferred targets cleanly.
+    all_planned_reqs: List[Tuple[int, Dict[int, float], float]] = []  # (t_pid, {src_pid: amt}, val)
+    emitted_hops_srcs: Dict[int, Set[int]] = {}  # hop_idx -> {src_idx, ...}
 
     for t_idx, stage_lbl, adv, wmin in plan_entries:
         t_pid = tctx.planet_ids[t_idx]
@@ -240,150 +240,152 @@ def build_bundled_expand_action(
 
         t_cap_sec = cap_dist_t / tctx.speed
         net_gain_t = (tctx.prod[t_idx] * prod_rate) * max(0.0, horizon_T - t_cap_sec) - root.ships[t_idx]
-        for hop_idx, si, take in target_owned_legs:
-            hop_map = bundled_legs.setdefault(hop_idx, {})
-            hop_map[si] = hop_map.get(si, 0.0) + take
-            bundled_targets.setdefault(hop_idx, set()).add(t_idx)
+        score_t = max(adv, max(0.0, net_gain_t))
 
-            if hop_idx == t_idx and root.owner[t_idx] == 0:
-                existing_pids = {pl.target_id for pl in bundled_plans.get(hop_idx, []) if pl.kind == "expand_capture"}
-                if t_pid not in existing_pids:
-                    bundled_plans.setdefault(hop_idx, []).append(
-                        Plan(
-                            mind=mind_name,
-                            kind="expand_capture",
-                            target_id=t_pid,
-                            data={"cap_dist": cap_dist_t, "stage_val": max(0.0, net_gain_t)},
-                        )
-                    )
-            elif hop_idx != t_idx:
-                hub_pid = tctx.planet_ids[hop_idx]
-                existing_rel = {pl.target_id for pl in bundled_plans.get(hop_idx, []) if pl.kind == "expand_relay"}
-                if t_pid not in existing_rel:
-                    bundled_plans.setdefault(hop_idx, []).append(
-                        Plan(
-                            mind=mind_name,
-                            kind="expand_relay",
-                            target_id=t_pid,
-                            data={"hop_id": hub_pid},
-                        )
-                    )
-                    eta_hub_ticks = max(4, int(math.ceil((cap_dist_t / tctx.speed) / sim.tick_dt)) + 6)
-                    prev_pend = pending_relays_by_hop.get(hop_idx)
-                    if prev_pend is None or prev_pend[1] == t_pid:
-                        pending_relays_by_hop[hop_idx] = (
-                            hub_pid,
-                            t_pid,
-                            need,
-                            sim.tick + min(16, eta_hub_ticks),
-                            False,
-                        )
-            prev_adv, prev_wm, prev_lbl = bundled_meta.get(hop_idx, (0.0, 999.0, ""))
-            tag_str = f"P{t_pid}({stage_lbl})"
-            if tag_str not in prev_lbl:
-                new_lbl = f"{prev_lbl}+{tag_str}" if prev_lbl else tag_str
-            else:
-                new_lbl = prev_lbl
-            bundled_meta[hop_idx] = (
-                max(prev_adv, adv, max(0.0, net_gain_t)),
-                min(prev_wm, wmin),
-                new_lbl,
+        # Group THIS single target's legs by first-hop destination (usually 1 hop).
+        per_hop_srcs: Dict[int, Dict[int, float]] = {}
+        for hop_idx, si, take in target_owned_legs:
+            hmap = per_hop_srcs.setdefault(hop_idx, {})
+            hmap[si] = hmap.get(si, 0.0) + take
+            emitted_hops_srcs.setdefault(hop_idx, set()).add(si)
+
+        for hop_idx, src_map in per_hop_srcs.items():
+            hop_pid = tctx.planet_ids[hop_idx]
+            is_capture = hop_idx == t_idx and root.owner[t_idx] == 0
+            is_relay = hop_idx != t_idx
+            # A relay through a hub NOT yet owned or in-flight-captured (`root.owner[hop_idx] != player`)
+            # is combine_only so it executes strictly bundled with that hub's capture action.
+            is_unowned_relay = is_relay and root.owner[hop_idx] != ctx.player
+            plan_obj = (
+                Plan(
+                    mind=mind_name,
+                    kind="expand_capture",
+                    target_id=t_pid,
+                    data={"cap_dist": cap_dist_t, "stage_val": max(0.0, net_gain_t)},
+                )
+                if is_capture
+                else Plan(
+                    mind=mind_name,
+                    kind="expand_relay",
+                    target_id=t_pid,
+                    data={"hop_id": hop_pid},
+                )
+            )
+            relay_info: Optional[Tuple[int, int, float, int, bool]] = None
+            if is_relay:
+                eta_hub_ticks = max(4, int(math.ceil((cap_dist_t / tctx.speed) / sim.tick_dt)) + 6)
+                relay_info = (hop_pid, t_pid, need, sim.tick + min(16, eta_hub_ticks), False)
+            src_pid_map = {tctx.planet_ids[si]: amt for si, amt in src_map.items() if amt >= 1.0 - 1e-6}
+            all_planned_reqs.append((t_pid, src_pid_map, max(25.0, score_t + 14.0)))
+            atomic_specs.append(
+                {
+                    "hop_idx": hop_idx,
+                    "hop_pid": hop_pid,
+                    "t_idx": t_idx,
+                    "t_pid": t_pid,
+                    "stage_lbl": stage_lbl,
+                    "src_map": src_map,
+                    "plan": plan_obj,
+                    "relay_info": relay_info,
+                    "is_capture": is_capture,
+                    "combine_only": is_unowned_relay,
+                    "score": score_t,
+                    "net_gain": max(0.0, net_gain_t),
+                    "wmin": wmin,
+                    "prod": float(tctx.prod[t_idx]),
+                    "neutral_cost": float(sim.planets[hop_pid].ships) if (is_capture and sim.planets[hop_pid].owner == 0) else 0.0,
+                    "t_cap": t_cap_sec if is_capture else 0.0,
+                }
             )
 
     last_plan_stats["elapsed_ms"] = (time.perf_counter() - t_start) * 1000.0
     last_plan_stats["tunnel_stats"] = tctx.tunnel_cache.frame_stats()
 
-    if not bundled_legs:
+    if not atomic_specs:
         return []
 
-    # Phase 4 (1-Send-Per-Tick Ordering — Smith's Rule):
-    # Rank all bundled tunnel branches by TOTAL production of planned captures in that branch
-    # descending, and emit ONLY the single highest-total-production tunnel branch on this tick!
-    ranked_branches: List[Tuple[float, float, int]] = []
-    for hop_idx, src_map in bundled_legs.items():
-        if not any(amt >= 1.0 - 1e-6 for amt in src_map.values()):
-            continue
-        branch_prod = sum(tctx.prod[ti] for ti in bundled_targets.get(hop_idx, ()))
-        best_score = bundled_meta.get(hop_idx, (0.0, 0.0, ""))[0]
-        ranked_branches.append((branch_prod, best_score, hop_idx))
-
-    if not ranked_branches:
-        return []
-
-    ranked_branches.sort(key=lambda x: (-x[0], -x[1]))
-    top_prod = ranked_branches[0][0]
-    d_com_val = _state_d_com(tctx, root, ctx.player)
-
-    # Emit near-tied minimax-verified tunnel branches (within 15p of top_prod, up to top 4)
-    # so CenterControl/ClusterControl/SnipeMind can steer ties without overriding a much higher-prod
-    # tunnel chain on 26p maps (preserving Smith's Rule).
-    out_actions: List[Action] = []
-    emit_branches = [b for b in ranked_branches if b[0] >= top_prod - 15.0][:4]
-    for branch_rank, (b_prod, _b_score, b_hop_idx) in enumerate(emit_branches):
-        hop_pid = tctx.planet_ids[b_hop_idx]
-        src_map = dict(bundled_legs[b_hop_idx])
-        best_score, min_wm, desc_lbl = bundled_meta.get(b_hop_idx, (5.0, 0.0, f"P{hop_pid}"))
-        win_plans = list(bundled_plans.get(b_hop_idx, []))
-        win_relay: Optional[Tuple[int, int, float, int, bool]] = pending_relays_by_hop.get(b_hop_idx)
-        win_prod = b_prod
-
-        # Nash-PV same-tunnel ship bundling on the top branch (skip on conditional-mirror launches)
-        if branch_rank == 0 and enable_planned_tunneling and last_nash_pv_my_idxs and not used_conditional_mirror:
-            already_planned = {ti for ti, _s, _a, _w in plan_entries}
-            nash_extras = [
-                ni for ni in last_nash_pv_my_idxs if ni not in already_planned and root.owner[ni] == 0
-            ]
-            hub_close = all(
-                tctx.geom.fleet_direct_dist_by_idx(si, b_hop_idx, max(10.0, amt)) / tctx.speed <= 2.5
-                for si, amt in src_map.items()
-            )
-            if nash_extras and hub_close:
-                t_nash = tctx.tunnel_cache.with_planets_idx(t_plan, nash_extras)
-                al_nash = t_nash.alias_idx
-                nash_owner_set = set(nash_extras)
-                extra_relay_total = 0.0
-                avail_local = dict(avail_owned)
-                for nt_idx in nash_extras:
-                    need_nt = root.ships[nt_idx] + 1.0
-                    if need_nt <= 0.5:
-                        continue
-                    best_si = None
-                    best_d = float("inf")
-                    for si in src_map.keys():
+    # Emit Nash-PV downstream same-tunnel relays as atomic combine_only Actions across ALL emitted
+    # branches (consolidate_actions naturally bundles them with their first-hop capture!).
+    if enable_planned_tunneling and last_nash_pv_my_idxs and not used_conditional_mirror:
+        already_planned = {ti for ti, _s, _a, _w in plan_entries}
+        nash_extras = [ni for ni in last_nash_pv_my_idxs if ni not in already_planned and root.owner[ni] == 0]
+        if nash_extras:
+            t_nash = tctx.tunnel_cache.with_planets_idx(t_plan, nash_extras)
+            al_nash = t_nash.alias_idx
+            nash_owner_set = set(nash_extras)
+            avail_local = dict(avail_owned)
+            for nt_idx in nash_extras:
+                need_nt = root.ships[nt_idx] + 1.0
+                if need_nt <= 0.5:
+                    continue
+                best_choice: Optional[Tuple[float, int, int]] = None  # (d_tun, hop_idx, src_idx)
+                for hop_idx, hop_srcs in emitted_hops_srcs.items():
+                    for si in hop_srcs:
                         av_si = avail_local.get(si, 0.0)
-                        if av_si >= need_nt - 1e-4:
-                            d_dir = tctx.geom.fleet_direct_dist_by_idx(si, nt_idx, need_nt)
-                            d_tun = t_nash.dist_for_ships_with_relay_by_idx(si, nt_idx, need_nt, relay_dist)
-                            first_hop = al_nash[si][nt_idx]
-                            if (
-                                first_hop == b_hop_idx
-                                and d_tun < d_dir - 1e-3
-                                and (final_state.owner[first_hop] == ctx.player or first_hop in nash_owner_set)
-                                and d_tun < best_d
-                            ):
-                                best_d = d_tun
-                                best_si = si
-                    if best_si is None:
-                        continue
-                    avail_local[best_si] = max(0.0, avail_local[best_si] - need_nt)
-                    src_map[best_si] = src_map.get(best_si, 0.0) + need_nt
-                    extra_relay_total += need_nt
-                    win_prod += tctx.prod[nt_idx]
-                    nt_pid = tctx.planet_ids[nt_idx]
-                    win_plans.append(
-                        Plan(
+                        if av_si < need_nt - 1e-4:
+                            continue
+                        # Only pre-bundle Nash-PV relays onto nearby hubs (<= 2.5s direct flight)
+                        if tctx.geom.fleet_direct_dist_by_idx(si, hop_idx, max(10.0, need_nt)) / tctx.speed > 2.5:
+                            continue
+                        d_dir = tctx.geom.fleet_direct_dist_by_idx(si, nt_idx, need_nt)
+                        d_tun = t_nash.dist_for_ships_with_relay_by_idx(si, nt_idx, need_nt, relay_dist)
+                        first_hop = al_nash[si][nt_idx]
+                        if (
+                            first_hop == hop_idx
+                            and d_tun < d_dir - 1e-3
+                            and (final_state.owner[first_hop] == ctx.player or first_hop in nash_owner_set)
+                        ):
+                            if best_choice is None or d_tun < best_choice[0]:
+                                best_choice = (d_tun, hop_idx, si)
+                if best_choice is None:
+                    continue
+                d_tun_nt, hop_idx, best_si = best_choice
+                avail_local[best_si] = max(0.0, avail_local[best_si] - need_nt)
+                hop_pid = tctx.planet_ids[hop_idx]
+                nt_pid = tctx.planet_ids[nt_idx]
+                t_cap_nt = d_tun_nt / tctx.speed
+                net_gain_nt = max(0.0, (tctx.prod[nt_idx] * prod_rate) * max(0.0, horizon_T - t_cap_nt) - root.ships[nt_idx])
+                atomic_specs.append(
+                    {
+                        "hop_idx": hop_idx,
+                        "hop_pid": hop_pid,
+                        "t_idx": nt_idx,
+                        "t_pid": nt_pid,
+                        "stage_lbl": "nash",
+                        "src_map": {best_si: need_nt},
+                        "plan": Plan(
                             mind=mind_name,
                             kind="expand_relay",
                             target_id=nt_pid,
                             data={"hop_id": hop_pid, "nash_bundled": True},
-                        )
-                    )
-                    tag_str = f"P{nt_pid}(nash)"
-                    if tag_str not in desc_lbl:
-                        desc_lbl = f"{desc_lbl}+{tag_str}"
-                if extra_relay_total > 0.0:
-                    first_nt_pid = tctx.planet_ids[nash_extras[0]]
-                    win_relay = (hop_pid, first_nt_pid, extra_relay_total, sim.tick + 12, True)
+                        ),
+                        "relay_info": (hop_pid, nt_pid, need_nt, sim.tick + 12, True),
+                        "is_capture": False,
+                        "combine_only": True,
+                        "score": net_gain_nt,
+                        "net_gain": net_gain_nt,
+                        "wmin": 0.0,
+                        "prod": float(tctx.prod[nt_idx]),
+                        "neutral_cost": 0.0,
+                        "t_cap": 0.0,
+                    }
+                )
+
+    d_com_val = _state_d_com(tctx, root, ctx.player)
+    out_actions: List[Action] = []
+    for spec in atomic_specs:
+        hop_pid = int(spec["hop_pid"])
+        t_pid = int(spec["t_pid"])
+        stage_lbl = str(spec["stage_lbl"])
+        src_map: Dict[int, float] = spec["src_map"]  # type: ignore[assignment]
+        plan_obj: Plan = spec["plan"]  # type: ignore[assignment]
+        relay_info: Optional[Tuple[int, int, float, int, bool]] = spec["relay_info"]  # type: ignore[assignment]
+        is_capture = bool(spec["is_capture"])
+        combine_only = bool(spec["combine_only"])
+        score_t = float(spec["score"])
+        net_gain_t = float(spec["net_gain"])
+        wmin = float(spec["wmin"])
+        t_prod = float(spec["prod"])
 
         legs = [
             SendLeg(src_id=tctx.planet_ids[si], desired_ships=amt, use_tunnel=False)
@@ -395,88 +397,75 @@ def build_bundled_expand_action(
 
         mark_cond_mirror = (
             used_conditional_mirror
+            and is_capture
             and sim.planets[hop_pid].owner == 0
-            and any(pl.kind == "expand_capture" and pl.target_id == hop_pid for pl in win_plans)
         )
 
-        # Protect ships reserved for the OTHER deferred Smith's-Rule branches if this branch wins
-        deferred_reserves: Dict[int, float] = {}
-        deferred_vals: Dict[int, float] = {}
-        for _ob_prod, ob_score, ob_hop_idx in ranked_branches:
-            if ob_hop_idx == b_hop_idx:
-                continue
-            ob_val = max(25.0, float(ob_score) + 14.0)
-            for si, amt in bundled_legs.get(ob_hop_idx, {}).items():
-                if amt >= 1.0 - 1e-6:
-                    spid = tctx.planet_ids[si]
-                    deferred_reserves[spid] = deferred_reserves.get(spid, 0.0) + float(amt)
-                    deferred_vals[spid] = max(deferred_vals.get(spid, 0.0), ob_val)
-
         def _make_on_executed(
-            _win_relay=win_relay,
+            _relay_info=relay_info,
             _mark_cond_mirror=mark_cond_mirror,
             _hop_pid=hop_pid,
-            _deferred_reserves=deferred_reserves,
-            _deferred_vals=deferred_vals,
+            _this_t_pid=t_pid,
+            _all_reqs=all_planned_reqs,
         ):
             def _on_expand_executed(_exec_ctx: HiveContext) -> None:
-                if _win_relay is not None:
-                    hub_id, dst_id, rel_need, exp_tick, force_overwrite = _win_relay
+                if _relay_info is not None:
+                    hub_id, dst_id, rel_need, exp_tick, force_overwrite = _relay_info
                     prev_rel = active_relays.get(hub_id)
                     if force_overwrite or prev_rel is None or prev_rel[0] == dst_id:
                         active_relays[hub_id] = (dst_id, rel_need, exp_tick)
                 if _mark_cond_mirror:
                     conditional_mirror_pids.add(_hop_pid)
                     last_plan_stats["conditional_mirror_target"] = _hop_pid
-                for spid, damt in _deferred_reserves.items():
-                    if spid in _exec_ctx.live_ships and damt > 1e-4:
-                        _exec_ctx.expand_staging_reserved[spid] = min(
-                            _exec_ctx.live_ships[spid],
-                            _exec_ctx.expand_staging_reserved.get(spid, 0.0) + damt,
-                        )
-                        _exec_ctx.expand_staging_value[spid] = max(
-                            _exec_ctx.expand_staging_value.get(spid, 0.0),
-                            _deferred_vals.get(spid, 25.0),
-                        )
+                # Protect ships reserved for OTHER planned captures/relays not executed on this tick
+                # (skip any target already executed in this action or consolidated into it).
+                already_done = set(_exec_ctx.planned_captures.keys()) | set(_exec_ctx.expand_relayed_targets)
+                already_done.add(_this_t_pid)
+                for req_tpid, req_srcs, req_val in _all_reqs:
+                    if req_tpid in already_done:
+                        continue
+                    for spid, damt in req_srcs.items():
+                        if spid in _exec_ctx.live_ships and damt > 1e-4:
+                            _exec_ctx.expand_staging_reserved[spid] = min(
+                                _exec_ctx.live_ships[spid],
+                                _exec_ctx.expand_staging_reserved.get(spid, 0.0) + damt,
+                            )
+                            _exec_ctx.expand_staging_value[spid] = max(
+                                _exec_ctx.expand_staging_value.get(spid, 0.0),
+                                req_val,
+                            )
 
             return _on_expand_executed
 
-        hop_is_capture = any(pl.kind == "expand_capture" and pl.target_id == hop_pid for pl in win_plans)
-        hop_neutral_cost = (
-            float(sim.planets[hop_pid].ships)
-            if (hop_is_capture and sim.planets[hop_pid].owner == 0)
-            else 0.0
-        )
-        hop_cap_dist = float(
-            next(
-                (pl.data.get("cap_dist", 0.0) for pl in win_plans if pl.kind == "expand_capture" and pl.target_id == hop_pid),
-                0.0,
-            )
-        )
         tot_s = sum(lg.desired_ships for lg in legs)
-        prod_gap_pen = 0.08 * max(0.0, top_prod - b_prod)
-        prio = best_score + 14.0 - prod_gap_pen
+        # Standalone captures/owned-hub relays get baseline +14.0; combine_only relays contribute
+        # pure incremental ship gain so stacking (e.g. P6 + P8) never double-counts the baseline!
+        prio = net_gain_t if combine_only else (score_t + 14.0)
+        tag_str = f"P{t_pid}({stage_lbl})"
         out_actions.append(
             Action.make_send(
                 priority=prio,
                 mind=mind_name,
                 description=(
-                    f"plan {desc_lbl} via P{hop_pid} ({tot_s:.0f}s, prod={win_prod:.0f}, "
-                    f"min={min_wm:+.1f}, dCoM={d_com_val:.1f}s)"
+                    f"plan {tag_str} via P{hop_pid} ({tot_s:.0f}s, prod={t_prod:.0f}, "
+                    f"min={wmin:+.1f}, dCoM={d_com_val:.1f}s)"
                 ),
                 target_id=hop_pid,
                 legs=legs,
-                plans=win_plans,
+                plans=[plan_obj],
                 tags=("expand", "minimax_expand"),
                 meta={
-                    "min_margin": min_wm,
-                    "bundled_targets": desc_lbl,
-                    "branch_total_prod": win_prod,
+                    "min_margin": wmin,
+                    "bundled_targets": tag_str,
+                    "branch_total_prod": t_prod,
                     "horizon_T": horizon_T,
-                    "neutral_cost": hop_neutral_cost,
-                    "t_cap": hop_cap_dist / tctx.speed,
+                    "neutral_cost": float(spec["neutral_cost"]),
+                    "t_cap": float(spec["t_cap"]),
                 },
                 on_executed=_make_on_executed(),
+                ship_merge="sum",
+                prio_merge="sum",
+                combine_only=combine_only,
             )
         )
     return out_actions

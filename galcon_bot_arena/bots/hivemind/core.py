@@ -26,6 +26,18 @@ from .params import GameFeatures, HiveMindParams, MindWeights
 from .tunnels import MapTunnels, TunnelCache, fleet_calibrated_eta
 
 ActionType = Literal["send", "redirect", "pass"]
+MergeMode = Literal["none", "cap", "max", "sum"]
+
+
+def resolve_merge_mode(m1: MergeMode, m2: MergeMode) -> MergeMode:
+    """Resolve two consolidation policies; most restrictive wins (none > cap > max > sum)."""
+    if m1 == "none" or m2 == "none":
+        return "none"
+    if m1 == "cap" or m2 == "cap":
+        return "cap"
+    if m1 == "max" or m2 == "max":
+        return "max"
+    return "sum"
 
 
 def exact_send_percent(
@@ -107,6 +119,11 @@ class Action:
     meta: Dict[str, Any] = field(default_factory=dict)
     # Optional callback invoked by HiveMindBot ONLY after this Action wins grading and executes
     on_executed: Optional[Callable[["HiveContext"], None]] = field(default=None, repr=False, compare=False)
+    # Universal move-consolidation policy for send actions sharing the same first-hop target_id
+    ship_merge: MergeMode = "none"
+    prio_merge: MergeMode = "none"
+    combine_only: bool = False
+    source_minds: Tuple[str, ...] = ()
 
     @classmethod
     def make_send(
@@ -121,6 +138,10 @@ class Action:
         tags: Sequence[str] = (),
         meta: Optional[Dict[str, Any]] = None,
         on_executed: Optional[Callable[["HiveContext"], None]] = None,
+        ship_merge: MergeMode = "none",
+        prio_merge: MergeMode = "none",
+        combine_only: bool = False,
+        source_minds: Sequence[str] = (),
     ) -> "Action":
         return cls(
             action_type="send",
@@ -133,6 +154,10 @@ class Action:
             tags=tuple(tags),
             meta=dict(meta) if meta else {},
             on_executed=on_executed,
+            ship_merge=ship_merge,
+            prio_merge=prio_merge,
+            combine_only=bool(combine_only),
+            source_minds=tuple(source_minds),
         )
 
     @classmethod
@@ -187,6 +212,10 @@ class Action:
 
     def has_tag(self, tag: str) -> bool:
         return tag in self.tags
+
+    def contributing_minds(self) -> Tuple[str, ...]:
+        """All minds that contributed to this Action (single mind or consolidated minds)."""
+        return self.source_minds if self.source_minds else (self.mind_name,)
 
     def source_planet_ids(self) -> Tuple[int, ...]:
         return tuple(leg.src_id for leg in self.send_legs)
@@ -402,6 +431,236 @@ class HiveContext:
         return res
 
 
+def merge_two_actions(a: Action, b: Action, ctx: HiveContext) -> Optional[Action]:
+    """Consolidate two compatible ``send`` Actions sharing the same first-hop ``target_id``.
+
+    Respects both actions' ``ship_merge`` and ``prio_merge`` policies (most restrictive wins:
+    ``none`` > ``cap`` > ``max`` > ``sum``). Same-mind consolidation requires disjoint ``plans``
+    (e.g. tunnel-hop capture + relay); cross-mind consolidation requires disjoint contributing
+    minds (no double-counting).
+    """
+    if a.action_type != "send" or b.action_type != "send":
+        return None
+    if a.target_id is None or a.target_id != b.target_id:
+        return None
+
+    s_mode = resolve_merge_mode(a.ship_merge, b.ship_merge)
+    p_mode = resolve_merge_mode(a.prio_merge, b.prio_merge)
+    if s_mode == "none" or p_mode == "none":
+        return None
+
+    minds_a = set(a.contributing_minds())
+    minds_b = set(b.contributing_minds())
+    if minds_a & minds_b:
+        # Allow same-mind tunnel bundling ONLY when both represent distinct sub-target plans.
+        if minds_a != minds_b or len(minds_a) != 1:
+            return None
+        plans_a = {(pl.kind, pl.target_id) for pl in a.plans}
+        plans_b = {(pl.kind, pl.target_id) for pl in b.plans}
+        if not plans_a or not plans_b or (plans_a & plans_b):
+            return None
+
+    # Merge legs by src_id
+    legs_a = {lg.src_id: lg for lg in a.send_legs}
+    legs_b = {lg.src_id: lg for lg in b.send_legs}
+    all_srcs = list(dict.fromkeys([lg.src_id for lg in a.send_legs] + [lg.src_id for lg in b.send_legs]))
+    merged_legs: List[SendLeg] = []
+    for sid in all_srcs:
+        la = legs_a.get(sid)
+        lb = legs_b.get(sid)
+        if la is not None and lb is None:
+            merged_legs.append(la)
+        elif lb is not None and la is None:
+            merged_legs.append(lb)
+        elif la is not None and lb is not None:
+            respect_res = la.respect_reservations and lb.respect_reservations
+            tap_soft = la.tap_soft_reserves and lb.tap_soft_reserves
+            use_tun = la.use_tunnel and lb.use_tunnel
+            if not respect_res:
+                max_av = float(ctx.live_ships.get(sid, 0.0))
+            elif tap_soft:
+                max_av = float(ctx.available_ships_for_defense(sid))
+            else:
+                max_av = float(ctx.available_ships(sid))
+            if s_mode == "sum":
+                desired = min(max_av, la.desired_ships + lb.desired_ships)
+            elif s_mode == "max":
+                desired = min(max_av, max(la.desired_ships, lb.desired_ships))
+            else:  # "cap"
+                if a.ship_merge == "cap" and b.ship_merge != "cap":
+                    desired = min(max_av, la.desired_ships)
+                elif b.ship_merge == "cap" and a.ship_merge != "cap":
+                    desired = min(max_av, lb.desired_ships)
+                else:
+                    desired = min(max_av, min(la.desired_ships, lb.desired_ships))
+            if desired >= 1.0 - 1e-6:
+                merged_legs.append(
+                    SendLeg(
+                        src_id=sid,
+                        desired_ships=desired,
+                        use_tunnel=use_tun,
+                        respect_reservations=respect_res,
+                        tap_soft_reserves=tap_soft,
+                    )
+                )
+    if not merged_legs:
+        return None
+
+    if p_mode == "sum":
+        prio = a.initial_priority + b.initial_priority
+    else:  # "max" or "cap"
+        prio = max(a.initial_priority, b.initial_priority)
+
+    prim = a if not a.combine_only else b
+    sec = b if prim is a else a
+
+    merged_minds = tuple(dict.fromkeys(prim.contributing_minds() + sec.contributing_minds()))
+
+    seen_plans: Set[Tuple[str, int]] = set()
+    merged_plans: List[Plan] = []
+    for pl in prim.plans + sec.plans:
+        pk = (pl.kind, pl.target_id)
+        if pk not in seen_plans:
+            seen_plans.add(pk)
+            merged_plans.append(pl)
+
+    merged_tags = tuple(dict.fromkeys(prim.tags + sec.tags + ("consolidated",)))
+
+    merged_meta = dict(prim.meta)
+    for k, v in sec.meta.items():
+        if k == "branch_total_prod" and k in merged_meta:
+            merged_meta[k] = float(merged_meta[k]) + float(v)
+        elif k == "min_margin" and k in merged_meta:
+            merged_meta[k] = min(float(merged_meta[k]), float(v))
+        elif k == "bundled_targets" and k in merged_meta:
+            if str(v) and str(v) not in str(merged_meta[k]):
+                merged_meta[k] = f"{merged_meta[k]}+{v}"
+        elif k not in merged_meta:
+            merged_meta[k] = v
+
+    cb_a = prim.on_executed
+    cb_b = sec.on_executed
+    if cb_a is not None and cb_b is not None:
+        def _chained_on_exec(_ctx: HiveContext, _ca=cb_a, _cb=cb_b) -> None:
+            _ca(_ctx)
+            _cb(_ctx)
+        merged_cb: Optional[Callable[[HiveContext], None]] = _chained_on_exec
+    else:
+        merged_cb = cb_a if cb_a is not None else cb_b
+
+    tot_ships = sum(lg.desired_ships for lg in merged_legs)
+    desc = f"{prim.description} + {sec.description} [tot={tot_ships:.0f}s]"
+
+    return Action.make_send(
+        priority=prio,
+        mind=prim.mind_name,
+        description=desc,
+        target_id=int(prim.target_id),
+        legs=merged_legs,
+        plans=merged_plans,
+        tags=merged_tags,
+        meta=merged_meta,
+        on_executed=merged_cb,
+        ship_merge=s_mode,
+        prio_merge=p_mode,
+        combine_only=(a.combine_only and b.combine_only),
+        source_minds=merged_minds,
+    )
+
+
+def consolidate_actions(candidates: List[Action], ctx: HiveContext) -> List[Action]:
+    """Build consolidated send candidates before grading, then drop uncombined ``combine_only`` entries.
+
+    Phase A folds same-mind distinct-plan tunnel actions sharing ``target_id`` (e.g. P6 + P8 via P6).
+    Phase B combines cross-mind actions sharing ``target_id`` (e.g. Expand P10 + FeedFront P10),
+    keeping standalone actions alongside consolidated ones so graders evaluate the exact ship counts.
+    """
+    out: List[Action] = list(candidates)
+    by_target: Dict[int, List[Action]] = {}
+    for act in candidates:
+        if (
+            act.action_type == "send"
+            and act.target_id is not None
+            and act.ship_merge != "none"
+            and act.prio_merge != "none"
+        ):
+            by_target.setdefault(act.target_id, []).append(act)
+
+    def _combo_sig(act: Action) -> Tuple[Any, ...]:
+        return (
+            act.target_id,
+            frozenset(act.contributing_minds()),
+            frozenset((pl.kind, pl.target_id) for pl in act.plans),
+            tuple(sorted((lg.src_id, int(round(lg.desired_ships * 10.0))) for lg in act.send_legs)),
+        )
+
+    seen_sigs: Set[Tuple[Any, ...]] = {_combo_sig(a) for a in candidates if not a.combine_only}
+
+    for _tid, grp in by_target.items():
+        if len(grp) < 2:
+            continue
+
+        # Phase A: Same-mind tunnel-branch folding (e.g. Expand P6 + Expand P8_via_P6)
+        by_mind: Dict[str, List[Action]] = {}
+        for act in grp:
+            by_mind.setdefault(act.mind_name, []).append(act)
+
+        folded_same_mind: List[Action] = []
+        for _mname, m_acts in by_mind.items():
+            if len(m_acts) < 2:
+                continue
+            anchors = [a for a in m_acts if not a.combine_only]
+            if anchors:
+                ordered_pool = sorted(
+                    m_acts,
+                    key=lambda x: x.initial_priority,
+                    reverse=True,
+                )
+                for anc in anchors:
+                    cur = anc
+                    merged_any = False
+                    for other in ordered_pool:
+                        if other is anc:
+                            continue
+                        nxt = merge_two_actions(cur, other, ctx)
+                        if nxt is not None:
+                            cur = nxt
+                            merged_any = True
+                    if merged_any:
+                        sig = _combo_sig(cur)
+                        if sig not in seen_sigs:
+                            seen_sigs.add(sig)
+                            folded_same_mind.append(cur)
+                            out.append(cur)
+
+        # Phase B: Cross-mind consolidation (e.g. Expand P10 + FeedFront P10, or Expand P6+P8 + FeedFront P6)
+        pool_all = grp + folded_same_mind
+        bases = [a for a in pool_all if not a.combine_only]
+        for base in bases:
+            b_minds = set(base.contributing_minds())
+            partners = sorted(
+                [p for p in pool_all if not (b_minds & set(p.contributing_minds()))],
+                key=lambda x: x.initial_priority,
+                reverse=True,
+            )
+            if not partners:
+                continue
+            cur = base
+            merged_any = False
+            for part in partners:
+                nxt = merge_two_actions(cur, part, ctx)
+                if nxt is not None:
+                    cur = nxt
+                    merged_any = True
+            if merged_any:
+                sig = _combo_sig(cur)
+                if sig not in seen_sigs:
+                    seen_sigs.add(sig)
+                    out.append(cur)
+
+    return [a for a in out if not a.combine_only]
+
+
 class Mind:
     """Base interface for all HiveMind Minds (proposer-only, grader-only, or hybrid)."""
 
@@ -412,6 +671,10 @@ class Mind:
 
     def suggest_actions(self, ctx: HiveContext) -> List[Action]:
         """Propose candidate Actions. Grader-only minds leave this returning ``[]``."""
+        return []
+
+    def augment_candidates(self, candidates: List[Action], ctx: HiveContext) -> List[Action]:
+        """Optional companion Actions proposed in response to other minds' candidates before consolidation."""
         return []
 
     def grade_action(self, action: Action, ctx: HiveContext) -> Optional[Opinion]:
