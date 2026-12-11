@@ -644,6 +644,9 @@ def _check_condition1_safety(
     root_player: int = 0,
     redir_fork_scale: float = 1.0,
     tunnel_bound_cushion: float = 4.0,
+    baseline_eff: Optional[Dict[int, float]] = None,
+    out_eff_by_idx: Optional[Dict[int, float]] = None,
+    non_worsen_tol: float = 0.5,
 ) -> Tuple[bool, float, int]:
     """Condition 1 safety check with enclosing-circle enemy rush-tunnel bound & capture-then-tunnel chain check."""
     crits, core_top2 = _critical_planets_for(tctx, state, player)
@@ -775,8 +778,13 @@ def _check_condition1_safety(
         if eff < worst_eff:
             worst_eff = eff
             worst_idx = ci
+        if out_eff_by_idx is not None:
+            out_eff_by_idx[ci] = eff
 
         if eff < margin:
+            if out_eff_by_idx is not None:
+                # Collecting full per-planet baseline margins at root: evaluate all crits without early exit
+                continue
             if ci == gained_idx:
                 # 2x-cost recuperation rule: even if the enemy eventually retakes the neutral,
                 # capturing it is strictly ship-positive if summed production while holding it
@@ -786,11 +794,24 @@ def _check_condition1_safety(
                     insignificant_failed.append(ci)
                     continue
                 return False, eff, ci
+            # Relative non-worsening check: if `ci` was ALREADY losing Full-Attack at root before
+            # expanding, don't reject a beneficial expansion unless it makes `ci`'s Full-Attack
+            # meaningfully worse (i.e. bleeds more net ships / stolen production)!
+            if (
+                baseline_eff is not None
+                and ci in baseline_eff
+                and baseline_eff[ci] < margin
+                and eff >= baseline_eff[ci] - non_worsen_tol
+            ):
+                continue
             # Existing planet failed: is it significant vs what we gain?
             if gained_idx < 0 or ci in core_set or (2.0 * tctx.prod[ci] >= 0.65 * gained_prod):
                 return False, eff, ci
             # Small outer outpost failed -> remember to test enemy tunneling through it!
             insignificant_failed.append(ci)
+
+    if out_eff_by_idx is not None:
+        return (worst_eff >= margin), worst_eff, worst_idx
 
     # Enemy capture-then-tunnel chain check: if any small outer planet can be captured by the
     # enemy, test whether the enemy tunneling through it breaks our remaining critical/core planets!
@@ -817,6 +838,13 @@ def _check_condition1_safety(
                 core_worst = eff
                 core_widx = ci
             if eff < margin:
+                if (
+                    baseline_eff is not None
+                    and ci in baseline_eff
+                    and baseline_eff[ci] < margin
+                    and eff >= baseline_eff[ci] - non_worsen_tol
+                ):
+                    continue
                 return False, eff, ci
         if core_worst < float("inf"):
             return True, core_worst, core_widx

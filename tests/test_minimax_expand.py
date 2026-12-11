@@ -268,7 +268,7 @@ def test_minimax_ship_unit_leaf_score_rejects_far_p18_and_junk() -> None:
     sc18 = _eval_leaf_score(tctx, st18, 1, w_ship=0.5)
     sc6 = _eval_leaf_score(tctx, st6, 1, w_ship=0.5)
     assert sc22 > 3.0, f"Expected close high-prod P22 strongly positive, got {sc22}"
-    assert sc18 < 0.0, f"Expected 4.66s-away P18 negative on its own, got {sc18}"
+    assert sc22 > sc18 + 3.0, f"Expected close P22 ({sc22:.2f}) strictly ahead of 4.68s-away P18 ({sc18:.2f})"
     assert sc6 < -5.0, f"Expected slow 44s junk P6 strongly negative, got {sc6}"
 
     # Multi-ply t_cap: P22 + P23 (via P22) beats P21 + P17 (4.91s) cleanly!
@@ -1774,8 +1774,8 @@ def test_minimax_bug14_outpost_does_not_mask_rush_tunnel() -> None:
     # 1. Condition 1 safety: tiny 1-ship Red outpost P6 sits close to Blue P1, while Red's
     #    104-ship main base P2 is blocked by P5/P7 and can rush-tunnel through cheap P4.
     planets = [
-        Planet(1, 1, 88.0, 130.0, 210.0, 125.0, 24.0),   # Blue home
-        Planet(3, 0, 22.0, 55.0, 82.0, 125.0, 24.0),     # Tempting rear-north neutral
+        Planet(1, 1, 100.0, 130.0, 210.0, 125.0, 24.0),  # Blue home
+        Planet(3, 0, 30.0, 55.0, 82.0, 115.0, 24.0),     # Tempting rear-north neutral (worsens P1 via P4 rush!)
         Planet(2, 2, 104.0, 485.0, 210.0, 85.0, 24.0),   # Red main base (blocked by P5 & P7)
         Planet(5, 0, 240.0, 275.0, 210.0, 25.0, 44.0),   # Blocker 1
         Planet(7, 0, 240.0, 365.0, 210.0, 25.0, 44.0),   # Blocker 2
@@ -1787,8 +1787,8 @@ def test_minimax_bug14_outpost_does_not_mask_rush_tunnel() -> None:
     ctx = HiveContext(
         sim=sim, player=1, opp=2, tunnels=tc.get([1, 2, 6]),
         timelines=build_planet_timelines(sim, 1), reservations=ShipReservations(),
-        live_ships={1: 88.0}, my_tunnels=tc.get([1]), en_tunnels=tc.get([2, 6]), tunnel_cache=tc,
-        my_total_ships=88.0, en_total_ships=105.0, my_total_prod=125.0, en_total_prod=100.0,
+        live_ships={1: 100.0}, my_tunnels=tc.get([1]), en_tunnels=tc.get([2, 6]), tunnel_cache=tc,
+        my_total_ships=100.0, en_total_ships=105.0, my_total_prod=125.0, en_total_prod=100.0,
     )
     mm = MinimaxExpandMind(time_budget_ms=50.0)
     tctx, root = mm._build_state(ctx)
@@ -2260,6 +2260,84 @@ def test_action_consolidation_policies_tunnel_and_feedfront() -> None:
     # Contributing minds must NOT double-grade their own consolidated action!
     grader_minds = {op.mind for op in tr.chosen[0].opinions}
     assert "Expand" not in grader_minds and "FeedFront" not in grader_minds
+
+
+def test_minimax_2x_dcom_horizon_and_non_worsening_root_unsafe() -> None:
+    """Verify:
+    1. 2*d_CoM horizon keeps free backline neutrals (like P6 at 3.48s when d_CoM shrinks to 3.29s
+       on seed=2002) strongly positive instead of clipping them to 0 and triggering wasteful fleet redirects.
+    2. Relative non-worsening Full-Attack safety: when root is ALREADY losing a Full-Attack on P1,
+       a free/cheap high-prod neutral that does NOT worsen P1 (and holds/recuperates itself) is
+       ALLOWED, whereas an expensive neutral that makes P1's Full-Attack meaningfully worse is REJECTED.
+    """
+    from galcon_bot_arena.bots.hivemind.core import HiveContext
+    from galcon_bot_arena.bots.hivemind.expand.combat import _check_condition1_safety
+    from galcon_bot_arena.bots.hivemind.expand.state import _apply_expand
+    from galcon_bot_arena.bots.hivemind.minds import (
+        CenterControlMind,
+        ClusterControlMind,
+        FeedFrontMind,
+        PassMind,
+    )
+    from galcon_bot_arena.bots.hivemind.minimax_expand import MinimaxExpandMind
+    from galcon_bot_arena.bots.hivemind.params import HiveMindParams
+    from galcon_bot_arena.bots.hivemind.tunnels import StaticMapGeometry, TunnelCache
+
+    # 1. seed=2002 (Expand+FeedFront+Center+Cluster vs Pass): P6 is captured cheaply via SendOrder,
+    #    NOT by redirecting a 10-ship fleet across the map!
+    sim = GalconSim(generate_galcon_map(seed=2002, num_planets=16), [], allow_redirect=True, max_ticks=20, use_cpp=True)
+    bot = HiveMindBot(
+        minds=[MinimaxExpandMind(time_budget_ms=50.0), FeedFrontMind(), CenterControlMind(), ClusterControlMind(), PassMind()],
+        params=HiveMindParams(),
+    )
+    bot.reset()
+    saw_send_p6 = False
+    saw_big_redir_p6 = False
+    for _ in range(8):
+        ords = bot.act(sim, 1)
+        for o in ords:
+            if isinstance(o, SendOrder) and o.dst_id == 6:
+                saw_send_p6 = True
+            if isinstance(o, RedirOrder) and o.dst_id == 6:
+                fl = sim.fleets.get(o.fleet_id)
+                if fl is not None and fl.ships >= 8.0:
+                    saw_big_redir_p6 = True
+        sim.step({1: ords, 2: []})
+    assert saw_send_p6 and not saw_big_redir_p6, (
+        f"Expected cheap SendOrder to P6 (no 10-ship cross-map redirect), got send={saw_send_p6}, big_redir={saw_big_redir_p6}"
+    )
+
+    # 2. Root already losing Full-Attack on P1: free rear P3 (0s, +120p) improves P1 -> ALLOWED,
+    #    expensive rear P4 (45s, +60p) worsens P1 -> REJECTED!
+    planets_nw = [
+        Planet(1, 1, 70.0, 140.0, 200.0, 100.0, 24.0),   # Blue home (already losing FA vs Red 120s)
+        Planet(3, 0, 0.0, 50.0, 140.0, 120.0, 24.0),     # Free rear high-prod neutral (improves P1!)
+        Planet(4, 0, 45.0, 50.0, 260.0, 60.0, 22.0),     # Expensive rear neutral (worsens P1!)
+        Planet(2, 2, 120.0, 440.0, 200.0, 100.0, 24.0),  # Stronger Red base
+    ]
+    sim_nw = GalconSim(planets_nw, [], width=520.0, height=360.0, allow_redirect=True, use_cpp=True)
+    tc_nw = TunnelCache(StaticMapGeometry(planets_nw))
+    ctx_nw = HiveContext(
+        sim=sim_nw, player=1, opp=2, tunnels=tc_nw.get([1, 2]),
+        timelines=build_planet_timelines(sim_nw, 1), reservations=ShipReservations(),
+        live_ships={1: 70.0}, my_tunnels=tc_nw.get([1]), en_tunnels=tc_nw.get([2]), tunnel_cache=tc_nw,
+        my_total_ships=70.0, en_total_ships=120.0, my_total_prod=100.0, en_total_prod=100.0,
+    )
+    mm_nw = MinimaxExpandMind(time_budget_ms=50.0)
+    tx_nw, rt_nw = mm_nw._build_state(ctx_nw)
+    base_eff = {}
+    root_ok, _, _ = _check_condition1_safety(tx_nw, rt_nw, 1, 4.5, root_player=1, out_eff_by_idx=base_eff)
+    assert not root_ok, f"Precondition: root should already be losing FA, got root_ok={root_ok}, base_eff={base_eff}"
+
+    i3, i4 = tx_nw.id_to_idx[3], tx_nw.id_to_idx[4]
+    st3, _ = _apply_expand(tx_nw, rt_nw, 1, 1, i3)
+    ok3, _, _ = _check_condition1_safety(tx_nw, st3, 1, 4.5, gained_idx=i3, gained_cost=0.0, root_player=1, baseline_eff=base_eff)
+    assert ok3, "Free high-prod P3 that improves already-losing P1 should be ALLOWED"
+
+    st4, _ = _apply_expand(tx_nw, rt_nw, 1, 1, i4)
+    ok4, _, _ = _check_condition1_safety(tx_nw, st4, 1, 4.5, gained_idx=i4, gained_cost=45.0, root_player=1, baseline_eff=base_eff)
+    assert not ok4, "Expensive P4 that worsens already-losing P1 should be REJECTED"
+
 
 
 

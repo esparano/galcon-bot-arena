@@ -46,16 +46,20 @@ def _eval_leaf_score(
     state: _ExpandState,
     max_player: int,
     w_ship: float = 0.5,
+    eval_horizon: Optional[float] = None,
 ) -> float:
-    """Leaf evaluation in exact ship units:
+    """Leaf evaluation in exact ship units over ``T = 2 * d_CoM`` (the dynamic resolution horizon):
 
-        sum_my (prod/50) * max(0, d_CoM - t_cap) - sum_en (prod/50) * max(0, d_CoM - t_cap)
-        + w_ship * (my_ships - en_ships)
+        sum_my (prod/50) * max(0, T - t_cap) - sum_en (prod/50) * max(0, T - t_cap)
+        + (2 * w_ship) * (my_ships - en_ships)
 
-    where ``d_CoM`` is the flight time between both players' Centers of Production at this leaf.
+    At default ``w_ship = 0.5``, ``2 * w_ship = 1.0``, giving exact projected net ships at
+    ``T = 2 * d_CoM``. Passing ``eval_horizon`` fixed from root prevents players from artificially
+    gaming the leaf score by retreating their Center of Production away from the enemy.
     """
     opp = 2 if max_player == 1 else 1
-    d_com = _state_d_com(tctx, state, max_player)
+    h_sec = (2.0 * _state_d_com(tctx, state, max_player)) if eval_horizon is None else float(eval_horizon)
+    ship_w = 2.0 * float(w_ship)
     speed = tctx.speed
     prod_rate = 1.0 / float(PRODUCTION_DIVISOR)
     prod = tctx.prod
@@ -69,9 +73,9 @@ def _eval_leaf_score(
         if ow == 0:
             continue
         t_cap = cap_d_arr[i] / speed
-        regen = (prod[i] * prod_rate) * max(0.0, d_com - t_cap)
+        regen = (prod[i] * prod_rate) * max(0.0, h_sec - t_cap)
         sh = ships_arr[i] + inc_arr[i]
-        val = regen + w_ship * sh
+        val = regen + ship_w * sh
         if ow == max_player:
             score += val
         elif ow == opp:
@@ -164,7 +168,7 @@ def _candidate_neutrals(
         else:
             d_com_new = 8.0
 
-        solo_gain = (prod[i] * prod_rate) * max(0.0, d_com_new - t_cap) - w_ship * cost_ships
+        solo_gain = (prod[i] * prod_rate) * max(0.0, 2.0 * d_com_new - t_cap) - (2.0 * w_ship) * cost_ships
         if solo_gain <= 0.0:
             continue
         scored.append((solo_gain, i))
@@ -337,6 +341,7 @@ def step2_pick_next(
     eff_w_ship = float(w_ship)
     opp = 2 if max_player == 1 else 1
     speed = tctx.speed
+    root_eval_h = 2.0 * _state_d_com(tctx, state, max_player)
     eff_pass_delay_sec = tctx.tick_dt if pass_delay_sec is None else pass_delay_sec
     pass_delay_dist = eff_pass_delay_sec * speed
     ply_step_dist = tctx.tick_dt * speed
@@ -470,7 +475,7 @@ def step2_pick_next(
                 else:
                     d2 += ply_step_dist
             cur_turn = 2 if cur_turn == 1 else 1
-        return _eval_leaf_score(tctx, cur_st, max_player, eff_w_ship)
+        return _eval_leaf_score(tctx, cur_st, max_player, eff_w_ship, eval_horizon=root_eval_h)
 
     def ab_inner(
         st: _ExpandState,
@@ -485,11 +490,11 @@ def step2_pick_next(
         """Inner 2-consecutive-passes alpha-beta (best_move before PASS) -> branching-factor-1 Nash tail."""
         if hard_budget_exhausted():
             hard_aborted[0] = True
-            return _eval_leaf_score(tctx, st, max_player, eff_w_ship)
+            return _eval_leaf_score(tctx, st, max_player, eff_w_ship, eval_horizon=root_eval_h)
         if plies_left <= 0:
             if tail_plies > 0:
                 return tail_rollout(st, turn, prev_passed, delay_1, delay_2, tail_plies)
-            return _eval_leaf_score(tctx, st, max_player, eff_w_ship)
+            return _eval_leaf_score(tctx, st, max_player, eff_w_ship, eval_horizon=root_eval_h)
 
         is_max = turn == max_player
         other = opp if is_max else max_player
@@ -516,10 +521,10 @@ def step2_pick_next(
 
         # Branch 2: PASS (if opponent just passed -> 2 consecutive passes = instant O(1) terminal leaf!)
         if prev_passed:
-            pass_v = _eval_leaf_score(tctx, st, max_player, eff_w_ship)
+            pass_v = _eval_leaf_score(tctx, st, max_player, eff_w_ship, eval_horizon=root_eval_h)
         elif hard_budget_exhausted():
             hard_aborted[0] = True
-            pass_v = _eval_leaf_score(tctx, st, max_player, eff_w_ship)
+            pass_v = _eval_leaf_score(tctx, st, max_player, eff_w_ship, eval_horizon=root_eval_h)
         else:
             p_d1 = delay_1 + pass_delay_dist if turn == 1 else delay_1
             p_d2 = delay_2 + pass_delay_dist if turn == 2 else delay_2
@@ -531,13 +536,29 @@ def step2_pick_next(
 
     root_safe, root_wmin, _ = cached_cond1(state, max_player)
     # Collect up to `top_k` (default 6) safe root candidates in solo-gain order (unsafe never consume slots!).
-    # Even when standing still (root) barely misses `margin`, a cheap high-prod neutral can raise
-    # Full-Attack survival strictly above `margin` — but skip expensive neutrals that cannot even
-    # pay back their own ship cost before the enemy attack window ends (O(1) fast filter).
+    # Even when standing still (root) already loses a Full-Attack, a cheap high-prod neutral can
+    # still be taken if it does not flip/worsen any already-losing planet (relative non-worsening check)
+    # while holding/recuperating itself — skipping neutrals that can't even pay back 1x cost in O(1).
     raw_root = _candidate_neutrals(tctx, state, max_player, max_player, horizon_T, top_k=None, w_ship=eff_w_ship)
     t_payback_win = 0.0
+    root_baseline_eff: Optional[Dict[int, float]] = None
     if not root_safe and raw_root:
-        t_payback_win = _state_d_com(tctx, state, max_player) + (tctx.settle_dist / tctx.speed)
+        d_com_root = _state_d_com(tctx, state, max_player)
+        t_payback_win = max(2.0 * d_com_root, d_com_root + (tctx.settle_dist / tctx.speed))
+        root_baseline_eff = {}
+        budget_state[0] += 1.0
+        _check_condition1_safety(
+            tctx,
+            state,
+            max_player,
+            margin,
+            root_player=max_player,
+            redir_fork_scale=redir_fork_scale,
+            tunnel_bound_cushion=tunnel_bound_cushion,
+            out_eff_by_idx=root_baseline_eff,
+        )
+    commit_baseline_eff: Optional[Dict[int, float]] = None
+    commit_root_checked = False
     prod_rate = 1.0 / float(PRODUCTION_DIVISOR)
     root_safe_moves: List[Tuple[int, _ExpandState, float, float]] = []
     for ci, sg in raw_root:
@@ -556,7 +577,22 @@ def step2_pick_next(
         if applied is None:
             continue
         nxt, _ = applied
-        safe, wmin, _ = cached_cond1(nxt, max_player, gained_idx=ci, gained_cost=state.ships[ci])
+        if root_baseline_eff is None:
+            safe, wmin, _ = cached_cond1(nxt, max_player, gained_idx=ci, gained_cost=state.ships[ci])
+        else:
+            budget_state[0] += 1.0
+            safe, wmin, _ = _check_condition1_safety(
+                tctx,
+                nxt,
+                max_player,
+                margin,
+                root_player=max_player,
+                gained_idx=ci,
+                gained_cost=state.ships[ci],
+                redir_fork_scale=redir_fork_scale,
+                tunnel_bound_cushion=tunnel_bound_cushion,
+                baseline_eff=root_baseline_eff,
+            )
         if not safe:
             continue
         # Dual-world safety check (Redirects ON): when enemy has in-flight neutral captures,
@@ -565,22 +601,54 @@ def step2_pick_next(
         if commit_world is not None:
             tc_c, rt_c, m_c = commit_world
             if rt_c.owner[ci] == 0:
+                if not commit_root_checked:
+                    commit_root_checked = True
+                    c_eff_map: Dict[int, float] = {}
+                    budget_state[0] += 1.0
+                    c_root_ok, _, _ = _check_condition1_safety(
+                        tc_c,
+                        rt_c,
+                        max_player,
+                        m_c,
+                        root_player=max_player,
+                        redir_fork_scale=redir_fork_scale,
+                        tunnel_bound_cushion=tunnel_bound_cushion,
+                        out_eff_by_idx=c_eff_map,
+                    )
+                    if not c_root_ok:
+                        commit_baseline_eff = c_eff_map
                 app_c = _apply_expand(tc_c, rt_c, max_player, max_player, ci, 0.0)
                 if app_c is None:
                     continue
                 nxt_c, _ = app_c
-                ck_c = (
-                    max_player,
-                    ci,
-                    tuple(nxt_c.owner),
-                    tuple(int(d * 2.0) for d in nxt_c.cap_dist),
-                    tuple(int(s * 2.0) for s in nxt_c.ships),
-                    tuple(int(s * 2.0) for s in nxt_c.inflight_ships) if any(s > 1e-6 for s in tc_c.init_owned_inc_ships) else (),
-                )
-                cached_c = commit_safety_cache.get(ck_c)
-                if cached_c is None:
+                if commit_baseline_eff is None:
+                    ck_c = (
+                        max_player,
+                        ci,
+                        tuple(nxt_c.owner),
+                        tuple(int(d * 2.0) for d in nxt_c.cap_dist),
+                        tuple(int(s * 2.0) for s in nxt_c.ships),
+                        tuple(int(s * 2.0) for s in nxt_c.inflight_ships) if any(s > 1e-6 for s in tc_c.init_owned_inc_ships) else (),
+                    )
+                    cached_c = commit_safety_cache.get(ck_c)
+                    if cached_c is None:
+                        budget_state[0] += 1.0
+                        cached_c = _check_condition1_safety(
+                            tc_c,
+                            nxt_c,
+                            max_player,
+                            m_c,
+                            root_player=max_player,
+                            gained_idx=ci,
+                            gained_cost=rt_c.ships[ci],
+                            redir_fork_scale=redir_fork_scale,
+                            tunnel_bound_cushion=tunnel_bound_cushion,
+                        )
+                        commit_safety_cache[ck_c] = cached_c
+                    safe_c, wmin_c, _ = cached_c
+                else:
                     budget_state[0] += 1.0
-                    cached_c = _check_condition1_safety(
+                    safe_c, wmin_c, _ = _check_condition1_safety(
                         tc_c,
                         nxt_c,
                         max_player,
@@ -590,9 +658,8 @@ def step2_pick_next(
                         gained_cost=rt_c.ships[ci],
                         redir_fork_scale=redir_fork_scale,
                         tunnel_bound_cushion=tunnel_bound_cushion,
+                        baseline_eff=commit_baseline_eff,
                     )
-                    commit_safety_cache[ck_c] = cached_c
-                safe_c, wmin_c, _ = cached_c
                 if not safe_c:
                     continue
                 if wmin_c < wmin:
@@ -629,7 +696,7 @@ def step2_pick_next(
     # Root PASS evaluation (Us passes on Ply 1 -> Enemy chooses min(Enemy PASS [2 passes = leaf!], top-2 base-safe))
     p_d1 = pass_delay_dist if max_player == 1 else 0.0
     p_d2 = pass_delay_dist if max_player == 2 else 0.0
-    pass_val = _eval_leaf_score(tctx, state, max_player, eff_w_ship)
+    pass_val = _eval_leaf_score(tctx, state, max_player, eff_w_ship, eval_horizon=root_eval_h)
     for ei_p in base_safe_en_order[:inner_top_k]:
         if soft_budget_exhausted():
             break

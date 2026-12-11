@@ -734,8 +734,8 @@
                 <span class="font-mono font-semibold text-white">${escapeHtml(formatActionRoute(act))}</span>
                 ${combBadge}
               </div>
-              <div class="font-mono text-[11px] tabular-nums shrink-0 text-emerald-300">
-                p0 ${act.p0.toFixed(1)} → <strong class="text-white">${act.p.toFixed(1)}</strong>
+              <div class="font-mono text-[11px] tabular-nums shrink-0 text-emerald-300" title="Final score = Base priority + Mind votes">
+                <span class="text-[10px] text-slate-400">base ${act.p0.toFixed(1)} • votes ${(act.p - act.p0) >= 0 ? '+' : ''}${(act.p - act.p0).toFixed(1)} →</span> <strong class="text-white">${act.p.toFixed(1)}</strong>
               </div>
             </div>`;
           }).join('');
@@ -786,7 +786,7 @@
                   <span class="font-mono text-slate-300">${escapeHtml(legsTxt)}→P${pt.tid}</span>
                 </div>
                 <div class="font-mono text-slate-300 tabular-nums shrink-0 text-[10px]">
-                  p0 ${pt.p0.toFixed(1)}
+                  base ${pt.p0.toFixed(1)}
                 </div>
               </div>`;
             }).join('');
@@ -800,7 +800,14 @@
           }
 
           const delta = c.p - c.p0;
-          const deltaStr = Math.abs(delta) > 0.01 ? ` (${delta >= 0 ? '+' : ''}${delta.toFixed(1)})` : '';
+          const hasVotes = Math.abs(delta) > 0.01;
+          const voteCol = delta >= 0 ? 'text-sky-300' : 'text-rose-300';
+          const breakdownTxt = hasVotes
+            ? `base ${c.p0.toFixed(1)} <span class="${voteCol}">votes ${delta >= 0 ? '+' : ''}${delta.toFixed(1)}</span>`
+            : `base ${c.p0.toFixed(1)}`;
+          const scoreTooltip = hasVotes
+            ? `Final score (${c.p.toFixed(1)}) = Base priority (${c.p0.toFixed(1)}) + Mind votes (${delta >= 0 ? '+' : ''}${delta.toFixed(1)})`
+            : `Final score (${c.p.toFixed(1)}) = Base priority (${c.p0.toFixed(1)}), no votes`;
 
           row.innerHTML = `
             <div class="flex items-start justify-between gap-2">
@@ -810,9 +817,9 @@
                 ${mindPills}
                 <span class="font-mono font-semibold text-[11px] text-[var(--foreground,#e2e8f0)]">${escapeHtml(formatActionRoute(c))}</span>
               </div>
-              <div class="font-mono text-[11px] tabular-nums shrink-0 text-right">
-                <span class="text-[10px] text-[var(--muted-foreground,#94a3b8)]">${c.p0.toFixed(1)}${deltaStr}→</span>
-                <span class="font-bold ml-0.5" style="color:${isSel ? '#34d399' : col}">${c.p.toFixed(1)}</span>
+              <div class="font-mono tabular-nums shrink-0 text-right leading-tight" title="${escapeHtml(scoreTooltip)}">
+                <div class="text-xs font-bold" style="color:${isSel ? '#34d399' : col}">${c.p.toFixed(1)}</div>
+                <div class="text-[9px] text-[var(--muted-foreground,#94a3b8)] whitespace-nowrap">${breakdownTxt}</div>
               </div>
             </div>
             <div class="text-[10px] text-[var(--muted-foreground,#94a3b8)] mt-0.5 truncate" title="${escapeHtml(c.d)}">${escapeHtml(c.d)}</div>
