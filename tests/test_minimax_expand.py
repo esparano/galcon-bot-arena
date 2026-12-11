@@ -2090,3 +2090,49 @@ def test_minimax_dual_world_safety_blocks_commit_unsafe_expand_and_rush() -> Non
     t2_dsts = [o.dst_id for o in ords_t2 if isinstance(o, SendOrder)]
     assert 2 not in t2_dsts, f"Must not rush-punish P2 when Red's in-flight P9+P5 defeat the rush, got {ords_t2}"
 
+
+def test_minimax_5pct_ship_commitment_conserves_ships_and_models_delay() -> None:
+    """_apply_expand commits realistic 5%-step ships from owned planets without burning them:
+    - Sending from a 100-ship home P1 to a 0-ship neutral P6 commits 5 ships (5%),
+      leaving 95 on P1 and placing all 5 ships on P6 at cap_dist (total ships conserved = 100).
+    - Sending from a 100-ship home P1 to a 7-ship neutral P4 commits 10 ships (10%),
+      leaving 90 on P1 and placing 3 ships (10 - 7) on P4 at cap_dist (total = 93).
+    - The extra 4 ships on P6 are relayable to an adjacent neutral P8 on the next ply!
+    """
+    from galcon_bot_arena.bots.hivemind.core import HiveContext
+    from galcon_bot_arena.bots.hivemind.expand.state import _apply_expand
+    from galcon_bot_arena.bots.hivemind.minimax_expand import MinimaxExpandMind
+    from galcon_bot_arena.bots.hivemind.tunnels import StaticMapGeometry, TunnelCache
+
+    planets = generate_galcon_map(seed=2002, num_planets=16)
+    sim = GalconSim(planets, [], allow_redirect=True, max_ticks=40, use_cpp=True)
+    tc = TunnelCache(StaticMapGeometry(planets))
+    ctx = HiveContext(
+        sim=sim, player=1, opp=2, tunnels=tc.get([1, 2]),
+        timelines=build_planet_timelines(sim, 1), reservations=ShipReservations(),
+        live_ships={1: 100.0}, my_tunnels=tc.get([1]), en_tunnels=tc.get([2]), tunnel_cache=tc,
+        my_total_ships=100.0, en_total_ships=100.0, my_total_prod=100.0, en_total_prod=100.0,
+    )
+    mm = MinimaxExpandMind()
+    tctx, root = mm._build_state(ctx)
+    i1, i6, i4, i8 = tctx.id_to_idx[1], tctx.id_to_idx[6], tctx.id_to_idx[4], tctx.id_to_idx[8]
+
+    # 1. P6 (0 ships): 5% = 5 ships committed -> P1=95, P6=5 (conserved = 100!)
+    st6, legs6 = _apply_expand(tctx, root, 1, 1, i6)
+    assert abs(st6.ships[i1] - 95.0) < 1e-6, f"Expected P1=95 after 5% send to P6, got {st6.ships[i1]}"
+    assert abs(st6.ships[i6] - 5.0) < 1e-6, f"Expected P6=5 conserved after 5% send, got {st6.ships[i6]}"
+    assert abs(legs6[0][1] - 5.0) < 1e-6
+
+    # 2. P4 (7 ships): 10% = 10 ships committed -> P1=90, P4=3 (10-7, conserved = 93!)
+    st4, legs4 = _apply_expand(tctx, root, 1, 1, i4)
+    assert abs(st4.ships[i1] - 90.0) < 1e-6, f"Expected P1=90 after 10% send to P4, got {st4.ships[i1]}"
+    assert abs(st4.ships[i4] - 3.0) < 1e-6, f"Expected P4=3 conserved (10-7), got {st4.ships[i4]}"
+    assert abs(legs4[0][1] - 10.0) < 1e-6
+
+    # 3. Relay surplus: P6's 4 surplus ships (5 - 1) relay directly toward adjacent P8 (4 ships)!
+    st68, legs68 = _apply_expand(tctx, st6, 1, 1, i8)
+    src_idxs = {src for src, _amt, _hop in legs68}
+    assert i6 in src_idxs, f"Expected P6's 4 surplus ships to relay into P8, got legs={legs68}"
+    assert abs(st68.ships[i6] - 1.0) < 1e-6, f"Expected P6 to keep 1 ship after relaying 4 to P8, got {st68.ships[i6]}"
+
+

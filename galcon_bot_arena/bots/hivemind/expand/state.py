@@ -8,7 +8,7 @@ from typing import Dict, List, Optional, Set, Tuple
 
 from galcon_bot_arena.sim import Fleet, GalconSim, PRODUCTION_DIVISOR, SHIP_RADIUS
 
-from ..core import HiveContext
+from ..core import HiveContext, exact_send_percent
 from ..future import FULL_ATTACK_TRICKLE_LAG_MULT
 from ..tunnels import MapTunnels, TunnelCache, effective_physical_units, fleet_calibrated_eta_and_spread
 
@@ -221,7 +221,8 @@ def _apply_expand(
     """
     if state.owner[target_idx] != 0:
         return None
-    need = state.ships[target_idx] + 1.0
+    neutral_cost = state.ships[target_idx]
+    need = neutral_cost + 1.0
     t_own = state.t1 if player == 1 else state.t2
     res_arr = tctx.reserved_by_idx
     relay_dist = tctx.relay_dist
@@ -260,6 +261,7 @@ def _apply_expand(
 
     nxt = state.clone_shallow()
     rem = need
+    total_sent = 0.0
     max_d = 0.0
     legs_used: List[Tuple[int, float, int]] = []
     al = t_own.alias_idx
@@ -267,27 +269,42 @@ def _apply_expand(
     for _d_est, si, avail_i, is_tail in sources:
         if rem <= 1e-6:
             break
-        take = min(rem, avail_i)
-        if take >= 1.0 - 1e-6:
-            if is_tail:
-                nxt.inflight_ships[si] = max(0.0, nxt.inflight_ships[si] - take)
-                base_cd = state.inflight_dist[si]
-            else:
-                nxt.ships[si] = max(0.0, nxt.ships[si] - take)
-                base_cd = state.cap_dist[si]
-            rem -= take
-            d_dir = tctx.geom.fleet_direct_dist_by_idx(si, target_idx, take)
-            d_tun = t_own.dist_for_ships_with_relay_by_idx(si, target_idx, take, relay_dist)
-            hop_idx = al[si][target_idx] if (d_tun < d_dir - 1e-3 and nxt.owner[al[si][target_idx]] == player) else target_idx
-            arr_d = base_cd + d_tun
-            if arr_d > max_d:
-                max_d = arr_d
-            legs_used.append((si, take, hop_idx))
+        want = min(rem, avail_i)
+        if want < 1.0 - 1e-6:
+            continue
+        if is_tail:
+            sent = want
+            nxt.inflight_ships[si] = max(0.0, nxt.inflight_ships[si] - sent)
+            base_cd = state.inflight_dist[si]
+        elif state.cap_dist[si] > 1e-6:
+            sent = want
+            nxt.ships[si] = max(0.0, nxt.ships[si] - sent)
+            base_cd = state.cap_dist[si]
+        else:
+            # Model realistic Galcon 5%-increment send commitment: extra ships beyond neutral_cost+1
+            # are conserved on the captured neutral at `cap_dist` (committed to the round-trip for
+            # Full-Attack defense and available as relay surplus on subsequent plies).
+            res_i = res_arr[si] if player == root_player else 0.0
+            _pct, sent = exact_send_percent(nxt.ships[si], want, res_i)
+            if sent < 1.0 - 1e-6:
+                continue
+            nxt.ships[si] = max(0.0, nxt.ships[si] - sent)
+            base_cd = 0.0
+
+        total_sent += sent
+        rem = max(0.0, rem - sent)
+        d_dir = tctx.geom.fleet_direct_dist_by_idx(si, target_idx, sent)
+        d_tun = t_own.dist_for_ships_with_relay_by_idx(si, target_idx, sent, relay_dist)
+        hop_idx = al[si][target_idx] if (d_tun < d_dir - 1e-3 and nxt.owner[al[si][target_idx]] == player) else target_idx
+        arr_d = base_cd + d_tun
+        if arr_d > max_d:
+            max_d = arr_d
+        legs_used.append((si, sent, hop_idx))
     if rem > 1e-2:
         return None
 
     nxt.owner[target_idx] = player
-    nxt.ships[target_idx] = 1.0
+    nxt.ships[target_idx] = max(1.0, total_sent - neutral_cost)
     nxt.cap_dist[target_idx] = max_d + extra_delay_dist
     if update_tunnels:
         if player == 1:
