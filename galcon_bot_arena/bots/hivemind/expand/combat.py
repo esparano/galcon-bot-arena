@@ -877,9 +877,6 @@ def _check_condition3_rush_punish(
         return None
 
     my_surplus = sum(max(0.0, root.ships[i] - tctx.reserved_by_idx[i]) for i in my_idxs)
-    if my_surplus < 1.0 - 1e-6:
-        return None
-
     my_avail_all = my_surplus + sum(root.inflight_ships[i] for i in my_idxs)
     en_proj_prod = sum(tctx.prod[i] for i in range(n) if root.owner[i] == opp)
     t_my = root.t1 if player == 1 else root.t2

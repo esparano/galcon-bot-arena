@@ -2560,6 +2560,59 @@ def test_rush_punish_mind_standalone_and_coexists_with_minimax_expand() -> None:
     )
     assert rp_sm.last_plan_stats.get("rush_punish_target") == 3
 
+    # 5. RushMind.grade_action() soft voting (no hard locks):
+    #    - On seed=2002 T3 R1, RushMind's negative vote protects the 11s rush wave (fl#1002)
+    #      from being peeled off P2 onto P9 by ExpandMind._suggest_redirect_expands.
+    #    - Emergency defend actions and non-rushing ticks receive no penalty.
+    from galcon_bot_arena.bots.hivemind.core import Action, HiveContext
+    from galcon_bot_arena.bots.hivemind.minds import CenterControlMind, ClusterControlMind, FeedFrontMind
+
+    sim_g = GalconSim(generate_galcon_map(seed=2002, num_planets=16), [], allow_redirect=True, max_ticks=15, use_cpp=True)
+    bot_g = HiveMindBot(
+        minds=[
+            MinimaxExpandMind(time_budget_ms=100.0),
+            RushMind(),
+            FeedFrontMind(),
+            CenterControlMind(),
+            ClusterControlMind(),
+            PassMind(),
+        ],
+        params=HiveMindParams(),
+        record_trace=True,
+    )
+    bot_g.reset()
+    for t in range(4):
+        o_t = bot_g.act(sim_g, 1)
+        if t == 3:
+            assert any(isinstance(o, SendOrder) and o.dst_id == 2 for o in o_t), f"Expected Rush on T3: {o_t}"
+            assert not any(isinstance(o, RedirOrder) and o.dst_id == 9 for o in o_t), (
+                f"Expected RushMind.grade_action to outvote peeling 11s rush wave onto P9 on T3 R1, got {o_t}"
+            )
+        sim_g.step({1: o_t, 2: []})
+
+    # Direct grade_action checks: penalizes redirect off active rush, skips defend & idle ticks
+    rp_g = RushMind()
+    rp_g._active_rush_target = 2
+    rp_g._active_rush_margin = 20.0
+    p_g = [
+        Planet(1, 1, 10.0, 100.0, 200.0, 100.0, 24.0),
+        Planet(2, 2, 50.0, 400.0, 200.0, 100.0, 24.0),
+        Planet(3, 0, 1.0, 250.0, 140.0, 60.0, 18.0),
+    ]
+    fl_rush = Fleet(id=777, owner=1, ships=12.0, x=220.0, y=200.0, source=1, target=2, radius=5.0, num_units=12)
+    sim_u = GalconSim(p_g, [fl_rush], width=520.0, height=360.0, allow_redirect=True, use_cpp=True)
+    ctx_u = HiveContext(
+        sim=sim_u, player=1, opp=2, tunnels=None, timelines=build_planet_timelines(sim_u, 1),  # type: ignore[arg-type]
+        my_total_prod=160.0, en_total_prod=100.0,
+    )
+    op_peel = rp_g.grade_action(Action.make_redirect(priority=15.0, mind="Expand", description="peel", target_id=3, fleet_ids=[777]), ctx_u)
+    assert op_peel is not None and op_peel.delta < -20.0, f"Expected strong negative vote for pulling 12s off P2, got {op_peel}"
+    op_def = rp_g.grade_action(Action.make_redirect(priority=60.0, mind="Defend", description="save", target_id=1, fleet_ids=[777], tags=("defend",)), ctx_u)
+    assert op_def is None, f"Defend actions must never be penalized by RushMind, got {op_def}"
+    rp_g._active_rush_target = None
+    op_idle = rp_g.grade_action(Action.make_redirect(priority=15.0, mind="Expand", description="peel", target_id=3, fleet_ids=[777]), ctx_u)
+    assert op_idle is None, f"Non-rushing tick must not penalize redirects, got {op_idle}"
+
 
 
 

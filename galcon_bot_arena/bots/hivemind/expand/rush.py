@@ -11,8 +11,9 @@ from __future__ import annotations
 import time
 from typing import Dict, List, Optional, Set, Tuple
 
-from ..core import Action, HiveContext, Mind
+from ..core import Action, HiveContext, Mind, Opinion
 from ..tunnels import TunnelCache
+from .combat import _check_condition3_rush_punish
 from .execution import try_rush_punish_action
 from .feint import _active_enemy_neutral_commitments
 from .state import _ExpandState, _TickExpandCtx, build_expand_state, compute_horizon_T
@@ -68,6 +69,10 @@ class RushMind(Mind):
         self._fallback_tcache: Optional[TunnelCache] = None
         self._fallback_geom_id: int = 0
         self.last_plan_stats: Dict[str, object] = {}
+        # Active winning rush state for soft grading (no hard locks)
+        self._active_rush_target: Optional[int] = None
+        self._active_rush_via: Optional[int] = None
+        self._active_rush_margin: float = 0.0
 
     def reset(self) -> None:
         if self._fallback_tcache is not None:
@@ -75,6 +80,9 @@ class RushMind(Mind):
         self._fallback_tcache = None
         self._fallback_geom_id = 0
         self.last_plan_stats = {}
+        self._active_rush_target = None
+        self._active_rush_via = None
+        self._active_rush_margin = 0.0
 
     def _sync_from_params(self, ctx: HiveContext) -> None:
         par = ctx.params
@@ -137,6 +145,42 @@ class RushMind(Mind):
 
     def prepare(self, ctx: HiveContext) -> None:
         self.last_plan_stats = {}
+        self._active_rush_target = None
+        self._active_rush_via = None
+        self._active_rush_margin = 0.0
+
+    def _detect_active_rush(
+        self,
+        ctx: HiveContext,
+        tctx: _TickExpandCtx,
+        root: _ExpandState,
+        strict_commit_world: Optional[Tuple[_TickExpandCtx, _ExpandState, float]],
+    ) -> Optional[Tuple[int, float, Optional[int]]]:
+        rush = _check_condition3_rush_punish(
+            tctx,
+            root,
+            ctx.player,
+            rush_win_margin=self.rush_win_margin,
+            redir_fork_scale=self.redir_fork_scale,
+        )
+        if rush is None:
+            return None
+        en_idx, win_m, via_n_idx = rush
+        if strict_commit_world is not None:
+            tc_c, rt_c, _m_c = strict_commit_world
+            rush_c = _check_condition3_rush_punish(
+                tc_c,
+                rt_c,
+                ctx.player,
+                rush_win_margin=self.rush_win_margin,
+                redir_fork_scale=self.redir_fork_scale,
+            )
+            if rush_c is None:
+                return None
+            win_m = min(win_m, rush_c[1])
+        en_pid = tctx.planet_ids[en_idx]
+        via_pid = tctx.planet_ids[via_n_idx] if via_n_idx is not None else None
+        return en_pid, win_m, via_pid
 
     def suggest_actions(self, ctx: HiveContext) -> List[Action]:
         if ctx.surrender_active or self.name in ctx.acted_minds:
@@ -190,8 +234,70 @@ class RushMind(Mind):
             redir_fork_scale=self.redir_fork_scale,
             commit_world=strict_commit_world,
         )
-        if rush_res is None:
-            return []
-        action, stats = rush_res
-        self.last_plan_stats = stats
-        return [action]
+        if rush_res is not None:
+            action, stats = rush_res
+            self.last_plan_stats = stats
+            self._active_rush_target = int(action.meta["rush_target_id"])
+            via_raw = action.meta.get("rush_via_neutral_id")
+            self._active_rush_via = int(via_raw) if via_raw is not None else None
+            self._active_rush_margin = float(action.meta.get("rush_win_margin", 0.0))
+            return [action]
+
+        # Even if all owned planets currently have < 1 landed ship (empty between waves), still
+        # record an active in-flight winning rush so grade_action() can vote against peeling
+        # mid-flight rush waves off the target!
+        active = self._detect_active_rush(ctx, tctx, root, strict_commit_world)
+        if active is not None:
+            self._active_rush_target, self._active_rush_margin, self._active_rush_via = active
+        return []
+
+    def grade_action(self, action: Action, ctx: HiveContext) -> Optional[Opinion]:
+        """Softly vote against pulling active rush waves or ships away from a winning Full-Attack rush.
+
+        Pure physics-based ship-equivalent cost (no hard locks):
+        - Pulling ``S`` ships off the active rush target costs ``S`` direct ships plus the
+          2x production-swing on ``en_target`` during the time ``S / my_prod_rate`` needed
+          for our economy to replace them: ``S * (1 + 2 * prod(E_T) / max(my_prod, prod(E_T)))``.
+        - If ``S`` exceeds the rush's win margin (breaking the winning rush), adds the lost
+          rush margin + target production value.
+        - Emergency defenses (higher priority) or non-rushing ticks (``_active_rush_target is None``)
+          are never hard-blocked.
+        """
+        if self._active_rush_target is None or action.action_type == "pass":
+            return None
+        if action.has_tag("defend"):
+            return None
+        sim = ctx.sim
+        en_pid = self._active_rush_target
+        en_p = sim.planets.get(en_pid)
+        if en_p is None or en_p.owner != ctx.opp:
+            return None
+
+        rush_dsts = {en_pid}
+        if self._active_rush_via is not None:
+            rush_dsts.add(self._active_rush_via)
+        if action.target_id in rush_dsts:
+            return None
+
+        en_prod = max(0.0, float(en_p.production))
+        my_prod = max(en_prod, float(ctx.my_total_prod), 1.0)
+        swing_mult = 1.0 + (2.0 * en_prod) / my_prod
+
+        if action.action_type == "redirect":
+            pulled = 0.0
+            for fid in action.fleet_ids:
+                fl = sim.fleets.get(fid)
+                if fl is not None and fl.owner == ctx.player and fl.target in rush_dsts:
+                    pulled += float(fl.ships)
+            if pulled <= 1e-6:
+                return None
+            pen = pulled * swing_mult
+            if pulled >= self._active_rush_margin:
+                pen += max(0.0, self._active_rush_margin) + 0.5 * en_prod
+            return Opinion(
+                delta=-pen,
+                mind=self.name,
+                reason=f"pulls {pulled:.0f}s off active rush P{en_pid}",
+            )
+
+        return None
