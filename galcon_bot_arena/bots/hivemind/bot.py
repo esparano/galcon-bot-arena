@@ -29,7 +29,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 from galcon_bot_arena.sim import GalconSim, Order
 
 from .core import Action, DecisionTrace, HiveContext, Mind, Opinion, consolidate_actions
-from .expand import MinimaxExpandMind, RushPunishMind
+from .expand import MinimaxExpandMind, RushMind
 from .future import ShipReservations, build_planet_timelines
 from .minds import (
     AttackMind,
@@ -91,12 +91,12 @@ def default_minds() -> List[Mind]:
 
 
 def minimax_default_minds() -> List[Mind]:
-    """Return the full HiveMind roster using ``MinimaxExpandMind`` + standalone ``RushPunishMind``."""
+    """Return the full HiveMind roster using ``MinimaxExpandMind`` + standalone ``RushMind``."""
     out: List[Mind] = []
     for m in default_minds():
         if m.name == "Expand":
             out.append(MinimaxExpandMind())
-            out.append(RushPunishMind())
+            out.append(RushMind())
         else:
             out.append(m)
     return out

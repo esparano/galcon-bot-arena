@@ -82,10 +82,10 @@ def try_rush_punish_action(
     action = Action.make_send(
         priority=42.0 + min(30.0, win_m),
         mind=mind_name,
-        description=f"rush-punish P{en_pid}{via_txt} (send={total_send:.0f}s, win_margin={win_m:+.1f})",
+        description=f"rush P{en_pid}{via_txt} (send={total_send:.0f}s, win_margin={win_m:+.1f})",
         target_id=target_pid,
         legs=legs,
-        tags=("attack", "rush_punish"),
+        tags=("attack", "rush", "rush_punish"),
         meta={
             "rush_win_margin": win_m,
             "rush_target_id": en_pid,

@@ -283,7 +283,7 @@ def test_minimax_redirect_on_feint_proof_and_abort_mirror() -> None:
     """Redirect ON must never be baited by an unlanded enemy neutral feint, yet can pre-launch
     abortable conditional mirrors (crashing strictly after enemy) and abort-redirect on pullback!"""
     from galcon_bot_arena.bots.hivemind import HiveMindBot, PassMind
-    from galcon_bot_arena.bots.hivemind.minimax_expand import MinimaxExpandMind, RushPunishMind
+    from galcon_bot_arena.bots.hivemind.minimax_expand import MinimaxExpandMind, RushMind
 
     # 1. Seed 29523 Enemy Feint -> terrible P16 (39s/27p):
     #    - Under Redirect ON, Frame 1 must NOT trigger suicidal 100% Rush-Punish!
@@ -292,7 +292,7 @@ def test_minimax_redirect_on_feint_proof_and_abort_mirror() -> None:
         ps = generate_galcon_map(seed=29523, num_planets=26, width=618.0, height=412.0, symmetric=True)
         sim = GalconSim(ps, [], width=618.0, height=412.0, allow_redirect=allow_redir, max_ticks=240, use_cpp=True)
         mm = MinimaxExpandMind()
-        rp = RushPunishMind()
+        rp = RushMind()
         bot = HiveMindBot(minds=[mm, rp, PassMind()])
         o1_f0 = bot.act(sim, 1)
         sim.step({1: o1_f0, 2: [SendOrder(src_id=2, dst_id=16, percent=45)]})
@@ -935,12 +935,12 @@ def test_minimax_action_on_executed_no_premature_state_mutation() -> None:
                 )
             ]
 
-    # --- Case 1: Rush-punish outbid on Round 0 must NOT lock RushPunishMind out of Round 1 ---
-    from galcon_bot_arena.bots.hivemind.minimax_expand import RushPunishMind
+    # --- Case 1: Rush-punish outbid on Round 0 must NOT lock RushMind out of Round 1 ---
+    from galcon_bot_arena.bots.hivemind.minimax_expand import RushMind
     ps = generate_galcon_map(seed=29523, num_planets=26, width=618.0, height=412.0, symmetric=True)
     sim1 = GalconSim(ps, [], width=618.0, height=412.0, allow_redirect=False, max_ticks=240, use_cpp=True)
     mm1 = MinimaxExpandMind()
-    rp1 = RushPunishMind()
+    rp1 = RushMind()
     bot1 = HiveMindBot(minds=[mm1, rp1, PassMind()])
     o0 = bot1.act(sim1, 1)
     sim1.step({1: o0, 2: [SendOrder(src_id=2, dst_id=16, percent=45)]})
@@ -1418,9 +1418,9 @@ def test_minimax_bug8_multimind_integration_b_c_d() -> None:
     fl_my = Fleet(id=901, owner=1, ships=16.0, x=150.0, y=200.0, source=1, target=3, radius=5.0, num_units=8)
     fl_en = Fleet(id=902, owner=2, ships=2.0, x=390.0, y=200.0, source=2, target=3, radius=3.0, num_units=2)
     sim_8d = GalconSim(planets_8d, [fl_my, fl_en], width=520.0, height=400.0, allow_redirect=False, use_cpp=True)
-    from galcon_bot_arena.bots.hivemind.minimax_expand import RushPunishMind
+    from galcon_bot_arena.bots.hivemind.minimax_expand import RushMind
     mm_8d = MinimaxExpandMind(time_budget_ms=50.0)
-    bot_8d = HiveMindBot(minds=[mm_8d, RushPunishMind(), OvercaptureMind(), PassMind()], params=HiveMindParams())
+    bot_8d = HiveMindBot(minds=[mm_8d, RushMind(), OvercaptureMind(), PassMind()], params=HiveMindParams())
     o_8d = bot_8d.act(sim_8d, 1)
     assert len(o_8d) == 1 and isinstance(o_8d[0], SendOrder) and o_8d[0].src_id == 1 and o_8d[0].dst_id == 3 and o_8d[0].percent == 100, (
         f"Expected winning neutral-tunnel rush_punish P1->P3(100%) to execute immediately, got {o_8d}"
@@ -2477,24 +2477,24 @@ def test_minimax_race_urgency_and_fair_root_scoring() -> None:
 
 
 def test_rush_punish_mind_standalone_and_coexists_with_minimax_expand() -> None:
-    """Verify RushPunishMind is cleanly extracted from MinimaxExpandMind:
+    """Verify RushMind is cleanly extracted from MinimaxExpandMind:
     1. MinimaxExpandMind() alone proposes ONLY neutral expansions (no attack/rush_punish moves).
-    2. When RushPunishMind() and MinimaxExpandMind() run together, BOTH propose side-by-side
+    2. When RushMind() and MinimaxExpandMind() run together, BOTH propose side-by-side
        on the same tick (RushPunish proposes the Full-Attack punish without hiding Expand's
        neutral candidates), and RushPunish wins when the punish is decisively winning.
-    3. minimax_default_minds() includes both MinimaxExpandMind and RushPunishMind.
+    3. minimax_default_minds() includes both MinimaxExpandMind and RushMind.
     """
     from galcon_bot_arena.bots.hivemind import (
         HiveMindBot,
         HiveMindParams,
         MinimaxExpandMind,
         PassMind,
-        RushPunishMind,
+        RushMind,
         minimax_default_minds,
     )
 
     roster_names = [m.name for m in minimax_default_minds()]
-    assert "Expand" in roster_names and "RushPunish" in roster_names
+    assert "Expand" in roster_names and "Rush" in roster_names
 
     # Scenario: Enemy P2 over-expanded (low garrison) while an affordable neutral P3 also exists.
     planets = [
@@ -2521,7 +2521,7 @@ def test_rush_punish_mind_standalone_and_coexists_with_minimax_expand() -> None:
         allow_redirect=False,
         use_cpp=True,
     )
-    rp = RushPunishMind()
+    rp = RushMind()
     bot_both = HiveMindBot(
         minds=[MinimaxExpandMind(time_budget_ms=50.0), rp, PassMind()],
         params=HiveMindParams(),
@@ -2529,13 +2529,13 @@ def test_rush_punish_mind_standalone_and_coexists_with_minimax_expand() -> None:
     )
     o_both = bot_both.act(sim_both, 1)
     assert any(isinstance(o, SendOrder) and o.dst_id == 2 for o in o_both), (
-        f"Expected RushPunishMind to execute winning punish onto P2, got {o_both}"
+        f"Expected RushMind to execute winning punish onto P2, got {o_both}"
     )
     assert rp.last_plan_stats.get("rush_punish_target") == 2
     tr = bot_both.last_decision_trace
     assert tr is not None and tr.rounds
     r0_cands = tr.rounds[0][0]
-    has_rp = any(c.mind_name == "RushPunish" and c.has_tag("rush_punish") for c in r0_cands)
+    has_rp = any(c.mind_name == "Rush" and c.has_tag("rush") for c in r0_cands)
     has_exp = any(c.mind_name == "Expand" and c.target_id == 3 for c in r0_cands)
     assert has_rp and has_exp, (
         f"Expected BOTH RushPunish and Expand candidates side-by-side in Round 0, got "

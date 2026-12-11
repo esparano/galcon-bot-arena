@@ -1,9 +1,9 @@
-"""Standalone RushPunishMind: all-out Full-Attack punish against over-expanded enemy planets.
+"""Standalone RushMind: all-out Full-Attack rush against a vulnerable enemy planet.
 
 Extracted from ``MinimaxExpandMind`` (Phase 0 Condition 3) so neutral expansion
-(``MinimaxExpandMind``) and offensive Full-Attack punishing (``RushPunishMind``)
-are clean, independent Minds that propose side-by-side and are weighed directly
-by graders and ``MindWeightPolicy``.
+(``MinimaxExpandMind``) and offensive Full-Attack rushes (``RushMind``) are clean,
+independent Minds that propose side-by-side and are weighed directly by graders
+and ``MindWeightPolicy``.
 """
 
 from __future__ import annotations
@@ -20,16 +20,17 @@ from .state import _ExpandState, _TickExpandCtx, build_expand_state, compute_hor
 _UNSET = object()
 
 
-class RushPunishMind(Mind):
-    """Proposer Mind that punishes enemy over-expansion via Full-Attack (direct or neutral-tunnel).
+class RushMind(Mind):
+    """Proposer Mind that rushes a vulnerable/over-expanded enemy planet via Full-Attack.
 
-    Checks whether an all-out Full-Attack wins any enemy planet by at least
-    ``rush_win_margin`` ships. Under Redirects ON with active enemy neutral captures,
-    verifies the rush wins in BOTH worlds (enemy redirects back to defend AND enemy
-    completes capturing their neutrals) so it is never baited by an unlanded feint.
+    Checks whether an all-out Full-Attack (direct or through a neutral tunnel hop) wins
+    any enemy planet by at least ``rush_win_margin`` ships. Under Redirects ON with active
+    enemy neutral captures, verifies the rush wins in BOTH worlds (enemy redirects back to
+    defend AND enemy completes capturing their neutrals) so it is never baited by an
+    unlanded feint.
     """
 
-    name = "RushPunish"
+    name = "Rush"
 
     def __init__(
         self,

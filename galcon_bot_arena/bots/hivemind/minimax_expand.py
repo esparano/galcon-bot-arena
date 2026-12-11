@@ -15,7 +15,7 @@ import time  # Re-exported so monkeypatching minimax_expand.time.perf_counter wo
 
 from .expand import (
     MinimaxExpandMind,
-    RushPunishMind,
+    RushMind,
     _ExpandState,
     _PreFleet,
     _TickExpandCtx,
@@ -42,7 +42,7 @@ __all__ = [
     "time",
     "FULL_ATTACK_SETTLE_SEC",
     "MinimaxExpandMind",
-    "RushPunishMind",
+    "RushMind",
     "compute_horizon_T",
     "_PreFleet",
     "_TickExpandCtx",

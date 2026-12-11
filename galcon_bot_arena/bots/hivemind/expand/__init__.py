@@ -12,7 +12,7 @@ from .feint import (
     _estimate_launch_front_eta,
 )
 from .mind import MinimaxExpandMind
-from .rush_punish import RushPunishMind
+from .rush import RushMind
 from .search import (
     _candidate_neutrals,
     _eval_economy,
@@ -32,7 +32,7 @@ from .state import (
 
 __all__ = [
     "MinimaxExpandMind",
-    "RushPunishMind",
+    "RushMind",
     "compute_horizon_T",
     "_PreFleet",
     "_TickExpandCtx",

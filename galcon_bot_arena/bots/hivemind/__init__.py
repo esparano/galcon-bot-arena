@@ -11,7 +11,7 @@ from .bot import (
     minimax_default_minds,
 )
 from .core import Action, DecisionTrace, HiveContext, Mind, Opinion, Plan, SendLeg
-from .expand import MinimaxExpandMind, RushPunishMind
+from .expand import MinimaxExpandMind, RushMind
 from .minds import (
     AttackMind,
     CenterControlMind,
@@ -77,7 +77,7 @@ __all__ = [
     "FeedFrontMind",
     "ExpandMind",
     "MinimaxExpandMind",
-    "RushPunishMind",
+    "RushMind",
     "ExploitEmptyMind",
     "AttackMind",
     "FloatMind",
