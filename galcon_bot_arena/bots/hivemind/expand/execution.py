@@ -372,6 +372,12 @@ def build_bundled_expand_action(
                 )
 
     d_com_val = _state_d_com(tctx, root, ctx.player)
+    planned_reqs_by_target: Dict[int, Dict[int, float]] = {}
+    for req_tpid, req_srcs, _req_val in all_planned_reqs:
+        cur_m = planned_reqs_by_target.setdefault(req_tpid, {})
+        for spid, damt in req_srcs.items():
+            cur_m[spid] = cur_m.get(spid, 0.0) + damt
+
     out_actions: List[Action] = []
     for spec in atomic_specs:
         hop_pid = int(spec["hop_pid"])
@@ -438,6 +444,15 @@ def build_bundled_expand_action(
             return _on_expand_executed
 
         tot_s = sum(lg.desired_ships for lg in legs)
+        # Per-source ship reserves needed by OTHER multi-tick planned targets (exposed on Action.meta
+        # before Round-0 consolidation so FeedFrontMind.augment_candidates never drains planned reserves).
+        deferred_src_reserves: Dict[int, float] = {}
+        for req_tpid, req_srcs in planned_reqs_by_target.items():
+            if req_tpid == t_pid:
+                continue
+            for spid, damt in req_srcs.items():
+                deferred_src_reserves[spid] = deferred_src_reserves.get(spid, 0.0) + damt
+
         # Standalone captures/owned-hub relays get baseline +14.0; combine_only relays contribute
         # pure incremental ship gain so stacking (e.g. P6 + P8) never double-counts the baseline!
         prio = net_gain_t if combine_only else (score_t + 14.0)
@@ -461,6 +476,8 @@ def build_bundled_expand_action(
                     "horizon_T": horizon_T,
                     "neutral_cost": float(spec["neutral_cost"]),
                     "t_cap": float(spec["t_cap"]),
+                    "deferred_src_reserves": deferred_src_reserves,
+                    "planned_reqs_by_target": planned_reqs_by_target,
                 },
                 on_executed=_make_on_executed(),
                 ship_merge="sum",

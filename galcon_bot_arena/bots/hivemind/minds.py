@@ -4320,16 +4320,15 @@ class FeedFrontMind(Mind):
             target_id = ctx.forward_targets.get(p.id)
             if target_id is None or target_id == p.id:
                 continue
-            tp = sim.planets.get(target_id)
-            send_amt = avail
-            if sim.allow_redirect and tp is not None and tp.owner == 0:
-                keep = max(
-                    par.feed_neutral_home_keep_min,
-                    ctx.live_ships.get(p.id, 0.0) * par.feed_neutral_home_keep_frac,
-                )
-                send_amt = max(0.0, avail - keep)
-                if send_amt < 1.0:
+            live_s = float(ctx.live_ships.get(p.id, 0.0))
+            keep = float(ctx.soft_reserved(p.id))
+            if keep > 1e-6:
+                _pct, safe_sent = exact_send_percent(live_s, avail, keep)
+                if safe_sent < 1.0 - 1e-6:
                     continue
+                send_amt = max(1.0, safe_sent - 1e-4) if safe_sent < live_s - 1e-6 else safe_sent
+            else:
+                send_amt = avail
             dest_fp = self._rear_dest_front.get(p.id, target_id)
             rel_need = ctx.front_weights.get(dest_fp, max_fw) / max(1e-6, max_fw)
             hop_eta = ctx.tunnels.direct_dist_for_ships(p.id, target_id, send_amt) / speed
@@ -4572,8 +4571,10 @@ class FeedFrontMind(Mind):
         par = ctx.params
         speed = max(1e-6, float(sim.fleet_speed))
 
-        # Collect distinct neutral expansion targets proposed this round that permit consolidation.
+        # Collect distinct neutral expansion targets proposed this round that permit consolidation,
+        # along with any multi-tick deferred expansion reserves attached to each candidate.
         expand_by_tid: Dict[int, Dict[int, float]] = {}  # tid -> {src_id: min_expand_ships}
+        deferred_by_tid: Dict[int, Dict[int, float]] = {}  # tid -> {src_id: max_deferred_reserve}
         for act in candidates:
             if (
                 act.action_type != "send"
@@ -4592,6 +4593,13 @@ class FeedFrontMind(Mind):
                 prev = smap.get(lg.src_id)
                 if prev is None or lg.desired_ships < prev:
                     smap[lg.src_id] = lg.desired_ships
+            def_res = act.meta.get("deferred_src_reserves")
+            if isinstance(def_res, dict) and def_res:
+                dmap = deferred_by_tid.setdefault(act.target_id, {})
+                for d_sid, d_amt in def_res.items():
+                    d_val = float(d_amt)
+                    if d_val > dmap.get(int(d_sid), 0.0):
+                        dmap[int(d_sid)] = d_val
 
         if not expand_by_tid:
             return []
@@ -4631,16 +4639,18 @@ class FeedFrontMind(Mind):
                 if ctx.redir_def_deficit.get(sid, 0.0) >= 1.0:
                     continue
 
-                avail = ctx.surplus_ships(sid)
-                keep = (
-                    max(
-                        par.feed_neutral_home_keep_min,
-                        ctx.live_ships.get(sid, 0.0) * par.feed_neutral_home_keep_frac,
-                    )
-                    if sim.allow_redirect
-                    else 0.0
-                )
-                extra_send = max(0.0, avail - exp_amt - keep)
+                live_s = float(ctx.live_ships.get(sid, 0.0))
+                deferred_keep = float(deferred_by_tid.get(tid, {}).get(sid, 0.0))
+                next_tick_prod = (float(sp.production) / float(PRODUCTION_DIVISOR)) * float(sim.tick_dt)
+                deferred_keep_net = max(0.0, deferred_keep - next_tick_prod) if deferred_keep > 1e-6 else 0.0
+                keep_total = max(float(ctx.soft_reserved(sid)), deferred_keep_net)
+                if keep_total > 1e-6:
+                    _pct, safe_total = exact_send_percent(live_s, max(0.0, live_s - keep_total), keep_total)
+                    if safe_total < live_s - 1e-6 and safe_total > 1.0:
+                        safe_total = max(0.0, safe_total - 1e-4)
+                else:
+                    safe_total = live_s
+                extra_send = max(0.0, safe_total - exp_amt)
                 if extra_send < 1.0:
                     continue
 
@@ -4660,6 +4670,7 @@ class FeedFrontMind(Mind):
                         target_id=tid,
                         legs=[SendLeg(src_id=sid, desired_ships=extra_send, use_tunnel=False)],
                         tags=("feed", "feed_expand_companion"),
+                        meta={"max_src_send": {sid: safe_total}} if keep_total > 1e-6 else None,
                         ship_merge="sum",
                         prio_merge="sum",
                         combine_only=True,

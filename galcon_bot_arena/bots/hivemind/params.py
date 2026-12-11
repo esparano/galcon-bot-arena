@@ -763,10 +763,10 @@ class HiveMindParams:
     )
     feed_eta_penalty: float = _p(0.25, 0.0, 3.0, "feed", "Priority penalty per second of hop transit time")
     feed_neutral_home_keep_frac: float = _p(
-        0.10, 0.0, 0.85, "feed", "Home fraction kept while pre-feeding an uncaptured neutral front"
+        0.10, 0.0, 0.85, "feed", "Deprecated/unused (replaced by multi-tick deferred expansion reserves); kept for profile JSON compat"
     )
     feed_neutral_home_keep_min: float = _p(
-        8.0, 0.0, 60.0, "feed", "Min home ships kept while pre-feeding an uncaptured neutral front"
+        8.0, 0.0, 60.0, "feed", "Deprecated/unused (replaced by multi-tick deferred expansion reserves); kept for profile JSON compat"
     )
     feed_rebalance_bias: float = _p(
         -1.0, -15.0, 15.0, "feed", "Baseline priority offset (ships) for front-to-front rebalancing"

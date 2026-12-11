@@ -465,6 +465,8 @@ def merge_two_actions(a: Action, b: Action, ctx: HiveContext) -> Optional[Action
     # Merge legs by src_id
     legs_a = {lg.src_id: lg for lg in a.send_legs}
     legs_b = {lg.src_id: lg for lg in b.send_legs}
+    cap_a = a.meta.get("max_src_send") if isinstance(a.meta.get("max_src_send"), dict) else None
+    cap_b = b.meta.get("max_src_send") if isinstance(b.meta.get("max_src_send"), dict) else None
     all_srcs = list(dict.fromkeys([lg.src_id for lg in a.send_legs] + [lg.src_id for lg in b.send_legs]))
     merged_legs: List[SendLeg] = []
     for sid in all_srcs:
@@ -486,6 +488,12 @@ def merge_two_actions(a: Action, b: Action, ctx: HiveContext) -> Optional[Action
                 max_av = float(ctx.available_ships(sid))
             if s_mode == "sum":
                 desired = min(max_av, la.desired_ships + lb.desired_ships)
+                # Respect optional source total-send cap (e.g. FeedFront deferred-expand reserve
+                # ceiling) without ever shrinking the non-capped anchor leg below its own need.
+                if cap_a is not None and sid in cap_a:
+                    desired = min(desired, max(lb.desired_ships, float(cap_a[sid])))
+                if cap_b is not None and sid in cap_b:
+                    desired = min(desired, max(la.desired_ships, float(cap_b[sid])))
             elif s_mode == "max":
                 desired = min(max_av, max(la.desired_ships, lb.desired_ships))
             else:  # "cap"
@@ -541,6 +549,19 @@ def merge_two_actions(a: Action, b: Action, ctx: HiveContext) -> Optional[Action
                 merged_meta[k] = f"{merged_meta[k]}+{v}"
         elif k not in merged_meta:
             merged_meta[k] = v
+
+    prbt = merged_meta.get("planned_reqs_by_target")
+    if isinstance(prbt, dict) and prbt:
+        bundled_tids = {
+            pl.target_id for pl in merged_plans if pl.kind in ("expand_capture", "expand_relay")
+        }
+        recomp_def: Dict[int, float] = {}
+        for req_tpid, req_srcs in prbt.items():
+            if req_tpid in bundled_tids:
+                continue
+            for spid, damt in req_srcs.items():
+                recomp_def[spid] = recomp_def.get(spid, 0.0) + float(damt)
+        merged_meta["deferred_src_reserves"] = recomp_def
 
     def _extract_parts(act: Action) -> List[Dict[str, Any]]:
         prev = act.meta.get("consolidation")

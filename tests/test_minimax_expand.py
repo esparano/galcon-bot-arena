@@ -2339,5 +2339,89 @@ def test_minimax_2x_dcom_horizon_and_non_worsening_root_unsafe() -> None:
     assert not ok4, "Expensive P4 that worsens already-losing P1 should be REJECTED"
 
 
+def test_feedfront_deferred_expand_reserves_and_100pct_when_clear() -> None:
+    """Verify FeedFront drops static feed_neutral_home_keep_min/frac and instead respects
+    MinimaxExpandMind's multi-tick deferred_src_reserves with 5%-step-safe rounding:
+    1. Standard seed=2002 (P10=1s + deferred P6=0s & P4=7s): Tick 0 sends 90% (keeps 10s),
+       and Tick 1 immediately captures P6 directly from P1 (no starvation, no P10 sideways send).
+    2. 5-cost near-home planet (only P10=1s + P4=5s affordable): Tick 0 sends 90% (keeps 10s,
+       never rounds 94.5% up to 95%), and Tick 1 immediately captures 5-cost P4 directly from P1!
+    3. Zero deferred near-home expansions (only P10=1s affordable): Tick 0 sends a clean 100%
+       from P1->P10 with zero static 10-ship straggler wave!
+    """
+    from galcon_bot_arena.bots.hivemind.minds import (
+        CenterControlMind,
+        ClusterControlMind,
+        FeedFrontMind,
+        PassMind,
+    )
+    from galcon_bot_arena.bots.hivemind.minimax_expand import MinimaxExpandMind
+    from galcon_bot_arena.bots.hivemind.params import HiveMindParams
+
+    def _mk_bot() -> HiveMindBot:
+        return HiveMindBot(
+            minds=[
+                MinimaxExpandMind(time_budget_ms=100.0),
+                FeedFrontMind(),
+                CenterControlMind(),
+                ClusterControlMind(),
+                PassMind(),
+            ],
+            params=HiveMindParams(),
+            record_trace=True,
+        )
+
+    # 1. Standard seed=2002: P10 (2s) + deferred P6 (1s) + P4 (8s) -> T0 sends 90% to P10, T1 sends P1->P6
+    sim1 = GalconSim(generate_galcon_map(seed=2002, num_planets=16), [], allow_redirect=True, max_ticks=10, use_cpp=True)
+    bot1 = _mk_bot()
+    bot1.reset()
+    o0 = bot1.act(sim1, 1)
+    assert any(isinstance(o, SendOrder) and o.src_id == 1 and o.dst_id == 10 and o.percent == 90 for o in o0), (
+        f"Case 1 (seed=2002 T0): expected 90% P1->P10 preserving deferred P6+P4 reserve, got {o0}"
+    )
+    sim1.step({1: o0, 2: []})
+    o1 = bot1.act(sim1, 1)
+    assert any(isinstance(o, SendOrder) and o.src_id == 1 and o.dst_id == 6 for o in o1), (
+        f"Case 1 (seed=2002 T1): expected direct P1->P6 capture (not sideways from P10), got {o1}"
+    )
+
+    # 2. Only P10 (1s) + close 5-cost P4 (needs 6s) affordable near P1 -> 5%-safe cap keeps 10s (90% send),
+    #    never rounds 94.5% up to 95%, and Tick 1 captures P4 directly from P1 and forwards remaining ships!
+    p_case2 = generate_galcon_map(seed=2002, num_planets=16)
+    by2 = {p.id: p for p in p_case2}
+    by2[4].ships = 5.0
+    by2[4].x, by2[4].y = 135.0, 55.0
+    by2[3].ships = 5.0
+    by2[3].x, by2[3].y = 345.0, 265.0
+    for pid in (5, 6, 7, 8, 11, 12, 13, 14, 15, 16):
+        by2[pid].ships = 40.0
+    sim2 = GalconSim(p_case2, [], allow_redirect=True, max_ticks=10, use_cpp=True)
+    bot2 = _mk_bot()
+    bot2.reset()
+    o2_0 = bot2.act(sim2, 1)
+    assert any(isinstance(o, SendOrder) and o.src_id == 1 and o.dst_id == 10 and o.percent == 90 for o in o2_0), (
+        f"Case 2 (5-cost P4 T0): expected 5%-safe 90% P1->P10 keeping >=6s for P4, got {o2_0}"
+    )
+    sim2.step({1: o2_0, 2: []})
+    o2_1 = bot2.act(sim2, 1)
+    assert any(isinstance(o, SendOrder) and o.src_id == 1 and o.dst_id == 4 for o in o2_1), (
+        f"Case 2 (5-cost P4 T1): expected immediate direct P1->P4 capture, got {o2_1}"
+    )
+
+    # 3. Zero deferred near-home expansions (only P10/P9 affordable) -> clean 100% send P1->P10!
+    p_case3 = generate_galcon_map(seed=2002, num_planets=16)
+    by3 = {p.id: p for p in p_case3}
+    for pid in (3, 4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 16):
+        by3[pid].ships = 40.0
+    sim3 = GalconSim(p_case3, [], allow_redirect=True, max_ticks=10, use_cpp=True)
+    bot3 = _mk_bot()
+    bot3.reset()
+    o3_0 = bot3.act(sim3, 1)
+    assert any(isinstance(o, SendOrder) and o.src_id == 1 and o.dst_id == 10 and o.percent == 100 for o in o3_0), (
+        f"Case 3 (zero deferred expansions T0): expected clean 100% P1->P10 with no static straggler, got {o3_0}"
+    )
+
+
+
 
 

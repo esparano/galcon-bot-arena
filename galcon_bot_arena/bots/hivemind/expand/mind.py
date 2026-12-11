@@ -520,6 +520,12 @@ class MinimaxExpandMind(Mind):
 
         en_planets = [p for p in sim.planets.values() if p.owner == ctx.opp]
         planned_tids = {a.target_id for a in existing_actions if a.target_id is not None}
+        planned_reqs_by_target: Dict[int, Dict[int, float]] = {}
+        for act in existing_actions:
+            prbt = act.meta.get("planned_reqs_by_target")
+            if isinstance(prbt, dict) and prbt:
+                planned_reqs_by_target = prbt
+                break
         out: List[Action] = []
         for target in sim.planets.values():
             if target.owner != 0 or target.production <= 0.0:
@@ -551,6 +557,26 @@ class MinimaxExpandMind(Mind):
                     best_fl_act = (prio_fl, eta_fl, fl)
             if best_fl_act is not None:
                 prio_fl, eta_fl, fl = best_fl_act
+                on_redir_exec = None
+                if planned_reqs_by_target:
+                    def _make_redir_cb(_tpid=target.id, _prbt=planned_reqs_by_target):
+                        def _on_redir_executed(_exec_ctx: HiveContext) -> None:
+                            done = set(_exec_ctx.planned_captures.keys()) | set(_exec_ctx.expand_relayed_targets)
+                            done.add(_tpid)
+                            for req_tpid, req_srcs in _prbt.items():
+                                if req_tpid in done:
+                                    continue
+                                for spid, damt in req_srcs.items():
+                                    if spid in _exec_ctx.live_ships and damt > 1e-4:
+                                        _exec_ctx.expand_staging_reserved[spid] = min(
+                                            _exec_ctx.live_ships[spid],
+                                            _exec_ctx.expand_staging_reserved.get(spid, 0.0) + damt,
+                                        )
+                                        _exec_ctx.expand_staging_value[spid] = max(
+                                            _exec_ctx.expand_staging_value.get(spid, 0.0), 25.0
+                                        )
+                        return _on_redir_executed
+                    on_redir_exec = _make_redir_cb()
                 out.append(
                     Action.make_redirect(
                         priority=prio_fl,
@@ -560,6 +586,7 @@ class MinimaxExpandMind(Mind):
                         fleet_ids=[fl.id],
                         tags=("expand", "redirect_expand"),
                         meta={"neutral_cost": rem_fl_need, "t_cap": eta_fl},
+                        on_executed=on_redir_exec,
                     )
                 )
         return out
