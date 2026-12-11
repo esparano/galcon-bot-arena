@@ -22,7 +22,7 @@
   </style>
 </head>
 <body class="bg-[var(--background,#0b0f19)] text-[var(--foreground,#e2e8f0)] antialiased min-h-screen">
-  <div class="max-w-7xl mx-auto p-4 md:p-5 space-y-4">
+  <div class="max-w-[1480px] mx-auto p-4 md:p-5 space-y-4">
     <!-- Header -->
     <div class="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[var(--border,#1e293b)]">
       <div>
@@ -43,8 +43,10 @@
     <!-- Match Selector Tabs -->
     <div id="matchTabs" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2"></div>
 
-    <!-- Main Viewer Card -->
-    <div class="bg-[var(--card,#111827)] border border-[var(--border,#1e293b)] rounded-xl overflow-hidden shadow-sm">
+    <!-- Main Viewer + Side Panel Grid -->
+    <div id="viewerSplitGrid" class="grid grid-cols-1 gap-4 items-start">
+      <!-- Main Viewer Card -->
+      <div class="bg-[var(--card,#111827)] border border-[var(--border,#1e293b)] rounded-xl overflow-hidden shadow-sm min-w-0">
       <!-- Scoreboard HUD -->
       <div class="px-4 py-2 border-b border-[var(--border,#1e293b)] flex flex-col gap-1.5 text-xs">
         <div class="grid grid-cols-2 items-center gap-3 h-6">
@@ -175,27 +177,30 @@
           </div>
         </div>
       </div>
-    </div>
-
-    <!-- HiveMind Deliberation Panel (auto-shown when replay includes per-step decision traces) -->
-    <div id="mindPanelWrap" class="hidden bg-[var(--card,#111827)] border border-[var(--border,#1e293b)] rounded-xl overflow-hidden shadow-sm">
-      <div class="px-4 py-2.5 border-b border-[var(--border,#1e293b)] flex flex-wrap items-center justify-between gap-2">
-        <div class="flex flex-wrap items-center gap-2">
-          <h2 class="text-xs font-semibold uppercase tracking-wider text-[var(--foreground,#e2e8f0)]">
-            HiveMind Suggested Actions
-          </h2>
-          <span id="mindTickBadge" class="px-2 py-0.5 rounded font-mono text-[11px] bg-[var(--background,#0b0f19)] border border-[var(--border,#334155)] text-[var(--muted-foreground,#94a3b8)]"></span>
-          <span class="text-[11px] text-[var(--muted-foreground,#94a3b8)] hidden sm:inline">(hover a row to isolate on map)</span>
-        </div>
-        <div class="flex flex-wrap items-center gap-2">
-          <div id="mindPlayerBtns" class="hidden flex items-center gap-1"></div>
-          <div id="mindRoundBtns" class="flex items-center gap-1"></div>
-        </div>
       </div>
-      <!-- Selected Action Summary -->
-      <div id="mindSelectedSummary" class="px-4 py-2 border-b border-[var(--border,#1e293b)] bg-[rgba(16,185,129,0.06)] text-xs"></div>
-      <!-- Ranked Candidate List -->
-      <div id="mindCandList" class="divide-y divide-[var(--border,#1e293b)] max-h-[380px] overflow-y-auto"></div>
+
+      <!-- HiveMind Deliberation Side Panel (auto-shown beside map when replay includes decision traces) -->
+      <div id="mindPanelWrap" class="hidden bg-[var(--card,#111827)] border border-[var(--border,#1e293b)] rounded-xl overflow-hidden shadow-sm flex flex-col md:max-h-[760px] md:sticky md:top-4 min-w-0">
+        <div class="px-3.5 py-2.5 border-b border-[var(--border,#1e293b)] flex flex-col gap-1.5 shrink-0">
+          <div class="flex items-center justify-between gap-2">
+            <h2 class="text-xs font-semibold uppercase tracking-wider text-[var(--foreground,#e2e8f0)]">
+              Suggested Actions
+            </h2>
+            <div class="flex items-center gap-1">
+              <div id="mindPlayerBtns" class="hidden flex items-center gap-1"></div>
+              <div id="mindRoundBtns" class="flex items-center gap-1"></div>
+            </div>
+          </div>
+          <div class="flex items-center justify-between gap-2 text-[11px]">
+            <span id="mindTickBadge" class="px-2 py-0.5 rounded font-mono bg-[var(--background,#0b0f19)] border border-[var(--border,#334155)] text-[var(--muted-foreground,#94a3b8)] truncate"></span>
+            <span class="text-[10px] text-[var(--muted-foreground,#94a3b8)] whitespace-nowrap shrink-0">hover to isolate</span>
+          </div>
+        </div>
+        <!-- Selected Action Summary -->
+        <div id="mindSelectedSummary" class="px-3.5 py-2 border-b border-[var(--border,#1e293b)] bg-[rgba(16,185,129,0.06)] text-xs shrink-0"></div>
+        <!-- Ranked Candidate List -->
+        <div id="mindCandList" class="divide-y divide-[var(--border,#1e293b)] flex-1 overflow-y-auto"></div>
+      </div>
     </div>
 
     <!-- Compact Match Summary -->
@@ -288,6 +293,7 @@
     const elChkGrid = document.getElementById('chkGrid');
     const elChkMindSuggestionsWrap = document.getElementById('chkMindSuggestionsWrap');
     const elChkMindSuggestions = document.getElementById('chkMindSuggestions');
+    const elViewerSplitGrid = document.getElementById('viewerSplitGrid');
     const elMindPanelWrap = document.getElementById('mindPanelWrap');
     const elMindTickBadge = document.getElementById('mindTickBadge');
     const elMindPlayerBtns = document.getElementById('mindPlayerBtns');
@@ -383,6 +389,11 @@
       const hasTraces = replayHasTraces(r);
       if (elMindPanelWrap) elMindPanelWrap.classList.toggle('hidden', !hasTraces);
       if (elChkMindSuggestionsWrap) elChkMindSuggestionsWrap.classList.toggle('hidden', !hasTraces);
+      if (elViewerSplitGrid) {
+        elViewerSplitGrid.className = hasTraces
+          ? 'grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_360px] xl:grid-cols-[minmax(0,1fr)_430px] gap-4 items-start'
+          : 'grid grid-cols-1 gap-4 items-start';
+      }
       activeTracePlayer = defaultTracePlayer(r);
       activeTraceRound = 0;
       hoveredCandIdx = -1;
@@ -740,7 +751,7 @@
           const isCons = Boolean(c.cb);
           const col = mindColor(c.m, isCons);
           const row = document.createElement('div');
-          row.className = `px-4 py-2.5 text-xs transition cursor-pointer ${
+          row.className = `px-3 py-2 text-xs transition cursor-pointer ${
             isSel
               ? 'bg-[rgba(52,211,153,0.08)] border-l-2 border-l-emerald-400'
               : 'hover:bg-[rgba(148,163,184,0.06)] border-l-2 border-l-transparent'
@@ -754,10 +765,10 @@
 
           // Opinions chips
           const opsHtml = (c.op && c.op.length)
-            ? `<div class="flex flex-wrap items-center gap-1 mt-1.5">${c.op.map(op => {
+            ? `<div class="flex flex-wrap items-center gap-1 mt-1">${c.op.map(op => {
                 const pos = op[1] >= 0;
                 const oc = pos ? 'bg-sky-500/15 text-sky-300 border-sky-500/30' : 'bg-rose-500/15 text-rose-300 border-rose-500/30';
-                return `<span class="px-1.5 py-0.5 rounded text-[10px] font-mono border ${oc}" title="${escapeHtml(op[2])}">${escapeHtml(op[0])} ${pos ? '+' : ''}${op[1].toFixed(1)} <span class="opacity-70">(${escapeHtml(op[2])})</span></span>`;
+                return `<span class="px-1.5 py-0.5 rounded text-[10px] font-mono border ${oc}" title="${escapeHtml(op[2])}">${escapeHtml(op[0])} ${pos ? '+' : ''}${op[1].toFixed(1)}</span>`;
               }).join('')}</div>`
             : '';
 
@@ -768,22 +779,21 @@
               const pc = mindColor(pt.m, false);
               const legsTxt = (pt.lg || []).map(l => `P${l[0]}:${Math.round(l[1])}s`).join(', ');
               const coTag = pt.co ? ' <span class="text-[9px] uppercase px-1 rounded bg-slate-700/70 text-slate-300">combine-only</span>' : '';
-              return `<div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                <div class="flex flex-wrap items-center gap-1.5 min-w-0">
+              return `<div class="flex items-center justify-between gap-1.5 text-[11px]" title="${escapeHtml(pt.d)}">
+                <div class="flex flex-wrap items-center gap-1 min-w-0">
                   <span class="font-mono text-slate-500">${pi === 0 ? '•' : '+'}</span>
                   <span class="font-semibold" style="color:${pc}">${escapeHtml(pt.m)}</span>${coTag}
-                  <span class="font-mono text-slate-300">${escapeHtml(legsTxt)} → P${pt.tid}</span>
-                  <span class="text-slate-400 truncate max-w-[340px]" title="${escapeHtml(pt.d)}">— ${escapeHtml(pt.d)}</span>
+                  <span class="font-mono text-slate-300">${escapeHtml(legsTxt)}→P${pt.tid}</span>
                 </div>
-                <div class="font-mono text-slate-300 tabular-nums shrink-0">
-                  p0 ${pt.p0.toFixed(1)} <span class="text-[10px] text-slate-500">(${escapeHtml(pt.sm)}/${escapeHtml(pt.pm)})</span>
+                <div class="font-mono text-slate-300 tabular-nums shrink-0 text-[10px]">
+                  p0 ${pt.p0.toFixed(1)}
                 </div>
               </div>`;
             }).join('');
-            combHtml = `<div class="mt-2 p-2 rounded-lg bg-[var(--background,#0b0f19)] border border-emerald-500/30 space-y-1">
+            combHtml = `<div class="mt-1.5 p-2 rounded-lg bg-[var(--background,#0b0f19)] border border-emerald-500/30 space-y-1">
               <div class="flex items-center justify-between text-[10px] font-mono uppercase tracking-wider text-emerald-300">
-                <span>Action Combination Details</span>
-                <span>ship_merge: ${escapeHtml(c.cb.sm)} • prio_merge: ${escapeHtml(c.cb.pm)}</span>
+                <span>Combined</span>
+                <span>ship:${escapeHtml(c.cb.sm)} • prio:${escapeHtml(c.cb.pm)}</span>
               </div>
               ${partsRows}
             </div>`;
@@ -793,21 +803,20 @@
           const deltaStr = Math.abs(delta) > 0.01 ? ` (${delta >= 0 ? '+' : ''}${delta.toFixed(1)})` : '';
 
           row.innerHTML = `
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <div class="flex flex-wrap items-center gap-1.5 min-w-0">
-                <span class="font-mono font-bold w-6 text-[11px] ${isSel ? 'text-emerald-300' : 'text-[var(--muted-foreground,#94a3b8)]'}">#${idx + 1}</span>
-                ${isSel ? '<span class="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">SELECTED</span>' : ''}
+            <div class="flex items-start justify-between gap-2">
+              <div class="flex flex-wrap items-center gap-1 min-w-0">
+                <span class="font-mono font-bold text-[11px] ${isSel ? 'text-emerald-300' : 'text-[var(--muted-foreground,#94a3b8)]'}">#${idx + 1}</span>
+                ${isSel ? '<span class="px-1 py-0.5 rounded text-[9px] font-mono font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">SEL</span>' : ''}
                 ${mindPills}
-                <span class="font-mono font-semibold text-[var(--foreground,#e2e8f0)]">${escapeHtml(formatActionRoute(c))}</span>
-                ${isCons ? '<span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-emerald-500/15 text-emerald-300 border border-emerald-500/35">CONSOLIDATED</span>' : ''}
+                <span class="font-mono font-semibold text-[11px] text-[var(--foreground,#e2e8f0)]">${escapeHtml(formatActionRoute(c))}</span>
               </div>
-              <div class="font-mono text-[11px] tabular-nums shrink-0">
-                <span class="text-[var(--muted-foreground,#94a3b8)]">p0 ${c.p0.toFixed(1)}${deltaStr} →</span>
-                <span class="font-bold ml-1" style="color:${isSel ? '#34d399' : col}">${c.p.toFixed(1)}</span>
+              <div class="font-mono text-[11px] tabular-nums shrink-0 text-right">
+                <span class="text-[10px] text-[var(--muted-foreground,#94a3b8)]">${c.p0.toFixed(1)}${deltaStr}→</span>
+                <span class="font-bold ml-0.5" style="color:${isSel ? '#34d399' : col}">${c.p.toFixed(1)}</span>
               </div>
             </div>
-            <div class="text-[11px] text-[var(--muted-foreground,#94a3b8)] mt-0.5 truncate pl-7" title="${escapeHtml(c.d)}">${escapeHtml(c.d)}</div>
-            <div class="pl-7">${opsHtml}${combHtml}</div>
+            <div class="text-[10px] text-[var(--muted-foreground,#94a3b8)] mt-0.5 truncate" title="${escapeHtml(c.d)}">${escapeHtml(c.d)}</div>
+            <div>${opsHtml}${combHtml}</div>
           `;
 
           row.addEventListener('mouseenter', () => {
