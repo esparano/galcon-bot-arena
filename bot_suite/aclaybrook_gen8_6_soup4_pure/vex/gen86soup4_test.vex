@@ -1,0 +1,219 @@
+package gen86soup4
+
+// Auto-generated PyTorch -> pure-VEX parity tests for AClaybrook Gen 8.6 Soup4 Pure.
+
+func testParity_tick0_p1() {
+	for !Init(50000) {
+	}
+	pId := []int{1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20}
+	pOw := []int{1,2,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0}
+	pSh := []float{100,100,8,8,2,2,1,1,26,26,10,10,18,18,12,12,18,18,23,23}
+	pX := []float{163.4492,378.5508,464.219,77.78101,42.79238,499.2076,300.5517,241.4483,136.503,405.497,507.835,34.16497,429.3847,112.6153,370.7487,171.2513,248.0593,293.9407,199.3679,342.6321}
+	pY := []float{94.77939,266.2206,51.75713,309.2429,94.87064,266.1294,245.6332,115.3668,207.2889,153.7111,141.6813,219.3187,216.0347,144.9653,41.25087,319.7491,284.5412,76.45883,233.9246,127.0754}
+	pPr := []float{100,100,43,43,69,69,79,79,84,84,15,15,85,85,61,61,44,44,35,35}
+	pRd := []float{24,24,15.95294,15.95294,19.62353,19.62353,21.03529,21.03529,21.74118,21.74118,12,12,21.88235,21.88235,18.49412,18.49412,16.09412,16.09412,14.82353,14.82353}
+	fId := []int{}
+	fOw := []int{}
+	fSh := []float{}
+	fX := []float{}
+	fY := []float{}
+	fTg := []int{}
+	fRd := []float{}
+	wantTgt := []float{-1e+09,3.096976,-4.353152,-3.081047,8.107284,-2.257226,2.872343,10.19363,-2.541965,-5.527042,-4.617933,-4.872685,-3.771306,9.188374,-3.736416,-3.852814,-5.611784,-5.473334,-6.06075,-5.270853}
+	wantKind := []int{1,1,1}
+	wantSrc := []int{1,1,1}
+	wantDst := []int{8,14,5}
+	wantPct := []int{30,40,10}
+	t0 := millis()
+	ords, val, gate, tgt := ActPure(pId, pOw, pSh, pX, pY, pPr, pRd, fId, fOw, fSh, fX, fY, fTg, fRd, 542, 361, 40, 0, 0.25, 240, 1, true, false, false)
+	dt := millis() - t0
+	vDiff := abs(val - (0.04343215))
+	gDiff := abs(gate - (9.198042))
+	maxTDiff := 0.0
+	for i := 0; i < len(wantTgt); i++ {
+		if wantTgt[i] > -1e8 {
+			d := abs(tgt[i] - wantTgt[i])
+			if d > maxTDiff { maxTDiff = d }
+		}
+	}
+	println("parity tick0_p1: orders=", len(ords), "valDiff=", vDiff, "gateDiff=", gDiff, "maxTgtDiff=", maxTDiff, "ms=", dt)
+	if vDiff > 0.05 {
+		panic("valDiff too large: " + str(vDiff))
+	}
+	if gDiff > 0.25 {
+		panic("gateDiff too large: " + str(gDiff))
+	}
+	if maxTDiff > 0.35 {
+		panic("maxTgtDiff too large: " + str(maxTDiff))
+	}
+	if len(ords) != len(wantKind) {
+		panic("order count mismatch: got " + str(len(ords)) + " want " + str(len(wantKind)))
+	}
+	for i := 0; i < len(wantKind); i++ {
+		if ords[i].Kind != wantKind[i] || ords[i].SrcId != wantSrc[i] || ords[i].DstId != wantDst[i] || ords[i].Percent != wantPct[i] {
+			panic("order mismatch at " + str(i))
+		}
+	}
+}
+
+func testParity_tick0_p2_mirrored() {
+	for !Init(50000) {
+	}
+	pId := []int{1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20}
+	pOw := []int{1,2,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0}
+	pSh := []float{100,100,8,8,2,2,1,1,26,26,10,10,18,18,12,12,18,18,23,23}
+	pX := []float{163.4492,378.5508,464.219,77.78101,42.79238,499.2076,300.5517,241.4483,136.503,405.497,507.835,34.16497,429.3847,112.6153,370.7487,171.2513,248.0593,293.9407,199.3679,342.6321}
+	pY := []float{94.77939,266.2206,51.75713,309.2429,94.87064,266.1294,245.6332,115.3668,207.2889,153.7111,141.6813,219.3187,216.0347,144.9653,41.25087,319.7491,284.5412,76.45883,233.9246,127.0754}
+	pPr := []float{100,100,43,43,69,69,79,79,84,84,15,15,85,85,61,61,44,44,35,35}
+	pRd := []float{24,24,15.95294,15.95294,19.62353,19.62353,21.03529,21.03529,21.74118,21.74118,12,12,21.88235,21.88235,18.49412,18.49412,16.09412,16.09412,14.82353,14.82353}
+	fId := []int{}
+	fOw := []int{}
+	fSh := []float{}
+	fX := []float{}
+	fY := []float{}
+	fTg := []int{}
+	fRd := []float{}
+	wantTgt := []float{3.096975,-1e+09,-3.081046,-4.353151,-2.257226,8.107284,10.19363,2.872342,-5.527043,-2.541969,-4.872685,-4.617933,9.188376,-3.771305,-3.852814,-3.736417,-5.473336,-5.611785,-5.270854,-6.06075}
+	wantKind := []int{1,1,1}
+	wantSrc := []int{2,2,2}
+	wantDst := []int{7,13,6}
+	wantPct := []int{30,40,10}
+	t0 := millis()
+	ords, val, gate, tgt := ActPure(pId, pOw, pSh, pX, pY, pPr, pRd, fId, fOw, fSh, fX, fY, fTg, fRd, 542, 361, 40, 0, 0.25, 240, 2, true, true, true)
+	dt := millis() - t0
+	vDiff := abs(val - (0.04343215))
+	gDiff := abs(gate - (9.198042))
+	maxTDiff := 0.0
+	for i := 0; i < len(wantTgt); i++ {
+		if wantTgt[i] > -1e8 {
+			d := abs(tgt[i] - wantTgt[i])
+			if d > maxTDiff { maxTDiff = d }
+		}
+	}
+	println("parity tick0_p2_mirrored: orders=", len(ords), "valDiff=", vDiff, "gateDiff=", gDiff, "maxTgtDiff=", maxTDiff, "ms=", dt)
+	if vDiff > 0.05 {
+		panic("valDiff too large: " + str(vDiff))
+	}
+	if gDiff > 0.25 {
+		panic("gateDiff too large: " + str(gDiff))
+	}
+	if maxTDiff > 0.35 {
+		panic("maxTgtDiff too large: " + str(maxTDiff))
+	}
+	if len(ords) != len(wantKind) {
+		panic("order count mismatch: got " + str(len(ords)) + " want " + str(len(wantKind)))
+	}
+	for i := 0; i < len(wantKind); i++ {
+		if ords[i].Kind != wantKind[i] || ords[i].SrcId != wantSrc[i] || ords[i].DstId != wantDst[i] || ords[i].Percent != wantPct[i] {
+			panic("order mismatch at " + str(i))
+		}
+	}
+}
+
+func testParity_tick4_opening_fleets() {
+	for !Init(50000) {
+	}
+	pId := []int{1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20}
+	pOw := []int{1,2,0,0,0,0,2,1,0,0,0,0,0,1,0,0,0,0,0,0}
+	pSh := []float{5,5,8,8,2,2,27.29,12.76303,26,26,10,10,18,4.771667,12,12,18,18,23,23}
+	pX := []float{163.4492,378.5508,464.219,77.78101,42.79238,499.2076,300.5517,241.4483,136.503,405.497,507.835,34.16497,429.3847,112.6153,370.7487,171.2513,248.0593,293.9407,199.3679,342.6321}
+	pY := []float{94.77939,266.2206,51.75713,309.2429,94.87064,266.1294,245.6332,115.3668,207.2889,153.7111,141.6813,219.3187,216.0347,144.9653,41.25087,319.7491,284.5412,76.45883,233.9246,127.0754}
+	pPr := []float{100,100,43,43,69,69,79,79,84,84,15,15,85,85,61,61,44,44,35,35}
+	pRd := []float{24,24,15.95294,15.95294,19.62353,19.62353,21.03529,21.03529,21.74118,21.74118,12,12,21.88235,21.88235,18.49412,18.49412,16.09412,16.09412,14.82353,14.82353}
+	fId := []int{1000,1001,1002,1003,1004,1006,1007,1009,1010,1011,1012,1013}
+	fOw := []int{1,1,1,1,1,2,1,1,2,1,1,2}
+	fSh := []float{4.090909,1.333333,4,8,1,2,1,11.64706,9,9,23,58.5}
+	fX := []float{211.2043,140.5053,83.99503,104.976,198.7439,328.3135,200.1375,202.9002,431.6786,151.8631,258.5271,344.7057}
+	fY := []float{97.83465,138.5457,96.68988,94.24381,122.7726,249.3108,106.5173,106.5975,266.7094,137.0498,151.1812,258.3529}
+	fTg := []int{8,14,5,5,8,7,1,8,6,8,7,7}
+	fRd := []float{17.00077,0,9.086191,11.45544,0,8.061439,0,16.46783,12.59731,13.61268,21.24918,27.92696}
+	wantTgt := []float{1.643067,3.238616,1.490058,-0.1998578,0.3155531,2.248581,-1.020896,3.437777,-1.702128,0.4218678,1.145773,-1.158192,0.3643921,-0.2980591,0.6328166,0.6779702,0.1475208,-0.566927,-0.9169837,-0.02729833}
+	wantKind := []int{1,1}
+	wantSrc := []int{1,14}
+	wantDst := []int{8,8}
+	wantPct := []int{90,90}
+	t0 := millis()
+	ords, val, gate, tgt := ActPure(pId, pOw, pSh, pX, pY, pPr, pRd, fId, fOw, fSh, fX, fY, fTg, fRd, 542, 361, 40, 4, 0.25, 240, 1, true, false, false)
+	dt := millis() - t0
+	vDiff := abs(val - (0.6984869))
+	gDiff := abs(gate - (2.378591))
+	maxTDiff := 0.0
+	for i := 0; i < len(wantTgt); i++ {
+		if wantTgt[i] > -1e8 {
+			d := abs(tgt[i] - wantTgt[i])
+			if d > maxTDiff { maxTDiff = d }
+		}
+	}
+	println("parity tick4_opening_fleets: orders=", len(ords), "valDiff=", vDiff, "gateDiff=", gDiff, "maxTgtDiff=", maxTDiff, "ms=", dt)
+	if vDiff > 0.05 {
+		panic("valDiff too large: " + str(vDiff))
+	}
+	if gDiff > 0.25 {
+		panic("gateDiff too large: " + str(gDiff))
+	}
+	if maxTDiff > 0.35 {
+		panic("maxTgtDiff too large: " + str(maxTDiff))
+	}
+	if len(ords) != len(wantKind) {
+		panic("order count mismatch: got " + str(len(ords)) + " want " + str(len(wantKind)))
+	}
+	for i := 0; i < len(wantKind); i++ {
+		if ords[i].Kind != wantKind[i] || ords[i].SrcId != wantSrc[i] || ords[i].DstId != wantDst[i] || ords[i].Percent != wantPct[i] {
+			panic("order mismatch at " + str(i))
+		}
+	}
+}
+
+func testParity_tick14_mid_fleets() {
+	for !Init(50000) {
+	}
+	pId := []int{1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20}
+	pOw := []int{1,2,0,0,1,2,1,1,0,0,0,0,0,1,0,0,0,0,0,0}
+	pSh := []float{7,1,8,8,0.76,2.208,3.598316,9.451,26,26,10,10,18,1.355,12,12,18,18,23,23}
+	pX := []float{163.4492,378.5508,464.219,77.78101,42.79238,499.2076,300.5517,241.4483,136.503,405.497,507.835,34.16497,429.3847,112.6153,370.7487,171.2513,248.0593,293.9407,199.3679,342.6321}
+	pY := []float{94.77939,266.2206,51.75713,309.2429,94.87064,266.1294,245.6332,115.3668,207.2889,153.7111,141.6813,219.3187,216.0347,144.9653,41.25087,319.7491,284.5412,76.45883,233.9246,127.0754}
+	pPr := []float{100,100,43,43,69,69,79,79,84,84,15,15,85,85,61,61,44,44,35,35}
+	pRd := []float{24,24,15.95294,15.95294,19.62353,19.62353,21.03529,21.03529,21.74118,21.74118,12,12,21.88235,21.88235,18.49412,18.49412,16.09412,16.09412,14.82353,14.82353}
+	fId := []int{1003,1010,1012,1015,1016,1017,1018,1019,1020,1021,1022,1024,1025,1027,1028,1030,1031,1032,1033,1034,1035,1036,1037}
+	fOw := []int{1,2,1,1,2,2,2,2,2,2,2,2,2,2,1,2,1,1,1,1,1,1,1}
+	fSh := []float{3,2,8.473684,1,7,1,12,2,33,12,11,7,5,6,11,3.6,4,1,12,5,5,7,16}
+	fX := []float{126.7295,474.7936,306.4439,191.2986,198.5836,288.619,205.9841,296.4146,227.9433,233.6874,244.0102,253.3239,488.5002,262.0662,194.0117,334.8175,206.0255,139.322,200.0867,79.6973,151.2733,338.2458,269.4008}
+	fY := []float{100.3187,230.6922,212.358,117.0602,138.7509,207.2442,173.2775,215.1998,186.4863,195.9026,206.6435,209.7516,199.3919,229.7061,127.4418,255.9856,108.1574,119.3385,104.2208,100.2701,135.0187,256.6804,144.9494}
+	fTg := []int{1,3,7,1,14,7,14,7,7,7,7,7,3,7,14,7,1,1,8,8,8,2,2}
+	fRd := []float{4.798189,3.326791,13.13058,0,18.70303,0,30.72093,3.339295,38.04855,24.58157,23.94109,16.97968,8.205398,15.06028,14.50152,6.589184,6.903239,0,14.99307,9.016263,8.288206,10.55273,20.88253}
+	wantTgt := []float{2.185206,2.436552,0.2927011,0.7259427,3.068541,-0.247942,3.042864,3.325355,-0.5462514,1.078034,1.834794,0.3165229,0.1695015,-0.05527997,0.4119347,0.3499064,0.799865,-0.2448729,1.20134,1.662306}
+	wantKind := []int{2}
+	wantSrc := []int{1034}
+	wantDst := []int{14}
+	wantPct := []int{0}
+	t0 := millis()
+	ords, val, gate, tgt := ActPure(pId, pOw, pSh, pX, pY, pPr, pRd, fId, fOw, fSh, fX, fY, fTg, fRd, 542, 361, 40, 14, 0.25, 240, 1, true, false, false)
+	dt := millis() - t0
+	vDiff := abs(val - (0.9359668))
+	gDiff := abs(gate - (3.914185))
+	maxTDiff := 0.0
+	for i := 0; i < len(wantTgt); i++ {
+		if wantTgt[i] > -1e8 {
+			d := abs(tgt[i] - wantTgt[i])
+			if d > maxTDiff { maxTDiff = d }
+		}
+	}
+	println("parity tick14_mid_fleets: orders=", len(ords), "valDiff=", vDiff, "gateDiff=", gDiff, "maxTgtDiff=", maxTDiff, "ms=", dt)
+	if vDiff > 0.05 {
+		panic("valDiff too large: " + str(vDiff))
+	}
+	if gDiff > 0.25 {
+		panic("gateDiff too large: " + str(gDiff))
+	}
+	if maxTDiff > 0.35 {
+		panic("maxTgtDiff too large: " + str(maxTDiff))
+	}
+	if len(ords) != len(wantKind) {
+		panic("order count mismatch: got " + str(len(ords)) + " want " + str(len(wantKind)))
+	}
+	for i := 0; i < len(wantKind); i++ {
+		if ords[i].Kind != wantKind[i] || ords[i].SrcId != wantSrc[i] || ords[i].DstId != wantDst[i] || ords[i].Percent != wantPct[i] {
+			panic("order mismatch at " + str(i))
+		}
+	}
+}

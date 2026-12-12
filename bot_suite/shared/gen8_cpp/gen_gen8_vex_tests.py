@@ -307,6 +307,20 @@ def main() -> None:
         mcts_out=repo / "bot_suite" / "aclaybrook_gen8_6_mcts_v4" / "vex" / "gen86mcts_test.vex",
         mid_k=3,
     )
+    _gen_family(
+        repo,
+        gen_label="Gen 8.6 Soup4",
+        pure_bot_name="gen8_6_soup4_pure",
+        search_bot_name="gen8_6_soup4_search",
+        mcts_bot_name="gen8_6_soup4_mcts",
+        pure_pkg="gen86soup4",
+        search_pkg="gen86soup4search",
+        mcts_pkg="gen86soup4mcts",
+        pure_out=repo / "bot_suite" / "aclaybrook_gen8_6_soup4_pure" / "vex" / "gen86soup4_test.vex",
+        search_out=repo / "bot_suite" / "aclaybrook_gen8_6_soup4_search_v3" / "vex" / "gen86soup4search_test.vex",
+        mcts_out=repo / "bot_suite" / "aclaybrook_gen8_6_soup4_mcts_v4" / "vex" / "gen86soup4mcts_test.vex",
+        mid_k=3,
+    )
 
 
 if __name__ == "__main__":

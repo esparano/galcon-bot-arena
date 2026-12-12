@@ -50,6 +50,9 @@ ALL_BOTS = [
     "aclaybrook_gen8_6_pure",
     "aclaybrook_gen8_6_search_v3",
     "aclaybrook_gen8_6_mcts_v4",
+    "aclaybrook_gen8_6_soup4_pure",
+    "aclaybrook_gen8_6_soup4_search_v3",
+    "aclaybrook_gen8_6_soup4_mcts_v4",
 ]
 
 ACLAYBROOK_SPECS = [
@@ -58,6 +61,9 @@ ACLAYBROOK_SPECS = [
     ("aclaybrook_gen8_6_pure", "8.6", "pure", "gen86"),
     ("aclaybrook_gen8_6_search_v3", "8.6", "search", "gen86search"),
     ("aclaybrook_gen8_6_mcts_v4", "8.6", "mcts", "gen86mcts"),
+    ("aclaybrook_gen8_6_soup4_pure", "8.6_soup4", "pure", "gen86soup4"),
+    ("aclaybrook_gen8_6_soup4_search_v3", "8.6_soup4", "search", "gen86soup4search"),
+    ("aclaybrook_gen8_6_soup4_mcts_v4", "8.6_soup4", "mcts", "gen86soup4mcts"),
 ]
 
 
@@ -274,6 +280,9 @@ class Gen8CppAdapter:
             ("8.6", "pure"): "aclaybrook_gen8_6_pure",
             ("8.6", "search"): "aclaybrook_gen8_6_search_v3",
             ("8.6", "mcts"): "aclaybrook_gen8_6_mcts_v4",
+            ("8.6_soup4", "pure"): "aclaybrook_gen8_6_soup4_pure",
+            ("8.6_soup4", "search"): "aclaybrook_gen8_6_soup4_search_v3",
+            ("8.6_soup4", "mcts"): "aclaybrook_gen8_6_soup4_mcts_v4",
         }
         bot_dir = bot_dir_map[(self.generation, mode)]
         cpp_dir = SUITE_DIR / bot_dir / "cpp"
@@ -321,7 +330,12 @@ class Gen8CppAdapter:
         self.lib.gen8_mcts_act.argtypes = search_argtypes
         self.lib.gen8_mcts_act.restype = ctypes.c_int
 
-        weights_file = "gen8_6_weights.bin" if self.generation == "8.6" else "gen8_weights.bin"
+        weights_map = {
+            "8.5": "gen8_weights.bin",
+            "8.6": "gen8_6_weights.bin",
+            "8.6_soup4": "gen8_6_soup4_weights.bin",
+        }
+        weights_file = weights_map[self.generation]
         bin_path = SUITE_DIR / "shared" / "gen8_cpp" / weights_file
         self.handle = self.lib.gen8_load(str(bin_path).encode("utf-8"))
         if mode == "mcts":
@@ -427,6 +441,12 @@ def _run_gen8_vex_tests(vexigo: Path, pkg: str = "gen8") -> Tuple[bool, str]:
             shutil.copytree(SUITE_DIR / "aclaybrook_gen8_5_lean_v3_pure" / "vex", tmp_dir / "gen8")
             if pkg == "gen8search":
                 shutil.copytree(SUITE_DIR / "aclaybrook_gen8_5_lean_v3_search_v3_clean" / "vex", tmp_dir / "gen8search")
+        elif pkg in ("gen86soup4", "gen86soup4search", "gen86soup4mcts"):
+            shutil.copytree(SUITE_DIR / "aclaybrook_gen8_6_soup4_pure" / "vex", tmp_dir / "gen86soup4")
+            if pkg in ("gen86soup4search", "gen86soup4mcts"):
+                shutil.copytree(SUITE_DIR / "aclaybrook_gen8_6_soup4_search_v3" / "vex", tmp_dir / "gen86soup4search")
+            if pkg == "gen86soup4mcts":
+                shutil.copytree(SUITE_DIR / "aclaybrook_gen8_6_soup4_mcts_v4" / "vex", tmp_dir / "gen86soup4mcts")
         else:
             shutil.copytree(SUITE_DIR / "aclaybrook_gen8_6_pure" / "vex", tmp_dir / "gen86")
             if pkg in ("gen86search", "gen86mcts"):
