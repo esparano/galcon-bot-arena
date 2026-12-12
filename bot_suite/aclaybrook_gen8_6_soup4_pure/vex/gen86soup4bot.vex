@@ -200,10 +200,13 @@ func Step(me int, tick int) int {
 		o := ords[i]
 		if o.Kind == 1 {
 			p, ok := galcon.Items[galcon.ID(o.SrcId)]
-			if !ok || p.Owner != galcon.ID(me) {
+			if !ok || p.Owner != galcon.ID(me) || p.Ships < 1.0 {
 				continue
 			}
 			ships := floor(p.Ships*float(o.Percent)/100.0 + 0.5)
+			if ships > p.Ships {
+				ships = p.Ships
+			}
 			if ships <= 0 {
 				continue
 			}

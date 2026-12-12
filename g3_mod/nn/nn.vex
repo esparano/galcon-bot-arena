@@ -334,6 +334,11 @@ func Unload() {
 	fFtgt = []float{}
 	fSelok = []float{}
 	fGlob = []float{}
+	reachBuf = [][]float{}
+	obsTok = []float{}
+	obsFtgt = []float{}
+	obsSelok = []float{}
+	obsGlob = []float{}
 	wantLimited = false
 	wantNoCounts = false
 	limIdx = -1

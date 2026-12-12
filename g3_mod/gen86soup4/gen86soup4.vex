@@ -60,9 +60,6 @@ var BGATE []float  // [LAYERS, FFN]
 var WUP []float    // [LAYERS, D, FFN]
 var BUP []float    // [LAYERS, FFN]
 var ONES []float
-var encBias []float
-var encX []float
-var encCtx []float
 var ready bool
 var initStarted bool
 var initLin int
@@ -110,9 +107,6 @@ func Unload() {
 	WUP = []float{}
 	BUP = []float{}
 	ONES = []float{}
-	encBias = []float{}
-	encX = []float{}
-	encCtx = []float{}
 	ready = false
 	initStarted = false
 	initLin = 0
@@ -388,25 +382,15 @@ func Encode(aug AugState) EncodedTrunk {
 	t1 := siluVec(lnApply(LN_TOK_IN, t0, T))
 	entEmb := linear(LIN_TOK_IN_3, t1, T)
 
-	if len(encX) < S*D {
-		encX = make([]float, S*D)
-	}
-	x := encX[0 : S*D]
+	x := make([]float, S*D)
 	copy(x[0:D], clsEmb)
 	copy(x[D:S*D], entEmb)
 
-	// 3. Per-layer pairwise attention bias [LAYERS, HEADS, S, S] (Gen 8.6)
-	TT := T * T
-	p0 := siluVec(linear(LIN_PAIR_MLP_0, aug.PairFeat, TT))
-	p1 := linear(LIN_PAIR_MLP_2, p0, TT) // [TT, LAYERS*HEADS]
+	// 3. Per-layer pairwise attention bias [LAYERS, HEADS, S, S] (Gen 8.6).
+	// Compute pair MLP one source row (T pairs) at a time instead of all T*T at once,
+	// avoiding ~2.25 MB of transient p0/p1 allocations at 64 fleets (keeps nn+Soup4 well under VEX's 16 MB heap).
 	LH := LAYERS * HEADS
-	if len(encBias) < LH*S*S {
-		encBias = make([]float, LH*S*S)
-	}
-	bias := encBias[0 : LH*S*S]
-	for i := 0; i < LH*S*S; i++ {
-		bias[i] = 0.0
-	}
+	bias := make([]float, LH*S*S)
 	for l := 0; l < LAYERS; l++ {
 		for h := 0; h < HEADS; h++ {
 			lh := l*HEADS + h
@@ -417,21 +401,25 @@ func Encode(aug AugState) EncodedTrunk {
 				bias[bh+1+j] = c2e
 			}
 			for i := 0; i < T; i++ {
-				row := bh + (i+1)*S
-				bias[row] = e2c
-				piBase := i * T * LH
-				for j := 0; j < T; j++ {
-					bias[row+1+j] = p1[piBase+j*LH+lh]
-				}
+				bias[bh+(i+1)*S] = e2c
+			}
+		}
+	}
+	rowPairs := T * PAIR_DIM
+	for i := 0; i < T; i++ {
+		pfOff := i * rowPairs
+		p0 := siluVec(linear(LIN_PAIR_MLP_0, aug.PairFeat[pfOff:pfOff+rowPairs], T))
+		p1 := linear(LIN_PAIR_MLP_2, p0, T) // [T, LH]
+		for lh := 0; lh < LH; lh++ {
+			row := lh*S*S + (i+1)*S
+			for j := 0; j < T; j++ {
+				bias[row+1+j] = p1[j*LH+lh]
 			}
 		}
 	}
 
 	// 4. Transformer layers
-	if len(encCtx) < S*D {
-		encCtx = make([]float, S*D)
-	}
-	ctx := encCtx[0 : S*D]
+	ctx := make([]float, S*D)
 	for l := 0; l < LAYERS; l++ {
 		n1 := LN_L0_N1 + l*2
 		n2 := LN_L0_N2 + l*2

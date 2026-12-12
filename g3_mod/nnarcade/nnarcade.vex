@@ -1487,7 +1487,7 @@ func startGalcon() {
 	// Unload any unseated large networks BEFORE enabling newly seated ones so
 	// every 1v1 pairing (including Watch matches like GZ-50ms vs Soup4) stays
 	// comfortably within VEX's 16 MB live-heap allowance.
-	if !needsNet && needsSoup4 && (NNReady || NNWanted) {
+	if !needsNet && (needsMz || needsSoup4) && (NNReady || NNWanted) {
 		nn.Unload()
 		NNReady = false
 		NNWanted = false

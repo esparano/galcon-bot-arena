@@ -2474,10 +2474,13 @@ func apply(me int, r Result) int {
 		}
 		pn := obsSlotN[r.Src]
 		p := galcon.Items[galcon.ID(pn)]
-		if p.Owner != galcon.ID(me) {
+		if p.Owner != galcon.ID(me) || p.Ships < 1.0 {
 			return 0
 		}
 		ships := floor(p.Ships*float(r.Pct)/100.0 + 0.5)
+		if ships > p.Ships {
+			ships = p.Ships
+		}
 		if ships <= 0 {
 			return 0
 		}
