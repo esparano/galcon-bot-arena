@@ -2,15 +2,20 @@
 
 Based on Waffle's `galcon_nn_mod` (`im7_ctl`, `tun2` Limited Net, `ns1` No-Counts Net, two-tab PLAYERS/MAP menu, mod v0.0.53-126+), extended with:
 
-1. **Standalone Pure-VEX `GalconZero v0.7.4` (`GALCONZERO`)**
+1. **Standalone Pure-VEX `GalconZero v0.7.4` (`GALCONZERO PURE`, `GALCONZERO K4`, `GALCONZERO 50MS`)**
    - Package: `mznet/` (`mznet.vex`, `mzbot.vex`, `mzw.vex`) — see `galconzero_versions.json` for the full `0.X.Y` version-to-checkpoint mapping.
-   - `GalconZero v0.7.4`: `4L × 80d` Fast Bipartite Entity Transformer (`v6` 76ch schema, `exp_20p_v6_pcr_deep_boot_wafflenn` @ `weight_iter_78400.pt`), target-first multi-select (`P(d) * Subset(S | d) * P(q | S, d)`), joint planet+fleet selection, 5%..100% conditional send-percentage head + value head (**~2369 Elo** @ 50-sim MCTS, `84.8%` vs `wafflenn_av1_s5`).
-   - Runs **100% inside Galcon Playtest** in **~32 ms/move** (~8 frames at `MoveBudget=150`, ~4–5 ms/frame) with zero external daemon (`< 2.1e-6` float32 parity with PyTorch on both policy and value heads). Set `mznet.RerankK = 1` for ~6 ms raw-policy mode.
-2. **External SQLite IPC Bridge (`bridge/` + `galcon_bot_arena.g3_bridge`)**
-   - **`GALCONZERO MCTS`**: `GalconZero v0.7.4` with calibrated **`<= 50 ms` Sampled Gumbel MCTS defaults (`S=14, K=4, m=4, c_scale=0.5`, ~45.5 ms/move on 1 CPU thread)**; hot-swappable checkpoints & sim budgets via `--mz-model`, `--mz-sims`, `--mz-sample-k`, and `--mz-c-scale`.
-   - **`GEN 6.5` / `GEN 6.5+`**: AClaybrook Gen 6.5 Pure and Gen 6.5 Search (`AClaybrook-galcon/checkpoints/galcon_gen6_pure.pt`).
+   - `GalconZero v0.7.4`: `4L × 80d` Fast Bipartite Entity Transformer (`v6` 76ch schema, `exp_20p_v6_pcr_deep_boot_wafflenn` @ `weight_iter_78400.pt`), target-first multi-select (`P(d) * Subset(S | d) * P(q | S, d)`), joint planet+fleet selection, 5%..100% conditional send-percentage head + value head.
+   - Three standalone modes right in the menu (**zero external daemon**):
+     - **`GALCONZERO PURE`** (`ModePure`): 0-sim raw policy (~2–4 ms/move, `< 2.1e-6` parity with PyTorch).
+     - **`GALCONZERO K4`** (`ModeRerank`): 1-tick `K=4` value-head reranker + opponent greedy reply (~7–14 ms/move).
+     - **`GALCONZERO 50MS`** (`ModeMcts50ms`): Full 14-sim Sampled Gumbel MCTS (`S=14, K=4, m=4, c_scale=0.5, gamma=0.995`, ~25–43 ms/move staged across ~6 frames).
+2. **Standalone Pure-VEX `AClaybrook Gen 8.6 Soup4` (`GEN 8.6 SOUP4`) — Directly Inside `g3_mod/nnarcade/`**
+   - Package: `gen86soup4/` (`gen86soup4.vex`, `gen86soup4bot.vex`, `gen86soup4w.vex`), frozen `AClaybrook/galcon@92bbc26` (`b47+50+52+54` 4-checkpoint soup, 4L × 128d 1.08M SwiGLU Relational Transformer).
+   - Runs directly in `g3_mod/nnarcade` alongside WaffleNN and all three GalconZero modes (~17–50 ms/move on `<=32` planets, zero external daemon). Compact ASCII-packed weight constants (`const WP`) + on-demand load/unload keep every 1v1 pairing (including Watch matches like `GALCONZERO 50MS vs GEN 8.6 SOUP4` and `NEURAL NET vs GEN 8.6 SOUP4`) under VEX's 16 MB live-heap limit.
+3. **External SQLite IPC Bridge (`bridge/` + `galcon_bot_arena.g3_bridge`)**
+   - **`GZ BRIDGE`**: `GalconZero v0.7.4` with calibrated **`<= 50 ms` Sampled Gumbel MCTS defaults (`S=14, K=4, m=4, c_scale=0.5`, ~45.5 ms/move on 1 CPU thread)**; hot-swappable checkpoints & sim budgets via `--mz-model`, `--mz-sims`, `--mz-sample-k`, and `--mz-c-scale`.
    - **`HIVEMIND`**: `galcon-bot-arena` HiveMind bot.
-   - **`ARENA BOT`**: Type **any** `galcon-bot-arena` bot name right in the menu (`waffleopt`, `counter`, `pressure`, `expand`, `greedy`, `arcade`, `wafflenn_im5`, `wafflenn`, `wafflenn_main`, `waffle`, `sparky`, `sparkyn`, `mcts`, `random`, `pass`, or `mz_raw`, `mz_mcts:100`, `ac:w31_search`).
+   - **`ARENA BOT`**: Type **any** `galcon-bot-arena` bot name right in the menu (`waffleopt`, `counter`, `pressure`, `expand`, `greedy`, `arcade`, `wafflenn_im5`, `wafflenn`, `wafflenn_main`, `waffle`, `sparky`, `sparkyn`, `mcts`, `random`, `pass`, `gen8_6_soup4_search`, `gen8_6_soup4_mcts`, or `mz_raw`, `mz_mcts:100`).
 3. **Custom Arena UX Enhancements**
    - **Map Seed Picker** on both the `PLAYERS` and `MAP` tabs (accepts integer or text seeds; blank = fresh random map).
    - **Pause Freeze + Seed Retry/New-Seed Menu**: Opening the pause menu (`Esc`) pauses the clock, simulation, fleets, production, and bots, and lets you edit/retry the current seed or launch a new seed immediately.
@@ -21,12 +26,12 @@ Based on Waffle's `galcon_nn_mod` (`im7_ctl`, `tun2` Limited Net, `ns1` No-Count
 
 1. **Open the mod in Galcon Playtest:**
    - Tap the diskette icon at the top right of the sign-in screen and select `galcon-bot-arena/g3_mod/nnarcade`
-   - Or launch from terminal:
+   - Or launch through Steam:
      ```powershell
-     & "C:\Program Files (x86)\Steam\steamapps\common\Galcon Playtest\galcon.exe" -mod "C:\Users\Evan\Documents\GitHub\galcon-bot-arena\g3_mod\nnarcade"
+     Start-Process "C:\Program Files (x86)\Steam\steam.exe" -ArgumentList @("-applaunch", "5155210", "-mod", "C:\Users\Evan\Documents\GitHub\galcon-bot-arena\g3_mod\nnarcade")
      ```
-2. **Play standalone right away:** `WAFFLE NN`, `MZ ETF`, `WAFFLE`, `SPARKY`, and `SPARKY+` all work out of the box with no background process.
-3. **Enable bridge bots (`MZ MCTS`, `GEN 6.5`, `GEN 6.5+`, `HIVEMIND`, `ARENA BOT`):**
+2. **Play standalone right away (no bridge required):** `NEURAL NET`, `LIMITED NET`, `NO-COUNTS NET`, `GALCONZERO PURE`, `GALCONZERO K4`, `GALCONZERO 50MS`, `GEN 8.6 SOUP4`, `WAFFLE`, `SPARKY`, and `SPARKY+` all work out of the box with no background process.
+3. **Enable bridge bots (`GZ BRIDGE`, `HIVEMIND`, `ARENA BOT`):**
    Run the one-command launcher in PowerShell:
    ```powershell
    .\g3_mod\start_bridge.ps1

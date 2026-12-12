@@ -280,7 +280,71 @@ func nextNet() bool {
 	return true
 }
 
-// finishNet files the net just unpacked and drops its packed copy.
+// Unload frees all unpacked network weights and scratch buffers so other models
+// in the same room can reuse the VEX VM heap; Init() re-unpacks cleanly later.
+func Unload() {
+	Cancel()
+	if len(netLN) > 0 {
+		WLN = netLN[0]
+		WSLOPE = netSlope[0]
+		WREL = netRel[0]
+	}
+	WF = []float{}
+	BF = []float{}
+	WQKV = []float{}
+	ONES = []float{}
+	uOn = false
+	uWF = []float{}
+	uWP = []float{}
+	uWSC = []float{}
+	uWB = []float{}
+	uLN = []float{}
+	uSlope = []float{}
+	uRel = []float{}
+	netWF = [][]float{}
+	netBF = [][]float{}
+	netQKV = [][]float{}
+	netLN = [][]float{}
+	netSlope = [][]float{}
+	netRel = [][]float{}
+	SCR = [][]float{}
+	H = []float{}
+	HN = []float{}
+	ATT = []float{}
+	MLP = []float{}
+	Q = []float{}
+	K = []float{}
+	V = []float{}
+	S = []float{}
+	DIST = []float{}
+	E1 = []float{}
+	SH = []float{}
+	PR = []float{}
+	EX = []float{}
+	DX = []float{}
+	DY = []float{}
+	TOKP = []float{}
+	LEG = []float{}
+	LEGT = []float{}
+	tunD = []float{}
+	tunX = []float{}
+	tunY = []float{}
+	tunOwn = []float{}
+	fTok = []float{}
+	fFtgt = []float{}
+	fSelok = []float{}
+	fGlob = []float{}
+	wantLimited = false
+	wantNoCounts = false
+	limIdx = -1
+	ncIdx = -1
+	Active = 0
+	initLayer = 0
+	initBlock = 0
+	ready = false
+}
+
+// finishNet files the net just unpacked (keeping packed WP intact so Unload/Init can repeat).
 func finishNet() {
 	bf, qkv := arrange(uWF, uWB)
 	netWF = append(netWF, uWF)
@@ -292,16 +356,9 @@ func finishNet() {
 	k := len(netWF) - 1
 	if uPlayer == PlayerLimited {
 		limIdx = k
-		WPT = []float{}
 	} else if uPlayer == PlayerNoCounts {
 		ncIdx = k
-		WPN = []float{}
 	} else {
-		if k == 0 {
-			WP = []float{}
-		} else {
-			WP2 = []float{}
-		}
 		if len(netWF) == NETS {
 			Use(0)
 			ready = true

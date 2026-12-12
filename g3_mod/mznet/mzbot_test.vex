@@ -131,3 +131,75 @@ func testRerank20pEndToEnd() {
 	RerankOpp = true
 	RerankPriorW = 0.05
 }
+
+func testPureAndMcts50ms20pEndToEnd() {
+	for !Init(50000) {
+	}
+
+	// 1. ModePure (0-sim) via ActMode
+	p1, _ := buildTest20pBoard()
+	t0 := millis()
+	appPure := ActMode(p1, 15.0, ModePure)
+	dtPure := millis() - t0
+	resPure := Res
+	println("20p ModePure (0-sim): kind=", resPure.Kind, "dst=", resPure.Dst, "pct=", resPure.Pct, "applied=", appPure, "ms=", dtPure)
+
+	// 2. ModeMcts50ms (S=14, K=4, m=4, c_scale=0.5) via one-shot ActMode
+	p1, _ = buildTest20pBoard()
+	t1 := millis()
+	appMcts := ActMode(p1, 15.0, ModeMcts50ms)
+	dtMcts := millis() - t1
+	resMcts := Res
+	simsRun := mctsSimsDone
+	println("20p ModeMcts50ms (S=14, K=4, c=0.5) ActMode: kind=", resMcts.Kind, "dst=", resMcts.Dst, "pct=", resMcts.Pct, "applied=", appMcts, "sims=", simsRun, "nodes=", len(mctsNodes), "ms=", dtMcts)
+	if simsRun != MctsSims {
+		panic("expected " + str(MctsSims) + " sims, got " + str(simsRun))
+	}
+	for i := 0; i < len(mctsNodes[0].ChildIdx); i++ {
+		ci := mctsNodes[0].ChildIdx[i]
+		ch := mctsNodes[ci]
+		println("  root child", i, ": kind=", ch.Act.Kind, "dst=", ch.Act.Dst, "pct=", ch.Act.Pct, "visits=", ch.Visits, "logit=", ch.PriorLogit, "q_root=", -mctsQVal(ci, -mctsNodes[0].ValEval))
+	}
+
+	// 3. Same board via staged StartMode + Advance(450)
+	p1, _ = buildTest20pBoard()
+	initCount := len(galcon.Items)
+	if !StartMode(p1, 15.0, ModeMcts50ms) {
+		panic("StartMode(ModeMcts50ms) returned false")
+	}
+	frames := 0
+	for {
+		frames++
+		done := Advance(450)
+		if !done {
+			if len(galcon.Items) != initCount {
+				panic("galcon.Items mutated before MCTS Advance finished")
+			}
+			if frames > 60 {
+				panic("MCTS Advance took too many frames: " + str(frames))
+			}
+			continue
+		}
+		break
+	}
+	println("20p ModeMcts50ms staged (budget=450): frames=", frames, "kind=", Res.Kind, "dst=", Res.Dst, "pct=", Res.Pct, "applied=", Applied)
+	if Res.Kind != resMcts.Kind || Res.Dst != resMcts.Dst || Res.Pct != resMcts.Pct || Applied != appMcts {
+		panic("staged MCTS result differed from one-shot ActMode()")
+	}
+	if Busy() {
+		panic("Busy() still true after MCTS completion")
+	}
+
+	// 4. Cancel mid-MCTS leaves board untouched
+	p1, _ = buildTest20pBoard()
+	initCount = len(galcon.Items)
+	StartMode(p1, 15.0, ModeMcts50ms)
+	Advance(450)
+	Cancel()
+	if Busy() {
+		panic("Busy() still true after MCTS Cancel()")
+	}
+	if len(galcon.Items) != initCount {
+		panic("galcon.Items mutated on MCTS Cancel()")
+	}
+}

@@ -55,16 +55,14 @@ func Screen(name string, taps int) grid.Grid {
 	g := grid.Grid{
 		Name: "hello", Title: "HELLO, " + name, Effect: "zoomRow",
 		Quit: "/quit", QuitKind: "back", QuitLabel: "BACK",
-		Cols: 12, Rows: 12,
 	}
-	grid.AddTable(&g, "hello", grid.Table{RowGap: grid.SectionGap, Items: []grid.Choice{
+	g.Body = grid.Table{RowGap: grid.SectionGap, Items: []grid.Choice{
 		grid.Text("TAPS: "+str(taps), 0, 0, 0, grid.ColorGamma),
 		{
-			Type: grid.Button, Y: 1, Name: "action", Value: "/tap", Body: "TAP ME",
+			Type: grid.Button, Y: 1, Name: "action", Value: "/tap", Body: "Tap me",
 			Color: grid.ColorAlpha, Border: true,
 			Size: grid.MenuButtonSize, MinWidth: grid.MenuButtonWidth, MinHeight: grid.MenuButtonHeight,
 		},
-	}})
-	g.Items = append(g.Items, grid.Choice{Type: grid.TableRef, Name: "hello", Cols: g.Cols, Rows: g.Rows})
+	}}
 	return g
 }

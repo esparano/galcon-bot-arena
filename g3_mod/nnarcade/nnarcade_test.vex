@@ -2,7 +2,10 @@ package nnarcade
 
 import (
 	"galcon"
+	"gen86soup4"
 	"grid"
+	"mznet"
+	"nn"
 )
 
 func initTestRoom() {
@@ -27,8 +30,9 @@ func initTestRoom() {
 }
 
 func collectChoices(g grid.Grid) []grid.Choice {
-	out := make([]grid.Choice, 0, len(g.Items))
-	out = append(out, g.Items...)
+	out := make([]grid.Choice, 0, len(g.Body.Items)+len(g.Frame.Items))
+	out = append(out, g.Body.Items...)
+	out = append(out, g.Frame.Items...)
 	for _, t := range g.Tables {
 		out = append(out, t.Items...)
 	}
@@ -303,14 +307,14 @@ func testParseSeedAndFlows() {
 
 	rg := GalconResultsGrid("YOU WON", "25.00", "", 777)
 	foundResSeed, foundRetry, foundNew := false, false, false
-	for _, c := range rg.Items {
+	for _, c := range collectChoices(rg) {
 		if c.Type == grid.Input && c.Length <= 0 {
 			panic("GalconResultsGrid input " + c.Name + " must set Length > 0")
 		}
 		if c.Footer == "PLAYS SEED ABOVE" {
 			panic("GalconResultsGrid should not show PLAYS SEED ABOVE footer")
 		}
-		if c.Type == grid.Input && c.Name == "seed" && c.Value == "777" && c.Rows >= 2 {
+		if c.Type == grid.Input && c.Name == "seed" && c.Value == "777" {
 			foundResSeed = true
 		}
 		if c.Type == grid.Button && c.Value == "/retry" {
@@ -319,6 +323,9 @@ func testParseSeedAndFlows() {
 		if c.Type == grid.Button && c.Value == "/newseed" {
 			foundNew = true
 		}
+	}
+	if len(mgPlayers.Body.Items) == 0 || len(mgMap.Body.Items) == 0 || len(pg.Body.Items) == 0 || len(rg.Body.Items) == 0 {
+		panic("v0.0.54 Grid.Body.Items must be non-empty on menu, pause, and results screens")
 	}
 	if !foundResSeed || !foundRetry || !foundNew {
 		panic("GalconResultsGrid missing seed input or retry/newseed buttons")
@@ -398,4 +405,132 @@ func testPauseFreezesGameAndResumes() {
 	if !foundResumeBtn {
 		panic("pauseGrid missing \\resume button")
 	}
+}
+
+func countFleets() int {
+	n := 0
+	for _, o := range galcon.Items {
+		if o.Type == galcon.TypeFleet {
+			n++
+		}
+	}
+	return n
+}
+
+func testStandaloneVexBots() {
+	// Verify menu round-trip for all standalone pure-VEX sides (GalconZero + Gen 8.6 Soup4)
+	for _, pair := range [][]int{{SideMzPure, 1}, {SideMzVex, 1}, {SideMz50ms, 1}, {SideSoup4, 1}} {
+		s := pair[0]
+		if sideOf(SideKey(s), SideNet) != s {
+			panic("sideOf round-trip failed for " + SideKey(s))
+		}
+	}
+
+	// Simulate real gameplay: WaffleNN default net is unpacked on startup,
+	// then the player switches through GalconZero Pure, K=4 Rerank, 50ms MCTS,
+	// and Gen 8.6 Soup4 Pure — and back to GalconZero 50ms — via on-demand load/unload.
+	for !nn.Ready() {
+		nn.Init(50000)
+	}
+	NNReady = true
+
+	for _, redSide := range []int{SideMzPure, SideMzVex, SideMz50ms, SideSoup4, SideMz50ms} {
+		initTestRoom()
+		R.Blue = SideYou
+		R.Red = redSide
+		R.Countdown = 0
+		R.NextSeed, R.HasNextSeed = 4242, true
+		startGalcon()
+		for MZWanted && !MZReady {
+			MZReady = mznet.Init(50000)
+		}
+		for Soup4Wanted && !Soup4Ready {
+			Soup4Ready = gen86soup4.Init(50000)
+		}
+		R.T = R.Start + BotDelay
+		for f := 0; f < 20; f++ {
+			tickGalcon()
+			R.T += 0.016
+		}
+		if countFleets() == 0 {
+			panic("expected " + SideName(redSide) + " to launch opening fleet(s) without bridge")
+		}
+		println("nnarcade standalone VEX OK:", SideName(redSide), "fleets=", countFleets())
+	}
+	// Also test Neural Net vs Gen 8.6 Soup4 (WaffleNN re-loaded after Unload + Soup4 both active!)
+	initTestRoom()
+	R.Blue = SideNet
+	R.Red = SideSoup4
+	R.Countdown = 0
+	R.NextSeed, R.HasNextSeed = 4242, true
+	startGalcon()
+	for NNWanted && !NNReady {
+		nn.Init(50000)
+		NNReady = nn.Ready()
+	}
+	for Soup4Wanted && !Soup4Ready {
+		Soup4Ready = gen86soup4.Init(50000)
+	}
+	R.T = R.Start + BotDelay
+	for f := 0; f < 25; f++ {
+		tickGalcon()
+		R.T += 0.016
+	}
+	if countFleets() < 2 {
+		panic("expected both Neural Net and Soup4 to launch fleets")
+	}
+	println("nnarcade NeuralNet vs Soup4 live VEX OK: fleets=", countFleets())
+}
+
+func testMzVsSoup4Live() {
+	// Worst-case real gameplay: WaffleNN default net already unpacked on menu startup,
+	// THEN user launches Watch mode: GalconZero 50ms vs Gen 8.6 Soup4 simultaneously,
+	// THEN switches back to You vs Neural Net!
+	for !nn.Ready() {
+		nn.Init(50000)
+	}
+	NNReady = true
+	NNWanted = true
+	initTestRoom()
+	R.Blue = SideMz50ms
+	R.Red = SideSoup4
+	R.Countdown = 0
+	R.NextSeed, R.HasNextSeed = 4242, true
+	startGalcon()
+	for MZWanted && !MZReady {
+		MZReady = mznet.Init(50000)
+	}
+	for Soup4Wanted && !Soup4Ready {
+		Soup4Ready = gen86soup4.Init(50000)
+	}
+	R.T = R.Start + BotDelay
+	for f := 0; f < 25; f++ {
+		tickGalcon()
+		R.T += 0.016
+	}
+	if countFleets() < 2 {
+		panic("expected both GalconZero 50ms and Soup4 to launch fleets in the same match")
+	}
+	println("nnarcade GZ-50ms vs Soup4 live VEX OK: fleets=", countFleets())
+
+	// Switch back to You vs Neural Net after GZ-50ms vs Soup4 to verify nn reloads cleanly
+	initTestRoom()
+	R.Blue = SideYou
+	R.Red = SideNet
+	R.Countdown = 0
+	R.NextSeed, R.HasNextSeed = 4242, true
+	startGalcon()
+	for NNWanted && !NNReady {
+		nn.Init(50000)
+		NNReady = nn.Ready()
+	}
+	R.T = R.Start + BotDelay
+	for f := 0; f < 20; f++ {
+		tickGalcon()
+		R.T += 0.016
+	}
+	if countFleets() == 0 {
+		panic("expected Neural Net to reload and launch fleets after GZ vs Soup4")
+	}
+	println("nnarcade reload NeuralNet after GZ vs Soup4 OK: fleets=", countFleets())
 }

@@ -62,33 +62,23 @@ type Choice struct {
 	Reactive     bool   `json:"reactive,omitempty"` // makes a button fire on DOWN not UP
 	Locked       bool   `json:"locked,omitempty"`   // makes focus state unchangable from true
 
+	// X and Y are the choice's cell in its table, Cols and Rows how many
+	// cells it spans (zero is one). A Flow or Split table places its items
+	// in order instead.
 	X    int `json:"x,omitempty"`
 	Y    int `json:"y,omitempty"`
 	Cols int `json:"cols,omitempty"`
 	Rows int `json:"rows,omitempty"`
-	// Frame places this choice against the complete screen frame instead of the
-	// aspect-capped body canvas. Background independently controls draw order.
-	Frame bool `json:"frame,omitempty"`
-	// MinWidth and MinHeight are a table choice's least size in logical
-	// points, like CSS min-width and min-height: wider words widen it and
-	// wrapped words make it taller. It fills no more of its cell than it
-	// needs, docked by CellAlign and CellValign. They apply only in tables.
+	// MinWidth and MinHeight are a choice's least size in logical points,
+	// like CSS min-width and min-height: wider words widen it and wrapped
+	// words make it taller. It fills no more of its cell than it needs,
+	// docked by CellAlign and CellValign.
 	MinWidth  float `json:"minWidth,omitempty"`
 	MinHeight float `json:"minHeight,omitempty"`
-	// CellWidth and CellHeight fix the size of a choice placed on the grid's
-	// own cells, such as art or a widget, in logical points; the fixed cell
-	// may extend past its region, and a zero keeps the calculated size. A
-	// table sizes its choices with MinWidth and MinHeight instead.
-	CellWidth  float `json:"cellWidth,omitempty"`
-	CellHeight float `json:"cellHeight,omitempty"`
-	// CellAlign docks a choice narrower than its cell or region left (-1),
-	// center (0) or right (1); CellValign docks it top (-1), center (0) or
-	// bottom (1).
+	// CellAlign docks a choice narrower than its cell left (-1), center (0)
+	// or right (1); CellValign docks it top (-1), center (0) or bottom (1).
 	CellAlign  int `json:"cellAlign,omitempty"`
 	CellValign int `json:"cellValign,omitempty"`
-
-	Yaw   int `json:"yaw,omitempty"`
-	Pitch int `json:"pitch,omitempty"`
 
 	Color     int  `json:"color,omitempty"`
 	Glow      bool `json:"glow,omitempty"`
@@ -98,7 +88,11 @@ type Choice struct {
 	Border    bool `json:"border,omitempty"`
 	Fill      int  `json:"fill,omitempty"`   // overrides the fill color of a bordered choice box; NoFill draws none
 	Shadow    bool `json:"shadow,omitempty"` // TODO: remove?
+	// Text draws as written, except on buttons and radios, which draw in
+	// capitals like the nav bar and tabs. MixedCase keeps a button's text as
+	// written (a pilot's name); Caps draws any choice's text in capitals.
 	MixedCase bool `json:"mixedCase,omitempty"`
+	Caps      bool `json:"caps,omitempty"`
 	Outline   bool `json:"outline,omitempty"` // TODO: remove?
 	Top       int  `json:"top,omitempty"`
 	Right     int  `json:"right,omitempty"`
@@ -156,8 +150,17 @@ type Choice struct {
 	Italic   bool `json:"italic,omitempty"`
 	Bold     bool `json:"bold,omitempty"`
 
+	// Disabled takes no taps. A control (button, field, radio, slider,
+	// toggle) also draws muted grey with a plain frame so it reads as off,
+	// unless it is Ignore, Checked, or already a color no brighter than
+	// 0x777777. Mark a current pick Checked, or Ignore if it is art.
 	Disabled bool `json:"disabled,omitempty"`
-	Ignore   bool `json:"ignore,omitempty"` // takes no input: never focused, tapped or hovered, as art
+	// Ignore marks the choice as art: Disabled leaves its colors alone, it
+	// shows no checked tint, tooltips may cover it, swipes and the compact
+	// nearest-control hint pass over it, and an embed starts a new layer
+	// above it. It does not stop taps by itself; art that takes none is
+	// Disabled too.
+	Ignore bool `json:"ignore,omitempty"`
 	// Background renders this choice in the grid's background layer. The grid
 	// flushes that layer before drawing its title and foreground choices.
 	Background bool   `json:"background,omitempty"`
@@ -175,16 +178,18 @@ type Choice struct {
 
 	Embed string `json:"embed,omitempty"`
 	Clip  bool   `json:"clip,omitempty"`
+	// ClipCorners, with Clip, also cuts off the two corners a Border cuts
+	// on the rect, so art laid in a bordered frame keeps inside its cut
+	// corners. It cuts the embed's pictures and fills, not its lines.
+	ClipCorners bool `json:"clipCorners,omitempty"`
+	// Cover scales the embed's 256 box to cover the rect rather than to
+	// fit inside it, centered across and docked by CellValign up and down,
+	// so the box is as wide as a wide rect and as tall as a tall one. With
+	// Clip, what spills past the rect is cut off.
+	Cover bool `json:"cover,omitempty"`
 
 	// Dim reduces embed intensity from 0 (normal) to 1 (invisible).
 	Dim float `json:"dim,omitempty"`
-
-	// LineUp names the item a shader embed lines up with: the client passes
-	// that item's on-screen rect to the shader as the uniform AlignRect, in
-	// fractions of the embed's own rect (x, y, w, h, y up). LineUpSpot names
-	// an item passed the same way as SpotRect.
-	LineUp     string `json:"lineUp,omitempty"`
-	LineUpSpot string `json:"lineUpSpot,omitempty"`
 
 	// KeepClear asks a live galaxy drawn under the grid to fit its whole
 	// map into the room beside or below this item, so the card never
@@ -211,74 +216,96 @@ type Choice struct {
 	Hint bool `json:"hint,omitempty"`
 }
 
-// Table lays out its Items in one of three ways. A plain table places them
-// like an HTML table or a CSS grid: columns and rows size to their content,
-// X/Y select a cell, Cols/Rows span cells, and Grow shares spare room. A
-// Flow table packs them into rows, as a wrapping flex row or a wall of
-// cards does. A Split table shares its cell among them by their Grow, side
-// by side or stacked by the cell's shape. Width and Height are minimum
-// sizes (Fit's design size) and MaxWidth a cap; ExpandX and ExpandY fill
-// the placing cell on that axis. RowGap spaces rows apart; zero keeps the
-// dense list default.
+// Table lays out its Items in the way its Layout names. A screen's Body is
+// one, and a TableRef choice places another inside it. A plain table places
+// them like an HTML table or a CSS grid: columns and rows size to their
+// content, X/Y select a cell, Cols/Rows span cells, and Grow shares spare
+// room. A Flow table packs them into rows, as a wrapping flex row or a wall
+// of cards does. A Split table shares its cell among them by their Grow,
+// side by side or stacked by the cell's shape. A Fit table scales one
+// design to its cell. MinWidth and MinHeight are least sizes (Fit's
+// design size) and MaxWidth a cap; ExpandX and ExpandY fill the placing
+// cell on that axis. RowGap spaces rows apart; zero keeps the dense list
+// default.
 type Table struct {
-	Items   []Choice `json:"items"`
-	ExpandX bool     `json:"expandX,omitempty"`
-	ExpandY bool     `json:"expandY,omitempty"`
-	Width   float    `json:"width,omitempty"`
-	Height  float    `json:"height,omitempty"`
-	RowGap  float    `json:"rowGap,omitempty"`
+	Items     []Choice `json:"items"`
+	ExpandX   bool     `json:"expandX,omitempty"`
+	ExpandY   bool     `json:"expandY,omitempty"`
+	MinWidth  float    `json:"minWidth,omitempty"`
+	MinHeight float    `json:"minHeight,omitempty"`
+	RowGap    float    `json:"rowGap,omitempty"`
 	// MaxWidth caps the width the table asks for, so long words wrap
-	// inside it rather than widening it; set to Width it holds one width
+	// inside it rather than widening it; set to MinWidth it holds one width
 	// whatever its words, like a side card that should not change size
 	// from page to page. It never cuts a word: the longest still fits.
 	MaxWidth float `json:"maxWidth,omitempty"`
 	// Pad insets the contents from the table's edges, like CSS padding. It is
 	// part of the table's size and keeps a Border frame clear of the cells.
 	Pad float `json:"pad,omitempty"`
-	// Flow packs Items in order, ignoring X/Y, into as many rows as suit
-	// the space, like a wrapping flex row. Of the column counts whose items
-	// fit, growing items take the one giving them the largest tiles; items
-	// that do not grow, such as words or buttons, the one keeping every
-	// word on one line, then the least tall, then the most columns. Rows
-	// stay as even as possible, so five wrap 3+2, not 4+1. Columns take
-	// their own widths unless Even gives them one.
-	Flow bool `json:"flow,omitempty"`
+	// Layout picks how the table places its Items, like CSS display:
+	//
+	//   - "" places each item in the cell its X and Y name, spanning Cols
+	//     and Rows, like a CSS grid. Columns and rows take their content's
+	//     size and share spare room by Grow.
+	//   - Flow packs the items in order, whatever their X and Y, into as
+	//     many rows as suit the space, like a wrapping flex row. Of the
+	//     column counts whose items fit, growing items take the one giving
+	//     them the largest tiles; items that do not grow, such as words or
+	//     buttons, the one keeping every word on one line, then the least
+	//     tall, then the most columns. Rows stay as even as possible, so
+	//     five wrap 3+2, not 4+1. Columns take their own widths unless Even
+	//     gives them one.
+	//   - Split lines the items up, whatever their X and Y, side by side in
+	//     a cell at least as wide as tall and stacked in a taller one, like
+	//     a flex row or column whose direction is the cell's shape. An item
+	//     without Grow takes its natural size along the line, giving way
+	//     toward its least size only when the room is short; items with
+	//     Grow share the rest by weight, never less than their content
+	//     needs, as a flex item's automatic minimum keeps it (a Scroll table
+	//     needs only its MinHeight, and scrolls the rest). It turns the other
+	//     way only where its content would not fit in the cell's direction
+	//     and fits the other way. A Split fills the cell it is placed in and
+	//     asks for the height its content needs; MinWidth, ExpandX, ExpandY,
+	//     Even and MaxWidth do not apply. A live map's screen gives the map
+	//     Grow 2 and its cards Grow 1; a picture with Grow beside a card
+	//     without it grows into whatever the card leaves.
+	//   - Fit lays the table out at its MinWidth x MinHeight design size and
+	//     scales that whole layout uniformly into its cell, like an SVG
+	//     viewBox, so a composed scene keeps its proportions on any screen
+	//     shape. Embeds and Scale text grow with it; fixed Size text keeps
+	//     its size.
+	Layout string `json:"layout,omitempty"`
 	// FlowStart keeps a flowing table's incomplete last row at the start
 	// instead of centering it, so a list that wraps into columns keeps them
 	// aligned.
 	FlowStart bool `json:"flowStart,omitempty"`
 	// Scroll lets a nested table give up height when the tables holding it
-	// run out of room, down to its Height, and scroll its own content, so
+	// run out of room, down to its MinHeight, and scroll its own content, so
 	// the rows around it stay in place: a fixed header over a scrolling list,
 	// or a panel whose heading stays while its list scrolls.
 	Scroll bool `json:"scroll,omitempty"`
 	// Even gives every column the same width, the widest column's, so side
 	// by side panels or a wrapped list line up whatever each one holds; the
-	// columns share spare width alike, whatever their items' Grow.
+	// columns share spare width alike, whatever their items' Grow. With
+	// ExpandY, unless it flows, its rows are even too, so art on even cells
+	// (Scenery) keeps its place however the cells are filled.
 	Even bool `json:"even,omitempty"`
 	// Rules draws a hairline between a flowing table's columns, so a list
 	// that wraps into columns reads as columns.
 	Rules bool `json:"rules,omitempty"`
-	// Fit lays the table out at its Width x Height design size and scales
-	// that whole layout uniformly into its cell, like an SVG viewBox, so a
-	// composed scene keeps its proportions on any screen shape. Embeds and
-	// Scale text grow with it; fixed Size text keeps its size.
-	Fit bool `json:"fit,omitempty"`
-	// Split lays its items out in a line, whatever their X/Y, side by side
-	// in a cell at least as wide as tall and stacked in a taller one, like a
-	// flex row or column whose direction is the cell's shape. An item
-	// without Grow takes its natural size along the line, giving way toward
-	// its least size only when the room is short; items with Grow share the
-	// rest by weight, never less than their content needs, as a flex item's
-	// automatic minimum keeps it (a Scroll table needs only its Height, and
-	// scrolls the rest). It turns the other way only where its content would
-	// not fit in the cell's direction and fits the other way. A Split fills
-	// the cell it is placed in and asks for the height its content needs;
-	// Width, ExpandX, ExpandY, Even and MaxWidth do not apply.
-	Split bool `json:"split,omitempty"`
 }
 
+// The table layouts (see Table.Layout). A table with no Layout places its
+// items by X and Y.
+const (
+	Flow  = "flow"
+	Split = "split"
+	Fit   = "fit"
+)
+
 type Tab struct {
+	// Key lets a "/choice" patch replace this tab alone (see TabPatch).
+	Key      string `json:"key,omitempty"`
 	Label    string `json:"label"`
 	Value    string `json:"value"`
 	Disabled bool   `json:"disabled,omitempty"`
@@ -302,6 +329,9 @@ type NavVisual struct {
 }
 
 type NavItem struct {
+	// Key lets a "/choice" patch replace this item alone (see NavPatch);
+	// its Name is the action name its button sends.
+	Key      string      `json:"key,omitempty"`
 	Label    string      `json:"label"`
 	Name     string      `json:"name,omitempty"`
 	Value    string      `json:"value,omitempty"`
@@ -316,6 +346,9 @@ type NavItem struct {
 }
 
 type ActionItem struct {
+	// Key lets a "/choice" patch replace this item alone (see ActionPatch);
+	// its Name is the action name its button sends.
+	Key       string `json:"key,omitempty"`
 	Label     string `json:"label"`
 	Name      string `json:"name,omitempty"`
 	Value     string `json:"value,omitempty"`
@@ -337,12 +370,15 @@ type Grid struct {
 	// otherwise never cut.
 	TitleEllipsis bool   `json:"titleEllipsis,omitempty"`
 	Name          string `json:"name"`
-	Effect        string `json:"effect"`
-	Quit          string `json:"quit,omitempty"`
-	QuitResume    string `json:"quitResume,omitempty"`
-	QuitKind      string `json:"quitKind,omitempty"`
-	QuitLabel     string `json:"quitLabel,omitempty"`
-	QuitDisabled  bool   `json:"quitDisabled,omitempty"`
+	// Effect is the screen's entrance animation: zoom, zoomCell, zoomRow,
+	// slideLeft, slideRight, slideSplitRow or reveal. Empty, "none" and any
+	// other name draw the screen in place.
+	Effect       string `json:"effect"`
+	Quit         string `json:"quit,omitempty"`
+	QuitResume   string `json:"quitResume,omitempty"`
+	QuitKind     string `json:"quitKind,omitempty"`
+	QuitLabel    string `json:"quitLabel,omitempty"`
+	QuitDisabled bool   `json:"quitDisabled,omitempty"`
 	// NoBottomQuit keeps the quit corner in its corner alone. Every other
 	// screen with a quit corner also shows it as a button at the bottom, with
 	// the screen's own buttons; the sign-in screen and the hubs, whose corner
@@ -361,8 +397,18 @@ type Grid struct {
 	// "bubble_nebula?Hues=0.2,0.15&Seed=0.4". The client's background draws
 	// it as it draws every background, with the player's brightness,
 	// saturation, stars and motion; empty leaves the player's own.
-	Backdrop           string       `json:"backdrop,omitempty"`
-	Items              []Choice     `json:"items"`
+	Backdrop string `json:"backdrop,omitempty"`
+	// Body is the screen's content: one table, with any Layout, laid
+	// out in the room the title, tabs, navigation and actions leave (the
+	// map's bounds on a play grid), inset from its sides. It sits centered
+	// there unless ExpandX and ExpandY fill it, and scrolls when its content
+	// cannot fit.
+	Body Table `json:"body"`
+	// Frame is art laid out over the whole screen, behind the body and the
+	// chrome, such as a scene's planets: a table like Body, of passive
+	// choices, over the complete frame rather than the body's room. Most
+	// screens leave it empty.
+	Frame              Table        `json:"frame"`
 	Tabs               []Tab        `json:"tabs,omitempty"`
 	TabName            string       `json:"tabName,omitempty"`
 	ActiveTab          string       `json:"activeTab,omitempty"`
@@ -370,15 +416,12 @@ type Grid struct {
 	Actions            []ActionItem `json:"actions,omitempty"`
 	Fade               bool         `json:"fade,omitempty"`
 	SkipBottomSafeArea bool         `json:"skipBottomSafeArea,omitempty"`
-	Bling              bool         `json:"bling,omitempty"`
 	// ChromeFade adds restrained dark fades behind the top title band and
 	// bottom action band while leaving the center of the grid unobscured.
 	ChromeFade bool `json:"chromeFade,omitempty"`
 	// CompactNav uses a reduced body-to-navigation gap so the body can expand
 	// without crowding the persistent navigation band.
 	CompactNav bool `json:"compactNav,omitempty"`
-	Cols       int  `json:"cols,omitempty"`
-	Rows       int  `json:"rows,omitempty"`
 	// Map-space bounds, centered at 0,0, for a grid named "play".
 	Width  float `json:"width,omitempty"`
 	Height float `json:"height,omitempty"`
@@ -387,7 +430,8 @@ type Grid struct {
 }
 
 // AddTable registers a table's contents under name. Place it with a
-// Choice{Type: TableRef, Name: name} in Items or in another table.
+// Choice{Type: TableRef, Name: name} in the body, the frame, or another
+// table.
 func AddTable(m *Grid, name string, table Table) {
 	if len(m.Tables) == 0 {
 		m.Tables = make(map[string]Table)
@@ -406,19 +450,19 @@ func SuggestedQuitAction(m Grid, fallback string) string {
 		if action.Disabled || action.Value == "" {
 			continue
 		}
-		if action.Label == "back" || action.Label == "cancel" || action.Label == "return to map" || index(action.Label, "back to ") == 0 {
+		if action.Label == "back" || action.Label == "cancel" || action.Label == "Return to map" || index(action.Label, "back to ") == 0 {
 			return action.Value
 		}
 	}
-	for _, item := range m.Items {
+	for _, item := range m.Body.Items {
 		if item.Type != Button || item.Disabled || item.Name != "action" || item.Value == "" {
 			continue
 		}
-		if item.Body == "back" || item.Body == "cancel" || item.Body == "return to map" || index(item.Body, "back to ") == 0 {
+		if item.Body == "back" || item.Body == "cancel" || item.Body == "Return to map" || index(item.Body, "back to ") == 0 {
 			return item.Value
 		}
 	}
-	for _, item := range m.Items {
+	for _, item := range m.Body.Items {
 		if item.Type == Button && !item.Disabled && item.Name == "action" && index(item.Value, "/sceneok ") == 0 {
 			return item.Value
 		}
@@ -429,4 +473,318 @@ func SuggestedQuitAction(m Grid, fallback string) string {
 		}
 	}
 	return fallback
+}
+
+// A "/choice GRID NAME PATCH" message changes one named part of a grid the
+// client already holds, so a part that changes (a count, a list, a badge)
+// is sent without the rest of the screen. The part takes the patch's place
+// whole: a choice (with the tables it places), found by its Name, unique
+// across the grid, tables included; or a tab, nav item or action, found by
+// its Key, unique among its kind. The client draws a change of paint alone (text its cell was
+// sized for with Reserve, color, checked, disabled, tooltip) in place, and
+// lays the grid out again for anything else, keeping focus, scrolling and
+// running embeds. A patch for a grid the client no longer holds, or one
+// that does not fit it, is dropped.
+
+// ChoicePatch is the value of a "/choice" message putting c in place of the
+// choice of its name in the grid named gridName. tables are the tables c
+// places and those under them; any it places but leaves out are kept from
+// the grid the client holds, so a list can move without each row sent
+// again. Tables it no longer places are dropped.
+func ChoicePatch(gridName string, c Choice, tables map[string]Table) string {
+	body := "{\"choice\":" + jsonenc(c)
+	if len(tables) > 0 {
+		body += ",\"tables\":" + jsonenc(tables)
+	}
+	return gridName + " " + c.Name + " " + body + "}"
+}
+
+// EncodedChoicePatch is ChoicePatch from a choice and tables already
+// encoded with jsonenc, so a piece many patches carry is encoded once.
+func EncodedChoicePatch(gridName string, name string, choiceJSON string, tableJSON map[string]string) string {
+	body := "{\"choice\":" + choiceJSON
+	if len(tableJSON) > 0 {
+		names := keys(tableJSON)
+		sort(names)
+		parts := []string{}
+		for _, tableName := range names {
+			parts = append(parts, jsonenc(tableName)+":"+tableJSON[tableName])
+		}
+		body += ",\"tables\":{" + join(parts, ",") + "}"
+	}
+	return gridName + " " + name + " " + body + "}"
+}
+
+// TabPatch is the value of a "/choice" message replacing the tab of t's
+// Key in the grid named gridName.
+func TabPatch(gridName string, t Tab) string {
+	return gridName + " " + t.Key + " {\"tab\":" + jsonenc(t) + "}"
+}
+
+// NavPatch is the value of a "/choice" message replacing the nav item of
+// n's Key in the grid named gridName.
+func NavPatch(gridName string, n NavItem) string {
+	return gridName + " " + n.Key + " {\"nav\":" + jsonenc(n) + "}"
+}
+
+// ActionPatch is the value of a "/choice" message replacing the action of
+// a's Key in the grid named gridName.
+func ActionPatch(gridName string, a ActionItem) string {
+	return gridName + " " + a.Key + " {\"action\":" + jsonenc(a) + "}"
+}
+
+// PartPatch cuts the choice named name out of m, a whole grid as its
+// screen builds it, as a "/choice" value for that grid: the choice and the
+// tables under it, but for those in kept (and what is under them), which
+// the client holds already. A screen builds its parts once; its first send
+// is the whole grid and every later change a PartPatch of the part that
+// changed. It is "" when m has no choice of that name.
+func PartPatch(m Grid, name string, kept map[string]bool) string {
+	c, ok := findPart(m, name)
+	if !ok {
+		return ""
+	}
+	tables := map[string]Table{}
+	for _, t := range tablesUnder(m, c, kept) {
+		tables[t] = m.Tables[t]
+	}
+	return ChoicePatch(m.Name, c, tables)
+}
+
+// findPart is the first choice named name in m: in its body, its frame,
+// or a table.
+func findPart(m Grid, name string) (Choice, bool) {
+	for _, c := range m.Body.Items {
+		if c.Name == name {
+			return c, true
+		}
+	}
+	for _, c := range m.Frame.Items {
+		if c.Name == name {
+			return c, true
+		}
+	}
+	for _, t := range m.Tables {
+		for _, c := range t.Items {
+			if c.Name == name {
+				return c, true
+			}
+		}
+	}
+	return Choice{}, false
+}
+
+// tablesUnder names the tables c places, when it is a TableRef, and every
+// table under those, leaving out those in skip and what is under them.
+func tablesUnder(m Grid, c Choice, skip map[string]bool) []string {
+	found := []string{}
+	seen := map[string]bool{}
+	stack := []Choice{c}
+	for len(stack) > 0 {
+		next := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if next.Type != TableRef || seen[next.Name] || skip[next.Name] {
+			continue
+		}
+		t, ok := m.Tables[next.Name]
+		if !ok {
+			continue
+		}
+		seen[next.Name] = true
+		found = append(found, next.Name)
+		stack = append(stack, t.Items...)
+	}
+	return found
+}
+
+// patchValue is a "/choice" patch as it travels.
+type patchValue struct {
+	Choice Choice           `json:"choice"`
+	Tables map[string]Table `json:"tables"`
+	Tab    Tab              `json:"tab"`
+	Nav    NavItem          `json:"nav"`
+	Action ActionItem       `json:"action"`
+}
+
+// Patched is m with the "/choice" value applied as the client applies it,
+// or why it does not fit m. A server's tests use it to check that the
+// patches it sends add up to the screen it would send whole.
+func Patched(m Grid, value string) (Grid, string) {
+	parts := split(value, " ")
+	if len(parts) < 3 || parts[0] != m.Name {
+		return m, "patch is not for grid " + m.Name
+	}
+	name := parts[1]
+	data := value[len(parts[0])+len(parts[1])+2:]
+	var p patchValue
+	if !isempty(jsondec(data, &p)) {
+		return m, "patch is not JSON"
+	}
+	switch {
+	case index(data, "{\"choice\":") == 0:
+		return patchedChoice(m, name, p.Choice, p.Tables)
+	case index(data, "{\"tab\":") == 0:
+		return patchedTab(m, name, p.Tab)
+	case index(data, "{\"nav\":") == 0:
+		return patchedNav(m, name, p.Nav)
+	case index(data, "{\"action\":") == 0:
+		return patchedAction(m, name, p.Action)
+	}
+	return m, "patch sets no part"
+}
+
+func patchedTab(m Grid, name string, next Tab) (Grid, string) {
+	names := []string{}
+	for _, item := range m.Tabs {
+		names = append(names, item.Key)
+	}
+	at, err := namedIndex(names, name, next.Key)
+	if !isempty(err) {
+		return m, err
+	}
+	m.Tabs = clone(m.Tabs)
+	m.Tabs[at] = next
+	return m, ""
+}
+
+func patchedNav(m Grid, name string, next NavItem) (Grid, string) {
+	names := []string{}
+	for _, item := range m.Nav {
+		names = append(names, item.Key)
+	}
+	at, err := namedIndex(names, name, next.Key)
+	if !isempty(err) {
+		return m, err
+	}
+	m.Nav = clone(m.Nav)
+	m.Nav[at] = next
+	return m, ""
+}
+
+func patchedAction(m Grid, name string, next ActionItem) (Grid, string) {
+	names := []string{}
+	for _, item := range m.Actions {
+		names = append(names, item.Key)
+	}
+	at, err := namedIndex(names, name, next.Key)
+	if !isempty(err) {
+		return m, err
+	}
+	m.Actions = clone(m.Actions)
+	m.Actions[at] = next
+	return m, ""
+}
+
+// namedIndex is where the one item keyed name is among names, or why there
+// is not exactly one; nextName must keep that key.
+func namedIndex(names []string, name string, nextName string) (int, string) {
+	if nextName != name {
+		return -1, "patch for " + name + " is named " + nextName
+	}
+	at := -1
+	for i, itemName := range names {
+		if itemName != name {
+			continue
+		}
+		if at >= 0 {
+			return -1, "more than one part is named " + name
+		}
+		at = i
+	}
+	if at < 0 {
+		return -1, "no part is named " + name
+	}
+	return at, ""
+}
+
+// bodyPart and framePart say a part is in the body or the frame rather than
+// a named table.
+const bodyPart = "(body)"
+const framePart = "(frame)"
+
+func patchedChoice(m Grid, name string, next Choice, tables map[string]Table) (Grid, string) {
+	if next.Name != name {
+		return m, "patch for " + name + " is named " + next.Name
+	}
+	// table is where the part is: bodyPart, framePart, or a table's name.
+	table, at, found := "", -1, 0
+	for i, c := range m.Body.Items {
+		if c.Name == name {
+			table, at, found = bodyPart, i, found+1
+		}
+	}
+	for i, c := range m.Frame.Items {
+		if c.Name == name {
+			table, at, found = framePart, i, found+1
+		}
+	}
+	for tableName, t := range m.Tables {
+		for i, c := range t.Items {
+			if c.Name == name {
+				table, at, found = tableName, i, found+1
+			}
+		}
+	}
+	if found != 1 {
+		return m, str(found) + " parts are named " + name
+	}
+	old := Choice{}
+	if table == bodyPart {
+		old = m.Body.Items[at]
+	} else if table == framePart {
+		old = m.Frame.Items[at]
+	} else {
+		old = m.Tables[table].Items[at]
+	}
+	owned := map[string]bool{}
+	for _, t := range tablesUnder(m, old, map[string]bool{}) {
+		owned[t] = true
+	}
+	for tableName := range tables {
+		if _, ok := m.Tables[tableName]; ok && !owned[tableName] {
+			return m, "patch table " + tableName + " belongs to another part"
+		}
+	}
+	out := m
+	out.Tables = map[string]Table{}
+	for tableName, t := range m.Tables {
+		out.Tables[tableName] = t
+	}
+	if table == bodyPart {
+		out.Body.Items = clone(m.Body.Items)
+		out.Body.Items[at] = next
+	} else if table == framePart {
+		out.Frame.Items = clone(m.Frame.Items)
+		out.Frame.Items[at] = next
+	} else {
+		t := out.Tables[table]
+		t.Items = clone(t.Items)
+		t.Items[at] = next
+		out.Tables[table] = t
+	}
+	for tableName, t := range tables {
+		out.Tables[tableName] = t
+	}
+	placed := map[string]bool{}
+	for _, t := range tablesUnder(out, next, map[string]bool{}) {
+		placed[t] = true
+	}
+	for tableName := range tables {
+		if !placed[tableName] {
+			return m, "patch table " + tableName + " is not placed"
+		}
+	}
+	for tableName := range owned {
+		if !placed[tableName] {
+			delete(out.Tables, tableName)
+		}
+	}
+	return out, ""
+}
+
+// DrawsCaps reports whether a choice's words draw in capitals, as the
+// client draws them: buttons and radios do unless MixedCase keeps them as
+// written, and Caps asks it of any choice.
+func DrawsCaps(c Choice) bool {
+	return c.Caps || (c.Type == Button || c.Type == Radio) && !c.MixedCase
 }

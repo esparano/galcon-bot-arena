@@ -81,14 +81,38 @@ func WashColor(color int) int {
 
 // ModeIcon names the pictogram for a game mode, so the mode reads before
 // its name does: ships nose to nose for 1v1, two pairs for 2v2, four
-// converging for ffa, a bolt for zap, shuffled arrows for any, and a grid
-// for every mode at once. Other modes have none.
+// converging for ffa, a bolt for zap, shuffled arrows for any, a grid for
+// every mode at once, and a crown for empires. Other modes have none.
 func ModeIcon(mode string) string {
 	switch mode {
 	case "1v1", "2v2", "ffa", "zap", "any", "all":
 		return "mode-" + mode
+	case "empires":
+		return "i-crown"
+	case "fog":
+		return "eye"
 	}
 	return ""
+}
+
+// ModeName is a game mode as players read it: 1v1, 2v2, FFA, Zap, Fog, Any. A
+// button or tab draws it in capitals by its own style.
+func ModeName(mode string) string {
+	switch mode {
+	case "1v1", "2v2":
+		return mode
+	case "ffa":
+		return "FFA"
+	case "zap":
+		return "Zap"
+	case "fog":
+		return "Fog"
+	case "any":
+		return "Any"
+	case "all":
+		return "All"
+	}
+	return mode
 }
 
 // Text is a passive bold label at one of the type scale's sizes.
@@ -185,9 +209,10 @@ func ColumnSizers(cells []Choice, y int) []Choice {
 }
 
 // unseen copies a cell as an undrawn placeholder that measures as the cell
-// does. It has no name or action, so it is never drawn, clicked, or sent
-// with the form.
+// does, its words in the case the cell draws them. It has no name or
+// action, so it is never drawn, clicked, or sent with the form.
 func unseen(cell Choice, y int) Choice {
+	cell.Caps = DrawsCaps(cell)
 	cell.Type, cell.Y = Hidden, y
 	cell.Name, cell.Value, cell.Tooltip = "", "", ""
 	return cell
@@ -236,15 +261,25 @@ func PageLabel(page int, pageSize int, total int) string {
 	return str(page*pageSize+1) + "-" + str(min((page+1)*pageSize, total)) + " / " + str(total)
 }
 
-// Menu is a centered stack of large, thumb-sized buttons that reads the same
-// held upright or sideways. Primary actions take the screen's attention.
-func Menu(m *Grid, name string, actions []ActionItem) {
+// Scenery is art over the whole screen, for a Grid's Frame: a table of
+// even cells, cells across and down, with each piece of art in the cell at
+// its X and Y, spanning its Cols and Rows. An empty last cell keeps every
+// row and column however the art falls.
+func Scenery(cells int, art []Choice) Table {
+	items := clone(art)
+	items = append(items, Choice{Type: Hidden, X: cells - 1, Y: cells - 1, Disabled: true, Ignore: true, Effect: "none"})
+	return Table{ExpandX: true, ExpandY: true, Even: true, Items: items}
+}
+
+// Menu makes the screen's body a centered stack of large, thumb-sized
+// buttons that reads the same held upright or sideways. Primary actions take
+// the screen's attention.
+func Menu(m *Grid, actions []ActionItem) {
 	menu := Table{RowGap: MenuGap}
 	for i, action := range actions {
 		menu.Items = append(menu.Items, MenuButton(action, i))
 	}
-	AddTable(m, name, menu)
-	m.Items = append(m.Items, Choice{Type: TableRef, Name: name, Cols: max(m.Cols, int(1)), Rows: max(m.Rows, int(1))})
+	m.Body = menu
 }
 
 // MenuButton is one thumb-sized button of a Menu, in row y.
@@ -271,9 +306,10 @@ func SurrenderAction() ActionItem {
 	return ActionItem{Label: "surrender", Icon: "surrender", Value: "\\surrender", Color: MenuGiveUpColor}
 }
 
-// MenuDebugRow adds an admin's result shortcuts as one row of small grey
-// buttons under menu's buttons, so they never pass for a player's choice.
-func MenuDebugRow(m *Grid, menu string, name string, actions []ActionItem) {
+// MenuDebugRow adds an admin's result shortcuts, the table name, as one row
+// of small grey buttons under the Menu's buttons, so they never pass for a
+// player's choice.
+func MenuDebugRow(m *Grid, name string, actions []ActionItem) {
 	row := Table{ExpandX: true}
 	for i, action := range actions {
 		button := MenuButton(action, 0)
@@ -283,9 +319,7 @@ func MenuDebugRow(m *Grid, menu string, name string, actions []ActionItem) {
 		row.Items = append(row.Items, button)
 	}
 	AddTable(m, name, row)
-	table := m.Tables[menu]
-	table.Items = append(table.Items, Choice{Type: TableRef, Name: name, Y: len(table.Items)})
-	m.Tables[menu] = table
+	m.Body.Items = append(m.Body.Items, Choice{Type: TableRef, Name: name, Y: len(m.Body.Items)})
 }
 
 // Trim keeps a name to limit characters so table columns stay narrow.

@@ -6,13 +6,16 @@ package mznet
 // Uses VEX's native neural-net builtins (matmul, transpose, layernorm, softmax, erf)
 // and zero-allocation scratch buffers so moves run smoothly in real time.
 
-var WF []float      // all linear weights unpacked in [in][out] row-major order
+var WLIN [][]float  // per-linear unpacked weights (empty for QKV & edge-bias layers stored in WQKV/WPPBIAS/WFPBIAS)
 var WQKV []float    // per-layer, per-attn (0=f2p, 1=p2p, 2=p2f), per-part (0=q,1=k,2=v), per-head [D][dh]
 var WPPBIAS []float // fused p2p edge bias weights [EH][LAYERS*HEADS]
 var WFPBIAS []float // fused p2f + f2p edge bias weights [EH][2*LAYERS*HEADS]
 var ONES []float
 var ready bool
-var initGrp int
+var initStarted bool
+var initLin int
+var initLinGrp int
+var initGlobalGrp int
 
 func Ready() bool { return ready }
 
@@ -22,123 +25,226 @@ func nOut(k int) int { return int(WLT[k*4+1]) }
 func wOff(k int) int { return int(WLT[k*4+2]) }
 func bOff(k int) int { return int(WLT[k*4+3]) }
 
-// Init unpacks up to `budget` 16-weight quantization groups per call; returns true when ready.
+func wpChar(pos int) int {
+	c := int(WP[pos])
+	if c > 92 {
+		c--
+	}
+	return c - 35
+}
+
+func wpByte(idx int) int {
+	t := int(idx / 3)
+	r := idx % 3
+	p := t * 4
+	c0 := wpChar(p)
+	c1 := wpChar(p + 1)
+	if r == 0 {
+		return c0 | ((c1 & 3) << 6)
+	}
+	c2 := wpChar(p + 2)
+	if r == 1 {
+		return (c1 >> 2) | ((c2 & 15) << 4)
+	}
+	c3 := wpChar(p + 3)
+	return (c2 >> 4) | (c3 << 2)
+}
+
+// Unload frees all unpacked weight and scratch buffers so another model can use
+// the VEX VM heap; calling Init() later unpacks cleanly from const WP again.
+func Unload() {
+	Cancel()
+	WLIN = [][]float{}
+	WQKV = []float{}
+	WPPBIAS = []float{}
+	WFPBIAS = []float{}
+	ONES = []float{}
+	HP = []float{}
+	HF = []float{}
+	HPN = []float{}
+	HFN = []float{}
+	ATT = []float{}
+	MLP = []float{}
+	QBUF = []float{}
+	KBUF = []float{}
+	VBUF = []float{}
+	SBUF = []float{}
+	EPP = []float{}
+	EPPH = []float{}
+	DPP = []float{}
+	EFP = []float{}
+	EFPH = []float{}
+	DFP = []float{}
+	DPF = []float{}
+	BPP = []float{}
+	BFP = []float{}
+	SOAPP = []float{}
+	SOAFP = []float{}
+	TMPP1 = []float{}
+	TMPP2 = []float{}
+	TMPF1 = []float{}
+	TMPF2 = []float{}
+	PPOL = []float{}
+	FPOL = []float{}
+	USEND = []float{}
+	VSEND = []float{}
+	SENDL = []float{}
+	URED = []float{}
+	VRED = []float{}
+	REDL = []float{}
+	SB1 = []float{}
+	SB2 = []float{}
+	SB3 = []float{}
+	RSB1 = []float{}
+	RSB2 = []float{}
+	RSB3 = []float{}
+	PASSIN = []float{}
+	PASSHB = []float{}
+	PASSOUT = []float{}
+	PCTH1 = []float{}
+	PCTH2 = []float{}
+	PCTH3 = []float{}
+	PCTH4 = []float{}
+	PCTEDGE = []float{}
+	PCTOUT = []float{}
+	MSVALIN = []float{}
+	MSGLOB = []float{}
+	MSTMPH1 = []float{}
+	MSTMPH2 = []float{}
+	MSTMPH3 = []float{}
+	MSPASSOUT = []float{}
+	MSTGTH = []float{}
+	MSTGTL = []float{}
+	MSENT = []float{}
+	MSENTPROD = []float{}
+	MSEXTRA = []float{}
+	MSSELH = []float{}
+	MSSELH2 = []float{}
+	MSSELH3 = []float{}
+	MSSELL = []float{}
+	MSHSEL = []float{}
+	MSSELBASE = []float{}
+	VALHBUF = []float{}
+	VALOUT = []float{}
+	OBS_EDGE_CACHE = []float{}
+	OBS_CACHE_P = 0
+	OBS_CACHE_PX = []float{}
+	OBS_CACHE_PY = []float{}
+	OBS_CACHE_PR = []float{}
+	ready = false
+	initStarted = false
+	initLin = 0
+	initLinGrp = 0
+	initGlobalGrp = 0
+}
+
+// Init unpacks up to `budget` 16-weight quantization groups per call directly into
+// WQKV/WPPBIAS/WFPBIAS/WLIN (avoiding duplicate QKV storage); returns true when ready.
 func Init(budget int) bool {
 	if ready {
 		return true
 	}
-	if len(WF) == 0 {
-		WF = make([]float, WTOTAL)
-		initGrp = 0
-	}
 	nLayers := nLinear()
-	// Find current layer/group cursor via total groups processed
+	dh := int(D / HEADS)
+	lh := LAYERS * HEADS
+	if !initStarted {
+		WQKV = make([]float, LAYERS*3*3*HEADS*D*dh)
+		WPPBIAS = make([]float, EH*lh)
+		WFPBIAS = make([]float, EH*2*lh)
+		WLIN = make([][]float, nLayers)
+		initStarted = true
+		initLin = 0
+		initLinGrp = 0
+		initGlobalGrp = 0
+	}
 	done := 0
-	// Walk layers once on first call or use cursor
-	if len(grpLayer) == 0 {
-		grpLayer = make([]int, len(WSC))
-		grpBase = make([]int, len(WSC))
-		grpLen = make([]int, len(WSC))
-		g := 0
-		for k := 0; k < nLayers; k++ {
-			ni, no := nIn(k), nOut(k)
-			cnt := ni * no
-			wo := wOff(k)
-			ng := (cnt + GSIZE - 1) / GSIZE
-			for b := 0; b < ng; b++ {
-				grpLayer[g] = k
-				grpBase[g] = wo + b*GSIZE
-				rem := cnt - b*GSIZE
-				if rem > GSIZE {
-					rem = GSIZE
+	for initLin < nLayers && done < budget {
+		k := initLin
+		ni, no := nIn(k), nOut(k)
+		cnt := ni * no
+		wo := wOff(k)
+		ng := (cnt + GSIZE - 1) / GSIZE
+
+		// Classify whether linear k packs directly into WQKV, WPPBIAS, WFPBIAS, or WLIN[k]
+		kind := 0 // 0=WLIN[k], 1=WQKV, 2=WPPBIAS, 3=WFPBIAS(p2f), 4=WFPBIAS(f2p)
+		lIdx, attnKind, partBase := 0, 0, 0
+		if k >= 6 && k < 6+LAYERS*15 {
+			lIdx = int((k - 6) / 15)
+			sub := (k - 6) % 15
+			if sub == 0 {
+				kind, attnKind, partBase = 1, 0, 0
+			} else if sub == 1 {
+				kind, attnKind, partBase = 1, 0, 1
+			} else if sub == 2 {
+				kind = 4
+			} else if sub == 4 {
+				kind, attnKind, partBase = 1, 1, 0
+			} else if sub == 5 {
+				kind = 2
+			} else if sub == 9 {
+				kind, attnKind, partBase = 1, 2, 0
+			} else if sub == 10 {
+				kind, attnKind, partBase = 1, 2, 1
+			} else if sub == 11 {
+				kind = 3
+			}
+		}
+		if kind == 0 && len(WLIN[k]) == 0 {
+			WLIN[k] = make([]float, cnt)
+		}
+
+		for initLinGrp < ng && done < budget {
+			sc := WSC[initGlobalGrp]
+			off0 := initLinGrp * GSIZE
+			rem := cnt - off0
+			if rem > GSIZE {
+				rem = GSIZE
+			}
+			for e := 0; e < rem; e++ {
+				off := off0 + e
+				val := (float(wpByte(wo+off)) - 128.0) * sc
+				if kind == 0 {
+					WLIN[k][off] = val
+				} else if kind == 1 {
+					i := int(off / no)
+					col := off % no
+					p := int(col / D)
+					inP := col % D
+					hd := int(inP / dh)
+					j := inP % dh
+					WQKV[qkvOff(lIdx, attnKind, partBase+p, hd)+i*dh+j] = val
+				} else if kind == 2 {
+					r := int(off / HEADS)
+					c := off % HEADS
+					WPPBIAS[r*lh+lIdx*HEADS+c] = val
+				} else if kind == 3 {
+					r := int(off / HEADS)
+					c := off % HEADS
+					WFPBIAS[r*2*lh+lIdx*HEADS+c] = val
+				} else {
+					r := int(off / HEADS)
+					c := off % HEADS
+					WFPBIAS[r*2*lh+(LAYERS+lIdx)*HEADS+c] = val
 				}
-				grpLen[g] = rem
-				g++
 			}
+			initLinGrp++
+			initGlobalGrp++
+			done++
+		}
+		if initLinGrp >= ng {
+			initLin++
+			initLinGrp = 0
 		}
 	}
-	totalG := len(WSC)
-	for initGrp < totalG && done < budget {
-		sc := WSC[initGrp]
-		base := grpBase[initGrp]
-		cnt := grpLen[initGrp]
-		for e := 0; e < cnt; e++ {
-			idx := base + e
-			p := WP[int(idx/3)]
-			r := idx % 3
-			v := 0.0
-			if r == 0 {
-				v = p % 256
-			} else if r == 1 {
-				v = floor(p/256) % 256
-			} else {
-				v = floor(p / 65536)
-			}
-			WF[idx] = (v - 128) * sc
-		}
-		initGrp++
-		done++
-	}
-	if initGrp >= totalG {
-		arrange()
-		WP = []float{}
-		grpLayer = []int{}
-		grpBase = []int{}
-		grpLen = []int{}
+	if initLin >= nLayers {
 		ready = true
 	}
 	return ready
 }
 
-var grpLayer []int
-var grpBase []int
-var grpLen []int
-
 func qkvOff(l, attnKind, part, hd int) int {
 	dh := int(D / HEADS)
 	return (((l*3+attnKind)*3+part)*HEADS + hd) * D * dh
-}
-
-func arrange() {
-	dh := int(D / HEADS)
-	lh := LAYERS * HEADS
-	WQKV = make([]float, LAYERS*3*3*HEADS*D*dh)
-	WPPBIAS = make([]float, EH*lh)
-	WFPBIAS = make([]float, EH*2*lh)
-	for l := 0; l < LAYERS; l++ {
-		kb := 6 + l*15
-		// 0: attn_f2p (q_proj=kb+0 [D,D], kv_proj=kb+1 [D,2D], eb=kb+2 [EH,HEADS])
-		copySplitHeads(WF[wOff(kb):wOff(kb)+D*D], D, 1, l, 0, 0)
-		copySplitHeads(WF[wOff(kb+1):wOff(kb+1)+D*2*D], 2*D, 2, l, 0, 1)
-		// 1: attn_p2p (qkv=kb+4 [D,3D], eb=kb+5 [EH,HEADS])
-		copySplitHeads(WF[wOff(kb+4):wOff(kb+4)+D*3*D], 3*D, 3, l, 1, 0)
-		// 2: attn_p2f (q_proj=kb+9 [D,D], kv_proj=kb+10 [D,2D], eb=kb+11 [EH,HEADS])
-		copySplitHeads(WF[wOff(kb+9):wOff(kb+9)+D*D], D, 1, l, 2, 0)
-		copySplitHeads(WF[wOff(kb+10):wOff(kb+10)+D*2*D], 2*D, 2, l, 2, 1)
-
-		// Pack fused edge bias weights: WPPBIAS[r, l*H+hd], WFPBIAS[r, p2f:l*H+hd | f2p:(L+l)*H+hd]
-		wpp := wOff(kb + 5)
-		wp2f := wOff(kb + 11)
-		wf2p := wOff(kb + 2)
-		for r := 0; r < EH; r++ {
-			copy(WPPBIAS[r*lh+l*HEADS:r*lh+(l+1)*HEADS], WF[wpp+r*HEADS:wpp+(r+1)*HEADS])
-			copy(WFPBIAS[r*2*lh+l*HEADS:r*2*lh+(l+1)*HEADS], WF[wp2f+r*HEADS:wp2f+(r+1)*HEADS])
-			copy(WFPBIAS[r*2*lh+(LAYERS+l)*HEADS:r*2*lh+(LAYERS+l+1)*HEADS], WF[wf2p+r*HEADS:wf2p+(r+1)*HEADS])
-		}
-	}
-}
-
-func copySplitHeads(w []float, totalOut, nParts, l, attnKind, partBase int) {
-	dh := int(D / HEADS)
-	for p := 0; p < nParts; p++ {
-		for hd := 0; hd < HEADS; hd++ {
-			at := qkvOff(l, attnKind, partBase+p, hd)
-			for i := 0; i < D; i++ {
-				c := i*totalOut + p*D + hd*dh
-				copy(WQKV[at+i*dh:at+i*dh+dh], w[c:c+dh])
-			}
-		}
-	}
 }
 
 // ---------------------------------------------------------------- primitives
@@ -159,12 +265,12 @@ func ones(n int) {
 
 func linear(k int, y, x []float, n int) {
 	ni, no := nIn(k), nOut(k)
-	copy(y, matmul(x, WF[wOff(k):wOff(k)+ni*no], n, ni, no)+matmul(ONES[0:n], WB[bOff(k):bOff(k)+no], n, 1, no))
+	copy(y, matmul(x, WLIN[k], n, ni, no)+matmul(ONES[0:n], WB[bOff(k):bOff(k)+no], n, 1, no))
 }
 
 func linearNoBias(k int, y, x []float, n int) {
 	ni, no := nIn(k), nOut(k)
-	copy(y, matmul(x, WF[wOff(k):wOff(k)+ni*no], n, ni, no))
+	copy(y, matmul(x, WLIN[k], n, ni, no))
 }
 
 func layernormInto(lnIdx int, y, x []float, rows int) {
@@ -394,7 +500,7 @@ func Stages() int { return LAYERS + 2 }
 
 func StageCost(k int) int {
 	T := fP + fFown + fFene
-	return 12 + T*T/60 + 0*k
+	return 3 + T*T/300 + 0*k
 }
 
 func Begin(
@@ -630,7 +736,7 @@ func runAttn(l, attnKind, outLinIdx, nq, nk int, qIn, kvIn, biasHeads, dist []fl
 
 	// Start with out_proj bias broadcast across nq rows
 	copy(att, matmul(ONES[0:nq], WB[bOff(outLinIdx):bOff(outLinIdx)+D], nq, 1, D))
-	woBase := wOff(outLinIdx)
+	wOut := WLIN[outLinIdx]
 	slopeBase := (l*3 + attnKind) * HEADS
 
 	for hd := 0; hd < HEADS; hd++ {
@@ -650,8 +756,8 @@ func runAttn(l, attnKind, outLinIdx, nq, nk int, qIn, kvIn, biasHeads, dist []fl
 			copy(s, matmul(q, transpose(k, nk, dh), nq, dh, nk)+(ebH-sl*dist))
 		}
 		copy(s, softmax(s, nq, nk))
-		wo := woBase + hd*dh*D
-		copy(att, att+matmul(matmul(s, v, nq, nk, dh), WF[wo:wo+dh*D], nq, dh, D))
+		wo := hd * dh * D
+		copy(att, att+matmul(matmul(s, v, nq, nk, dh), wOut[wo:wo+dh*D], nq, dh, D))
 	}
 }
 

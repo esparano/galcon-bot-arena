@@ -17,6 +17,7 @@ import (
 	"bridge"
 	"classic"
 	"galcon"
+	"gen86soup4"
 	"grid"
 	"hello"
 	"mznet"
@@ -81,12 +82,13 @@ const (
 	// both sides' totals. It plays with free hands, as the full net does.
 	SideNoCounts = 6
 	// GalconZero & external bridge bots
-	SideMzVex      = 7  // GalconZero v0.7.4 (pure VEX with 1-tick K=4 value reranker, standalone)
-	SideMzMcts     = 8  // GalconZero v0.7.4 (14-sim <=50ms Gumbel MCTS via bridge)
-	SideGen6       = 9  // AClaybrook Gen 6.5 Pure (via bridge)
-	SideGen6Search = 10 // AClaybrook Gen 6.5 Search (via bridge)
-	SideHiveMind   = 11 // galcon-bot-arena HiveMind (via bridge)
-	SideArena      = 12 // Any galcon-bot-arena bot named in ARENA BOT (via bridge)
+	SideMzVex    = 7  // GalconZero v0.7.4 K4 (pure VEX 1-tick K=4 value reranker, standalone)
+	SideMzMcts   = 8  // GalconZero v0.7.4 (MCTS via bridge)
+	SideHiveMind = 11 // galcon-bot-arena HiveMind (via bridge)
+	SideArena    = 12 // Any galcon-bot-arena bot named in ARENA BOT (via bridge)
+	SideMzPure   = 13 // GalconZero v0.7.4 Pure (0-sim raw policy, pure VEX standalone)
+	SideMz50ms   = 14 // GalconZero v0.7.4 50ms (14-sim Sampled Gumbel MCTS, pure VEX standalone)
+	SideSoup4    = 15 // AClaybrook Gen 8.6 Soup4 Pure (pure VEX standalone, <=32 planets)
 )
 
 // LimitedText is what the menu says about the limited net, and LimitedTip the
@@ -101,11 +103,12 @@ const LimitedTip = "A second neural net that plays with tied hands. Each order s
 const NoCountsText = "NO-COUNTS NET: READS NO SHIP COUNTS, ONLY BOTH SIDES' TOTALS"
 const NoCountsTip = "A third neural net that plays without reading ship counts. It does not see how many ships are on any planet or in any fleet, its own or yours: only each side's total. It still sees who owns what, where fleets are and where they are heading. It is much weaker than NEURAL NET."
 
-const MzText = "GALCONZERO v0.7.4: STANDALONE PURE-VEX v6 ENTITY TRANSFORMER + 1-TICK VALUE RERANKER (NO BRIDGE)"
-const MzVexTip = "GalconZero v0.7.4 (v6 76ch): Multi-Select Entity Transformer with built-in 1-tick K=4 value-head reranker + opponent lookahead (~32 ms/move pure VEX, no external bridge needed)."
-const MzMctsTip = "GalconZero v0.7.4 (MCTS-14 <=50ms): 14-sim Sampled Gumbel MCTS (K=4, m=4, c_scale=0.5, <=50 ms/move CPU; ~2369 Elo @ 50-sim; requires g3_mod/start_bridge.ps1)."
-const Gen6Tip = "AClaybrook Gen 6.5 Pure neural bot (requires g3_mod/start_bridge.ps1)."
-const Gen6SearchTip = "AClaybrook Gen 6.5 Search neural bot (requires g3_mod/start_bridge.ps1)."
+const MzText = "PURE VEX (NO BRIDGE): GALCONZERO PURE (0-SIM), GALCONZERO K4 (RERANK), GALCONZERO 50MS (14-SIM MCTS), & GEN 8.6 SOUP4"
+const MzPureTip = "GalconZero v0.7.4 Pure (0-sim raw policy): fastest standalone pure-VEX v6 Entity Transformer (~2-4 ms/move, no bridge)."
+const MzVexTip = "GalconZero v0.7.4 K4: standalone pure-VEX v6 Entity Transformer + 1-tick K=4 value-head reranker + opponent reply (~7-14 ms/move, no bridge)."
+const Mz50msTip = "GalconZero v0.7.4 50ms (S=14 MCTS): standalone pure-VEX 14-sim Sampled Gumbel MCTS (K=4, m=4, c_scale=0.5, ~30-43 ms/move staged across frames, no bridge)."
+const Soup4Tip = "AClaybrook Gen 8.6 Soup4 Pure (92bbc26, 4L/128d 1.08M): standalone pure-VEX Relational Transformer (~16-54 ms/move, <=32 planets, no bridge)."
+const MzMctsTip = "GalconZero v0.7.4 via Bridge: external Python/C++ MCTS (requires g3_mod/start_bridge.ps1)."
 const HiveMindTip = "galcon-bot-arena HiveMind heuristic bot (requires g3_mod/start_bridge.ps1)."
 const ArenaTip = "Any galcon-bot-arena bot named in the ARENA BOT box below (requires g3_mod/start_bridge.ps1)."
 
@@ -115,22 +118,32 @@ func isNet(side int) bool {
 	return side == SideNet || side == SideLimited || side == SideNoCounts
 }
 
+func isMzVexSide(side int) bool {
+	return side == SideMzPure || side == SideMzVex || side == SideMz50ms
+}
+
+func mzModeForSide(side int) int {
+	if side == SideMzPure {
+		return mznet.ModePure
+	}
+	if side == SideMz50ms {
+		return mznet.ModeMcts50ms
+	}
+	return mznet.ModeRerank
+}
+
 func isBridgeSide(side int) bool {
-	return side == SideMzMcts || side == SideGen6 || side == SideGen6Search || side == SideHiveMind || side == SideArena
+	return side == SideMzMcts || side == SideHiveMind || side == SideArena
 }
 
 func isRateLimitedSide(side int) bool {
-	return isNet(side) || side == SideMzVex || isBridgeSide(side)
+	return isNet(side) || isMzVexSide(side) || side == SideSoup4 || isBridgeSide(side)
 }
 
 func bridgeKey(side int) string {
 	switch side {
 	case SideMzMcts:
 		return "mz_mcts"
-	case SideGen6:
-		return "gen6_pure"
-	case SideGen6Search:
-		return "gen6_search"
 	case SideHiveMind:
 		return "arena:hivemind"
 	case SideArena:
@@ -167,9 +180,9 @@ func menuSides(blue bool) []int {
 		sides = append(sides, SideNoCounts)
 	}
 	return append(sides,
-		SideMzVex, SideMzMcts, SideGen6,
+		SideMzPure, SideMzVex, SideMz50ms, SideSoup4,
 		SideWaffle, SideSparky, SideSparkyN,
-		SideGen6Search, SideHiveMind, SideArena,
+		SideMzMcts, SideHiveMind, SideArena,
 	)
 }
 
@@ -188,14 +201,16 @@ func SideName(side int) string {
 		return "limited net"
 	case SideNoCounts:
 		return "no-counts net"
+	case SideMzPure:
+		return "galconzero pure"
 	case SideMzVex:
-		return "galconzero"
+		return "galconzero k4"
+	case SideMz50ms:
+		return "galconzero 50ms"
+	case SideSoup4:
+		return "gen 8.6 soup4"
 	case SideMzMcts:
-		return "galconzero mcts"
-	case SideGen6:
-		return "gen 6.5"
-	case SideGen6Search:
-		return "gen 6.5+"
+		return "gz bridge"
 	case SideHiveMind:
 		return "hivemind"
 	case SideArena:
@@ -222,14 +237,16 @@ func SideLabel(side int) string {
 		return "LIMITED NET"
 	case SideNoCounts:
 		return "NO-COUNTS NET"
+	case SideMzPure:
+		return "GALCONZERO PURE"
 	case SideMzVex:
-		return "GALCONZERO"
+		return "GALCONZERO K4"
+	case SideMz50ms:
+		return "GALCONZERO 50MS"
+	case SideSoup4:
+		return "GEN 8.6 SOUP4"
 	case SideMzMcts:
-		return "GALCONZERO MCTS"
-	case SideGen6:
-		return "GEN 6.5"
-	case SideGen6Search:
-		return "GEN 6.5+"
+		return "GZ BRIDGE"
 	case SideHiveMind:
 		return "HIVEMIND"
 	case SideArena:
@@ -253,14 +270,16 @@ func SideKey(side int) string {
 		return "netlim"
 	case SideNoCounts:
 		return "netns"
+	case SideMzPure:
+		return "mzpure"
 	case SideMzVex:
 		return "mzvex"
+	case SideMz50ms:
+		return "mz50ms"
+	case SideSoup4:
+		return "soup4"
 	case SideMzMcts:
 		return "mzmcts"
-	case SideGen6:
-		return "gen6"
-	case SideGen6Search:
-		return "gen6s"
 	case SideHiveMind:
 		return "hivemind"
 	case SideArena:
@@ -291,14 +310,16 @@ func sideOf(key string, fallback int) int {
 			return SideNoCounts
 		}
 		return SideNet
+	case "mzpure":
+		return SideMzPure
 	case "mzvex":
 		return SideMzVex
+	case "mz50ms":
+		return SideMz50ms
+	case "soup4":
+		return SideSoup4
 	case "mzmcts":
 		return SideMzMcts
-	case "gen6":
-		return SideGen6
-	case "gen6s":
-		return SideGen6Search
 	case "hivemind":
 		return SideHiveMind
 	case "arena":
@@ -372,9 +393,15 @@ var BluePlayer, RedPlayer classic.Player
 
 // NNReady is true once Waffle's default network weights are unpacked.
 var NNReady bool
+var NNWanted = true
 
-// MZReady is true once MiniZero's Entity Transformer weights are unpacked.
+// MZReady is true once MiniZero's Entity Transformer weights are unpacked (loaded on demand).
 var MZReady bool
+var MZWanted bool
+
+// Soup4Ready is true once Gen 8.6 Soup4 Pure-VEX weights are unpacked (loaded on demand).
+var Soup4Ready bool
+var Soup4Wanted bool
 
 // Room is everything the room remembers between ticks.
 type Room struct {
@@ -497,15 +524,23 @@ func Tick(dt float) {
 	// the room starts (49 ticks, about 0.8 s), the limited and the no-counts
 	// net when a match first seats them (startGalcon asks; 49 ticks each).
 	// With nothing left to unpack the call returns at once.
-	nn.Init(400)
-	if !NNReady && nn.Ready() {
-		NNReady = true
-		println("nnarcade: network ready")
+	if NNWanted {
+		nn.Init(800)
+		if !NNReady && nn.Ready() {
+			NNReady = true
+			println("nnarcade: network ready")
+		}
 	}
-	if !MZReady {
-		MZReady = mznet.Init(400)
+	if !MZReady && MZWanted {
+		MZReady = mznet.Init(2000)
 		if MZReady {
 			println("nnarcade: mznet ready (" + mznet.MODEL_LABEL + ")")
+		}
+	}
+	if !Soup4Ready && Soup4Wanted {
+		Soup4Ready = gen86soup4.Init(2000)
+		if Soup4Ready {
+			println("nnarcade: gen86soup4 ready (" + gen86soup4.MODEL_LABEL + ")")
 		}
 	}
 	var msg galcon.Message
@@ -750,7 +785,6 @@ func MenuGrid(bestTime float) grid.Grid {
 	m := grid.Grid{
 		Name: "menu", Title: "GALCON BOT ARENA", Effect: "zoomRow",
 		Quit: "/quit", QuitKind: "back", QuitLabel: "EXIT",
-		Cols: 12, Rows: 12,
 	}
 	for i, t := range MenuTabs {
 		m.Tabs = append(m.Tabs, grid.Tab{Label: MenuTabLabels[i], Value: tabAction(t), Icon: MenuTabIcons[i]})
@@ -790,9 +824,9 @@ func playersTab(m *grid.Grid, bestTime float) {
 	if nn.HasNoCounts() {
 		notes = append(notes, menuNote(NoCountsText))
 	}
-	bridgeStatus := "BRIDGE: OFFLINE (RUN g3_mod/start_bridge.ps1 FOR GALCONZERO MCTS / GEN 6.5 / HIVEMIND / ARENA)"
+	bridgeStatus := "BRIDGE: OFFLINE (RUN g3_mod/start_bridge.ps1 FOR GZ BRIDGE / HIVEMIND / ARENA)"
 	if bridge.Online() {
-		bridgeStatus = "BRIDGE: ONLINE (GALCONZERO MCTS / GEN 6.5 / GEN 6.5+ / HIVEMIND / ARENA READY)"
+		bridgeStatus = "BRIDGE: ONLINE (GZ BRIDGE / HIVEMIND / ARENA READY)"
 	}
 	notes = append(notes, menuNote(bridgeStatus))
 	if bestTime > 0 {
@@ -808,10 +842,10 @@ func playersTab(m *grid.Grid, bestTime float) {
 	menuPage(m, rows)
 }
 
-// isRightColSide places classic bots and secondary bridge bots in the right
-// column of a side's panel so both columns stay balanced (6 rows each).
+// isRightColSide places classic bots and external bridge bots in the right
+// column of a side's panel so standalone pure-VEX nets stay on the left.
 func isRightColSide(side int) bool {
-	return classicKind(side) != 0 || side == SideGen6Search || side == SideHiveMind || side == SideArena
+	return classicKind(side) != 0 || isBridgeSide(side)
 }
 
 // sidePanel registers a side's panel as the table name: its choices of
@@ -859,14 +893,16 @@ func sideChoice(name string, side, x, y int, checked bool, accent int) []grid.Ch
 		tip = LimitedTip
 	case SideNoCounts:
 		tip = NoCountsTip
+	case SideMzPure:
+		tip = MzPureTip
 	case SideMzVex:
 		tip = MzVexTip
+	case SideMz50ms:
+		tip = Mz50msTip
+	case SideSoup4:
+		tip = Soup4Tip
 	case SideMzMcts:
 		tip = MzMctsTip
-	case SideGen6:
-		tip = Gen6Tip
-	case SideGen6Search:
-		tip = Gen6SearchTip
 	case SideHiveMind:
 		tip = HiveMindTip
 	case SideArena:
@@ -955,7 +991,7 @@ func panelPair(m *grid.Grid, name string, left string, leftAccent int, right str
 	l := grid.PanelRef(left, 0, 0, 1, leftAccent)
 	r := grid.PanelRef(right, 1, 0, 1, rightAccent)
 	l.Grow, r.Grow = 1, 1
-	grid.AddTable(m, name, grid.Table{Split: true, RowGap: grid.SectionGap, Items: []grid.Choice{l, r}})
+	grid.AddTable(m, name, grid.Table{Layout: grid.Split, RowGap: grid.SectionGap, Items: []grid.Choice{l, r}})
 	return grid.Choice{Type: grid.TableRef, Name: name, Grow: 1}
 }
 
@@ -1018,8 +1054,7 @@ func menuPage(m *grid.Grid, rows []grid.Choice) {
 		rows[i].Y = i
 		grows = grows || rows[i].Grow > 0
 	}
-	grid.AddTable(m, "page", grid.Table{ExpandX: true, ExpandY: grows, RowGap: grid.SectionGap, Items: rows})
-	m.Items = append(m.Items, grid.Choice{Type: grid.TableRef, Name: "page", Cols: m.Cols, Rows: m.Rows})
+	m.Body = grid.Table{ExpandX: true, ExpandY: grows, RowGap: grid.SectionGap, Items: rows}
 }
 
 // readOptions takes the menu's settings from a form: PLAY's, or a tab's when
@@ -1141,7 +1176,6 @@ func LimitSecs() float {
 func pauseGrid() grid.Grid {
 	m := grid.Grid{
 		Name: "pause", Effect: "zoomRow", Fade: true,
-		Cols: 12, Rows: 12,
 		Quit: "\\menu", QuitResume: "\\resume", QuitKind: "back", QuitLabel: "MENU",
 	}
 	seedVal := ""
@@ -1195,62 +1229,75 @@ func pauseGrid() grid.Grid {
 	menu.Items = append(menu.Items, grid.MenuButton(
 		grid.ActionItem{Label: "menu", Icon: "list", Value: "\\menu", Color: grid.MenuChoiceColor}, y,
 	))
-	grid.AddTable(&m, "pause-menu", menu)
-	m.Items = append(m.Items, grid.Choice{
-		Type: grid.TableRef, Name: "pause-menu", Cols: max(m.Cols, int(1)), Rows: max(m.Rows, int(1)),
-	})
+	m.Body = menu
 	return m
 }
 
 // ResultsGrid shows how a game ended, with the best so far.
 func ResultsGrid(title, body, best, again string) grid.Grid {
-	return grid.Grid{
+	m := grid.Grid{
 		Name: "results", Title: title, Effect: "zoomRow",
 		Quit: "/menu", QuitKind: "back", QuitLabel: "MENU",
-		Cols: 12, Rows: 12,
-		Items: []grid.Choice{
-			{Type: grid.Label, X: 0, Y: 1, Cols: 12, Rows: 5, Body: body, Size: 48},
-			Caption(best, 6),
-			{
-				Type: grid.Button, X: 3, Y: 8, Cols: 6, Rows: 2,
-				Name: "action", Value: again, Body: "PLAY AGAIN", Icon: "play",
-				Color: grid.ColorAlpha, Border: true, Attention: true,
-			},
-		},
 	}
+	menuPage(&m, []grid.Choice{
+		{Type: grid.Label, Body: body, Size: 48},
+		Caption(best, 0),
+		{
+			Type: grid.Button, Name: "action", Value: again, Body: "PLAY AGAIN", Icon: "play",
+			Color: grid.ColorAlpha, Border: true, Attention: true,
+			Size: grid.MenuButtonSize, MinWidth: grid.MenuButtonWidth, MinHeight: grid.MenuButtonHeight,
+		},
+	})
+	return m
 }
 
 // GalconResultsGrid shows how a 1v1 Galcon match ended, with an editable map
 // seed box (pre-filled with the map just played) and buttons to retry/play
 // that seed or start a fresh random seed.
 func GalconResultsGrid(title, body, best string, seed int) grid.Grid {
-	return grid.Grid{
+	m := grid.Grid{
 		Name: "results", Title: title, Effect: "zoomRow",
 		Quit: "/menu", QuitKind: "back", QuitLabel: "MENU",
-		Cols: 12, Rows: 12,
+	}
+	seedRow := grid.Table{
+		ExpandX: true,
 		Items: []grid.Choice{
-			{Type: grid.Label, X: 0, Y: 1, Cols: 12, Rows: 4, Body: body, Size: 48},
-			Caption(best, 5),
 			{
 				Type: grid.Label, Body: "SEED:", Align: 1, NoWrap: true,
-				X: 1, Y: 6, Cols: 2, Rows: 2, Size: 14, Color: grid.ColorGamma, Disabled: true,
+				X: 0, Y: 0, Size: grid.BodySize, Bold: true, Color: grid.ColorGamma, Disabled: true,
 			},
 			{
 				Type: grid.Input, Name: "seed", Value: str(seed), Length: 16,
-				X: 3, Y: 6, Cols: 7, Rows: 2, Size: 16, Color: grid.ColorGamma, Border: true,
-			},
-			{
-				Type: grid.Button, X: 1, Y: 9, Cols: 5, Rows: 2,
-				Name: "action", Value: "/retry", Body: "RETRY SEED", Icon: "replay",
-				Color: grid.ColorBeta, Border: true,
-			},
-			{
-				Type: grid.Button, X: 6, Y: 9, Cols: 5, Rows: 2,
-				Name: "action", Value: "/newseed", Body: "NEW SEED", Icon: "play",
-				Color: grid.ColorAlpha, Border: true, Attention: true,
+				X: 1, Y: 0, Grow: 1, Size: grid.BodySize, Color: grid.ColorGamma, Border: true,
 			},
 		},
 	}
+	grid.AddTable(&m, "results-seed", seedRow)
+	btns := grid.Table{
+		Layout: grid.Split, RowGap: grid.SectionGap,
+		Items: []grid.Choice{
+			{
+				Type: grid.Button, Grow: 1,
+				Name: "action", Value: "/retry", Body: "RETRY SEED", Icon: "replay",
+				Color: grid.ColorBeta, Border: true,
+				Size: grid.MenuButtonSize, MinWidth: grid.MenuButtonWidth, MinHeight: grid.MenuButtonHeight,
+			},
+			{
+				Type: grid.Button, Grow: 1,
+				Name: "action", Value: "/newseed", Body: "NEW SEED", Icon: "play",
+				Color: grid.ColorAlpha, Border: true, Attention: true,
+				Size: grid.MenuButtonSize, MinWidth: grid.MenuButtonWidth, MinHeight: grid.MenuButtonHeight,
+			},
+		},
+	}
+	grid.AddTable(&m, "results-btns", btns)
+	menuPage(&m, []grid.Choice{
+		{Type: grid.Label, Body: body, Size: 48},
+		Caption(best, 0),
+		{Type: grid.TableRef, Name: "results-seed", MinWidth: grid.MenuButtonWidth},
+		{Type: grid.TableRef, Name: "results-btns"},
+	})
+	return m
 }
 
 // --- seed helpers ------------------------------------------------------------
@@ -1351,10 +1398,9 @@ func NibblesGrid(game int) grid.Grid {
 	return grid.Grid{
 		Name: "nibbles", Title: "NIBBLES", Effect: "zoomRow",
 		Quit: "/menu", QuitKind: "back", QuitLabel: "MENU",
-		Cols: 12, Rows: 12,
-		Items: []grid.Choice{
-			{Type: grid.Custom, Name: "nibbles", Frame: true, X: 0, Y: 1, Cols: 12, Rows: 11, Embed: "nibbles?game=" + str(game), Ignore: true},
-		},
+		Body: grid.Table{ExpandX: true, ExpandY: true, Items: []grid.Choice{
+			{Type: grid.Custom, Name: "nibbles", Embed: "nibbles?game=" + str(game), Ignore: true},
+		}},
 	}
 }
 
@@ -1419,14 +1465,56 @@ func startGalcon() {
 	R.TakeOver = 0
 	nn.Cancel()
 	mznet.Cancel()
+	gen86soup4.Reset()
 	bridge.CancelAll()
 	// the nets this match seats: the limited and the no-counts net are
 	// unpacked the first time a match needs them, over the next ticks (Tick),
 	// which the countdown usually covers; until then that side waits
+	needsNet := false
+	needsMz := false
+	needsSoup4 := false
 	for _, side := range []int{R.Blue, R.Red} {
 		if isNet(side) {
-			nn.Want(netPlayer(side))
+			needsNet = true
 		}
+		if isMzVexSide(side) {
+			needsMz = true
+		}
+		if side == SideSoup4 {
+			needsSoup4 = true
+		}
+	}
+	// Unload any unseated large networks BEFORE enabling newly seated ones so
+	// every 1v1 pairing (including Watch matches like GZ-50ms vs Soup4) stays
+	// comfortably within VEX's 16 MB live-heap allowance.
+	if !needsNet && needsSoup4 && (NNReady || NNWanted) {
+		nn.Unload()
+		NNReady = false
+		NNWanted = false
+	}
+	if !needsMz && (MZReady || MZWanted) {
+		mznet.Unload()
+		MZReady = false
+		MZWanted = false
+	}
+	if !needsSoup4 && (Soup4Ready || Soup4Wanted) {
+		gen86soup4.Unload()
+		Soup4Ready = false
+		Soup4Wanted = false
+	}
+	if needsNet {
+		NNWanted = true
+		for _, side := range []int{R.Blue, R.Red} {
+			if isNet(side) {
+				nn.Want(netPlayer(side))
+			}
+		}
+	}
+	if needsMz {
+		MZWanted = true
+	}
+	if needsSoup4 {
+		Soup4Wanted = true
 	}
 	recOn, recPending = false, true
 	R.Bot2T = R.Start + BotDelay + BotInterval/2
@@ -1510,6 +1598,7 @@ func Deal(xid galcon.XID, name string) {
 	h := sqrt(float(n)) * 57.5 * sy
 	nn.SetMap(w, h)
 	mznet.SetMap(w, h, LimitSecs())
+	gen86soup4.SetMap(w, h, 40.0, int(LimitSecs()/0.25+0.5), true)
 	recW, recH = w, h
 	var px []float
 	var py []float
@@ -1594,6 +1683,7 @@ func dealClassic(n int) {
 		galcon.Settle(galcon.Items, vec4{-w / 2, -h / 2, w, h})
 		nn.SetMap(w, h)
 		mznet.SetMap(w, h, LimitSecs())
+		gen86soup4.SetMap(w, h, 40.0, int(LimitSecs()/0.25+0.5), true)
 		recW, recH = w, h
 		frenzyMirror()
 		return
@@ -1618,6 +1708,7 @@ func dealClassic(n int) {
 	// centre; the field is centred on 0
 	nn.SetMap(w, h)
 	mznet.SetMap(w, h, LimitSecs())
+	gen86soup4.SetMap(w, h, 40.0, int(LimitSecs()/0.25+0.5), true)
 	recW, recH = w, h
 	MirrorBot = homeX(Bot) > 0
 	MirrorPlayer = homeX(Player) > 0
@@ -1791,15 +1882,23 @@ func tickGalcon() {
 		} else {
 			send(galcon.Message{Action: "/title", Value: FormatClock(max(0, LimitSecs()-elapsed))})
 		}
-		// the blue side's bot: classic, MiniZero pure-VEX, bridge bot, or Waffle net (also on takeover)
+		// the blue side's bot: classic, MiniZero pure-VEX, Soup4 pure-VEX, bridge bot, or Waffle net (also on takeover)
 		if (R.Watch || R.TakeOver > 0) && R.T >= R.Bot2T {
 			if R.TakeOver == 0 && classicKind(R.Blue) != 0 {
 				R.Bot2T = R.T + blueInterval()
 				classic.Move(&BluePlayer)
-			} else if R.TakeOver == 0 && R.Blue == SideMzVex {
+			} else if R.TakeOver == 0 && isMzVexSide(R.Blue) {
 				R.Bot2T = R.T + blueInterval()
 				if MZReady {
 					R.WantMzPlayer = R.T >= R.NetReadyPlayer
+				}
+			} else if R.TakeOver == 0 && R.Blue == SideSoup4 {
+				R.Bot2T = R.T + blueInterval()
+				if Soup4Ready && R.T >= R.NetReadyPlayer {
+					tickIdx := int(elapsed/BotInterval + 0.5)
+					if gen86soup4.Step(int(Player), tickIdx) > 0 && R.BlueAPM < 240 {
+						R.NetReadyPlayer = R.T + 60/float(R.BlueAPM) - BotInterval/2
+					}
 				}
 			} else if R.TakeOver == 0 && isBridgeSide(R.Blue) {
 				R.Bot2T = R.T + blueInterval()
@@ -1813,9 +1912,16 @@ func tickGalcon() {
 			R.BotT = R.T + redInterval()
 			if classicKind(R.Red) != 0 {
 				classic.Move(&RedPlayer)
-			} else if R.Red == SideMzVex {
+			} else if isMzVexSide(R.Red) {
 				if MZReady {
 					R.WantMzBot = R.T >= R.NetReadyBot
+				}
+			} else if R.Red == SideSoup4 {
+				if Soup4Ready && R.T >= R.NetReadyBot {
+					tickIdx := int(elapsed/BotInterval + 0.5)
+					if gen86soup4.Step(int(Bot), tickIdx) > 0 && R.RedAPM < 240 {
+						R.NetReadyBot = R.T + 60/float(R.RedAPM) - BotInterval/2
+					}
 				}
 			} else if isBridgeSide(R.Red) {
 				R.WantBrBot = R.T >= R.NetReadyBot
@@ -1860,19 +1966,25 @@ func tickGalcon() {
 				}
 			}
 		}
-		// MiniZero Entity Transformer (pure VEX, staged over frames)
+		// MiniZero Entity Transformer (pure VEX: Pure 0-sim, K=4 Rerank, or 14-sim 50ms MCTS, staged over frames)
 		if MZReady {
 			if !mznet.Busy() && R.WantMzBot {
 				R.WantMzBot = false
-				mznet.Start(int(Bot), R.T-R.Start)
+				mznet.StartMode(int(Bot), R.T-R.Start, mzModeForSide(R.Red))
 				mzForBot = true
 			}
 			if !mznet.Busy() && R.WantMzPlayer {
 				R.WantMzPlayer = false
-				mznet.Start(int(Player), R.T-R.Start)
+				mznet.StartMode(int(Player), R.T-R.Start, mzModeForSide(R.Blue))
 				mzForBot = false
 			}
-			if mznet.Advance(MoveBudget) && mznet.Applied > 0 && sideAPM(mzForBot) < 240 {
+			mzBudget := MoveBudget
+			if mznet.ActiveMode() == mznet.ModeRerank {
+				mzBudget = MzRerankBudget
+			} else if mznet.ActiveMode() == mznet.ModeMcts50ms {
+				mzBudget = MzMctsBudget
+			}
+			if mznet.Advance(mzBudget) && mznet.Applied > 0 && sideAPM(mzForBot) < 240 {
 				wait := 60/float(sideAPM(mzForBot)) - BotInterval/2
 				if mzForBot {
 					R.NetReadyBot = R.T + wait
@@ -2157,7 +2269,9 @@ const (
 	// ~1 us each): a move's ~40 ms forward pass then runs as ~5 frames of
 	// ~8 ms instead of stalling one frame, and its command lands ~5 frames
 	// (~80 ms) after the board it saw, checked against the board then.
-	MoveBudget = 150
+	MoveBudget     = 150
+	MzRerankBudget = 200
+	MzMctsBudget   = 250
 )
 
 // BotMove makes one move for user: from its planet with the most ships it
@@ -2269,9 +2383,7 @@ func FormatClock(t float) string {
 	return str(int(sec/60)) + ":" + secs
 }
 
-// Caption is a line of quiet text across the whole 12-column row y.
+// Caption is a line of quiet text.
 func Caption(body string, y int) grid.Choice {
-	c := grid.Text(body, 0, y, 0, grid.ColorGamma)
-	c.Cols, c.Rows = 12, 1
-	return c
+	return grid.Text(body, 0, y, 0, grid.ColorGamma)
 }
