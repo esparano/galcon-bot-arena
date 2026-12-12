@@ -13,9 +13,18 @@ from galcon_bot_arena.bots.aclaybrook import (
     GEN8_6_MCTS_VERSION,
     GEN8_6_PURE_VERSION,
     GEN8_6_SEARCH_VERSION,
+    GEN8_6_SOUP4_MCTS_VERSION,
+    GEN8_6_SOUP4_PURE_VERSION,
+    GEN8_6_SOUP4_SEARCH_VERSION,
 )
 from galcon_bot_arena.bots.base import PassBot, RandomSimBot
 from galcon_bot_arena.bots.cpp import CPP_BOT_KINDS, CPP_BOT_TYPES, GalconSimCppBot
+from galcon_bot_arena.bots.galconzero import (
+    GZ_0_7_4_50MS_VERSION,
+    GZ_0_7_4_MCTS50_VERSION,
+    GZ_0_7_4_PURE_VERSION,
+    GalconZeroBot,
+)
 from galcon_bot_arena.bots.hivemind import HIVEMIND_VERSION_OFF, HIVEMIND_VERSION_ON, HiveMindBot
 from galcon_bot_arena.bots.mcts import GalconSimMCTSBot
 from galcon_bot_arena.bots.wafflenn import (
@@ -54,6 +63,12 @@ BOT_VERSIONS: Dict[str, str] = {
     "gen8_6_pure": GEN8_6_PURE_VERSION,
     "gen8_6_search": GEN8_6_SEARCH_VERSION,
     "gen8_6_mcts": GEN8_6_MCTS_VERSION,
+    "gen8_6_soup4_pure": GEN8_6_SOUP4_PURE_VERSION,
+    "gen8_6_soup4_search": GEN8_6_SOUP4_SEARCH_VERSION,
+    "gen8_6_soup4_mcts": GEN8_6_SOUP4_MCTS_VERSION,
+    "gz_0.7.4_pure": GZ_0_7_4_PURE_VERSION,
+    "gz_0.7.4_50ms": GZ_0_7_4_50MS_VERSION,
+    "gz_0.7.4_mcts50": GZ_0_7_4_MCTS50_VERSION,
     "waffle": "waffle3z (waffle.lua)",
     "waffleopt": "waffle3z-opt (GalconModVault)",
     "sparky": "Sparky v1.6 (4Hz FIFO)",
@@ -149,6 +164,60 @@ def get_bot_version(name: str) -> str:
         "gen8:mcts",
     ):
         return GEN8_6_MCTS_VERSION
+    if key in (
+        "gen8_6_soup4_pure",
+        "gen8.6_soup4_pure",
+        "gen8-6-soup4-pure",
+        "aclaybrook_gen8_6_soup4_pure",
+    ):
+        return GEN8_6_SOUP4_PURE_VERSION
+    if key in (
+        "gen8_6_soup4_search",
+        "gen8.6_soup4_search",
+        "gen8-6-soup4-search",
+        "gen8_6_soup4_search_v3",
+        "aclaybrook_gen8_6_soup4_search",
+        "aclaybrook_gen8_6_soup4_search_v3",
+    ):
+        return GEN8_6_SOUP4_SEARCH_VERSION
+    if key in (
+        "gen8_6_soup4_mcts",
+        "gen8.6_soup4_mcts",
+        "gen8-6-soup4-mcts",
+        "gen8_6_soup4_mcts_v4",
+        "gen8_6_soup4_search_v4",
+        "aclaybrook_gen8_6_soup4_mcts",
+        "aclaybrook_gen8_6_soup4_mcts_v4",
+    ):
+        return GEN8_6_SOUP4_MCTS_VERSION
+    if key in (
+        "gz_0.7.4_pure",
+        "gz_v0.7.4_pure",
+        "gz-0.7.4-pure",
+        "galconzero_0.7.4_pure",
+        "galconzero_v0.7.4_pure",
+    ):
+        return GZ_0_7_4_PURE_VERSION
+    if key in (
+        "gz_0.7.4_50ms",
+        "gz_v0.7.4_50ms",
+        "gz-0.7.4-50ms",
+        "gz_0.7.4",
+        "gz_v0.7.4",
+        "galconzero_0.7.4",
+        "galconzero_0.7.4_50ms",
+        "galconzero_v0.7.4_50ms",
+        "minizero_exp_20p_v6_pcr_deep_boot_wafflenn_iter78400",
+    ):
+        return GZ_0_7_4_50MS_VERSION
+    if key in (
+        "gz_0.7.4_mcts50",
+        "gz_v0.7.4_mcts50",
+        "gz-0.7.4-mcts50",
+        "galconzero_0.7.4_mcts50",
+        "galconzero_v0.7.4_mcts50",
+    ):
+        return GZ_0_7_4_MCTS50_VERSION
     if key.startswith("mcts:") or (key.startswith("mcts") and key[4:].isdigit()):
         sims_str = key.split(":", 1)[1] if ":" in key else key[4:]
         if sims_str.isdigit():
@@ -176,6 +245,12 @@ def list_bots() -> List[str]:
         "gen8_6_pure",
         "gen8_6_search",
         "gen8_6_mcts",
+        "gen8_6_soup4_pure",
+        "gen8_6_soup4_search",
+        "gen8_6_soup4_mcts",
+        "gz_0.7.4_pure",
+        "gz_0.7.4_50ms",
+        "gz_0.7.4_mcts50",
         *CPP_BOT_TYPES,
     ]
 
@@ -301,6 +376,78 @@ def make_bot(name: str, **kwargs: Any) -> Any:
         kw.setdefault("generation", "8.6")
         kw.setdefault("mode", "mcts")
         return AClaybrookGen8Bot(**kw)
+    if key in (
+        "gen8_6_soup4_pure",
+        "gen8.6_soup4_pure",
+        "gen8-6-soup4-pure",
+        "aclaybrook_gen8_6_soup4_pure",
+    ):
+        kw = dict(kwargs)
+        kw.setdefault("generation", "8.6_soup4")
+        kw.setdefault("mode", "pure")
+        return AClaybrookGen8Bot(**kw)
+    if key in (
+        "gen8_6_soup4_search",
+        "gen8.6_soup4_search",
+        "gen8-6-soup4-search",
+        "gen8_6_soup4_search_v3",
+        "aclaybrook_gen8_6_soup4_search",
+        "aclaybrook_gen8_6_soup4_search_v3",
+    ):
+        kw = dict(kwargs)
+        kw.setdefault("generation", "8.6_soup4")
+        kw.setdefault("mode", "search")
+        return AClaybrookGen8Bot(**kw)
+    if key in (
+        "gen8_6_soup4_mcts",
+        "gen8.6_soup4_mcts",
+        "gen8-6-soup4-mcts",
+        "gen8_6_soup4_mcts_v4",
+        "gen8_6_soup4_search_v4",
+        "aclaybrook_gen8_6_soup4_mcts",
+        "aclaybrook_gen8_6_soup4_mcts_v4",
+    ):
+        kw = dict(kwargs)
+        kw.setdefault("generation", "8.6_soup4")
+        kw.setdefault("mode", "mcts")
+        return AClaybrookGen8Bot(**kw)
+    if key in (
+        "gz_0.7.4_pure",
+        "gz_v0.7.4_pure",
+        "gz-0.7.4-pure",
+        "galconzero_0.7.4_pure",
+        "galconzero_v0.7.4_pure",
+    ):
+        kw = dict(kwargs)
+        kw.setdefault("version", "0.7.4")
+        kw.setdefault("mode", "pure")
+        return GalconZeroBot(**kw)
+    if key in (
+        "gz_0.7.4_50ms",
+        "gz_v0.7.4_50ms",
+        "gz-0.7.4-50ms",
+        "gz_0.7.4",
+        "gz_v0.7.4",
+        "galconzero_0.7.4",
+        "galconzero_0.7.4_50ms",
+        "galconzero_v0.7.4_50ms",
+        "minizero_exp_20p_v6_pcr_deep_boot_wafflenn_iter78400",
+    ):
+        kw = dict(kwargs)
+        kw.setdefault("version", "0.7.4")
+        kw.setdefault("mode", "50ms")
+        return GalconZeroBot(**kw)
+    if key in (
+        "gz_0.7.4_mcts50",
+        "gz_v0.7.4_mcts50",
+        "gz-0.7.4-mcts50",
+        "galconzero_0.7.4_mcts50",
+        "galconzero_v0.7.4_mcts50",
+    ):
+        kw = dict(kwargs)
+        kw.setdefault("version", "0.7.4")
+        kw.setdefault("mode", "mcts50")
+        return GalconZeroBot(**kw)
     if key == "mcts":
         return GalconSimMCTSBot(**kwargs)
     if key.startswith("mcts:") or (key.startswith("mcts") and key[4:].isdigit()):

@@ -43,7 +43,13 @@
       "wafflenn_ns1",
       "gen8_6_pure",
       "gen8_6_search",
-      "gen8_6_mcts"
+      "gen8_6_mcts",
+      "gz_0.7.4_pure",
+      "gz_0.7.4_50ms",
+      "gz_0.7.4_mcts50",
+      "gen8_6_soup4_pure",
+      "gen8_6_soup4_search",
+      "gen8_6_soup4_mcts"
     ],
     "anchor_id": "bot:random",
     "anchor_elo": 0.0,
@@ -56,8 +62,8 @@
     "l2_reg": 0.0001,
     "save_checkpoints": true,
     "last_candidate_elo": null,
-    "best_elo": 2214.5623691383967,
-    "best_player_id": "bot:gen8_6_search",
+    "best_elo": 2385.857457444905,
+    "best_player_id": "bot:gz_0.7.4_mcts50",
     "evals_since_promotion": 0,
     "players": {
       "bot:random": {
@@ -371,6 +377,84 @@
         "active": true,
         "created_at": 1797071795.2202508,
         "version": "aclaybrook_gen8.6_mcts_v4 (b08bff6/a93bb71, 1.08M, 363K)"
+      },
+      "bot:gz_0.7.4_pure": {
+        "player_id": "bot:gz_0.7.4_pure",
+        "kind": "bot",
+        "ckpt_path": null,
+        "config_path": null,
+        "bot_type": "gz_0.7.4_pure",
+        "train_iter": null,
+        "envstep": null,
+        "is_anchor": false,
+        "active": true,
+        "created_at": 1797104363.5636315,
+        "version": "GalconZero v0.7.4 pure (v6 76ch ETF, iter 78400, 0-sim)"
+      },
+      "bot:gz_0.7.4_50ms": {
+        "player_id": "bot:gz_0.7.4_50ms",
+        "kind": "bot",
+        "ckpt_path": null,
+        "config_path": null,
+        "bot_type": "gz_0.7.4_50ms",
+        "train_iter": null,
+        "envstep": null,
+        "is_anchor": false,
+        "active": true,
+        "created_at": 1797104363.5636315,
+        "version": "GalconZero v0.7.4 50ms (v6 76ch ETF, iter 78400, S=14 K=4 m=4 c=0.5)"
+      },
+      "bot:gz_0.7.4_mcts50": {
+        "player_id": "bot:gz_0.7.4_mcts50",
+        "kind": "bot",
+        "ckpt_path": null,
+        "config_path": null,
+        "bot_type": "gz_0.7.4_mcts50",
+        "train_iter": null,
+        "envstep": null,
+        "is_anchor": false,
+        "active": true,
+        "created_at": 1797104363.5636315,
+        "version": "GalconZero v0.7.4 mcts50 (v6 76ch ETF, iter 78400, S=50 K=8 m=8)"
+      },
+      "bot:gen8_6_soup4_pure": {
+        "player_id": "bot:gen8_6_soup4_pure",
+        "kind": "bot",
+        "ckpt_path": null,
+        "config_path": null,
+        "bot_type": "gen8_6_soup4_pure",
+        "train_iter": null,
+        "envstep": null,
+        "is_anchor": false,
+        "active": true,
+        "created_at": 1797113673.8345652,
+        "version": "aclaybrook_gen8.6_soup4_pure (92bbc26, b47+50+52+54, 476K)"
+      },
+      "bot:gen8_6_soup4_search": {
+        "player_id": "bot:gen8_6_soup4_search",
+        "kind": "bot",
+        "ckpt_path": null,
+        "config_path": null,
+        "bot_type": "gen8_6_soup4_search",
+        "train_iter": null,
+        "envstep": null,
+        "is_anchor": false,
+        "active": true,
+        "created_at": 1797113673.8345652,
+        "version": "aclaybrook_gen8.6_soup4_search_v3 (92bbc26, b47+50+52+54, 476K)"
+      },
+      "bot:gen8_6_soup4_mcts": {
+        "player_id": "bot:gen8_6_soup4_mcts",
+        "kind": "bot",
+        "ckpt_path": null,
+        "config_path": null,
+        "bot_type": "gen8_6_soup4_mcts",
+        "train_iter": null,
+        "envstep": null,
+        "is_anchor": false,
+        "active": true,
+        "created_at": 1797113673.8345652,
+        "version": "aclaybrook_gen8.6_soup4_mcts_v4 (b08bff6/92bbc26, b47+50+52+54, 476K)"
       }
     },
     "matches": [
@@ -2533,6 +2617,582 @@
           "n_seeds": 20,
           "kind": "calibrate_fixed_anchor"
         }
+      },
+      {
+        "player_a": "bot:gz_0.7.4_pure",
+        "player_b": "bot:gen8_6_search",
+        "wins_a": 14,
+        "draws": 0,
+        "losses_a": 10,
+        "timestamp": 1797104363.5636315,
+        "metadata": {
+          "seeds": [
+            6000,
+            6011
+          ],
+          "n_seeds": 12,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:gz_0.7.4_pure",
+        "player_b": "bot:gen8_6_pure",
+        "wins_a": 13,
+        "draws": 0,
+        "losses_a": 11,
+        "timestamp": 1797104363.5636315,
+        "metadata": {
+          "seeds": [
+            6000,
+            6011
+          ],
+          "n_seeds": 12,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:gz_0.7.4_pure",
+        "player_b": "bot:wafflenn_av1_s5",
+        "wins_a": 15,
+        "draws": 0,
+        "losses_a": 9,
+        "timestamp": 1797104363.5636315,
+        "metadata": {
+          "seeds": [
+            6000,
+            6011
+          ],
+          "n_seeds": 12,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:gz_0.7.4_pure",
+        "player_b": "bot:wafflenn_im7",
+        "wins_a": 13,
+        "draws": 0,
+        "losses_a": 11,
+        "timestamp": 1797104363.5636315,
+        "metadata": {
+          "seeds": [
+            6000,
+            6011
+          ],
+          "n_seeds": 12,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:gz_0.7.4_pure",
+        "player_b": "bot:wafflenn_expand1",
+        "wins_a": 22,
+        "draws": 0,
+        "losses_a": 2,
+        "timestamp": 1797104363.5636315,
+        "metadata": {
+          "seeds": [
+            6000,
+            6011
+          ],
+          "n_seeds": 12,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:gz_0.7.4_50ms",
+        "player_b": "bot:gen8_6_search",
+        "wins_a": 18,
+        "draws": 0,
+        "losses_a": 6,
+        "timestamp": 1797104363.5636315,
+        "metadata": {
+          "seeds": [
+            6000,
+            6011
+          ],
+          "n_seeds": 12,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:gz_0.7.4_50ms",
+        "player_b": "bot:gen8_6_pure",
+        "wins_a": 17,
+        "draws": 0,
+        "losses_a": 7,
+        "timestamp": 1797104363.5636315,
+        "metadata": {
+          "seeds": [
+            6000,
+            6011
+          ],
+          "n_seeds": 12,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:gz_0.7.4_50ms",
+        "player_b": "bot:wafflenn_av1_s5",
+        "wins_a": 20,
+        "draws": 0,
+        "losses_a": 4,
+        "timestamp": 1797104363.5636315,
+        "metadata": {
+          "seeds": [
+            6000,
+            6011
+          ],
+          "n_seeds": 12,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:gz_0.7.4_50ms",
+        "player_b": "bot:wafflenn_im7",
+        "wins_a": 21,
+        "draws": 0,
+        "losses_a": 3,
+        "timestamp": 1797104363.5636315,
+        "metadata": {
+          "seeds": [
+            6000,
+            6011
+          ],
+          "n_seeds": 12,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:gz_0.7.4_50ms",
+        "player_b": "bot:wafflenn_expand1",
+        "wins_a": 21,
+        "draws": 0,
+        "losses_a": 3,
+        "timestamp": 1797104363.5636315,
+        "metadata": {
+          "seeds": [
+            6000,
+            6011
+          ],
+          "n_seeds": 12,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:gz_0.7.4_mcts50",
+        "player_b": "bot:gen8_6_search",
+        "wins_a": 19,
+        "draws": 0,
+        "losses_a": 5,
+        "timestamp": 1797104363.5636315,
+        "metadata": {
+          "seeds": [
+            6000,
+            6011
+          ],
+          "n_seeds": 12,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:gz_0.7.4_mcts50",
+        "player_b": "bot:gen8_6_pure",
+        "wins_a": 20,
+        "draws": 0,
+        "losses_a": 4,
+        "timestamp": 1797104363.5636315,
+        "metadata": {
+          "seeds": [
+            6000,
+            6011
+          ],
+          "n_seeds": 12,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:gz_0.7.4_mcts50",
+        "player_b": "bot:wafflenn_av1_s5",
+        "wins_a": 15,
+        "draws": 0,
+        "losses_a": 9,
+        "timestamp": 1797104363.5636315,
+        "metadata": {
+          "seeds": [
+            6000,
+            6011
+          ],
+          "n_seeds": 12,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:gz_0.7.4_mcts50",
+        "player_b": "bot:wafflenn_im7",
+        "wins_a": 21,
+        "draws": 0,
+        "losses_a": 3,
+        "timestamp": 1797104363.5636315,
+        "metadata": {
+          "seeds": [
+            6000,
+            6011
+          ],
+          "n_seeds": 12,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:gz_0.7.4_mcts50",
+        "player_b": "bot:wafflenn_expand1",
+        "wins_a": 23,
+        "draws": 0,
+        "losses_a": 1,
+        "timestamp": 1797104363.5636315,
+        "metadata": {
+          "seeds": [
+            6000,
+            6011
+          ],
+          "n_seeds": 12,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:gz_0.7.4_pure",
+        "player_b": "bot:gz_0.7.4_50ms",
+        "wins_a": 13,
+        "draws": 0,
+        "losses_a": 11,
+        "timestamp": 1797104363.5636315,
+        "metadata": {
+          "seeds": [
+            6000,
+            6011
+          ],
+          "n_seeds": 12,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:gz_0.7.4_pure",
+        "player_b": "bot:gz_0.7.4_mcts50",
+        "wins_a": 6,
+        "draws": 0,
+        "losses_a": 18,
+        "timestamp": 1797104363.5636315,
+        "metadata": {
+          "seeds": [
+            6000,
+            6011
+          ],
+          "n_seeds": 12,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:gz_0.7.4_50ms",
+        "player_b": "bot:gz_0.7.4_mcts50",
+        "wins_a": 7,
+        "draws": 0,
+        "losses_a": 17,
+        "timestamp": 1797104363.5636315,
+        "metadata": {
+          "seeds": [
+            6000,
+            6011
+          ],
+          "n_seeds": 12,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:gen8_6_soup4_pure",
+        "player_b": "bot:gen8_6_search",
+        "wins_a": 14,
+        "draws": 0,
+        "losses_a": 26,
+        "timestamp": 1797113673.8345652,
+        "metadata": {
+          "seeds": [
+            7000,
+            7019
+          ],
+          "n_seeds": 20,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:gen8_6_soup4_pure",
+        "player_b": "bot:gz_0.7.4_pure",
+        "wins_a": 12,
+        "draws": 0,
+        "losses_a": 28,
+        "timestamp": 1797113673.8345652,
+        "metadata": {
+          "seeds": [
+            7000,
+            7019
+          ],
+          "n_seeds": 20,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:gen8_6_soup4_pure",
+        "player_b": "bot:gen8_6_pure",
+        "wins_a": 25,
+        "draws": 0,
+        "losses_a": 15,
+        "timestamp": 1797113673.8345652,
+        "metadata": {
+          "seeds": [
+            7000,
+            7019
+          ],
+          "n_seeds": 20,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:gen8_6_soup4_pure",
+        "player_b": "bot:wafflenn_av1_s5",
+        "wins_a": 22,
+        "draws": 0,
+        "losses_a": 18,
+        "timestamp": 1797113673.8345652,
+        "metadata": {
+          "seeds": [
+            7000,
+            7019
+          ],
+          "n_seeds": 20,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:gen8_6_soup4_pure",
+        "player_b": "bot:wafflenn_im7",
+        "wins_a": 30,
+        "draws": 0,
+        "losses_a": 10,
+        "timestamp": 1797113673.8345652,
+        "metadata": {
+          "seeds": [
+            7000,
+            7019
+          ],
+          "n_seeds": 20,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:gen8_6_soup4_search",
+        "player_b": "bot:gen8_6_search",
+        "wins_a": 25,
+        "draws": 0,
+        "losses_a": 15,
+        "timestamp": 1797113673.8345652,
+        "metadata": {
+          "seeds": [
+            7000,
+            7019
+          ],
+          "n_seeds": 20,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:gen8_6_soup4_search",
+        "player_b": "bot:gz_0.7.4_pure",
+        "wins_a": 19,
+        "draws": 0,
+        "losses_a": 21,
+        "timestamp": 1797113673.8345652,
+        "metadata": {
+          "seeds": [
+            7000,
+            7019
+          ],
+          "n_seeds": 20,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:gen8_6_soup4_search",
+        "player_b": "bot:gen8_6_pure",
+        "wins_a": 25,
+        "draws": 0,
+        "losses_a": 15,
+        "timestamp": 1797113673.8345652,
+        "metadata": {
+          "seeds": [
+            7000,
+            7019
+          ],
+          "n_seeds": 20,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:gen8_6_soup4_search",
+        "player_b": "bot:wafflenn_av1_s5",
+        "wins_a": 24,
+        "draws": 1,
+        "losses_a": 15,
+        "timestamp": 1797113673.8345652,
+        "metadata": {
+          "seeds": [
+            7000,
+            7019
+          ],
+          "n_seeds": 20,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:gen8_6_soup4_search",
+        "player_b": "bot:wafflenn_im7",
+        "wins_a": 29,
+        "draws": 0,
+        "losses_a": 11,
+        "timestamp": 1797113673.8345652,
+        "metadata": {
+          "seeds": [
+            7000,
+            7019
+          ],
+          "n_seeds": 20,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:gen8_6_soup4_mcts",
+        "player_b": "bot:gen8_6_search",
+        "wins_a": 25,
+        "draws": 0,
+        "losses_a": 15,
+        "timestamp": 1797113673.8345652,
+        "metadata": {
+          "seeds": [
+            7000,
+            7019
+          ],
+          "n_seeds": 20,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:gen8_6_soup4_mcts",
+        "player_b": "bot:gz_0.7.4_pure",
+        "wins_a": 17,
+        "draws": 0,
+        "losses_a": 23,
+        "timestamp": 1797113673.8345652,
+        "metadata": {
+          "seeds": [
+            7000,
+            7019
+          ],
+          "n_seeds": 20,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:gen8_6_soup4_mcts",
+        "player_b": "bot:gen8_6_pure",
+        "wins_a": 28,
+        "draws": 0,
+        "losses_a": 12,
+        "timestamp": 1797113673.8345652,
+        "metadata": {
+          "seeds": [
+            7000,
+            7019
+          ],
+          "n_seeds": 20,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:gen8_6_soup4_mcts",
+        "player_b": "bot:wafflenn_av1_s5",
+        "wins_a": 28,
+        "draws": 1,
+        "losses_a": 11,
+        "timestamp": 1797113673.8345652,
+        "metadata": {
+          "seeds": [
+            7000,
+            7019
+          ],
+          "n_seeds": 20,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:gen8_6_soup4_mcts",
+        "player_b": "bot:wafflenn_im7",
+        "wins_a": 27,
+        "draws": 0,
+        "losses_a": 13,
+        "timestamp": 1797113673.8345652,
+        "metadata": {
+          "seeds": [
+            7000,
+            7019
+          ],
+          "n_seeds": 20,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:gen8_6_soup4_pure",
+        "player_b": "bot:gen8_6_soup4_search",
+        "wins_a": 13,
+        "draws": 0,
+        "losses_a": 27,
+        "timestamp": 1797113673.8345652,
+        "metadata": {
+          "seeds": [
+            7000,
+            7019
+          ],
+          "n_seeds": 20,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:gen8_6_soup4_pure",
+        "player_b": "bot:gen8_6_soup4_mcts",
+        "wins_a": 18,
+        "draws": 0,
+        "losses_a": 22,
+        "timestamp": 1797113673.8345652,
+        "metadata": {
+          "seeds": [
+            7000,
+            7019
+          ],
+          "n_seeds": 20,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:gen8_6_soup4_search",
+        "player_b": "bot:gen8_6_soup4_mcts",
+        "wins_a": 18,
+        "draws": 0,
+        "losses_a": 22,
+        "timestamp": 1797113673.8345652,
+        "metadata": {
+          "seeds": [
+            7000,
+            7019
+          ],
+          "n_seeds": 20,
+          "kind": "calibrate_fixed_anchor"
+        }
       }
     ],
     "estimates": {
@@ -2751,8 +3411,109 @@
         "wins": 151,
         "draws": 10,
         "losses": 79
+      },
+      "bot:gz_0.7.4_pure": {
+        "player_id": "bot:gz_0.7.4_pure",
+        "elo": 2214.126512052198,
+        "elo_std": 30.436578359922933,
+        "games": 168,
+        "wins": 96,
+        "draws": 0,
+        "losses": 72
+      },
+      "bot:gz_0.7.4_50ms": {
+        "player_id": "bot:gz_0.7.4_50ms",
+        "elo": 2297.2375669202206,
+        "elo_std": 32.0195020735871,
+        "games": 168,
+        "wins": 115,
+        "draws": 0,
+        "losses": 53
+      },
+      "bot:gz_0.7.4_mcts50": {
+        "player_id": "bot:gz_0.7.4_mcts50",
+        "elo": 2385.857457444905,
+        "elo_std": 35.30668662098109,
+        "games": 168,
+        "wins": 133,
+        "draws": 0,
+        "losses": 35
+      },
+      "bot:gen8_6_soup4_pure": {
+        "player_id": "bot:gen8_6_soup4_pure",
+        "elo": 2157.772444991836,
+        "elo_std": 21.728996160728553,
+        "games": 280,
+        "wins": 134,
+        "draws": 0,
+        "losses": 146
+      },
+      "bot:gen8_6_soup4_search": {
+        "player_id": "bot:gen8_6_soup4_search",
+        "elo": 2233.509404690228,
+        "elo_std": 22.0741919151956,
+        "games": 280,
+        "wins": 167,
+        "draws": 1,
+        "losses": 112
+      },
+      "bot:gen8_6_soup4_mcts": {
+        "player_id": "bot:gen8_6_soup4_mcts",
+        "elo": 2238.130045669182,
+        "elo_std": 22.12716870150446,
+        "games": 280,
+        "wins": 169,
+        "draws": 1,
+        "losses": 110
       }
     },
     "eval_history": []
-  }
+  },
+  "checkpoints": [
+    {
+      "player_id": "gz_0.7.4_pure",
+      "kind": "minizero",
+      "elo": 2214.13,
+      "elo_std": 30.44,
+      "bot_type": null,
+      "model_path": "checkpoints/g2_542x361_20p_sym_ns0-35_np15-100_t240_redir/gz_0.7.4_pure.pt",
+      "config_path": "checkpoints/g2_542x361_20p_sym_ns0-35_np15-100_t240_redir/gz_0.7.4_pure.cfg",
+      "simulations": 1,
+      "version": "minizero:0sims (gz_0.7.4 pure)",
+      "notes": "GalconZero v0.7.4 pure raw policy (v6 76ch ETF, iter 78400, 0-sim argmax via K=1 m=1)",
+      "active": true,
+      "is_anchor": false,
+      "games": 0
+    },
+    {
+      "player_id": "gz_0.7.4_50ms",
+      "kind": "minizero",
+      "elo": 2297.24,
+      "elo_std": 32.02,
+      "bot_type": null,
+      "model_path": "checkpoints/g2_542x361_20p_sym_ns0-35_np15-100_t240_redir/gz_0.7.4_50ms.pt",
+      "config_path": "checkpoints/g2_542x361_20p_sym_ns0-35_np15-100_t240_redir/gz_0.7.4_50ms.cfg",
+      "simulations": 14,
+      "version": "minizero:14sims-50ms (gz_0.7.4)",
+      "notes": "GalconZero v0.7.4 <=50ms real-time CPU MCTS (v6 76ch ETF, iter 78400, S=14 K=4 m=4 c=0.5)",
+      "active": true,
+      "is_anchor": false,
+      "games": 0
+    },
+    {
+      "player_id": "gz_0.7.4_mcts50",
+      "kind": "minizero",
+      "elo": 2385.86,
+      "elo_std": 35.31,
+      "bot_type": null,
+      "model_path": "checkpoints/g2_542x361_20p_sym_ns0-35_np15-100_t240_redir/gz_0.7.4_mcts50.pt",
+      "config_path": "checkpoints/g2_542x361_20p_sym_ns0-35_np15-100_t240_redir/gz_0.7.4_mcts50.cfg",
+      "simulations": 50,
+      "version": "minizero:50sims (gz_0.7.4)",
+      "notes": "GalconZero v0.7.4 50-sim Gumbel MCTS (v6 76ch ETF, iter 78400, S=50 K=8 m=8 c=1.0)",
+      "active": true,
+      "is_anchor": false,
+      "games": 0
+    }
+  ]
 }

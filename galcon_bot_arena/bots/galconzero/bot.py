@@ -1,0 +1,77 @@
+"""Static, self-contained GalconZero (MiniZero Entity Transformer) bot wrapper for ``galcon_bot_arena``."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+from galcon_bot_arena.g3_bridge.mcts_player import MiniZeroEntityMCTSPlayer
+from galcon_bot_arena.sim.sim import GalconSim, Order
+
+_WEIGHTS_DIR = Path(__file__).resolve().parent / "weights"
+GZ_0_7_4_WEIGHTS_PATH = _WEIGHTS_DIR / "gz_0.7.4_iter78400.pt"
+
+GZ_0_7_4_PURE_VERSION = "GalconZero v0.7.4 pure (v6 76ch ETF, iter 78400, 0-sim)"
+GZ_0_7_4_50MS_VERSION = "GalconZero v0.7.4 50ms (v6 76ch ETF, iter 78400, S=14 K=4 m=4 c=0.5)"
+GZ_0_7_4_MCTS50_VERSION = "GalconZero v0.7.4 mcts50 (v6 76ch ETF, iter 78400, S=50 K=8 m=8)"
+
+_MODE_PRESETS: Dict[str, Tuple[int, int, float]] = {
+    # mode -> (simulations, sample_k, c_scale)
+    "pure": (0, 1, 1.0),
+    "50ms": (14, 4, 0.5),
+    "mcts50": (50, 8, 1.0),
+}
+
+_VERSION_WEIGHTS: Dict[str, Path] = {
+    "0.7.4": GZ_0_7_4_WEIGHTS_PATH,
+}
+
+
+class GalconZeroBot:
+    """Self-contained GalconZero bot implementing the ``GalconBot`` protocol on ``GalconSim``."""
+
+    def __init__(
+        self,
+        *,
+        version: str = "0.7.4",
+        mode: str = "50ms",
+        model_path: Optional[str | Path] = None,
+        simulations: Optional[int] = None,
+        sample_k: Optional[int] = None,
+        c_scale: Optional[float] = None,
+        device: str = "cpu",
+    ) -> None:
+        ver = str(version).strip().lstrip("v")
+        if model_path is None:
+            if ver not in _VERSION_WEIGHTS:
+                raise ValueError(f"Unsupported GalconZero version: {version!r} (available: {sorted(_VERSION_WEIGHTS)})")
+            pt_path = _VERSION_WEIGHTS[ver]
+        else:
+            pt_path = Path(model_path)
+
+        mkey = str(mode).strip().lower()
+        if mkey not in _MODE_PRESETS:
+            raise ValueError(f"Unsupported GalconZero mode: {mode!r} (expected one of {sorted(_MODE_PRESETS)})")
+        def_sims, def_k, def_c = _MODE_PRESETS[mkey]
+
+        self.version = ver
+        self.mode = mkey
+        self.model_path = Path(pt_path)
+        self.simulations = def_sims if simulations is None else int(simulations)
+        self.sample_k = def_k if sample_k is None else int(sample_k)
+        self.c_scale = def_c if c_scale is None else float(c_scale)
+        self.device = str(device)
+        self._player = MiniZeroEntityMCTSPlayer(
+            self.model_path,
+            simulations=self.simulations,
+            sample_k=self.sample_k,
+            c_scale=self.c_scale,
+            device=self.device,
+        )
+
+    def reset(self) -> None:
+        # Stateless per-tick inference/search on the live GalconSim snapshot.
+        pass
+
+    def act(self, sim: GalconSim, player: int) -> List[Order]:
+        return self._player.act(sim, player)

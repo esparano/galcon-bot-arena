@@ -347,6 +347,8 @@ class CanonicalLadder:
             "wafflenn_av1_s5",
             "gen8_5_search",
             "gen8_6_mcts",
+            "gen8_6_soup4_mcts",
+            "gz_0.7.4_mcts50",
             "hivemind",
         ),
         exclude_bots: Sequence[str] = (
@@ -361,6 +363,10 @@ class CanonicalLadder:
             "gen8_5_pure",
             "gen8_6_pure",
             "gen8_6_search",
+            "gen8_6_soup4_pure",
+            "gen8_6_soup4_search",
+            "gz_0.7.4_pure",
+            "gz_0.7.4_50ms",
         ),
         kinds: Optional[Sequence[str]] = None,
     ) -> List[CanonicalRung]:
@@ -384,6 +390,7 @@ class CanonicalLadder:
 
         # --- 1. Curate bot rungs ---
         raw_bots = [r for r in self.bot_rungs if allowed_kinds is None or r.kind in allowed_kinds]
+        ckpt_player_ids = {r.player_id for r in self.checkpoint_rungs}
         if raw_bots:
             # Only drop duplicate family variants if their preferred sibling exists on this ladder
             avail_types = {(r.bot_type or r.player_id.removeprefix("bot:")).lower() for r in raw_bots}
@@ -397,14 +404,23 @@ class CanonicalLadder:
                 ("gen8_5_pure", "gen8_5_search"),
                 ("gen8_6_pure", "gen8_6_mcts"),
                 ("gen8_6_search", "gen8_6_mcts"),
+                ("gen8_6_soup4_pure", "gen8_6_soup4_mcts"),
+                ("gen8_6_soup4_search", "gen8_6_soup4_mcts"),
+                ("gz_0.7.4_pure", "gz_0.7.4_mcts50"),
+                ("gz_0.7.4_50ms", "gz_0.7.4_mcts50"),
             ):
                 if pref not in avail_types:
                     effective_excluded.discard(dup)
 
+            # Avoid duplicating a bot:<id> entry in curated rosters when the exact same model is
+            # already anchored as a native external checkpoint rung (e.g. MiniZero C++ console).
             cand_bots = [
                 r
                 for r in raw_bots
-                if (r.bot_type or r.player_id.removeprefix("bot:")).lower() not in effective_excluded
+                if (
+                    (r.bot_type or r.player_id.removeprefix("bot:")).lower() not in effective_excluded
+                    and r.player_id.removeprefix("bot:") not in ckpt_player_ids
+                )
                 or r.player_id == self.anchor_id
             ]
             cand_bots.sort(key=lambda r: (r.elo, r.player_id))
@@ -651,14 +667,14 @@ def register_external_checkpoint(
         ckpt_dir = lpath.parent / "checkpoints" / lpath.stem
         ckpt_dir.mkdir(parents=True, exist_ok=True)
         safe = player_id.replace(":", "_").replace("/", "_")
-        model_suffix = "".join(src_model.suffixes) or ".pt"
+        model_suffix = src_model.suffix or ".pt"
         dst_model = ckpt_dir / f"{safe}{model_suffix}"
         shutil.copy2(src_model, dst_model)
         rel_model = dst_model.relative_to(lpath.parent).as_posix()
 
         rel_cfg: Optional[str] = None
         if src_cfg is not None:
-            cfg_suffix = "".join(src_cfg.suffixes) or ".cfg"
+            cfg_suffix = src_cfg.suffix or ".cfg"
             dst_cfg = ckpt_dir / f"{safe}{cfg_suffix}"
             shutil.copy2(src_cfg, dst_cfg)
             rel_cfg = dst_cfg.relative_to(lpath.parent).as_posix()
