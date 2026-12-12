@@ -338,8 +338,30 @@ class CanonicalLadder:
         ckpt_min_gap: float = 115.0,
         top_bots: int = 2,
         top_checkpoints: int = 2,
-        prefer_bots: Sequence[str] = ("sparky", "waffleopt", "wafflenn", "wafflenn_im5", "wafflenn_im7", "wafflenn_av1_s5", "gen8_search", "hivemind"),
-        exclude_bots: Sequence[str] = ("pass", "wafflenn_main", "wafflenn_im5", "wafflenn_tun2", "wafflenn_ns1", "waffle", "sparkyn", "gen8_pure"),
+        prefer_bots: Sequence[str] = (
+            "sparky",
+            "waffleopt",
+            "wafflenn",
+            "wafflenn_im5",
+            "wafflenn_im7",
+            "wafflenn_av1_s5",
+            "gen8_5_search",
+            "gen8_6_mcts",
+            "hivemind",
+        ),
+        exclude_bots: Sequence[str] = (
+            "pass",
+            "wafflenn_main",
+            "wafflenn_im5",
+            "wafflenn_tun2",
+            "wafflenn_ns1",
+            "waffle",
+            "sparkyn",
+            "gen8_pure",
+            "gen8_5_pure",
+            "gen8_6_pure",
+            "gen8_6_search",
+        ),
         kinds: Optional[Sequence[str]] = None,
     ) -> List[CanonicalRung]:
         """Return a deduplicated, well-spaced subset of rungs for fast Elo evaluation & tournaments.
@@ -372,6 +394,9 @@ class CanonicalLadder:
                 ("waffle", "waffleopt"),
                 ("sparkyn", "sparky"),
                 ("gen8_pure", "gen8_search"),
+                ("gen8_5_pure", "gen8_5_search"),
+                ("gen8_6_pure", "gen8_6_mcts"),
+                ("gen8_6_search", "gen8_6_mcts"),
             ):
                 if pref not in avail_types:
                     effective_excluded.discard(dup)

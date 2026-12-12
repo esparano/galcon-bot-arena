@@ -2,9 +2,9 @@ package gen8search
 
 import "gen8"
 
-// Auto-generated Python -> pure-VEX parity tests for AClaybrook Gen 8.5 Lean v3 Search v3_clean.
+// Auto-generated Python -> pure-VEX parity tests for AClaybrook Gen 8.5 Lean v3 Search v3.
 
-func testSearch_tick0_delegate_pure() {
+func test_tick0_delegate_pure() {
 	for !gen8.Init(50000) {
 	}
 	pId := []int{1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20}
@@ -25,7 +25,7 @@ func testSearch_tick0_delegate_pure() {
 	t0 := millis()
 	ords := ActSearch(pId, pOw, pSh, pX, pY, pPr, pRd, fId, fOw, fSh, fX, fY, fTg, fRd, 542, 361, 40, 0, 0.25, 240, 1, true, false, false, true, true)
 	dt := millis() - t0
-	println("search tick0_delegate_pure: gotOrders=", len(ords), "wantOrders=", len(wantKind), "ms=", dt)
+	println("ActSearch tick0_delegate_pure: gotOrders=", len(ords), "wantOrders=", len(wantKind), "ms=", dt)
 	wantSrc := []int{1,1,1}
 	wantDst := []int{8,5,2}
 	wantPct := []int{20,10,65}
@@ -39,7 +39,7 @@ func testSearch_tick0_delegate_pure() {
 	}
 }
 
-func testSearch_tick10_opening_lookahead() {
+func test_tick10_opening_lookahead() {
 	for !gen8.Init(50000) {
 	}
 	pId := []int{1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20}
@@ -60,8 +60,7 @@ func testSearch_tick10_opening_lookahead() {
 	t0 := millis()
 	ords := ActSearch(pId, pOw, pSh, pX, pY, pPr, pRd, fId, fOw, fSh, fX, fY, fTg, fRd, 542, 361, 40, 10, 0.25, 240, 1, true, false, false, true, true)
 	dt := millis() - t0
-	println("search tick10_opening_lookahead: gotOrders=", len(ords), "wantOrders=", len(wantKind), "ms=", dt)
-	// Verify all returned orders are valid legal orders for player
+	println("ActSearch tick10_opening_lookahead: gotOrders=", len(ords), "wantOrders=", len(wantKind), "ms=", dt)
 	for i := 0; i < len(ords); i++ {
 		if ords[i].Kind == 1 && (ords[i].Percent < 5 || ords[i].Percent > 100) {
 			panic("illegal percent")
@@ -69,7 +68,7 @@ func testSearch_tick10_opening_lookahead() {
 	}
 }
 
-func testSearch_tick16_mid_lookahead() {
+func test_tick16_mid_lookahead() {
 	for !gen8.Init(50000) {
 	}
 	pId := []int{1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20}
@@ -90,8 +89,7 @@ func testSearch_tick16_mid_lookahead() {
 	t0 := millis()
 	ords := ActSearch(pId, pOw, pSh, pX, pY, pPr, pRd, fId, fOw, fSh, fX, fY, fTg, fRd, 542, 361, 40, 16, 0.25, 240, 1, true, false, false, true, true)
 	dt := millis() - t0
-	println("search tick16_mid_lookahead: gotOrders=", len(ords), "wantOrders=", len(wantKind), "ms=", dt)
-	// Verify all returned orders are valid legal orders for player
+	println("ActSearch tick16_mid_lookahead: gotOrders=", len(ords), "wantOrders=", len(wantKind), "ms=", dt)
 	for i := 0; i < len(ords); i++ {
 		if ords[i].Kind == 1 && (ords[i].Percent < 5 || ords[i].Percent > 100) {
 			panic("illegal percent")

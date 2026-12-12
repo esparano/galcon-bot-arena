@@ -156,13 +156,28 @@ def test_curate_benchmark_rungs_deduplicates_all_canonical_ladders():
             if "bot:wafflenn_av1_s5" in raw_ids:
                 assert "bot:wafflenn_av1_s5" in ids
             if int(canon.sim_config.get("num_planets", 0)) <= 32:
-                assert "bot:gen8_search" in ids
-                assert "bot:gen8_pure" not in ids
+                # All 5 static Gen 8.5 & Gen 8.6 bots must be calibrated on <=32p redirect ladders,
+                # with no legacy unversioned bot:gen8_pure / bot:gen8_search entries.
+                assert "bot:gen8_pure" not in raw_ids
+                assert "bot:gen8_search" not in raw_ids
+                for expected_id in (
+                    "bot:gen8_5_pure",
+                    "bot:gen8_5_search",
+                    "bot:gen8_6_pure",
+                    "bot:gen8_6_search",
+                    "bot:gen8_6_mcts",
+                ):
+                    assert expected_id in raw_ids, f"{expected_id} missing from {lpath.name}"
+                assert "bot:gen8_5_search" in ids
+                assert "bot:gen8_6_mcts" in ids
+                assert "bot:gen8_5_pure" not in ids
+                assert "bot:gen8_6_pure" not in ids
+                assert "bot:gen8_6_search" not in ids
         assert "bot:wafflenn_main" not in ids
         assert "bot:wafflenn_tun2" not in ids
         assert "bot:wafflenn_ns1" not in ids
         assert "bot:pass" not in ids
-        assert 5 <= len(bots) <= 10
+        assert 5 <= len(bots) <= 12
 
         # playable_bot_names() inherits curated roster by default (curate=True)
         default_names = canon.playable_bot_names(include_pass=False, include_mcts=True)

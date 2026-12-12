@@ -2,7 +2,13 @@
 
 from galcon_bot_arena.bots.aclaybrook import (
     AClaybrookGen8Bot,
+    GEN8_5_PURE_VERSION,
+    GEN8_5_SEARCH_VERSION,
+    GEN8_6_MCTS_VERSION,
+    GEN8_6_PURE_VERSION,
+    GEN8_6_SEARCH_VERSION,
     GEN8_MAX_PLANETS,
+    GEN8_MCTS_VERSION,
     GEN8_PURE_VERSION,
     GEN8_SEARCH_VERSION,
 )
@@ -24,7 +30,13 @@ __all__ = [
     "BOT_VERSIONS",
     "CPP_BOT_KINDS",
     "CPP_BOT_TYPES",
+    "GEN8_5_PURE_VERSION",
+    "GEN8_5_SEARCH_VERSION",
+    "GEN8_6_MCTS_VERSION",
+    "GEN8_6_PURE_VERSION",
+    "GEN8_6_SEARCH_VERSION",
     "GEN8_MAX_PLANETS",
+    "GEN8_MCTS_VERSION",
     "GEN8_PURE_VERSION",
     "GEN8_SEARCH_VERSION",
     "GalconBot",

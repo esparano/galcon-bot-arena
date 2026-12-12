@@ -1,0 +1,531 @@
+package gen86mcts
+
+import (
+	"galcon"
+	"gen86"
+	"gen86search"
+)
+
+// Pure-VEX implementation of AClaybrook's Gen 8.6 Search v4 (`GalconGen8MCTSAgent`,
+// `AClaybrook/galcon@b08bff6`): board-size-aware PUCT over macro actions (sims=24,
+// leaf_batch=8, max_depth=3, step_ticks=4/5/6 on 16p/20p/26p) with automatic
+// Search v3 fallback above 20 planets (`V3_ABOVE_PLANETS = 20`).
+
+const MCTS_SIMS = 24
+const MCTS_C_PUCT = 1.25
+const MCTS_LEAF_BATCH = 8
+const MCTS_MAX_DEPTH = 3
+const MCTS_OVERRIDE_MARGIN = 0.03
+const MCTS_EARLY_STOP_MARGIN = 0.30
+const MCTS_DECIDED_VALUE = 0.92
+const MCTS_VIRTUAL_LOSS = 0.5
+const MCTS_PRIOR_TEMP = 1.0
+const V3_ABOVE_PLANETS = 20
+
+const STEP_REF_CROSS = 57.7
+const STEP_PER_EXTRA = 8.3
+
+func BoardStepTicks(w, h, speed, tickDt float) int {
+	denom := speed * tickDt
+	if denom < 1e-6 {
+		denom = 1e-6
+	}
+	cross := sqrt(w*w+h*h) / denom
+	st := int(floor(4.0 + (cross-STEP_REF_CROSS)/STEP_PER_EXTRA + 0.5))
+	if st < 3 {
+		st = 3
+	} else if st > 8 {
+		st = 8
+	}
+	return st
+}
+
+type MCTSNode struct {
+	Sim      gen86search.SimState
+	Depth    int
+	T        float
+	Terminal bool
+	Value    float
+	MyActs   [][]gen86.Order
+	MyP      []float
+	MyN      []float
+	MyW      []float
+	MyPend   []float
+	OpAct    []gen86.Order
+	N        int
+	ChildIdx []int // -1 if unexpanded for action a
+}
+
+func makeNode(sim gen86search.SimState, depth int, t float) MCTSNode {
+	return MCTSNode{
+		Sim:      sim,
+		Depth:    depth,
+		T:        t,
+		MyActs:   make([][]gen86.Order, 0),
+		MyP:      make([]float, 0),
+		MyN:      make([]float, 0),
+		MyW:      make([]float, 0),
+		MyPend:   make([]float, 0),
+		OpAct:    make([]gen86.Order, 0),
+		ChildIdx: make([]int, 0),
+	}
+}
+
+func setNodeActions(nd MCTSNode, myActs [][]gen86.Order, myP []float, opAct []gen86.Order) MCTSNode {
+	na := len(myActs)
+	nd.MyActs = myActs
+	nd.MyP = myP
+	nd.MyN = make([]float, na)
+	nd.MyW = make([]float, na)
+	nd.MyPend = make([]float, na)
+	nd.OpAct = opAct
+	nd.ChildIdx = make([]int, na)
+	for i := 0; i < na; i++ {
+		nd.ChildIdx[i] = -1
+	}
+	return nd
+}
+
+func nodeExpandable(nd MCTSNode) bool {
+	return !nd.Terminal && len(nd.MyActs) > 0
+}
+
+func selectAction(nd MCTSNode) int {
+	nTot := nd.N
+	if nTot < 1 {
+		nTot = 1
+	}
+	sq := sqrt(float(nTot))
+	bestA := 0
+	bestU := -1e30
+	for a := 0; a < len(nd.MyActs); a++ {
+		nEff := nd.MyN[a] + nd.MyPend[a]
+		q := nd.Value
+		if nEff > 0.0 {
+			q = (nd.MyW[a] - MCTS_VIRTUAL_LOSS*nd.MyPend[a]) / nEff
+		}
+		u := q + MCTS_C_PUCT*nd.MyP[a]*sq/(1.0+nEff)
+		if u > bestU {
+			bestU = u
+			bestA = a
+		}
+	}
+	return bestA
+}
+
+func shouldStop(root MCTSNode) bool {
+	qs := make([]float, 0)
+	for i := 0; i < len(root.MyN); i++ {
+		if root.MyN[i] > 0.0 {
+			qs = append(qs, root.MyW[i]/root.MyN[i])
+		}
+	}
+	if len(qs) < 2 {
+		return false
+	}
+	qmin := qs[0]
+	qmax := qs[0]
+	for i := 1; i < len(qs); i++ {
+		if qs[i] < qmin {
+			qmin = qs[i]
+		}
+		if qs[i] > qmax {
+			qmax = qs[i]
+		}
+	}
+	if qmin > MCTS_DECIDED_VALUE || qmax < -MCTS_DECIDED_VALUE {
+		return true
+	}
+	// Find top 2
+	top0 := -1e30
+	top1 := -1e30
+	for i := 0; i < len(qs); i++ {
+		if qs[i] > top0 {
+			top1 = top0
+			top0 = qs[i]
+		} else if qs[i] > top1 {
+			top1 = qs[i]
+		}
+	}
+	return (top0 - top1) >= MCTS_EARLY_STOP_MARGIN
+}
+
+func expandNode(nd MCTSNode, player int, mx, my, omx, omy bool) MCTSNode {
+	if nd.Sim.Done {
+		nd.Terminal = true
+		if nd.Sim.Winner == player {
+			nd.Value = 2.0
+		} else if nd.Sim.Winner == 0 {
+			nd.Value = 0.0
+		} else {
+			nd.Value = -2.0
+		}
+		return nd
+	}
+	vw := gen86search.VAL_W_MID
+	if nd.T < float(gen86.OPEN_SWAP_T) {
+		vw = gen86search.VAL_W_OPEN
+	}
+	nd.Value = gen86search.EvalLeaf(nd.Sim, player, mx, my, vw)
+	if nd.Depth >= MCTS_MAX_DEPTH {
+		return nd
+	}
+	opp := 2
+	if player == 2 {
+		opp = 1
+	}
+	myAr := gen86search.DecodePolicy(nd.Sim, player, mx, my)
+	opAr := gen86search.DecodePolicy(nd.Sim, opp, omx, omy)
+	myActs := make([][]gen86.Order, 1)
+	myActs[0] = myAr
+	myP := []float{1.0}
+	nd = setNodeActions(nd, myActs, myP, opAr)
+	return nd
+}
+
+func ActMCTS(
+	pId, pOwn []int, pSh, pX, pY, pPr, pRad []float,
+	fId, fOwn []int, fSh, fX, fY []float, fTgtId []int, fRad []float,
+	w, h, speed float, tick int, tickDt float, maxTicks int,
+	player int, allowRedir, mx, my, omx, omy bool,
+) []gen86.Order {
+	if V3_ABOVE_PLANETS > 0 && len(pId) > V3_ABOVE_PLANETS {
+		return gen86search.ActSearch(
+			pId, pOwn, pSh, pX, pY, pPr, pRad,
+			fId, fOwn, fSh, fX, fY, fTgtId, fRad,
+			w, h, speed, tick, tickDt, maxTicks,
+			player, allowRedir, mx, my, omx, omy,
+		)
+	}
+
+	ctx := gen86search.BuildSearchRoot(
+		pId, pOwn, pSh, pX, pY, pPr, pRad,
+		fId, fOwn, fSh, fX, fY, fTgtId, fRad,
+		w, h, speed, tick, tickDt, maxTicks,
+		player, allowRedir, mx, my, omx, omy,
+	)
+	if ctx.Early {
+		return ctx.EarlyOrders
+	}
+
+	step := BoardStepTicks(w, h, speed, tickDt)
+	dtStep := float(step) * tickDt
+	C := len(ctx.OrdCands)
+	myP := make([]float, C)
+	maxRel := -1e30
+	for i := 0; i < C; i++ {
+		r := ctx.OrdRels[i] / MCTS_PRIOR_TEMP
+		if r > maxRel {
+			maxRel = r
+		}
+	}
+	sumP := 0.0
+	for i := 0; i < C; i++ {
+		myP[i] = exp(ctx.OrdRels[i]/MCTS_PRIOR_TEMP - maxRel)
+		sumP += myP[i]
+	}
+	for i := 0; i < C; i++ {
+		myP[i] /= sumP
+	}
+
+	rootSim := gen86search.NewSim(pId, pOwn, pSh, pX, pY, pPr, pRad, fId, fOwn, fSh, fX, fY, fTgtId, fRad, w, h, speed, tick, tickDt, maxTicks, allowRedir)
+	nodes := make([]MCTSNode, 1)
+	nodes[0] = setNodeActions(makeNode(rootSim, 0, ctx.MatchT), ctx.OrdCands, myP, ctx.OppOrders)
+
+	// Batch 1: expand every root candidate against opponent policy reply
+	for a := 0; a < C; a++ {
+		ws := gen86search.CloneSim(nodes[0].Sim)
+		if player == 1 {
+			ws = gen86search.ApplyOrders(ws, 1, nodes[0].MyActs[a])
+			ws = gen86search.ApplyOrders(ws, 2, nodes[0].OpAct)
+		} else {
+			ws = gen86search.ApplyOrders(ws, 1, nodes[0].OpAct)
+			ws = gen86search.ApplyOrders(ws, 2, nodes[0].MyActs[a])
+		}
+		for s := 0; s < step && !ws.Done; s++ {
+			ws = gen86search.StepOneTick(ws)
+		}
+		kid := expandNode(makeNode(ws, 1, ctx.MatchT+dtStep), player, mx, my, omx, omy)
+		cid := len(nodes)
+		nodes = append(nodes, kid)
+		nodes[0].ChildIdx[a] = cid
+		nodes[0].N++
+		nodes[0].MyN[a] += 1.0
+		nodes[0].MyW[a] += kid.Value
+	}
+
+	done := C
+	for done < MCTS_SIMS && !shouldStop(nodes[0]) {
+		batchN := MCTS_LEAF_BATCH
+		if MCTS_SIMS-done < batchN {
+			batchN = MCTS_SIMS - done
+		}
+		pathNodes := make([][]int, 0)
+		pathActs := make([][]int, 0)
+		newLeafIds := make([]int, 0)
+		knownPathIdx := make([]int, 0)
+		knownVals := make([]float, 0)
+		pendingIds := make([]int, 0)
+
+		for bi := 0; bi < batchN; bi++ {
+			pN := make([]int, 0)
+			pA := make([]int, 0)
+			cur := 0
+			collided := false
+			isNew := false
+			knownVal := 0.0
+			for {
+				a := selectAction(nodes[cur])
+				pN = append(pN, cur)
+				pA = append(pA, a)
+				cid := nodes[cur].ChildIdx[a]
+				if cid < 0 {
+					ws := gen86search.CloneSim(nodes[cur].Sim)
+					if player == 1 {
+						ws = gen86search.ApplyOrders(ws, 1, nodes[cur].MyActs[a])
+						ws = gen86search.ApplyOrders(ws, 2, nodes[cur].OpAct)
+					} else {
+						ws = gen86search.ApplyOrders(ws, 1, nodes[cur].OpAct)
+						ws = gen86search.ApplyOrders(ws, 2, nodes[cur].MyActs[a])
+					}
+					for s := 0; s < step && !ws.Done; s++ {
+						ws = gen86search.StepOneTick(ws)
+					}
+					kid := makeNode(ws, nodes[cur].Depth+1, nodes[cur].T+dtStep)
+					cid = len(nodes)
+					nodes = append(nodes, kid)
+					nodes[cur].ChildIdx[a] = cid
+					newLeafIds = append(newLeafIds, cid)
+					pendingIds = append(pendingIds, cid)
+					isNew = true
+					break
+				}
+				for pi := 0; pi < len(pendingIds); pi++ {
+					if pendingIds[pi] == cid {
+						collided = true
+						break
+					}
+				}
+				if collided {
+					break
+				}
+				if !nodeExpandable(nodes[cid]) {
+					knownVal = nodes[cid].Value
+					break
+				}
+				cur = cid
+			}
+			if collided {
+				break
+			}
+			for si := 0; si < len(pN); si++ {
+				nodes[pN[si]].MyPend[pA[si]] += 1.0
+			}
+			pIdx := len(pathNodes)
+			pathNodes = append(pathNodes, pN)
+			pathActs = append(pathActs, pA)
+			if !isNew {
+				knownPathIdx = append(knownPathIdx, pIdx)
+				knownVals = append(knownVals, knownVal)
+			}
+			done++
+		}
+		if len(pathNodes) == 0 {
+			break
+		}
+		newCursor := 0
+		kCursor := 0
+		for pi := 0; pi < len(pathNodes); pi++ {
+			val := 0.0
+			if kCursor < len(knownPathIdx) && knownPathIdx[kCursor] == pi {
+				val = knownVals[kCursor]
+				kCursor++
+			} else {
+				cid := newLeafIds[newCursor]
+				newCursor++
+				nodes[cid] = expandNode(nodes[cid], player, mx, my, omx, omy)
+				val = nodes[cid].Value
+			}
+			pN := pathNodes[pi]
+			pA := pathActs[pi]
+			for si := 0; si < len(pN); si++ {
+				ni := pN[si]
+				ai := pA[si]
+				nodes[ni].MyPend[ai] -= 1.0
+				nodes[ni].N++
+				nodes[ni].MyN[ai] += 1.0
+				nodes[ni].MyW[ai] += val
+			}
+		}
+	}
+
+	best := 0
+	q := make([]float, C)
+	for i := 0; i < C; i++ {
+		if nodes[0].MyN[i] > 0.0 {
+			q[i] = nodes[0].MyW[i] / nodes[0].MyN[i]
+		} else {
+			q[i] = -1e30
+		}
+		if i > 0 {
+			if nodes[0].MyN[i] > nodes[0].MyN[best] || (nodes[0].MyN[i] == nodes[0].MyN[best] && q[i] >= q[best]) {
+				best = i
+			}
+		}
+	}
+	if best != 0 && (q[best]-q[0]) >= MCTS_OVERRIDE_MARGIN {
+		return ctx.OrdCands[best]
+	}
+	return ctx.ArOrders
+}
+
+// ============================================================================
+// Galcon Playtest (g3) Driver
+// ============================================================================
+
+var MapW = 542.0
+var MapH = 361.0
+var FleetSpeed = 40.0
+var TickDt = 0.25
+var MaxTicks = 240
+var AllowRedir = true
+
+var hasM = []int{0, 0, 0}
+var mX = []bool{false, false, false}
+var mY = []bool{false, false, false}
+
+func SetMap(w, h, speed float, maxTicks int, allowRedir bool) {
+	MapW = w
+	MapH = h
+	FleetSpeed = speed
+	MaxTicks = maxTicks
+	AllowRedir = allowRedir
+}
+
+func Reset() {
+	for i := 0; i < 3; i++ {
+		hasM[i] = 0
+		mX[i] = false
+		mY[i] = false
+	}
+}
+
+func latchMirror(pOwn []int, pX, pY, pPr []float, tick, pl int) (bool, bool) {
+	if tick == 0 || hasM[pl] == 0 {
+		bestPr := -1.0
+		bx := 0.0
+		by := 0.0
+		for i := 0; i < len(pOwn); i++ {
+			if pOwn[i] == pl && pPr[i] > bestPr {
+				bestPr = pPr[i]
+				bx = pX[i]
+				by = pY[i]
+			}
+		}
+		mX[pl] = bx > MapW*0.5
+		mY[pl] = by > MapH*0.5
+		hasM[pl] = 1
+	}
+	return mX[pl], mY[pl]
+}
+
+func Step(me int, tick int) int {
+	if !gen86.Init(50000) {
+		return 0
+	}
+	pId := make([]int, 0)
+	pOwn := make([]int, 0)
+	pSh := make([]float, 0)
+	pX := make([]float, 0)
+	pY := make([]float, 0)
+	pPr := make([]float, 0)
+	pRad := make([]float, 0)
+	fId := make([]int, 0)
+	fOwn := make([]int, 0)
+	fSh := make([]float, 0)
+	fX := make([]float, 0)
+	fY := make([]float, 0)
+	fTgtId := make([]int, 0)
+	fRad := make([]float, 0)
+
+	meTeam := galcon.Items[galcon.ID(me)].Team
+	for id, it := range galcon.Items {
+		if it.Type == galcon.TypePlanet {
+			ow := 0
+			if it.Owner == galcon.ID(me) {
+				ow = 1
+			} else if it.Team != 0 {
+				ow = 2
+			}
+			pId = append(pId, int(id))
+			pOwn = append(pOwn, ow)
+			pSh = append(pSh, it.Ships)
+			pX = append(pX, it.X)
+			pY = append(pY, it.Y)
+			pPr = append(pPr, it.Production)
+			rad := it.Radius
+			if rad <= 0 {
+				rad = (it.Production + 70.0) * 12.0 / 85.0
+			}
+			pRad = append(pRad, rad)
+		} else if it.Type == galcon.TypeFleet {
+			ow := 2
+			if it.Owner == galcon.ID(me) {
+				ow = 1
+			}
+			fId = append(fId, int(id))
+			fOwn = append(fOwn, ow)
+			fSh = append(fSh, it.Ships)
+			fX = append(fX, it.X)
+			fY = append(fY, it.Y)
+			fTgtId = append(fTgtId, int(it.Target))
+			fRad = append(fRad, it.Radius)
+		}
+	}
+
+	mx, my := latchMirror(pOwn, pX, pY, pPr, tick, 1)
+	omx, omy := latchMirror(pOwn, pX, pY, pPr, tick, 2)
+	ords := ActMCTS(
+		pId, pOwn, pSh, pX, pY, pPr, pRad,
+		fId, fOwn, fSh, fX, fY, fTgtId, fRad,
+		MapW, MapH, FleetSpeed, tick, TickDt, MaxTicks,
+		1, AllowRedir, mx, my, omx, omy,
+	)
+
+	applied := 0
+	for i := 0; i < len(ords); i++ {
+		o := ords[i]
+		if o.Kind == 1 {
+			p, ok := galcon.Items[galcon.ID(o.SrcId)]
+			if !ok || p.Owner != galcon.ID(me) {
+				continue
+			}
+			ships := floor(p.Ships*float(o.Percent)/100.0 + 0.5)
+			if ships <= 0 {
+				continue
+			}
+			p.Ships -= ships
+			galcon.Items[galcon.ID(o.SrcId)] = p
+			galcon.Insert(galcon.Item{
+				Type:   galcon.TypeFleet,
+				Owner:  galcon.ID(me),
+				Team:   meTeam,
+				Ships:  ships,
+				Source: galcon.ID(o.SrcId),
+				Target: galcon.ID(o.DstId),
+				X:      p.X,
+				Y:      p.Y,
+			})
+			applied++
+		} else if o.Kind == 2 && AllowRedir {
+			f, ok := galcon.Items[galcon.ID(o.SrcId)]
+			if !ok || f.Owner != galcon.ID(me) || f.Target == galcon.ID(o.DstId) {
+				continue
+			}
+			f.Target = galcon.ID(o.DstId)
+			galcon.Items[galcon.ID(o.SrcId)] = f
+			applied++
+		}
+	}
+	return applied
+}

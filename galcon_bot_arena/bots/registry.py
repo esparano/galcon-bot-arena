@@ -6,7 +6,14 @@ from typing import Any, Dict, List
 
 from galcon_bot_arena.arena import BotSpec
 
-from galcon_bot_arena.bots.aclaybrook import AClaybrookGen8Bot, GEN8_PURE_VERSION, GEN8_SEARCH_VERSION
+from galcon_bot_arena.bots.aclaybrook import (
+    AClaybrookGen8Bot,
+    GEN8_5_PURE_VERSION,
+    GEN8_5_SEARCH_VERSION,
+    GEN8_6_MCTS_VERSION,
+    GEN8_6_PURE_VERSION,
+    GEN8_6_SEARCH_VERSION,
+)
 from galcon_bot_arena.bots.base import PassBot, RandomSimBot
 from galcon_bot_arena.bots.cpp import CPP_BOT_KINDS, CPP_BOT_TYPES, GalconSimCppBot
 from galcon_bot_arena.bots.hivemind import HIVEMIND_VERSION_OFF, HIVEMIND_VERSION_ON, HiveMindBot
@@ -42,8 +49,11 @@ BOT_VERSIONS: Dict[str, str] = {
     "wafflenn_expand1": WAFFLENN_EXPAND1_VERSION,
     "wafflenn_tun2": WAFFLENN_TUN2_VERSION,
     "wafflenn_ns1": WAFFLENN_NS1_VERSION,
-    "gen8_pure": GEN8_PURE_VERSION,
-    "gen8_search": GEN8_SEARCH_VERSION,
+    "gen8_5_pure": GEN8_5_PURE_VERSION,
+    "gen8_5_search": GEN8_5_SEARCH_VERSION,
+    "gen8_6_pure": GEN8_6_PURE_VERSION,
+    "gen8_6_search": GEN8_6_SEARCH_VERSION,
+    "gen8_6_mcts": GEN8_6_MCTS_VERSION,
     "waffle": "waffle3z (waffle.lua)",
     "waffleopt": "waffle3z-opt (GalconModVault)",
     "sparky": "Sparky v1.6 (4Hz FIFO)",
@@ -78,29 +88,67 @@ def get_bot_version(name: str) -> str:
     if key in ("wafflenn-ns1", "wafflenn:ns1", "ns1", "nocounts_net"):
         return WAFFLENN_NS1_VERSION
     if key in (
+        "gen8_5_pure",
+        "gen8.5_pure",
+        "gen8_5_lean_v3_pure",
+        "aclaybrook_gen8_5_pure",
+        "aclaybrook_gen8_5_lean_v3_pure",
+        # Legacy bare aliases strictly pinned to frozen Gen 8.5 (never a moving target)
+        "gen8_pure",
         "gen8",
         "gen8-pure",
         "gen8:pure",
-        "gen8_5_pure",
-        "gen8_5_lean_v3_pure",
         "aclaybrook_gen8",
         "aclaybrook-gen8",
         "aclaybrook_gen8_pure",
-        "aclaybrook_gen8_5_lean_v3_pure",
     ):
-        return GEN8_PURE_VERSION
+        return GEN8_5_PURE_VERSION
     if key in (
-        "gen8-search",
-        "gen8:search",
         "gen8_5_search",
+        "gen8.5_search",
         "gen8_5_lean_v3_search",
         "gen8_5_lean_v3_search_v3_clean",
-        "aclaybrook_gen8_search",
-        "aclaybrook-gen8-search",
+        "aclaybrook_gen8_5_search",
         "aclaybrook_gen8_5_lean_v3_search",
         "aclaybrook_gen8_5_lean_v3_search_v3_clean",
+        # Legacy bare aliases strictly pinned to frozen Gen 8.5 (never a moving target)
+        "gen8_search",
+        "gen8-search",
+        "gen8:search",
+        "aclaybrook_gen8_search",
+        "aclaybrook-gen8-search",
     ):
-        return GEN8_SEARCH_VERSION
+        return GEN8_5_SEARCH_VERSION
+    if key in (
+        "gen8_6_pure",
+        "gen8.6_pure",
+        "gen8-6-pure",
+        "aclaybrook_gen8_6_pure",
+    ):
+        return GEN8_6_PURE_VERSION
+    if key in (
+        "gen8_6_search",
+        "gen8.6_search",
+        "gen8-6-search",
+        "gen8_6_search_v3",
+        "aclaybrook_gen8_6_search",
+        "aclaybrook_gen8_6_search_v3",
+    ):
+        return GEN8_6_SEARCH_VERSION
+    if key in (
+        "gen8_6_mcts",
+        "gen8.6_mcts",
+        "gen8-6-mcts",
+        "gen8_6_mcts_v4",
+        "gen8_6_search_v4",
+        "aclaybrook_gen8_6_mcts",
+        "aclaybrook_gen8_6_mcts_v4",
+        # Legacy alias
+        "gen8_mcts",
+        "gen8-mcts",
+        "gen8:mcts",
+    ):
+        return GEN8_6_MCTS_VERSION
     if key.startswith("mcts:") or (key.startswith("mcts") and key[4:].isdigit()):
         sims_str = key.split(":", 1)[1] if ":" in key else key[4:]
         if sims_str.isdigit():
@@ -123,8 +171,11 @@ def list_bots() -> List[str]:
         "wafflenn_expand1",
         "wafflenn_tun2",
         "wafflenn_ns1",
-        "gen8_pure",
-        "gen8_search",
+        "gen8_5_pure",
+        "gen8_5_search",
+        "gen8_6_pure",
+        "gen8_6_search",
+        "gen8_6_mcts",
         *CPP_BOT_TYPES,
     ]
 
@@ -177,34 +228,78 @@ def make_bot(name: str, **kwargs: Any) -> Any:
         kw.setdefault("use_opening_net", False)
         return WaffleNNBot(**kw)
     if key in (
+        "gen8_5_pure",
+        "gen8.5_pure",
+        "gen8_5_lean_v3_pure",
+        "aclaybrook_gen8_5_pure",
+        "aclaybrook_gen8_5_lean_v3_pure",
         "gen8_pure",
         "gen8",
         "gen8-pure",
         "gen8:pure",
-        "gen8_5_pure",
-        "gen8_5_lean_v3_pure",
         "aclaybrook_gen8",
         "aclaybrook-gen8",
         "aclaybrook_gen8_pure",
-        "aclaybrook_gen8_5_lean_v3_pure",
     ):
         kw = dict(kwargs)
+        kw.setdefault("generation", "8.5")
         kw.setdefault("mode", "pure")
         return AClaybrookGen8Bot(**kw)
     if key in (
+        "gen8_5_search",
+        "gen8.5_search",
+        "gen8_5_lean_v3_search",
+        "gen8_5_lean_v3_search_v3_clean",
+        "aclaybrook_gen8_5_search",
+        "aclaybrook_gen8_5_lean_v3_search",
+        "aclaybrook_gen8_5_lean_v3_search_v3_clean",
         "gen8_search",
         "gen8-search",
         "gen8:search",
-        "gen8_5_search",
-        "gen8_5_lean_v3_search",
-        "gen8_5_lean_v3_search_v3_clean",
         "aclaybrook_gen8_search",
         "aclaybrook-gen8-search",
-        "aclaybrook_gen8_5_lean_v3_search",
-        "aclaybrook_gen8_5_lean_v3_search_v3_clean",
     ):
         kw = dict(kwargs)
+        kw.setdefault("generation", "8.5")
         kw.setdefault("mode", "search")
+        return AClaybrookGen8Bot(**kw)
+    if key in (
+        "gen8_6_pure",
+        "gen8.6_pure",
+        "gen8-6-pure",
+        "aclaybrook_gen8_6_pure",
+    ):
+        kw = dict(kwargs)
+        kw.setdefault("generation", "8.6")
+        kw.setdefault("mode", "pure")
+        return AClaybrookGen8Bot(**kw)
+    if key in (
+        "gen8_6_search",
+        "gen8.6_search",
+        "gen8-6-search",
+        "gen8_6_search_v3",
+        "aclaybrook_gen8_6_search",
+        "aclaybrook_gen8_6_search_v3",
+    ):
+        kw = dict(kwargs)
+        kw.setdefault("generation", "8.6")
+        kw.setdefault("mode", "search")
+        return AClaybrookGen8Bot(**kw)
+    if key in (
+        "gen8_6_mcts",
+        "gen8.6_mcts",
+        "gen8-6-mcts",
+        "gen8_6_mcts_v4",
+        "gen8_6_search_v4",
+        "aclaybrook_gen8_6_mcts",
+        "aclaybrook_gen8_6_mcts_v4",
+        "gen8_mcts",
+        "gen8-mcts",
+        "gen8:mcts",
+    ):
+        kw = dict(kwargs)
+        kw.setdefault("generation", "8.6")
+        kw.setdefault("mode", "mcts")
         return AClaybrookGen8Bot(**kw)
     if key == "mcts":
         return GalconSimMCTSBot(**kwargs)

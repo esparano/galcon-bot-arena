@@ -1,0 +1,1816 @@
+package gen86
+
+// Pure-VEX implementation of AClaybrook's Gen 8.6 Relational Transformer
+// (`AClaybrook/galcon@a93bb71`, 4L/128d 1.08M params, per-layer pair bias, pair_dim=10, K_mid=3).
+//
+// Uses VEX native SIMD builtins (matmul, transpose, layernorm, softmax, exp, tanh)
+// and incremental Init(budget) weight unpacking from int8-packed gen86w.vex.
+
+const LIN_TOK_IN_0 = 0
+const LIN_TOK_IN_3 = 1
+const LIN_GLOB_IN_0 = 2
+const LIN_GLOB_IN_3 = 3
+const LIN_PAIR_MLP_0 = 4
+const LIN_PAIR_MLP_2 = 5
+const LIN_L0_QKV = 6
+const LIN_L0_OUT = 7
+const LIN_L0_GATE_UP = 8
+const LIN_L0_DOWN = 9
+const LIN_STEP_CTX = 22
+const LIN_ACT_GATE_0 = 23
+const LIN_ACT_GATE_2 = 24
+const LIN_TGT_0 = 25
+const LIN_TGT_2 = 26
+const LIN_SEL_OWN = 27
+const LIN_SEL_TGT = 28
+const LIN_SEL_PROD = 29
+const LIN_SEL_EX = 30
+const LIN_SEL_STEP = 31
+const LIN_PRIM_1 = 32
+const LIN_PRIM_3 = 33
+const LIN_SEC_1 = 34
+const LIN_SEC_3 = 35
+const LIN_PCT_0 = 36
+const LIN_PCT_2 = 37
+const LIN_VAL_KEY = 38
+const LIN_VAL_VAL = 39
+const LIN_VAL_WDL_0 = 40
+const LIN_VAL_WDL_3 = 41
+const LIN_VAL_WDL_5 = 42
+
+const LN_TOK_IN = 0
+const LN_GLOB_IN = 1
+const LN_L0_N1 = 2
+const LN_L0_N2 = 3
+const LN_FINAL = 10
+const LN_VAL_WDL = 11
+
+const PROD_DIV = 50.0
+const SHIP_RAD = 6.0
+const SHAPE_K = 1.75
+const HOP_OVH = 0.25
+const MAX_P = 32
+const MAX_F = 64
+
+var WLIN [][]float // per-linear unpacked weights (empty for QKV/GATE_UP which live in WQKV/WGATE/WUP)
+var WQKV []float   // [LAYERS, 3, HEADS, D, Dh]
+var BQKV []float   // [LAYERS, 3, HEADS, Dh]
+var WGATE []float  // [LAYERS, D, FFN]
+var BGATE []float  // [LAYERS, FFN]
+var WUP []float    // [LAYERS, D, FFN]
+var BUP []float    // [LAYERS, FFN]
+var ONES []float
+var encBias []float
+var encX []float
+var encCtx []float
+var ready bool
+var initStarted bool
+var initLin int
+var initLinGrp int
+var initGlobalGrp int
+
+func Ready() bool { return ready }
+func nLinear() int { return len(WLT) / 4 }
+func nIn(k int) int { return int(WLT[k*4]) }
+func nOut(k int) int { return int(WLT[k*4+1]) }
+func wOff(k int) int { return int(WLT[k*4+2]) }
+func bOff(k int) int { return int(WLT[k*4+3]) }
+
+// Init unpacks up to `budget` 16-weight quantization groups per call directly into
+// WQKV/WGATE/WUP/WLIN (avoiding any intermediate 1M-float WF buffer); returns true when ready.
+func Init(budget int) bool {
+	if ready {
+		return true
+	}
+	nL := nLinear()
+	dh := int(D / HEADS)
+	if !initStarted {
+		initStarted = true
+		initLin = 0
+		initLinGrp = 0
+		initGlobalGrp = 0
+		WQKV = make([]float, LAYERS*3*HEADS*D*dh)
+		BQKV = make([]float, LAYERS*3*HEADS*dh)
+		WGATE = make([]float, LAYERS*D*FFN)
+		BGATE = make([]float, LAYERS*FFN)
+		WUP = make([]float, LAYERS*D*FFN)
+		BUP = make([]float, LAYERS*FFN)
+		WLIN = make([][]float, nL)
+		for l := 0; l < LAYERS; l++ {
+			bq := bOff(LIN_L0_QKV + l*4)
+			for part := 0; part < 3; part++ {
+				for hd := 0; hd < HEADS; hd++ {
+					bo := qkvBOff(l, part, hd)
+					colBase := part*D + hd*dh
+					copy(BQKV[bo:bo+dh], WB[bq+colBase:bq+colBase+dh])
+				}
+			}
+			bgu := bOff(LIN_L0_GATE_UP + l*4)
+			copy(BGATE[l*FFN:(l+1)*FFN], WB[bgu:bgu+FFN])
+			copy(BUP[l*FFN:(l+1)*FFN], WB[bgu+FFN:bgu+2*FFN])
+		}
+	}
+
+	done := 0
+	for initLin < nL && done < budget {
+		k := initLin
+		ni := nIn(k)
+		no := nOut(k)
+		cnt := ni * no
+		wo := wOff(k)
+		ng := (cnt + GSIZE - 1) / GSIZE
+
+		kind := 0 // 0=WLIN, 1=QKV, 2=GATE_UP
+		layerIdx := 0
+		if k >= LIN_L0_QKV && k < LIN_L0_QKV+LAYERS*4 {
+			off := (k - LIN_L0_QKV) % 4
+			layerIdx = int((k - LIN_L0_QKV) / 4)
+			if off == 0 {
+				kind = 1
+			} else if off == 2 {
+				kind = 2
+			}
+		}
+		if kind == 0 && len(WLIN[k]) == 0 {
+			WLIN[k] = make([]float, cnt)
+		}
+
+		for initLinGrp < ng && done < budget {
+			sc := WSC[initGlobalGrp]
+			relBase := initLinGrp * GSIZE
+			rem := cnt - relBase
+			if rem > GSIZE {
+				rem = GSIZE
+			}
+			for e := 0; e < rem; e++ {
+				rel := relBase + e
+				idx := wo + rel
+				p := WP[int(idx/3)]
+				r := idx % 3
+				v := 0.0
+				if r == 0 {
+					v = p % 256
+				} else if r == 1 {
+					v = floor(p/256) % 256
+				} else {
+					v = floor(p / 65536)
+				}
+				val := (v - 128) * sc
+				if kind == 0 {
+					WLIN[k][rel] = val
+				} else if kind == 1 {
+					row := int(rel / (3 * D))
+					col := rel % (3 * D)
+					part := int(col / D)
+					remC := col % D
+					hd := int(remC / dh)
+					d := remC % dh
+					WQKV[qkvWOff(layerIdx, part, hd)+row*dh+d] = val
+				} else {
+					row := int(rel / (2 * FFN))
+					col := rel % (2 * FFN)
+					if col < FFN {
+						WGATE[layerIdx*D*FFN+row*FFN+col] = val
+					} else {
+						WUP[layerIdx*D*FFN+row*FFN+(col-FFN)] = val
+					}
+				}
+			}
+			initLinGrp++
+			initGlobalGrp++
+			done++
+		}
+		if initLinGrp >= ng {
+			initLin++
+			initLinGrp = 0
+		}
+	}
+
+	if initLin >= nL {
+		WP = []float{}
+		WSC = []float{}
+		ready = true
+	}
+	return ready
+}
+
+func qkvWOff(l, part, hd int) int {
+	dh := int(D / HEADS)
+	return ((l*3+part)*HEADS + hd) * D * dh
+}
+
+func qkvBOff(l, part, hd int) int {
+	dh := int(D / HEADS)
+	return ((l*3+part)*HEADS + hd) * dh
+}
+
+func ensureOnes(n int) {
+	if len(ONES) < n {
+		ONES = make([]float, n)
+		for i := 0; i < n; i++ {
+			ONES[i] = 1.0
+		}
+	}
+}
+
+func addBiasInPlace(y []float, b []float, bOff, n, no int) {
+	for r := 0; r < n; r++ {
+		base := r * no
+		for j := 0; j < no; j++ {
+			y[base+j] += b[bOff+j]
+		}
+	}
+}
+
+func linear(k int, x []float, n int) []float {
+	ni, no := nIn(k), nOut(k)
+	bo := bOff(k)
+	y := matmul(x, WLIN[k], n, ni, no)
+	addBiasInPlace(y, WB, bo, n, no)
+	return y
+}
+
+func linearNoBias(k int, x []float, n int) []float {
+	ni, no := nIn(k), nOut(k)
+	return matmul(x, WLIN[k], n, ni, no)
+}
+
+func lnApply(lnIdx int, x []float, rows int) []float {
+	off := lnIdx * D
+	return layernorm(x, LNG[off:off+D], LNB[off:off+D], rows, D, 0.00001)
+}
+
+func siluVec(x []float) []float {
+	for i := 0; i < len(x); i++ {
+		x[i] = x[i] / (1.0 + exp(-x[i]))
+	}
+	return x
+}
+
+func clampF(v, lo, hi float) float {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
+func sigmoidF(x float) float {
+	if x >= 0.0 {
+		return 1.0 / (1.0 + exp(-x))
+	}
+	e := exp(x)
+	return e / (1.0 + e)
+}
+
+func logSigmoidF(x float) float {
+	if x >= 0.0 {
+		return -log(1.0 + exp(-x))
+	}
+	return x - log(1.0 + exp(x))
+}
+
+// ============================================================================
+// Data Types
+// ============================================================================
+
+type EncState struct {
+	Player     int
+	P          int
+	F          int
+	T          int
+	PlanetIds  []int
+	FleetIds   []int
+	Tok7       []float // (T, 40)
+	Ftgt       []int   // (T,)
+	SelMask    []int   // (T,) 0/1
+	LegalTgt   []int   // (P,) 0/1
+	Glob7      []float // (12,)
+	RawShips   []float // (T,)
+	RawX       []float // (T,)
+	RawY       []float // (T,)
+	RawPRad    []float // (P,)
+	RawPShips  []float // (P,)
+	RawPOwnSgn []float // (P,)
+	MapDiag    float
+	FleetSpeed float
+	AllowRedir bool
+}
+
+type AugState struct {
+	P        int
+	T        int
+	Tok8     []float // (T, 48)
+	Glob8    []float // (16,)
+	PairFeat []float // (T*T*8)
+}
+
+type EncodedTrunk struct {
+	HCls []float // (D,)
+	HEnt []float // (T*D)
+}
+
+type Suborder struct {
+	TgtSlot   int
+	PctBucket int
+	SelBits   []int // (T,) 0/1
+}
+
+type Order struct {
+	Kind    int // 1=send, 2=redir
+	SrcId   int
+	DstId   int
+	Percent int
+}
+
+type DecodeRes struct {
+	Suborders      []Suborder
+	TotLp          float
+	FirstGateLogit float
+	FirstTgtLogits []float
+}
+
+// ============================================================================
+// Transformer Forward Pass
+// ============================================================================
+
+func Encode(aug AugState) EncodedTrunk {
+	T := aug.T
+	S := T + 1
+	dh := int(D / HEADS)
+	scale := 1.0 / sqrt(float(dh))
+	ensureOnes(S)
+
+	// 1. CLS embedding = glob_in(glob8) + cls_token
+	g0 := linear(LIN_GLOB_IN_0, aug.Glob8, 1)
+	g1 := siluVec(lnApply(LN_GLOB_IN, g0, 1))
+	clsEmb := linear(LIN_GLOB_IN_3, g1, 1)
+	for i := 0; i < D; i++ {
+		clsEmb[i] += CLS_TOK[i]
+	}
+
+	// 2. Entity embeddings = tok_in(tok8)
+	t0 := linear(LIN_TOK_IN_0, aug.Tok8, T)
+	t1 := siluVec(lnApply(LN_TOK_IN, t0, T))
+	entEmb := linear(LIN_TOK_IN_3, t1, T)
+
+	if len(encX) < S*D {
+		encX = make([]float, S*D)
+	}
+	x := encX[0 : S*D]
+	copy(x[0:D], clsEmb)
+	copy(x[D:S*D], entEmb)
+
+	// 3. Per-layer pairwise attention bias [LAYERS, HEADS, S, S] (Gen 8.6)
+	TT := T * T
+	p0 := siluVec(linear(LIN_PAIR_MLP_0, aug.PairFeat, TT))
+	p1 := linear(LIN_PAIR_MLP_2, p0, TT) // [TT, LAYERS*HEADS]
+	LH := LAYERS * HEADS
+	if len(encBias) < LH*S*S {
+		encBias = make([]float, LH*S*S)
+	}
+	bias := encBias[0 : LH*S*S]
+	for i := 0; i < LH*S*S; i++ {
+		bias[i] = 0.0
+	}
+	for l := 0; l < LAYERS; l++ {
+		for h := 0; h < HEADS; h++ {
+			lh := l*HEADS + h
+			bh := lh * S * S
+			c2e := W_CLS2ENT[lh]
+			e2c := W_ENT2CLS[lh]
+			for j := 0; j < T; j++ {
+				bias[bh+1+j] = c2e
+			}
+			for i := 0; i < T; i++ {
+				row := bh + (i+1)*S
+				bias[row] = e2c
+				piBase := i * T * LH
+				for j := 0; j < T; j++ {
+					bias[row+1+j] = p1[piBase+j*LH+lh]
+				}
+			}
+		}
+	}
+
+	// 4. Transformer layers
+	if len(encCtx) < S*D {
+		encCtx = make([]float, S*D)
+	}
+	ctx := encCtx[0 : S*D]
+	for l := 0; l < LAYERS; l++ {
+		n1 := LN_L0_N1 + l*2
+		n2 := LN_L0_N2 + l*2
+		xn := lnApply(n1, x, S)
+
+		for hd := 0; hd < HEADS; hd++ {
+			wqo := qkvWOff(l, 0, hd)
+			wko := qkvWOff(l, 1, hd)
+			wvo := qkvWOff(l, 2, hd)
+			bqo := qkvBOff(l, 0, hd)
+			bko := qkvBOff(l, 1, hd)
+			bvo := qkvBOff(l, 2, hd)
+
+			Q := matmul(xn, WQKV[wqo:wqo+D*dh], S, D, dh)
+			addBiasInPlace(Q, BQKV, bqo, S, dh)
+			K := matmul(xn, WQKV[wko:wko+D*dh], S, D, dh)
+			addBiasInPlace(K, BQKV, bko, S, dh)
+			V := matmul(xn, WQKV[wvo:wvo+D*dh], S, D, dh)
+			addBiasInPlace(V, BQKV, bvo, S, dh)
+
+			KT := transpose(K, S, dh)
+			bh := (l*HEADS + hd) * S * S
+			sc := matmul(Q, KT, S, dh, S)
+			ss := S * S
+			for i := 0; i < ss; i++ {
+				sc[i] = sc[i]*scale + bias[bh+i]
+			}
+			att := softmax(sc, S, S)
+			ch := matmul(att, V, S, S, dh)
+			colOff := hd * dh
+			for i := 0; i < S; i++ {
+				copy(ctx[i*D+colOff:i*D+colOff+dh], ch[i*dh:(i+1)*dh])
+			}
+		}
+
+		outProj := linear(LIN_L0_OUT+l*4, ctx, S)
+		sd := S * D
+		for i := 0; i < sd; i++ {
+			x[i] += outProj[i]
+		}
+
+		xn2 := lnApply(n2, x, S)
+		g := matmul(xn2, WGATE[l*D*FFN:(l+1)*D*FFN], S, D, FFN)
+		addBiasInPlace(g, BGATE, l*FFN, S, FFN)
+		u := matmul(xn2, WUP[l*D*FFN:(l+1)*D*FFN], S, D, FFN)
+		addBiasInPlace(u, BUP, l*FFN, S, FFN)
+		sff := S * FFN
+		for i := 0; i < sff; i++ {
+			gv := g[i]
+			g[i] = (gv / (1.0 + exp(-gv))) * u[i]
+		}
+		ffOut := linear(LIN_L0_DOWN+l*4, g, S)
+		for i := 0; i < sd; i++ {
+			x[i] += ffOut[i]
+		}
+	}
+
+	xf := lnApply(LN_FINAL, x, S)
+	res := EncodedTrunk{}
+	res.HCls = make([]float, D)
+	res.HEnt = make([]float, T*D)
+	copy(res.HCls, xf[0:D])
+	copy(res.HEnt, xf[D:S*D])
+	return res
+}
+
+func MakeStepCls(hCls []float, stepK int, stepSum []float) []float {
+	kIdx := stepK
+	if kIdx > 3 {
+		kIdx = 3
+	}
+	ctx := linear(LIN_STEP_CTX, stepSum, 1)
+	sb := kIdx * D
+	for d := 0; d < D; d++ {
+		ctx[d] += hCls[d] + STEP_EMB[sb+d]
+	}
+	return ctx
+}
+
+func DecodeValueOnly(trunk EncodedTrunk, T int, wdlTemp float) float {
+	scale := 1.0 / sqrt(float(D))
+	K := linearNoBias(LIN_VAL_KEY, trunk.HEnt, T) // [T, D]
+	V := linearNoBias(LIN_VAL_VAL, trunk.HEnt, T) // [T, D]
+	KT := transpose(K, T, D)                      // [D, T]
+	qLogits := matmul(VAL_Q, KT, NVALQ, D, T)
+	for i := 0; i < len(qLogits); i++ {
+		qLogits[i] *= scale
+	}
+	qAtt := softmax(qLogits, NVALQ, T)
+	qPool := matmul(qAtt, V, NVALQ, T, D) // [NVALQ * D]
+
+	feat := make([]float, (NVALQ+1)*D)
+	copy(feat[0:NVALQ*D], qPool)
+	copy(feat[NVALQ*D:(NVALQ+1)*D], trunk.HCls)
+
+	h0 := linear(LIN_VAL_WDL_0, feat, 1)
+	h1 := siluVec(lnApply(LN_VAL_WDL, h0, 1))
+	h2 := siluVec(linear(LIN_VAL_WDL_3, h1, 1))
+	wdl := linear(LIN_VAL_WDL_5, h2, 1)
+	if wdlTemp != 1.0 {
+		invT := 1.0 / wdlTemp
+		for i := 0; i < len(wdl); i++ {
+			wdl[i] *= invT
+		}
+	}
+	wp := softmax(wdl, 1, 3)
+	return clampF(wp[2]-wp[0], -1.0, 1.0)
+}
+
+// ============================================================================
+// Feature Extraction (Gen 7 base + Gen 8 physics augmentation)
+// ============================================================================
+
+func reachDij(P int, gMat []float, pRel []int, pShips []float, target, side int, ownOnly bool) ([]float, []float) {
+	dist := make([]float, P)
+	cost := make([]float, P)
+	vis := make([]int, P)
+	for i := 0; i < P; i++ {
+		dist[i] = 1e9
+	}
+	dist[target] = 0.0
+	for it := 0; it < P; it++ {
+		u := -1
+		best := 1e9
+		for i := 0; i < P; i++ {
+			if vis[i] == 0 && dist[i] < best {
+				best = dist[i]
+				u = i
+			}
+		}
+		if u < 0 || best >= 1e8 {
+			break
+		}
+		vis[u] = 1
+		hop := 0.0
+		ucost := 0.0
+		if u != target {
+			if ownOnly && pRel[u] != side {
+				continue
+			}
+			hop = HOP_OVH
+			ucost = cost[u]
+			if pRel[u] != side {
+				ucost += pShips[u]
+			}
+		}
+		baseT := best + hop
+		for v := 0; v < P; v++ {
+			if vis[v] != 0 {
+				continue
+			}
+			nt := baseT + gMat[v*P+u]
+			if nt < dist[v] {
+				dist[v] = nt
+				cost[v] = ucost
+			}
+		}
+	}
+	return dist, cost
+}
+
+func ExtractGen7(
+	pId, pOwner []int, pShips, pX, pY, pProd, pRad []float,
+	fId, fOwner []int, fShips, fX, fY []float, fTgtId []int, fRad []float,
+	width, height, speed float, tick int, tickDt float, maxTicks int,
+	player int, allowRedir, useMx, useMy bool,
+	glob11MaxF int,
+) EncState {
+	enc := EncState{}
+	enc.Player = player
+	enc.AllowRedir = allowRedir
+
+	w := width
+	if w < 1.0 {
+		w = 1.0
+	}
+	h := height
+	if h < 1.0 {
+		h = 1.0
+	}
+	diag := sqrt(w*w + h*h)
+	if diag < 1.0 {
+		diag = 1.0
+	}
+	spd := speed
+	if spd < 0.001 {
+		spd = 0.001
+	}
+	matchT := float(tick) * tickDt
+	maxTSec := float(maxTicks) * tickDt
+	if maxTSec < 1.0 {
+		maxTSec = 1.0
+	}
+	enc.MapDiag = diag
+	enc.FleetSpeed = spd
+
+	// Sort planets by id ascending
+	npIn := len(pId)
+	pOrd := make([]int, npIn)
+	for i := 0; i < npIn; i++ {
+		pOrd[i] = i
+	}
+	for a := 1; a < npIn; a++ {
+		key := pOrd[a]
+		kid := pId[key]
+		b := a - 1
+		for b >= 0 && pId[pOrd[b]] > kid {
+			pOrd[b+1] = pOrd[b]
+			b--
+		}
+		pOrd[b+1] = key
+	}
+	P := npIn
+	if P > MAX_P {
+		P = MAX_P
+	}
+	enc.P = P
+	enc.PlanetIds = make([]int, P)
+
+	px := make([]float, P)
+	py := make([]float, P)
+	ps := make([]float, P)
+	pp := make([]float, P)
+	pr := make([]float, P)
+	pRel := make([]int, P)
+	pOwnSgn := make([]float, P)
+	myShips := 0.0
+	enShips := 0.0
+	myProd := 0.0
+	enProd := 0.0
+	myN := 0
+	enN := 0
+
+	for i := 0; i < P; i++ {
+		ri := pOrd[i]
+		enc.PlanetIds[i] = pId[ri]
+		px[i] = pX[ri]
+		py[i] = pY[ri]
+		ps[i] = pShips[ri]
+		pp[i] = pProd[ri]
+		pr[i] = pRad[ri]
+		ow := pOwner[ri]
+		if ow == player {
+			pRel[i] = 0
+			pOwnSgn[i] = 1.0
+			myShips += ps[i]
+			myProd += pp[i]
+			myN++
+		} else if ow == 0 {
+			pRel[i] = 2
+			pOwnSgn[i] = 0.0
+		} else {
+			pRel[i] = 1
+			pOwnSgn[i] = -1.0
+			enShips += ps[i]
+			enProd += pp[i]
+			enN++
+		}
+	}
+
+	// Sort active fleets by id ascending
+	nfIn := len(fId)
+	fOrd := make([]int, 0)
+	for i := 0; i < nfIn; i++ {
+		ti := -1
+		for j := 0; j < P; j++ {
+			if enc.PlanetIds[j] == fTgtId[i] {
+				ti = j
+				break
+			}
+		}
+		if ti >= 0 {
+			fOrd = append(fOrd, i)
+		}
+	}
+	for a := 1; a < len(fOrd); a++ {
+		key := fOrd[a]
+		kid := fId[key]
+		b := a - 1
+		for b >= 0 && fId[fOrd[b]] > kid {
+			fOrd[b+1] = fOrd[b]
+			b--
+		}
+		fOrd[b+1] = key
+	}
+
+	nf := len(fOrd)
+	sfId := make([]int, nf)
+	sfTgt := make([]int, nf)
+	sfMine := make([]int, nf)
+	sfSh := make([]float, nf)
+	sfX := make([]float, nf)
+	sfY := make([]float, nf)
+	sfR := make([]float, nf)
+	sfE0 := make([]float, nf)
+	sfEta := make([]float, nf)
+	sfE1 := make([]float, nf)
+
+	inc0 := make([]float, P)
+	inc1 := make([]float, P)
+	eta0 := make([]float, P)
+	eta1 := make([]float, P)
+	for i := 0; i < P; i++ {
+		eta0[i] = 1e9
+		eta1[i] = 1e9
+	}
+	arr := make([]float, P*8)
+	horizons := []float{1.0, 3.0, 8.0, 15.0}
+	ownIdx := make([]int, 0)
+	enIdx := make([]int, 0)
+
+	for k := 0; k < nf; k++ {
+		fi := fOrd[k]
+		ti := 0
+		for j := 0; j < P; j++ {
+			if enc.PlanetIds[j] == fTgtId[fi] {
+				ti = j
+				break
+			}
+		}
+		dx := px[ti] - fX[fi]
+		dy := py[ti] - fY[fi]
+		dist := sqrt(dx*dx+dy*dy) - pr[ti] - SHIP_RAD
+		if dist < 0.0 {
+			dist = 0.0
+		}
+		e0 := max(0.0, dist-SHAPE_K*fRad[fi]) / spd
+		e1 := max(0.0, dist+SHAPE_K*fRad[fi]) / spd
+		eta := dist / spd
+		mine := 0
+		if fOwner[fi] == player {
+			mine = 1
+		}
+		sfId[k] = fId[fi]
+		sfTgt[k] = ti
+		sfMine[k] = mine
+		sfSh[k] = fShips[fi]
+		sfX[k] = fX[fi]
+		sfY[k] = fY[fi]
+		sfR[k] = fRad[fi]
+		sfE0[k] = e0
+		sfEta[k] = eta
+		sfE1[k] = e1
+
+		span := e1 - e0
+		baseH := 4
+		if mine == 1 {
+			baseH = 0
+		}
+		for hi := 0; hi < 4; hi++ {
+			frac := 0.0
+			if span < 0.001 {
+				if horizons[hi] >= e0 {
+					frac = 1.0
+				}
+			} else {
+				frac = clampF((horizons[hi]-e0)/span, 0.0, 1.0)
+			}
+			arr[ti*8+baseH+hi] += fShips[fi] * frac
+		}
+		if mine == 1 {
+			inc0[ti] += fShips[fi]
+			if eta < eta0[ti] {
+				eta0[ti] = eta
+			}
+			myShips += fShips[fi]
+			ownIdx = append(ownIdx, k)
+		} else {
+			inc1[ti] += fShips[fi]
+			if eta < eta1[ti] {
+				eta1[ti] = eta
+			}
+			enShips += fShips[fi]
+			enIdx = append(enIdx, k)
+		}
+	}
+
+	pick := make([]int, 0)
+	if nf > MAX_F {
+		// Sort ownIdx and enIdx desc by ships
+		for a := 1; a < len(ownIdx); a++ {
+			key := ownIdx[a]
+			ks := sfSh[key]
+			b := a - 1
+			for b >= 0 && sfSh[ownIdx[b]] < ks {
+				ownIdx[b+1] = ownIdx[b]
+				b--
+			}
+			ownIdx[b+1] = key
+		}
+		for a := 1; a < len(enIdx); a++ {
+			key := enIdx[a]
+			ks := sfSh[key]
+			b := a - 1
+			for b >= 0 && sfSh[enIdx[b]] < ks {
+				enIdx[b+1] = enIdx[b]
+				b--
+			}
+			enIdx[b+1] = key
+		}
+		wantOwn := MAX_F / 2
+		if MAX_F-len(enIdx) > wantOwn {
+			wantOwn = MAX_F - len(enIdx)
+		}
+		nOwnK := len(ownIdx)
+		if wantOwn < nOwnK {
+			nOwnK = wantOwn
+		}
+		remF := MAX_F - nOwnK
+		nEnK := len(enIdx)
+		if remF < nEnK {
+			nEnK = remF
+		}
+		for i := 0; i < nOwnK; i++ {
+			pick = append(pick, ownIdx[i])
+		}
+		for i := 0; i < nEnK; i++ {
+			pick = append(pick, enIdx[i])
+		}
+	} else {
+		for i := 0; i < len(ownIdx); i++ {
+			pick = append(pick, ownIdx[i])
+		}
+		for i := 0; i < len(enIdx); i++ {
+			pick = append(pick, enIdx[i])
+		}
+	}
+
+	F := len(pick)
+	T := P + F
+	enc.F = F
+	enc.T = T
+	enc.FleetIds = make([]int, F)
+	enc.Tok7 = make([]float, T*40)
+	enc.Ftgt = make([]int, T)
+	for i := 0; i < T; i++ {
+		enc.Ftgt[i] = -1
+	}
+	enc.SelMask = make([]int, T)
+	enc.LegalTgt = make([]int, P)
+	enc.Glob7 = make([]float, 12)
+	enc.RawShips = make([]float, T)
+	enc.RawX = make([]float, T)
+	enc.RawY = make([]float, T)
+	enc.RawPRad = make([]float, P)
+	enc.RawPShips = make([]float, P)
+	enc.RawPOwnSgn = make([]float, P)
+
+	pDist := make([]float, P*P)
+	gMat := make([]float, P*P)
+	for i := 0; i < P; i++ {
+		for j := i + 1; j < P; j++ {
+			dx := px[i] - px[j]
+			dy := py[i] - py[j]
+			d := sqrt(dx*dx + dy*dy)
+			pDist[i*P+j] = d
+			pDist[j*P+i] = d
+			gap := d - pr[i] - pr[j]
+			g := 0.0
+			if gap > 0.0 {
+				g = gap / spd
+			}
+			gMat[i*P+j] = g
+			gMat[j*P+i] = g
+		}
+	}
+
+	exPx := make([]float, P)
+	exPy := make([]float, P)
+	nSendable := 0
+	for i := 0; i < P; i++ {
+		if useMx {
+			exPx[i] = w - px[i]
+		} else {
+			exPx[i] = px[i]
+		}
+		if useMy {
+			exPy[i] = h - py[i]
+		} else {
+			exPy[i] = py[i]
+		}
+		dmy := diag
+		den := diag
+		if myN > 0 {
+			bm := 1e9
+			for j := 0; j < P; j++ {
+				if j != i && pRel[j] == 0 && pDist[i*P+j] < bm {
+					bm = pDist[i*P+j]
+				}
+			}
+			if bm < dmy {
+				dmy = bm
+			}
+		}
+		if enN > 0 {
+			be := 1e9
+			for j := 0; j < P; j++ {
+				if j != i && pRel[j] == 1 && pDist[i*P+j] < be {
+					be = pDist[i*P+j]
+				}
+			}
+			if be < den {
+				den = be
+			}
+		}
+		bal := inc0[i] - inc1[i]
+		if pRel[i] == 0 {
+			bal += ps[i]
+		} else {
+			bal -= ps[i]
+		}
+		r := i * 40
+		enc.Tok7[r+0] = 1.0
+		if pRel[i] == 0 {
+			enc.Tok7[r+2] = 1.0
+		} else if pRel[i] == 1 {
+			enc.Tok7[r+3] = 1.0
+		} else {
+			enc.Tok7[r+4] = 1.0
+		}
+		enc.Tok7[r+5] = exPx[i] / w
+		enc.Tok7[r+6] = exPy[i] / h
+		enc.Tok7[r+7] = pp[i] / 100.0
+		enc.Tok7[r+8] = ps[i] / 100.0
+		enc.Tok7[r+9] = log(1.0+max(0.0, ps[i])) / 5.0
+		enc.Tok7[r+10] = pr[i] / 30.0
+		enc.Tok7[r+11] = inc0[i] / 100.0
+		enc.Tok7[r+12] = inc1[i] / 100.0
+		enc.Tok7[r+13] = min(eta0[i], 20.0) / 20.0
+		enc.Tok7[r+14] = min(eta1[i], 20.0) / 20.0
+		enc.Tok7[r+15] = bal / 100.0
+		enc.Tok7[r+16] = dmy / diag
+		enc.Tok7[r+17] = den / diag
+		for hi := 0; hi < 8; hi++ {
+			enc.Tok7[r+18+hi] = arr[i*8+hi] / 100.0
+		}
+		enc.RawShips[i] = ps[i]
+		enc.RawX[i] = px[i]
+		enc.RawY[i] = py[i]
+		enc.RawPRad[i] = pr[i]
+		enc.RawPShips[i] = ps[i]
+		enc.RawPOwnSgn[i] = pOwnSgn[i]
+		if pRel[i] == 0 && ps[i] >= 1.0-1e-6 {
+			enc.SelMask[i] = 1
+			nSendable++
+		}
+	}
+
+	nRedir := 0
+	ownFlToTgt := make([]int, P)
+	if F > 0 {
+		fGap := make([]float, nf*P)
+		for q := 0; q < nf; q++ {
+			for u := 0; u < P; u++ {
+				dx := px[u] - sfX[q]
+				dy := py[u] - sfY[q]
+				fg := sqrt(dx*dx+dy*dy) - pr[u] - SHIP_RAD
+				if fg > 0.0 {
+					fGap[q*P+u] = fg / spd
+				}
+			}
+		}
+		hasCache := make([]int, P)
+		toCache := make([]float, P*2*P)
+		taCache := make([]float, P*2*P)
+		caCache := make([]float, P*2*P)
+
+		for ks := 0; ks < F; ks++ {
+			fIdx := pick[ks]
+			ti := sfTgt[fIdx]
+			rowIdx := P + ks
+			enc.FleetIds[ks] = sfId[fIdx]
+			exFx := sfX[fIdx]
+			if useMx {
+				exFx = w - exFx
+			}
+			exFy := sfY[fIdx]
+			if useMy {
+				exFy = h - exFy
+			}
+			mine := sfMine[fIdx]
+			r := rowIdx * 40
+			enc.Tok7[r+1] = 1.0
+			if mine == 1 {
+				enc.Tok7[r+2] = 1.0
+			} else {
+				enc.Tok7[r+3] = 1.0
+			}
+			enc.Tok7[r+5] = exFx / w
+			enc.Tok7[r+6] = exFy / h
+			enc.Tok7[r+8] = sfSh[fIdx] / 100.0
+			enc.Tok7[r+9] = log(1.0+max(0.0, sfSh[fIdx])) / 5.0
+			enc.Tok7[r+10] = sfR[fIdx] / 30.0
+			enc.Tok7[r+26] = exPx[ti] / w
+			enc.Tok7[r+27] = exPy[ti] / h
+			enc.Tok7[r+28] = min(sfEta[fIdx], 20.0) / 20.0
+			enc.Tok7[r+29] = pOwnSgn[ti]
+			enc.Tok7[r+30] = ps[ti] / 100.0
+			enc.Tok7[r+31] = pp[ti] / 100.0
+			enc.Tok7[r+32] = min(sfE0[fIdx], 20.0) / 20.0
+			enc.Tok7[r+33] = min(sfE1[fIdx], 20.0) / 20.0
+
+			if hasCache[ti] == 0 {
+				for sd := 0; sd < 2; sd++ {
+					toP, _ := reachDij(P, gMat, pRel, ps, ti, sd, true)
+					taP, caP := reachDij(P, gMat, pRel, ps, ti, sd, false)
+					base := (ti*2 + sd) * P
+					copy(toCache[base:base+P], toP)
+					copy(taCache[base:base+P], taP)
+					copy(caCache[base:base+P], caP)
+				}
+				hasCache[ti] = 1
+			}
+
+			dls := []float{sfE0[fIdx], sfEta[fIdx], sfE1[fIdx]}
+			for sd := 0; sd < 2; sd++ {
+				base := (ti*2 + sd) * P
+				rv0 := 0.0
+				rv1 := 0.0
+				rv2 := 0.0
+				for i := 0; i < P; i++ {
+					if i == ti || pRel[i] != sd {
+						continue
+					}
+					sh := ps[i]
+					netAny := max(0.0, sh-caCache[base+i])
+					toI := toCache[base+i]
+					taI := taCache[base+i]
+					for di := 0; di < 3; di++ {
+						vo := 0.0
+						if toI <= dls[di] {
+							vo = sh
+						}
+						va := 0.0
+						if taI <= dls[di] {
+							va = netAny
+						}
+						v := max(vo, va)
+						if di == 0 {
+							rv0 += v
+						} else if di == 1 {
+							rv1 += v
+						} else {
+							rv2 += v
+						}
+					}
+				}
+				for q := 0; q < nf; q++ {
+					if q == fIdx {
+						continue
+					}
+					qsd := 1
+					if sfMine[q] == 1 {
+						qsd = 0
+					}
+					if qsd != sd {
+						continue
+					}
+					bestTo := 1e9
+					bestTa := 1e9
+					bestCa := 0.0
+					qBase := q * P
+					for u := 0; u < P; u++ {
+						fg := fGap[qBase+u]
+						hopU := HOP_OVH
+						if u == ti {
+							hopU = 0.0
+						}
+						if u == ti || pRel[u] == sd {
+							cto := fg + hopU + toCache[base+u]
+							if cto < bestTo {
+								bestTo = cto
+							}
+						}
+						cta := fg + hopU + taCache[base+u]
+						if cta < bestTa {
+							bestTa = cta
+							bestCa = caCache[base+u]
+							if u != ti && pRel[u] != sd {
+								bestCa += ps[u]
+							}
+						}
+					}
+					qs := sfSh[q]
+					netAny := max(0.0, qs-bestCa)
+					for di := 0; di < 3; di++ {
+						vo := 0.0
+						if bestTo <= dls[di] {
+							vo = qs
+						}
+						va := 0.0
+						if bestTa <= dls[di] {
+							va = netAny
+						}
+						v := max(vo, va)
+						if di == 0 {
+							rv0 += v
+						} else if di == 1 {
+							rv1 += v
+						} else {
+							rv2 += v
+						}
+					}
+				}
+				enc.Tok7[r+34+sd*3+0] = rv0 / 100.0
+				enc.Tok7[r+34+sd*3+1] = rv1 / 100.0
+				enc.Tok7[r+34+sd*3+2] = rv2 / 100.0
+			}
+
+			enc.Ftgt[rowIdx] = ti
+			enc.RawShips[rowIdx] = sfSh[fIdx]
+			enc.RawX[rowIdx] = sfX[fIdx]
+			enc.RawY[rowIdx] = sfY[fIdx]
+			if allowRedir && mine == 1 {
+				enc.SelMask[rowIdx] = 1
+				nRedir++
+				ownFlToTgt[ti]++
+			}
+		}
+	}
+
+	for j := 0; j < P; j++ {
+		otherP := nSendable - enc.SelMask[j]
+		otherF := nRedir - ownFlToTgt[j]
+		if otherP > 0 || otherF > 0 {
+			enc.LegalTgt[j] = 1
+		}
+	}
+
+	enc.Glob7[0] = min(1.0, matchT/maxTSec)
+	if matchT < OPEN_SWAP_T {
+		enc.Glob7[1] = 1.0
+	}
+	if allowRedir {
+		enc.Glob7[2] = 1.0
+	}
+	enc.Glob7[3] = myShips / 500.0
+	enc.Glob7[4] = enShips / 500.0
+	enc.Glob7[5] = myProd / 500.0
+	enc.Glob7[6] = enProd / 500.0
+	enc.Glob7[7] = float(myN) / 26.0
+	enc.Glob7[8] = float(enN) / 26.0
+	enc.Glob7[9] = (myShips + 1.0) / (myShips + enShips + 2.0)
+	enc.Glob7[10] = (myProd + 1.0) / (myProd + enProd + 2.0)
+	mfNorm := glob11MaxF
+	if mfNorm <= 0 {
+		mfNorm = nfIn
+		if mfNorm < 1 {
+			mfNorm = 1
+		}
+		if mfNorm > MAX_F {
+			mfNorm = MAX_F
+		}
+	}
+	enc.Glob7[11] = float(F) / float(mfNorm)
+	return enc
+}
+
+func AugmentGen8(enc EncState) AugState {
+	P := enc.P
+	T := enc.T
+	aug := AugState{}
+	aug.P = P
+	aug.T = T
+	aug.Tok8 = make([]float, T*TOK_DIM)
+	aug.Glob8 = make([]float, GLOB_DIM)
+	aug.PairFeat = make([]float, T*T*PAIR_DIM)
+
+	for t := 0; t < T; t++ {
+		copy(aug.Tok8[t*TOK_DIM:t*TOK_DIM+40], enc.Tok7[t*40:t*40+40])
+	}
+
+	totMapProd := 0.0
+	myPlShips := 0.0
+	neutProd := 0.0
+	for p := 0; p < P; p++ {
+		r7 := p * 40
+		prod := enc.Tok7[r7+7] * 100.0
+		totMapProd += prod
+		if enc.Tok7[r7+2] > 0.5 {
+			myPlShips += enc.RawPShips[p]
+		}
+		if enc.Tok7[r7+4] > 0.5 {
+			neutProd += prod
+		}
+	}
+	if totMapProd < 1.0 {
+		totMapProd = 1.0
+	}
+	myTotShips := max(1.0, enc.Glob7[3]*500.0)
+	hArr := []float{1.0, 3.0, 8.0, 15.0}
+	projNet := make([]float, P*4)
+
+	for p := 0; p < P; p++ {
+		r7 := p * 40
+		r8 := p * TOK_DIM
+		pMine := enc.Tok7[r7+2]
+		pEnemy := enc.Tok7[r7+3]
+		pNeut := enc.Tok7[r7+4]
+		pProd := enc.Tok7[r7+7] * 100.0
+		pSh := enc.RawPShips[p]
+		ownSgn := enc.RawPOwnSgn[p]
+		inc0 := enc.Tok7[r7+11] * 100.0
+		inc1 := enc.Tok7[r7+12] * 100.0
+		eta0 := enc.Tok7[r7+13] * 20.0
+		eta1 := enc.Tok7[r7+14] * 20.0
+		dmy := enc.Tok7[r7+16]
+		den := enc.Tok7[r7+17]
+		prodRate := pProd / PROD_DIV
+		minEta := min(eta0, eta1)
+
+		for h := 0; h < 4; h++ {
+			am := enc.Tok7[r7+18+h] * 100.0
+			ae := enc.Tok7[r7+22+h] * 100.0
+			pn := 0.0
+			if pNeut > 0.5 {
+				remT := max(0.0, hArr[h]-minEta)
+				if am > pSh+ae {
+					pn = (am - pSh - ae) + prodRate*remT
+				} else if ae > pSh+am {
+					pn = -(ae - pSh - am) - prodRate*remT
+				} else {
+					pn = (am - ae) * 0.25
+				}
+			} else {
+				pn = ownSgn*pSh + ownSgn*prodRate*hArr[h] + am - ae
+			}
+			projNet[p*4+h] = pn
+			aug.Tok8[r8+26+h] = clampF(pn/100.0, -5.0, 5.0)
+			aug.Tok8[r8+30+h] = tanh(pn / 12.0)
+		}
+
+		needEn := max(0.0, pSh+inc1+prodRate*4.0-inc0)
+		needNu := max(0.0, pSh+0.5*inc1-inc0)
+		needMy := max(0.0, inc1-(pSh+inc0))
+		tNeed := pEnemy*needEn + pNeut*needNu + pMine*needMy
+		srcSurp := pMine * max(0.0, pSh+inc0-inc1)
+		neutRoi := pNeut * ((pProd + 10.0) / (pSh + 10.0))
+		contested := 0.0
+		if inc0 > 0.5 && inc1 > 0.5 {
+			contested = 1.0
+		}
+		myFirst := 0.0
+		if eta0+0.1 < eta1 && inc0 > 0.5 {
+			myFirst = 1.0
+		}
+		aug.Tok8[r8+34] = clampF(tNeed/100.0, 0.0, 5.0)
+		aug.Tok8[r8+35] = clampF(srcSurp/100.0, 0.0, 5.0)
+		aug.Tok8[r8+36] = clampF(neutRoi/5.0, 0.0, 4.0)
+		aug.Tok8[r8+37] = contested
+		aug.Tok8[r8+38] = myFirst
+		aug.Tok8[r8+39] = pProd / totMapProd
+		aug.Tok8[r8+40] = clampF(pSh/myTotShips, 0.0, 2.0)
+		aug.Tok8[r8+41] = clampF(projNet[p*4+1]/50.0, -5.0, 5.0)
+		aug.Tok8[r8+42] = clampF(projNet[p*4+2]/50.0, -5.0, 5.0)
+		aug.Tok8[r8+43] = clampF(inc1/(pSh+inc0+5.0), 0.0, 4.0)
+		aug.Tok8[r8+44] = clampF(inc0/(pSh+inc1+5.0), 0.0, 4.0)
+		aug.Tok8[r8+45] = clampF(den-dmy, -1.0, 1.0)
+		aug.Tok8[r8+46] = clampF(neutRoi/(dmy*4.0+0.5), 0.0, 5.0)
+		if pProd >= 95.0 {
+			aug.Tok8[r8+47] = 1.0
+		}
+	}
+
+	for t := P; t < T; t++ {
+		r7 := t * 40
+		r8 := t * TOK_DIM
+		fSgn := 2.0*enc.Tok7[r7+2] - 1.0
+		fSh := enc.RawShips[t]
+		ft := enc.Ftgt[t]
+		aug.Tok8[r8+42] = clampF(fSh/myTotShips, 0.0, 2.0)
+		if ft >= 0 && ft < P {
+			tgtProj8 := projNet[ft*4+2]
+			tgtBal := enc.Tok7[ft*40+15] * 100.0
+			tgtSh := enc.RawPShips[ft]
+			mWo := fSgn * (tgtProj8 - fSgn*fSh)
+			bWo := fSgn * (tgtBal - fSgn*fSh)
+			aug.Tok8[r8+40] = clampF(mWo/100.0, -5.0, 5.0)
+			if mWo > 5.0 {
+				aug.Tok8[r8+41] = 1.0
+			}
+			aug.Tok8[r8+43] = clampF(fSh/(tgtSh+5.0), 0.0, 4.0)
+			aug.Tok8[r8+44] = clampF(bWo/100.0, -5.0, 5.0)
+			if mWo < 0.0 && fSgn*tgtProj8 > 0.0 {
+				aug.Tok8[r8+45] = 1.0
+			}
+			if mWo > 15.0 {
+				aug.Tok8[r8+46] = 1.0
+			}
+			aug.Tok8[r8+47] = tanh(fSh / (tgtSh + 10.0))
+		}
+	}
+
+	copy(aug.Glob8[0:12], enc.Glob7)
+	aug.Glob8[1] = exp(-enc.Glob7[0] * 6.0)
+	aug.Glob8[12] = float(P) / 32.0
+	aug.Glob8[13] = clampF(enc.MapDiag/750.0, 0.0, 2.0)
+	aug.Glob8[14] = clampF((myTotShips-myPlShips)/myTotShips, 0.0, 1.0)
+	aug.Glob8[15] = clampF(neutProd/totMapProd, 0.0, 1.0)
+
+	radAll := make([]float, T)
+	for p := 0; p < P; p++ {
+		radAll[p] = enc.RawPRad[p]
+	}
+	for t := P; t < T; t++ {
+		radAll[t] = SHIP_RAD
+	}
+	spd := max(0.001, enc.FleetSpeed)
+
+	minEnEta := make([]float, T)
+	for j := 0; j < T; j++ {
+		minEnEta[j] = 99.0
+	}
+	for i := 0; i < T; i++ {
+		ri := i * 40
+		if enc.Tok7[ri+1] > 0.5 && enc.Tok7[ri+3] > 0.5 {
+			fti := enc.Ftgt[i]
+			if fti >= 0 && fti < T {
+				ce := enc.Tok7[ri+28] * 20.0
+				if ce < minEnEta[fti] {
+					minEnEta[fti] = ce
+				}
+			}
+		}
+	}
+	for i := 0; i < T; i++ {
+		ri := i * 40
+		xi := enc.RawX[i]
+		yi := enc.RawY[i]
+		radi := radAll[i]
+		fti := enc.Ftgt[i]
+		mineI := enc.Tok7[ri+2]
+		enI := enc.Tok7[ri+3]
+		isFlI := enc.Tok7[ri+1]
+		myFlI := isFlI * mineI
+		curEtaI := enc.Tok7[ri+28] * 20.0
+		for j := 0; j < T; j++ {
+			rj := j * 40
+			dx := xi - enc.RawX[j]
+			dy := yi - enc.RawY[j]
+			d2 := dx*dx + dy*dy
+			if d2 < 1e-12 {
+				d2 = 1e-12
+			}
+			surfD := max(0.0, sqrt(d2)-radi-radAll[j])
+			surfEta := surfD / spd
+			ftj := enc.Ftgt[j]
+			pf := (i*T + j) * PAIR_DIM
+			aug.PairFeat[pf+0] = clampF(surfEta/20.0, 0.0, 2.0)
+			aug.PairFeat[pf+1] = clampF(log(1.0+surfEta)/3.0, 0.0, 2.0)
+			if fti == j && fti >= 0 {
+				aug.PairFeat[pf+2] = 1.0
+			}
+			if ftj == i && ftj >= 0 {
+				aug.PairFeat[pf+3] = 1.0
+			}
+			if fti >= 0 && fti == ftj && i != j {
+				aug.PairFeat[pf+4] = 1.0
+			}
+			aug.PairFeat[pf+5] = mineI*enc.Tok7[rj+2] + enI*enc.Tok7[rj+3]
+			aug.PairFeat[pf+6] = mineI*enc.Tok7[rj+3] + enI*enc.Tok7[rj+2]
+			aug.PairFeat[pf+7] = isFlI * enc.Tok7[rj+0] * clampF((curEtaI-surfEta)/10.0, -2.0, 2.0)
+			if PAIR_DIM >= 10 {
+				isPlJ := enc.Tok7[rj+0]
+				hasThr := 0.0
+				if minEnEta[j] < 90.0 {
+					hasThr = 1.0
+				}
+				aug.PairFeat[pf+8] = hasThr * isPlJ * tanh((minEnEta[j]-surfEta)/5.0)
+				divVal := 0.0
+				if hasThr > 0.5 {
+					if surfEta < minEnEta[j] {
+						divVal = 1.0
+					}
+				} else if surfEta <= 6.0 {
+					divVal = 1.0 - enc.Tok7[rj+2]
+				}
+				aug.PairFeat[pf+9] = myFlI * isPlJ * divVal
+			}
+		}
+	}
+	return aug
+}
+
+// ============================================================================
+// Autoregressive Multi-Target Decoder
+// ============================================================================
+
+func dynLegalTargets(enc EncState, remShips []float, usedTgt, usedFl []int) ([]int, int) {
+	P := enc.P
+	T := enc.T
+	lt := make([]int, P)
+	nPl := 0
+	plAv := make([]int, P)
+	for i := 0; i < P; i++ {
+		if enc.SelMask[i] != 0 && remShips[i] >= 1.0-1e-6 {
+			plAv[i] = 1
+			nPl++
+		}
+	}
+	nFl := 0
+	sameFl := make([]int, P)
+	for t := P; t < T; t++ {
+		if enc.SelMask[t] != 0 && usedFl[t] == 0 {
+			nFl++
+			ft := enc.Ftgt[t]
+			if ft >= 0 && ft < P {
+				sameFl[ft]++
+			}
+		}
+	}
+	cnt := 0
+	for j := 0; j < P; j++ {
+		if usedTgt[j] != 0 {
+			continue
+		}
+		if (nPl-plAv[j]) > 0 || (nFl-sameFl[j]) > 0 {
+			lt[j] = 1
+			cnt++
+		}
+	}
+	return lt, cnt
+}
+
+func computeSelExtra(enc EncState, aug AugState, tgtSlot int, remShips []float, usedFl []int, committed []float) ([]float, []int, bool) {
+	P := enc.P
+	T := enc.T
+	ex := make([]float, T*SEL_EX_DIM)
+	leg := make([]int, T)
+	anyLeg := false
+	if tgtSlot < 0 || tgtSlot >= P {
+		return ex, leg, false
+	}
+	tx := enc.RawX[tgtSlot]
+	ty := enc.RawY[tgtSlot]
+	tr := enc.RawPRad[tgtSlot]
+	tSgn := enc.RawPOwnSgn[tgtSlot]
+	tNeed := aug.Tok8[tgtSlot*TOK_DIM+34] * 100.0
+	tComm := committed[tgtSlot]
+	remNeed := max(0.0, tNeed-tComm)
+	diag := max(1.0, enc.MapDiag)
+	spd := max(0.001, enc.FleetSpeed)
+
+	for t := 0; t < T; t++ {
+		isFl := t >= P
+		dx := enc.RawX[t] - tx
+		dy := enc.RawY[t] - ty
+		dist := sqrt(max(0.0, dx*dx+dy*dy))
+		eta := max(0.0, dist-tr-SHIP_RAD) / spd
+		r8 := t * TOK_DIM
+		curEta := aug.Tok8[r8+28] * 20.0
+		etaDelta := 0.0
+		curTgtSgn := 0.0
+		srcSurp := aug.Tok8[r8+35]
+		curTgtMar := 0.0
+		isThr := 0.0
+		if isFl {
+			etaDelta = clampF((curEta-eta)/10.0, -2.0, 2.0)
+			ft := enc.Ftgt[t]
+			if ft >= 0 && ft < P {
+				curTgtSgn = enc.RawPOwnSgn[ft]
+			}
+			srcSurp = 0.0
+			curTgtMar = aug.Tok8[r8+40]
+		} else {
+			if aug.Tok8[r8+43] > 0.5 {
+				isThr = 1.0
+			}
+		}
+		remFrac := clampF(remShips[t]/max(1.0, enc.RawShips[t]), 0.0, 1.0)
+		o := t * SEL_EX_DIM
+		ex[o+0] = clampF(dist/diag, 0.0, 1.5)
+		ex[o+1] = clampF(eta/20.0, 0.0, 2.0)
+		if isFl {
+			ex[o+2] = 1.0
+		}
+		ex[o+3] = etaDelta
+		ex[o+4] = clampF(remShips[t]/100.0, 0.0, 5.0)
+		ex[o+5] = clampF(remShips[t]/(remNeed+5.0), 0.0, 4.0)
+		ex[o+6] = curTgtSgn
+		ex[o+7] = tSgn
+		ex[o+8] = clampF(remNeed/100.0, 0.0, 5.0)
+		ex[o+9] = clampF(srcSurp, 0.0, 5.0)
+		ex[o+10] = clampF(curTgtMar, -5.0, 5.0)
+		ex[o+11] = remFrac
+		ex[o+12] = clampF(tComm/100.0, 0.0, 5.0)
+		ex[o+13] = isThr
+
+		if !isFl {
+			if enc.SelMask[t] != 0 && t != tgtSlot && remShips[t] >= 1.0-1e-6 {
+				leg[t] = 1
+				anyLeg = true
+			}
+		} else {
+			if enc.SelMask[t] != 0 && usedFl[t] == 0 && enc.Ftgt[t] != tgtSlot {
+				leg[t] = 1
+				anyLeg = true
+			}
+		}
+	}
+	return ex, leg, anyLeg
+}
+
+func DecodeAR(enc EncState, aug AugState, trunk EncodedTrunk, kMax, forceFirstTgt int) DecodeRes {
+	P := enc.P
+	T := enc.T
+	res := DecodeRes{}
+	res.Suborders = make([]Suborder, 0)
+	res.FirstTgtLogits = make([]float, P)
+	for i := 0; i < P; i++ {
+		res.FirstTgtLogits[i] = -1e9
+	}
+
+	remShips := make([]float, T)
+	copy(remShips, enc.RawShips)
+	initMy := 0.0
+	for i := 0; i < P; i++ {
+		if enc.RawPOwnSgn[i] > 0.5 {
+			initMy += enc.RawShips[i]
+		}
+	}
+	if initMy < 1.0 {
+		initMy = 1.0
+	}
+	usedTgt := make([]int, P)
+	usedFl := make([]int, T)
+	committed := make([]float, P)
+	hOwn := linear(LIN_SEL_OWN, trunk.HEnt, T) // [T, D]
+	openSmooth := exp(-enc.Glob7[0] * 6.0)
+
+	for k := 0; k < kMax; k++ {
+		ltK, nLt := dynLegalTargets(enc, remShips, usedTgt, usedFl)
+		if nLt == 0 {
+			break
+		}
+		remMy := 0.0
+		commSum := 0.0
+		for i := 0; i < P; i++ {
+			if enc.RawPOwnSgn[i] > 0.5 {
+				remMy += remShips[i]
+			}
+			commSum += committed[i]
+		}
+		stepSum := []float{
+			clampF(remMy/initMy, 0.0, 1.0),
+			clampF(commSum/100.0, 0.0, 5.0),
+			float(nLt) / float(P),
+			openSmooth,
+		}
+		hClsK := MakeStepCls(trunk.HCls, k, stepSum)
+
+		// Gate max/mean pool over legal targets
+		hpMax := make([]float, D)
+		hpMean := make([]float, D)
+		for d := 0; d < D; d++ {
+			hpMax[d] = -1e9
+		}
+		for p := 0; p < P; p++ {
+			if ltK[p] == 0 {
+				continue
+			}
+			pb := p * D
+			for d := 0; d < D; d++ {
+				v := trunk.HEnt[pb+d]
+				if v > hpMax[d] {
+					hpMax[d] = v
+				}
+				hpMean[d] += v
+			}
+		}
+		invC := 1.0 / float(nLt)
+		for d := 0; d < D; d++ {
+			hpMean[d] *= invC
+		}
+		gateIn := make([]float, 3*D)
+		copy(gateIn[0:D], hClsK)
+		copy(gateIn[D:2*D], hpMax)
+		copy(gateIn[2*D:3*D], hpMean)
+		gh := siluVec(linear(LIN_ACT_GATE_0, gateIn, 1))
+		gl := linear(LIN_ACT_GATE_2, gh, 1)
+		kIdx := k
+		if kIdx > 3 {
+			kIdx = 3
+		}
+		gateL := gl[0] + STEP_GATE_B[kIdx]
+
+		// Target logits for all P planets in one batch matmul
+		tgtIn := make([]float, P*(2*D+2))
+		for p := 0; p < P; p++ {
+			tb := p * (2*D + 2)
+			copy(tgtIn[tb:tb+D], trunk.HEnt[p*D:(p+1)*D])
+			copy(tgtIn[tb+D:tb+2*D], hClsK)
+			tgtIn[tb+2*D] = clampF(committed[p]/100.0, 0.0, 5.0)
+			if usedTgt[p] != 0 {
+				tgtIn[tb+2*D+1] = 1.0
+			}
+		}
+		th := siluVec(linear(LIN_TGT_0, tgtIn, P))
+		tlRaw := linear(LIN_TGT_2, th, P)
+		tgtL := make([]float, P)
+		for p := 0; p < P; p++ {
+			if ltK[p] != 0 {
+				tgtL[p] = tlRaw[p]
+			} else {
+				tgtL[p] = -1e9
+			}
+		}
+
+		if k == 0 {
+			res.FirstGateLogit = gateL
+			copy(res.FirstTgtLogits, tgtL)
+		}
+
+		// Argmax & log_softmax
+		tmax := -1e30
+		argT := 0
+		for p := 0; p < P; p++ {
+			if tgtL[p] > tmax {
+				tmax = tgtL[p]
+				argT = p
+			}
+		}
+		lse := 0.0
+		for p := 0; p < P; p++ {
+			lse += exp(tgtL[p] - tmax)
+		}
+		logZ := tmax + log(lse)
+
+		tgtSlot := argT
+		if forceFirstTgt >= 0 && k == 0 {
+			tgtSlot = forceFirstTgt
+			res.TotLp += logSigmoidF(gateL) + (tgtL[tgtSlot] - logZ)
+		} else {
+			if sigmoidF(gateL) < 0.50 {
+				res.TotLp += logSigmoidF(-gateL)
+				break
+			}
+			res.TotLp += logSigmoidF(gateL) + (tgtL[tgtSlot] - logZ)
+		}
+
+		selEx, legSel, anySel := computeSelExtra(enc, aug, tgtSlot, remShips, usedFl, committed)
+		if !anySel {
+			break
+		}
+
+		// Source selection (batch matmul across all T slots)
+		hTgt := trunk.HEnt[tgtSlot*D : (tgtSlot+1)*D]
+		tgtProj := linearNoBias(LIN_SEL_TGT, hTgt, 1)
+		stepProj := linearNoBias(LIN_SEL_STEP, hClsK, 1)
+		prodIn := make([]float, T*D)
+		for t := 0; t < T; t++ {
+			tb := t * D
+			for d := 0; d < D; d++ {
+				prodIn[tb+d] = trunk.HEnt[tb+d] * hTgt[d]
+			}
+		}
+		prodProj := linearNoBias(LIN_SEL_PROD, prodIn, T)
+		exProj := linearNoBias(LIN_SEL_EX, selEx, T)
+
+		pair := make([]float, T*D)
+		for t := 0; t < T; t++ {
+			tb := t * D
+			for d := 0; d < D; d++ {
+				v := hOwn[tb+d] + prodProj[tb+d] + exProj[tb+d] + tgtProj[d] + stepProj[d]
+				pair[tb+d] = v / (1.0 + exp(-v))
+			}
+		}
+
+		primH := siluVec(linear(LIN_PRIM_1, pair, T))
+		primL := linear(LIN_PRIM_3, primH, T)
+		secH := siluVec(linear(LIN_SEC_1, pair, T))
+		secL := linear(LIN_SEC_3, secH, T)
+
+		primI := 0
+		pMax := -1e30
+		for t := 0; t < T; t++ {
+			if legSel[t] != 0 && primL[t] > pMax {
+				pMax = primL[t]
+				primI = t
+			}
+		}
+
+		// Percent head
+		pctIn := make([]float, 3*D+SEL_EX_DIM)
+		copy(pctIn[0:D], hTgt)
+		copy(pctIn[D:2*D], trunk.HEnt[primI*D:(primI+1)*D])
+		copy(pctIn[2*D:3*D], hClsK)
+		copy(pctIn[3*D:3*D+SEL_EX_DIM], selEx[primI*SEL_EX_DIM:(primI+1)*SEL_EX_DIM])
+		pctH := siluVec(linear(LIN_PCT_0, pctIn, 1))
+		pctL := linear(LIN_PCT_2, pctH, 1)
+		pctB := 0
+		pctMax := -1e30
+		for b := 0; b < NPCT; b++ {
+			if pctL[b] > pctMax {
+				pctMax = pctL[b]
+				pctB = b
+			}
+		}
+
+		selBits := make([]int, T)
+		for t := 0; t < T; t++ {
+			if legSel[t] == 0 {
+				continue
+			}
+			sl := secL[t]
+			if t >= P {
+				sl += SEC_FLEET_BIAS
+			}
+			if sigmoidF(sl) >= 0.50 {
+				selBits[t] = 1
+			}
+		}
+		selBits[primI] = 1
+
+		sub := Suborder{TgtSlot: tgtSlot, PctBucket: pctB, SelBits: selBits}
+		res.Suborders = append(res.Suborders, sub)
+
+		// Dynamic state update for next AR step
+		usedTgt[tgtSlot] = 1
+		pctVal := float((pctB + 1) * 5)
+		commAdd := 0.0
+		for i := 0; i < P; i++ {
+			if selBits[i] == 0 {
+				continue
+			}
+			sent := floor(remShips[i]*(pctVal/100.0) + 0.5)
+			remShips[i] = max(0.0, remShips[i]-sent)
+			commAdd += sent
+		}
+		for t := P; t < T; t++ {
+			if selBits[t] == 0 {
+				continue
+			}
+			usedFl[t] = 1
+			commAdd += remShips[t]
+		}
+		committed[tgtSlot] += commAdd
+	}
+	return res
+}
+
+func SubordersToOrders(enc EncState, subs []Suborder, fId, fOwner, fTgtId []int) []Order {
+	P := enc.P
+	F := enc.F
+	rem := make([]float, P)
+	copy(rem, enc.RawShips[0:P])
+	usedF := make([]int, F)
+	out := make([]Order, 0)
+
+	for si := 0; si < len(subs); si++ {
+		sub := subs[si]
+		if sub.TgtSlot < 0 || sub.TgtSlot >= P {
+			continue
+		}
+		dstId := enc.PlanetIds[sub.TgtSlot]
+		pct := (sub.PctBucket + 1) * 5
+		if pct < 5 {
+			pct = 5
+		} else if pct > 100 {
+			pct = 100
+		}
+		for i := 0; i < P; i++ {
+			if i == sub.TgtSlot || sub.SelBits[i] == 0 {
+				continue
+			}
+			sent := floor(rem[i]*float(pct)/100.0 + 0.5)
+			if sent >= 1.0-1e-6 && rem[i] >= 1.0-1e-6 {
+				out = append(out, Order{Kind: 1, SrcId: enc.PlanetIds[i], DstId: dstId, Percent: pct})
+				rem[i] = max(0.0, rem[i]-sent)
+			}
+		}
+		if enc.AllowRedir {
+			for k := 0; k < F; k++ {
+				if usedF[k] != 0 || sub.SelBits[P+k] == 0 {
+					continue
+				}
+				fid := enc.FleetIds[k]
+				for fi := 0; fi < len(fId); fi++ {
+					if fId[fi] == fid && fOwner[fi] == enc.Player && fTgtId[fi] != dstId {
+						out = append(out, Order{Kind: 2, SrcId: fid, DstId: dstId, Percent: 0})
+						usedF[k] = 1
+						break
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+func ActPure(
+	pId, pOwner []int, pShips, pX, pY, pProd, pRad []float,
+	fId, fOwner []int, fShips, fX, fY []float, fTgtId []int, fRad []float,
+	width, height, speed float, tick int, tickDt float, maxTicks int,
+	player int, allowRedir, mx, my bool,
+) ([]Order, float, float, []float) {
+	enc := ExtractGen7(
+		pId, pOwner, pShips, pX, pY, pProd, pRad,
+		fId, fOwner, fShips, fX, fY, fTgtId, fRad,
+		width, height, speed, tick, tickDt, maxTicks,
+		player, allowRedir, mx, my, 0,
+	)
+	aug := AugmentGen8(enc)
+	trunk := Encode(aug)
+	val := DecodeValueOnly(trunk, enc.T, 1.0)
+	matchT := float(tick) * tickDt
+	kMax := MIDGAME_K_MAX
+	if matchT < OPEN_SWAP_T {
+		kMax = 3
+	}
+	dec := DecodeAR(enc, aug, trunk, kMax, -1)
+	ords := SubordersToOrders(enc, dec.Suborders, fId, fOwner, fTgtId)
+	return ords, val, dec.FirstGateLogit, dec.FirstTgtLogits
+}

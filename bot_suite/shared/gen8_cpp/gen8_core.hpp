@@ -99,9 +99,10 @@ struct EncodedState {
 struct AugmentedState {
     int P = 0;
     int T = 0;
+    int pair_dim = kPairDim;
     std::vector<float> tok8;      // (T, 48)
     float glob8[kGlob8Dim] = {};
-    std::vector<float> pair_feat; // (T, T, 8)
+    std::vector<float> pair_feat; // (T, T, pair_dim)
 };
 
 // ============================================================================
@@ -293,7 +294,7 @@ enum LnIdx {
 };
 
 // ============================================================================
-// Gen 8.5 Lean v3 Model
+// Gen 8.5 / Gen 8.6 Model (supports 2L/96d shared bias & 4L/128d per-layer bias)
 // ============================================================================
 
 class Model {
@@ -309,7 +310,38 @@ public:
     int num_pct = 20;
     int num_vq = 4;
     int max_sub = 3;
+    bool per_layer_pair_bias = false;
+    int midgame_k_max = 2;
     float opening_swap_t = 10.0f;
+
+    // Dynamic linear / LayerNorm indices (depend on n_layers)
+    int lin_post_base() const { return 6 + n_layers * 4; }
+    int lin_layer_base(int l) const { return 6 + l * 4; }
+    int idx_step_ctx() const { return lin_post_base() + 0; }
+    int idx_act_gate_0() const { return lin_post_base() + 1; }
+    int idx_act_gate_2() const { return lin_post_base() + 2; }
+    int idx_tgt_0() const { return lin_post_base() + 3; }
+    int idx_tgt_2() const { return lin_post_base() + 4; }
+    int idx_sel_own() const { return lin_post_base() + 5; }
+    int idx_sel_tgt() const { return lin_post_base() + 6; }
+    int idx_sel_prod() const { return lin_post_base() + 7; }
+    int idx_sel_ex() const { return lin_post_base() + 8; }
+    int idx_sel_step() const { return lin_post_base() + 9; }
+    int idx_prim_1() const { return lin_post_base() + 10; }
+    int idx_prim_3() const { return lin_post_base() + 11; }
+    int idx_sec_1() const { return lin_post_base() + 12; }
+    int idx_sec_3() const { return lin_post_base() + 13; }
+    int idx_pct_0() const { return lin_post_base() + 14; }
+    int idx_pct_2() const { return lin_post_base() + 15; }
+    int idx_val_key() const { return lin_post_base() + 16; }
+    int idx_val_val() const { return lin_post_base() + 17; }
+    int idx_val_wdl_0() const { return lin_post_base() + 18; }
+    int idx_val_wdl_3() const { return lin_post_base() + 19; }
+    int idx_val_wdl_5() const { return lin_post_base() + 20; }
+    int ln_layer_n1(int l) const { return 2 + l * 2; }
+    int ln_layer_n2(int l) const { return 3 + l * 2; }
+    int ln_final() const { return 2 + n_layers * 2; }
+    int ln_val_wdl() const { return 3 + n_layers * 2; }
 
     struct LinearW {
         int n_in = 0;
@@ -326,8 +358,8 @@ public:
     std::vector<LayerNormW> ln;
 
     std::vector<float> cls_token;    // [D]
-    std::vector<float> w_cls_to_ent; // [H]
-    std::vector<float> w_ent_to_cls; // [H]
+    std::vector<float> w_cls_to_ent; // [H] or [L * H]
+    std::vector<float> w_ent_to_cls; // [H] or [L * H]
     std::vector<float> step_gate_bias; // [4]
     float sec_fleet_bias = -1.0f;
     std::vector<float> step_emb;     // [n_step, D]
@@ -339,24 +371,49 @@ public:
         if (!f) throw std::runtime_error("Failed to open Gen 8 weights: " + path);
         char magic[4];
         f.read(magic, 4);
-        if (std::memcmp(magic, "G8W1", 4) != 0) {
+        bool is_v2 = (std::memcmp(magic, "G8W2", 4) == 0);
+        bool is_v1 = (std::memcmp(magic, "G8W1", 4) == 0);
+        if (!is_v1 && !is_v2) {
             throw std::runtime_error("Invalid Gen 8 weight magic in " + path);
         }
-        int32_t hdr[12];
-        f.read(reinterpret_cast<char*>(hdr), sizeof(hdr));
-        f.read(reinterpret_cast<char*>(&opening_swap_t), sizeof(float));
-        d_model = hdr[0];
-        n_heads = hdr[1];
-        n_layers = hdr[2];
-        dim_ff = hdr[3];
-        token_dim = hdr[4];
-        glob_dim = hdr[5];
-        pair_dim = hdr[6];
-        sel_extra_dim = hdr[7];
-        num_pct = hdr[8];
-        num_vq = hdr[9];
-        max_sub = hdr[10];
-        int n_lin = hdr[11];
+        int n_lin = 0;
+        if (is_v2) {
+            int32_t hdr[14];
+            f.read(reinterpret_cast<char*>(hdr), sizeof(hdr));
+            f.read(reinterpret_cast<char*>(&opening_swap_t), sizeof(float));
+            d_model = hdr[0];
+            n_heads = hdr[1];
+            n_layers = hdr[2];
+            dim_ff = hdr[3];
+            token_dim = hdr[4];
+            glob_dim = hdr[5];
+            pair_dim = hdr[6];
+            sel_extra_dim = hdr[7];
+            num_pct = hdr[8];
+            num_vq = hdr[9];
+            max_sub = hdr[10];
+            n_lin = hdr[11];
+            per_layer_pair_bias = (hdr[12] != 0);
+            midgame_k_max = hdr[13];
+        } else {
+            int32_t hdr[12];
+            f.read(reinterpret_cast<char*>(hdr), sizeof(hdr));
+            f.read(reinterpret_cast<char*>(&opening_swap_t), sizeof(float));
+            d_model = hdr[0];
+            n_heads = hdr[1];
+            n_layers = hdr[2];
+            dim_ff = hdr[3];
+            token_dim = hdr[4];
+            glob_dim = hdr[5];
+            pair_dim = hdr[6];
+            sel_extra_dim = hdr[7];
+            num_pct = hdr[8];
+            num_vq = hdr[9];
+            max_sub = hdr[10];
+            n_lin = hdr[11];
+            per_layer_pair_bias = false;
+            midgame_k_max = 2;
+        }
 
         int32_t sz[4];
         f.read(reinterpret_cast<char*>(sz), sizeof(sz));
@@ -400,9 +457,10 @@ public:
             ln[k].b.assign(ln_b.begin() + k * d_model, ln_b.begin() + (k + 1) * d_model);
         }
 
+        const int bias_len = per_layer_pair_bias ? (n_layers * n_heads) : n_heads;
         cls_token.resize(d_model);
-        w_cls_to_ent.resize(n_heads);
-        w_ent_to_cls.resize(n_heads);
+        w_cls_to_ent.resize(bias_len);
+        w_ent_to_cls.resize(bias_len);
         step_gate_bias.resize(n_step_emb);
         step_emb.resize(static_cast<size_t>(n_step_emb) * d_model);
         val_queries.resize(static_cast<size_t>(num_vq) * d_model);
@@ -435,7 +493,7 @@ public:
 
         // 1. CLS embedding = glob_in(glob8) + cls_token
         {
-            float g0[128], g1[128];
+            float g0[256], g1[256];
             linear_vec(aug.glob8, lin[LIN_GLOB_IN_0].w.data(), lin[LIN_GLOB_IN_0].b.data(), g0, glob_dim, D);
             layernorm_rows(g0, g1, ln[LN_GLOB_IN].g.data(), ln[LN_GLOB_IN].b.data(), 1, D);
             for (int i = 0; i < D; ++i) g1[i] = silu_f(g1[i]);
@@ -453,26 +511,45 @@ public:
             linear_rows(t1.data(), lin[LIN_TOK_IN_3].w.data(), lin[LIN_TOK_IN_3].b.data(), x.data() + D, T, D, D);
         }
 
-        // 3. Static pairwise attention bias [H, S, S]
-        std::vector<float> bias(static_cast<size_t>(H) * S * S, 0.0f);
+        // 3. Pairwise attention bias: [1, H, S, S] (shared, Gen 8.5) or [L, H, S, S] (per-layer, Gen 8.6)
+        const int n_bias_layers = per_layer_pair_bias ? n_layers : 1;
+        const int pair_mlp_h = lin[LIN_PAIR_MLP_0].n_out;
+        const int pair_mlp_out = lin[LIN_PAIR_MLP_2].n_out; // H or L*H
+        std::vector<float> bias(static_cast<size_t>(n_bias_layers) * H * S * S, 0.0f);
         {
             const int TT = T * T;
-            std::vector<float> p0(static_cast<size_t>(TT) * 16);
-            std::vector<float> p1(static_cast<size_t>(TT) * H);
-            linear_rows(aug.pair_feat.data(), lin[LIN_PAIR_MLP_0].w.data(), lin[LIN_PAIR_MLP_0].b.data(), p0.data(), TT, pair_dim, 16);
+            const float* pf_ptr = aug.pair_feat.data();
+            std::vector<float> pf_sliced;
+            if (aug.pair_dim != pair_dim) {
+                pf_sliced.resize(static_cast<size_t>(TT) * pair_dim);
+                for (int idx = 0; idx < TT; ++idx) {
+                    std::memcpy(
+                        pf_sliced.data() + static_cast<size_t>(idx) * pair_dim,
+                        aug.pair_feat.data() + static_cast<size_t>(idx) * aug.pair_dim,
+                        static_cast<size_t>(pair_dim) * sizeof(float)
+                    );
+                }
+                pf_ptr = pf_sliced.data();
+            }
+            std::vector<float> p0(static_cast<size_t>(TT) * pair_mlp_h);
+            std::vector<float> p1(static_cast<size_t>(TT) * pair_mlp_out);
+            linear_rows(pf_ptr, lin[LIN_PAIR_MLP_0].w.data(), lin[LIN_PAIR_MLP_0].b.data(), p0.data(), TT, pair_dim, pair_mlp_h);
             for (size_t i = 0; i < p0.size(); ++i) p0[i] = silu_f(p0[i]);
-            linear_rows(p0.data(), lin[LIN_PAIR_MLP_2].w.data(), lin[LIN_PAIR_MLP_2].b.data(), p1.data(), TT, 16, H);
+            linear_rows(p0.data(), lin[LIN_PAIR_MLP_2].w.data(), lin[LIN_PAIR_MLP_2].b.data(), p1.data(), TT, pair_mlp_h, pair_mlp_out);
 
-            for (int h = 0; h < H; ++h) {
-                float* bh = bias.data() + static_cast<size_t>(h) * S * S;
-                const float c2e = w_cls_to_ent[h];
-                const float e2c = w_ent_to_cls[h];
-                for (int j = 0; j < T; ++j) bh[1 + j] = c2e;
-                for (int i = 0; i < T; ++i) {
-                    float* row = bh + static_cast<size_t>(i + 1) * S;
-                    row[0] = e2c;
-                    for (int j = 0; j < T; ++j) {
-                        row[1 + j] = p1[(static_cast<size_t>(i) * T + j) * H + h];
+            for (int bl = 0; bl < n_bias_layers; ++bl) {
+                for (int h = 0; h < H; ++h) {
+                    float* bh = bias.data() + (static_cast<size_t>(bl) * H + h) * S * S;
+                    const int lh = bl * H + h;
+                    const float c2e = w_cls_to_ent[lh];
+                    const float e2c = w_ent_to_cls[lh];
+                    for (int j = 0; j < T; ++j) bh[1 + j] = c2e;
+                    for (int i = 0; i < T; ++i) {
+                        float* row = bh + static_cast<size_t>(i + 1) * S;
+                        row[0] = e2c;
+                        for (int j = 0; j < T; ++j) {
+                            row[1 + j] = p1[(static_cast<size_t>(i) * T + j) * pair_mlp_out + lh];
+                        }
                     }
                 }
             }
@@ -486,9 +563,10 @@ public:
         std::vector<float> ff_h(static_cast<size_t>(S) * dim_ff);
 
         for (int l = 0; l < n_layers; ++l) {
-            const int lbase = LIN_L0_QKV + l * 4;
-            const int n1_idx = LN_L0_N1 + l * 2;
-            const int n2_idx = LN_L0_N2 + l * 2;
+            const int lbase = lin_layer_base(l);
+            const int n1_idx = ln_layer_n1(l);
+            const int n2_idx = ln_layer_n2(l);
+            const int bl = per_layer_pair_bias ? l : 0;
 
             // Pre-norm 1 + QKV
             layernorm_rows(x.data(), tmp1.data(), ln[n1_idx].g.data(), ln[n1_idx].b.data(), S, D);
@@ -496,7 +574,7 @@ public:
 
             // Multi-head SDPA with additive bias
             for (int h = 0; h < H; ++h) {
-                const float* bh = bias.data() + static_cast<size_t>(h) * S * S;
+                const float* bh = bias.data() + (static_cast<size_t>(bl) * H + h) * S * S;
                 for (int i = 0; i < S; ++i) {
                     const float* qi = qkv.data() + static_cast<size_t>(i) * 3 * D + h * Dh;
                     const float* bi = bh + static_cast<size_t>(i) * S;
@@ -544,7 +622,7 @@ public:
         }
 
         // 5. Final LayerNorm
-        layernorm_rows(x.data(), tmp1.data(), ln[LN_FINAL].g.data(), ln[LN_FINAL].b.data(), S, D);
+        layernorm_rows(x.data(), tmp1.data(), ln[ln_final()].g.data(), ln[ln_final()].b.data(), S, D);
         h_cls.assign(tmp1.begin(), tmp1.begin() + D);
         h_ent.assign(tmp1.begin() + D, tmp1.end());
     }
@@ -552,8 +630,8 @@ public:
     void make_step_cls(const float* h_cls, int step_k, const float step_sum[4], float* out_cls_k) const {
         const int D = d_model;
         int k_idx = std::min(step_k, n_step_emb - 1);
-        float ctx[128];
-        linear_vec(step_sum, lin[LIN_STEP_CTX].w.data(), lin[LIN_STEP_CTX].b.data(), ctx, 4, D);
+        float ctx[256];
+        linear_vec(step_sum, lin[idx_step_ctx()].w.data(), lin[idx_step_ctx()].b.data(), ctx, 4, D);
         const float* se = step_emb.data() + static_cast<size_t>(k_idx) * D;
         for (int i = 0; i < D; ++i) {
             out_cls_k[i] = h_cls[i] + se[i] + ctx[i];
@@ -594,20 +672,20 @@ public:
         if (cnt == 0) {
             out_gate_logit = -20.0f;
         } else {
-            float gate_in[384];
+            float gate_in[768];
             std::memcpy(gate_in, h_cls_k, D * sizeof(float));
             std::memcpy(gate_in + D, hp_max.data(), D * sizeof(float));
             std::memcpy(gate_in + 2 * D, hp_mean.data(), D * sizeof(float));
-            float gh[128], gl[1];
-            linear_vec(gate_in, lin[LIN_ACT_GATE_0].w.data(), lin[LIN_ACT_GATE_0].b.data(), gh, 3 * D, D);
+            float gh[256], gl[1];
+            linear_vec(gate_in, lin[idx_act_gate_0()].w.data(), lin[idx_act_gate_0()].b.data(), gh, 3 * D, D);
             for (int d = 0; d < D; ++d) gh[d] = silu_f(gh[d]);
-            linear_vec(gh, lin[LIN_ACT_GATE_2].w.data(), lin[LIN_ACT_GATE_2].b.data(), gl, D, 1);
+            linear_vec(gh, lin[idx_act_gate_2()].w.data(), lin[idx_act_gate_2()].b.data(), gl, D, 1);
             int k_idx = std::min(step_k, n_step_emb - 1);
             out_gate_logit = gl[0] + step_gate_bias[k_idx];
         }
 
         out_tgt_logits.assign(P, -1e9f);
-        float tgt_in[256], th[128], tl[1];
+        float tgt_in[520], th[256], tl[1];
         for (int p = 0; p < P; ++p) {
             if (!legal_tgt[p]) continue;
             const float* hp = h_ent + static_cast<size_t>(p) * D;
@@ -615,9 +693,9 @@ public:
             std::memcpy(tgt_in + D, h_cls_k, D * sizeof(float));
             tgt_in[2 * D] = clamp_f(committed[p] / 100.0f, 0.0f, 5.0f);
             tgt_in[2 * D + 1] = used_tgt[p] ? 1.0f : 0.0f;
-            linear_vec(tgt_in, lin[LIN_TGT_0].w.data(), lin[LIN_TGT_0].b.data(), th, 2 * D + 2, D);
+            linear_vec(tgt_in, lin[idx_tgt_0()].w.data(), lin[idx_tgt_0()].b.data(), th, 2 * D + 2, D);
             for (int d = 0; d < D; ++d) th[d] = silu_f(th[d]);
-            linear_vec(th, lin[LIN_TGT_2].w.data(), lin[LIN_TGT_2].b.data(), tl, D, 1);
+            linear_vec(th, lin[idx_tgt_2()].w.data(), lin[idx_tgt_2()].b.data(), tl, D, 1);
             out_tgt_logits[p] = tl[0];
         }
     }
@@ -637,32 +715,32 @@ public:
         const int D = d_model;
         const int Dh = D / 2;
         const float* h_tgt = h_ent + static_cast<size_t>(target_slot) * D;
-        float tgt_proj[128], step_proj[128];
-        linear_vec(h_tgt, lin[LIN_SEL_TGT].w.data(), nullptr, tgt_proj, D, D);
-        linear_vec(h_cls_k, lin[LIN_SEL_STEP].w.data(), nullptr, step_proj, D, D);
+        float tgt_proj[256], step_proj[256];
+        linear_vec(h_tgt, lin[idx_sel_tgt()].w.data(), nullptr, tgt_proj, D, D);
+        linear_vec(h_cls_k, lin[idx_sel_step()].w.data(), nullptr, step_proj, D, D);
 
         out_prim.assign(T, -1e9f);
         out_sec.assign(T, -20.0f);
 
-        float prod[128], prod_p[128], ex_p[128], pair[128], h1[64], out1[1];
+        float prod[256], prod_p[256], ex_p[256], pair[256], h1[128], out1[1];
         for (int t = 0; t < T; ++t) {
             if (!legal_sel[t]) continue;
             const float* he = h_ent + static_cast<size_t>(t) * D;
             const float* ho = h_own + static_cast<size_t>(t) * D;
             for (int d = 0; d < D; ++d) prod[d] = he[d] * h_tgt[d];
-            linear_vec(prod, lin[LIN_SEL_PROD].w.data(), nullptr, prod_p, D, D);
-            linear_vec(sel_extra + static_cast<size_t>(t) * kSelExtraDim, lin[LIN_SEL_EX].w.data(), nullptr, ex_p, kSelExtraDim, D);
+            linear_vec(prod, lin[idx_sel_prod()].w.data(), nullptr, prod_p, D, D);
+            linear_vec(sel_extra + static_cast<size_t>(t) * kSelExtraDim, lin[idx_sel_ex()].w.data(), nullptr, ex_p, kSelExtraDim, D);
             for (int d = 0; d < D; ++d) {
                 pair[d] = silu_f(ho[d] + tgt_proj[d] + prod_p[d] + ex_p[d] + step_proj[d]);
             }
-            linear_vec(pair, lin[LIN_PRIM_1].w.data(), lin[LIN_PRIM_1].b.data(), h1, D, Dh);
+            linear_vec(pair, lin[idx_prim_1()].w.data(), lin[idx_prim_1()].b.data(), h1, D, Dh);
             for (int d = 0; d < Dh; ++d) h1[d] = silu_f(h1[d]);
-            linear_vec(h1, lin[LIN_PRIM_3].w.data(), lin[LIN_PRIM_3].b.data(), out1, Dh, 1);
+            linear_vec(h1, lin[idx_prim_3()].w.data(), lin[idx_prim_3()].b.data(), out1, Dh, 1);
             out_prim[t] = out1[0];
 
-            linear_vec(pair, lin[LIN_SEC_1].w.data(), lin[LIN_SEC_1].b.data(), h1, D, Dh);
+            linear_vec(pair, lin[idx_sec_1()].w.data(), lin[idx_sec_1()].b.data(), h1, D, Dh);
             for (int d = 0; d < Dh; ++d) h1[d] = silu_f(h1[d]);
-            linear_vec(h1, lin[LIN_SEC_3].w.data(), lin[LIN_SEC_3].b.data(), out1, Dh, 1);
+            linear_vec(h1, lin[idx_sec_3()].w.data(), lin[idx_sec_3()].b.data(), out1, Dh, 1);
             out_sec[t] = out1[0] + (t >= P ? sec_fleet_bias : 0.0f);
         }
     }
@@ -676,15 +754,15 @@ public:
         float out_pct_logits[kNumPctBuckets]
     ) const {
         const int D = d_model;
-        float inp[320];
+        float inp[800];
         std::memcpy(inp, h_ent + static_cast<size_t>(target_slot) * D, D * sizeof(float));
         std::memcpy(inp + D, h_ent + static_cast<size_t>(prim_slot) * D, D * sizeof(float));
         std::memcpy(inp + 2 * D, h_cls_k, D * sizeof(float));
         std::memcpy(inp + 3 * D, sel_extra + static_cast<size_t>(prim_slot) * kSelExtraDim, kSelExtraDim * sizeof(float));
-        float h0[128];
-        linear_vec(inp, lin[LIN_PCT_0].w.data(), lin[LIN_PCT_0].b.data(), h0, 3 * D + kSelExtraDim, D);
+        float h0[256];
+        linear_vec(inp, lin[idx_pct_0()].w.data(), lin[idx_pct_0()].b.data(), h0, 3 * D + kSelExtraDim, D);
         for (int d = 0; d < D; ++d) h0[d] = silu_f(h0[d]);
-        linear_vec(h0, lin[LIN_PCT_2].w.data(), lin[LIN_PCT_2].b.data(), out_pct_logits, D, num_pct);
+        linear_vec(h0, lin[idx_pct_2()].w.data(), lin[idx_pct_2()].b.data(), out_pct_logits, D, num_pct);
     }
 
     float decode_value_only(
@@ -697,8 +775,8 @@ public:
         const float scale = 1.0f / std::sqrt(static_cast<float>(D));
         std::vector<float> K(static_cast<size_t>(T) * D);
         std::vector<float> V(static_cast<size_t>(T) * D);
-        linear_rows(h_ent, lin[LIN_VAL_KEY].w.data(), nullptr, K.data(), T, D, D);
-        linear_rows(h_ent, lin[LIN_VAL_VAL].w.data(), nullptr, V.data(), T, D, D);
+        linear_rows(h_ent, lin[idx_val_key()].w.data(), nullptr, K.data(), T, D, D);
+        linear_rows(h_ent, lin[idx_val_val()].w.data(), nullptr, V.data(), T, D, D);
 
         std::vector<float> feat(static_cast<size_t>(num_vq + 1) * D, 0.0f);
         std::vector<float> sc(T);
@@ -727,13 +805,13 @@ public:
         }
         std::memcpy(feat.data() + static_cast<size_t>(num_vq) * D, h_cls, D * sizeof(float));
 
-        float h0[128], h1[128], h2[64], wdl[3];
-        linear_vec(feat.data(), lin[LIN_VAL_WDL_0].w.data(), lin[LIN_VAL_WDL_0].b.data(), h0, (num_vq + 1) * D, D);
-        layernorm_rows(h0, h1, ln[LN_VAL_WDL].g.data(), ln[LN_VAL_WDL].b.data(), 1, D);
+        float h0[256], h1[256], h2[128], wdl[3];
+        linear_vec(feat.data(), lin[idx_val_wdl_0()].w.data(), lin[idx_val_wdl_0()].b.data(), h0, (num_vq + 1) * D, D);
+        layernorm_rows(h0, h1, ln[ln_val_wdl()].g.data(), ln[ln_val_wdl()].b.data(), 1, D);
         for (int d = 0; d < D; ++d) h1[d] = silu_f(h1[d]);
-        linear_vec(h1, lin[LIN_VAL_WDL_3].w.data(), lin[LIN_VAL_WDL_3].b.data(), h2, D, D / 2);
+        linear_vec(h1, lin[idx_val_wdl_3()].w.data(), lin[idx_val_wdl_3()].b.data(), h2, D, D / 2);
         for (int d = 0; d < D / 2; ++d) h2[d] = silu_f(h2[d]);
-        linear_vec(h2, lin[LIN_VAL_WDL_5].w.data(), lin[LIN_VAL_WDL_5].b.data(), wdl, D / 2, 3);
+        linear_vec(h2, lin[idx_val_wdl_5()].w.data(), lin[idx_val_wdl_5()].b.data(), wdl, D / 2, 3);
 
         if (wdl_temp != 1.0f) {
             for (int i = 0; i < 3; ++i) wdl[i] /= wdl_temp;
@@ -1163,12 +1241,14 @@ static inline EncodedState extract_gen7_state(
     return enc;
 }
 
-static inline AugmentedState augment_gen8(const EncodedState& enc) {
+static inline AugmentedState augment_gen8(const EncodedState& enc, int pair_dim_out = kPairDim) {
     AugmentedState aug;
     const int P = enc.P;
     const int T = enc.T;
+    const int pdim = (pair_dim_out >= 10) ? 10 : kPairDim;
     aug.P = P;
     aug.T = T;
+    aug.pair_dim = pdim;
     aug.tok8.assign(static_cast<size_t>(T) * kTok8Dim, 0.0f);
     for (int t = 0; t < T; ++t) {
         std::memcpy(aug.tok8.data() + static_cast<size_t>(t) * kTok8Dim,
@@ -1285,11 +1365,26 @@ static inline AugmentedState augment_gen8(const EncodedState& enc) {
     aug.glob8[14] = clamp_f((my_tot_ships - my_pl_ships) / my_tot_ships, 0.0f, 1.0f);
     aug.glob8[15] = clamp_f(neut_prod / tot_map_prod, 0.0f, 1.0f);
 
-    // Static 8-feature surface-ETA pairwise edge tensor (T, T, 8)
-    aug.pair_feat.assign(static_cast<size_t>(T) * T * kPairDim, 0.0f);
+    // Pairwise surface-ETA edge tensor: 8 features (Gen 8.5) or 10 features (Gen 8.6)
+    aug.pair_feat.assign(static_cast<size_t>(T) * T * pdim, 0.0f);
     std::vector<float> rad_all(T, static_cast<float>(kShipRadius));
     for (int p = 0; p < P; ++p) rad_all[p] = enc.raw_p_rad[p];
     const float spd = std::max(1e-3f, static_cast<float>(enc.fleet_speed));
+
+    // Precompute earliest committed enemy fleet ETA per target j (for Gen 8.6 cols 8..9)
+    std::vector<float> min_en_eta(T, 99.0f);
+    if (pdim >= 10) {
+        for (int i = 0; i < T; ++i) {
+            const float* ri = enc.tok7.data() + static_cast<size_t>(i) * kTok7Dim;
+            if (ri[1] > 0.5f && ri[3] > 0.5f) {
+                int fti = enc.ftgt[i];
+                if (fti >= 0 && fti < T) {
+                    float cur_eta_i = ri[28] * 20.0f;
+                    if (cur_eta_i < min_en_eta[fti]) min_en_eta[fti] = cur_eta_i;
+                }
+            }
+        }
+    }
 
     for (int i = 0; i < T; ++i) {
         const float* ri = enc.tok7.data() + static_cast<size_t>(i) * kTok7Dim;
@@ -1297,6 +1392,7 @@ static inline AugmentedState augment_gen8(const EncodedState& enc) {
         int fti = enc.ftgt[i];
         float mine_i = ri[2], enemy_i = ri[3], is_fl_i = ri[1];
         float cur_eta_i = ri[28] * 20.0f;
+        float my_fl_i = is_fl_i * mine_i;
         for (int j = 0; j < T; ++j) {
             const float* rj = enc.tok7.data() + static_cast<size_t>(j) * kTok7Dim;
             float dx = xi - enc.raw_x[j];
@@ -1312,7 +1408,7 @@ static inline AugmentedState augment_gen8(const EncodedState& enc) {
             float opp_own = mine_i * rj[3] + enemy_i * rj[2];
             float redir_delta = is_fl_i * rj[0] * clamp_f((cur_eta_i - surf_eta) / 10.0f, -2.0f, 2.0f);
 
-            float* pf = aug.pair_feat.data() + (static_cast<size_t>(i) * T + j) * kPairDim;
+            float* pf = aug.pair_feat.data() + (static_cast<size_t>(i) * T + j) * pdim;
             pf[0] = clamp_f(surf_eta / 20.0f, 0.0f, 2.0f);
             pf[1] = clamp_f(std::log1p(surf_eta) / 3.0f, 0.0f, 2.0f);
             pf[2] = is_ft;
@@ -1321,6 +1417,15 @@ static inline AugmentedState augment_gen8(const EncodedState& enc) {
             pf[5] = same_own;
             pf[6] = opp_own;
             pf[7] = redir_delta;
+            if (pdim >= 10) {
+                float has_en_threat = (min_en_eta[j] < 90.0f) ? 1.0f : 0.0f;
+                float is_pl_j = rj[0];
+                pf[8] = has_en_threat * is_pl_j * std::tanh((min_en_eta[j] - surf_eta) / 5.0f);
+                float div_val = (has_en_threat > 0.5f)
+                    ? ((surf_eta < min_en_eta[j]) ? 1.0f : 0.0f)
+                    : (((surf_eta <= 6.0f) ? 1.0f : 0.0f) * (1.0f - rj[2]));
+                pf[9] = my_fl_i * is_pl_j * div_val;
+            }
         }
     }
     return aug;
@@ -1493,7 +1598,7 @@ public:
     float sel_threshold = 0.50f;
     float redir_threshold = 0.50f;
     int opening_k_max = 3;
-    int midgame_k_max = 2;
+    int midgame_k_max = 0; // 0 = use model.midgame_k_max (2 for Gen 8.5, 3 for Gen 8.6)
 
     // Mirror latch per player (1 or 2)
     bool has_mirror[3] = {};
@@ -1562,13 +1667,13 @@ public:
         std::vector<float> committed(P, 0.0f);
 
         std::vector<float> h_own(static_cast<size_t>(T) * D);
-        linear_rows(h_ent.data(), model.lin[LIN_SEL_OWN].w.data(), model.lin[LIN_SEL_OWN].b.data(), h_own.data(), T, D, D);
+        linear_rows(h_ent.data(), model.lin[model.idx_sel_own()].w.data(), model.lin[model.idx_sel_own()].b.data(), h_own.data(), T, D, D);
         const float open_smooth = std::exp(-enc.glob7[0] * 6.0f);
 
         std::vector<uint8_t> lt_k;
         std::vector<float> tgt_l, sel_ex, prim_l, sec_l;
         std::vector<uint8_t> legal_sel;
-        float h_cls_k[128];
+        float h_cls_k[256];
         float pct_l[kNumPctBuckets];
 
         for (int k = 0; k < k_max; ++k) {
@@ -1703,12 +1808,13 @@ public:
         for (int i = 0; i < enc.P; ++i) if (enc.legal_targets[i]) { any_lt = true; break; }
         if (!any_lt) return {};
 
-        AugmentedState aug = augment_gen8(enc);
+        AugmentedState aug = augment_gen8(enc, model.pair_dim);
         std::vector<float> h_cls, h_ent;
         model.encode(aug, h_cls, h_ent);
 
         double match_t = static_cast<double>(tick) * tick_dt;
-        int k_max = (match_t < model.opening_swap_t) ? opening_k_max : midgame_k_max;
+        int eff_mid_k = (midgame_k_max > 0) ? midgame_k_max : model.midgame_k_max;
+        int k_max = (match_t < model.opening_swap_t) ? opening_k_max : eff_mid_k;
         DecodeARResult dec = decode_ar_suborders(model, enc, aug, h_cls, h_ent, k_max);
         if (dec.suborders.empty()) return {};
         return decode_suborders_to_orders(enc, dec.suborders, fleets, n_fleets);

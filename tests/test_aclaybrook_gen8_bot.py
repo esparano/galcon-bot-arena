@@ -1,4 +1,4 @@
-"""Unit tests for AClaybrook Gen 8.5 Lean bot integration (gen8_pure, gen8_search)."""
+"""Unit tests for static AClaybrook Gen 8.5 & Gen 8.6 bot integration."""
 
 from __future__ import annotations
 
@@ -13,41 +13,54 @@ from galcon_bot_arena.bots import (
     make_bot,
     make_bot_spec,
 )
-from galcon_bot_arena.bots.aclaybrook import resolve_aclaybrook_root
+from galcon_bot_arena.bots.aclaybrook import GEN8_5_WEIGHTS_PATH, GEN8_6_WEIGHTS_PATH
 from galcon_bot_arena.sim import GalconSim, Planet, generate_galcon_map
 
 
-def _has_aclaybrook_gen8() -> bool:
+def _has_torch() -> bool:
     try:
-        root = resolve_aclaybrook_root()
-        if not (root / "checkpoints" / "galcon_gen8_pure.pt").is_file():
-            return False
         import torch  # noqa: F401
         return True
     except Exception:
         return False
 
 
-def test_gen8_registered_in_bot_registry():
+def test_gen8_5_and_gen8_6_static_checkpoints_and_registry():
+    # Static frozen checkpoints must exist inside galcon-bot-arena (never dynamic external repo paths)
+    assert GEN8_5_WEIGHTS_PATH.is_file() and "gen8_5" in GEN8_5_WEIGHTS_PATH.name
+    assert GEN8_6_WEIGHTS_PATH.is_file() and "gen8_6" in GEN8_6_WEIGHTS_PATH.name
+
     bots = list_bots()
-    assert "gen8_pure" in bots
-    assert "gen8_search" in bots
-    assert "gen8.5_lean_v3_pure" in get_bot_version("gen8_pure")
-    assert "099e192" in get_bot_version("gen8_pure")
-    assert "gen8.5_lean_v3_search_v3_clean" in get_bot_version("gen8_search")
-    assert "099e192" in get_bot_version("gen8_search")
-    assert get_bot_version("aclaybrook_gen8") == get_bot_version("gen8_pure")
-    assert get_bot_version("aclaybrook_gen8_5_lean_v3_pure") == get_bot_version("gen8_pure")
-    assert get_bot_version("aclaybrook_gen8_search") == get_bot_version("gen8_search")
-    assert get_bot_version("aclaybrook_gen8_5_lean_v3_search_v3_clean") == get_bot_version("gen8_search")
+    for name in ("gen8_5_pure", "gen8_5_search", "gen8_6_pure", "gen8_6_search", "gen8_6_mcts"):
+        assert name in bots
+    # Bare unversioned names must not be canonical registry entries
+    assert "gen8_pure" not in bots
+    assert "gen8_search" not in bots
+
+    assert "gen8.5" in get_bot_version("gen8_5_pure") and "099e192" in get_bot_version("gen8_5_pure")
+    assert "gen8.5" in get_bot_version("gen8_5_search") and "099e192" in get_bot_version("gen8_5_search")
+    assert "gen8.6" in get_bot_version("gen8_6_pure") and "a93bb71" in get_bot_version("gen8_6_pure")
+    assert "gen8.6" in get_bot_version("gen8_6_search") and "a93bb71" in get_bot_version("gen8_6_search")
+    assert "gen8.6" in get_bot_version("gen8_6_mcts") and "b08bff6" in get_bot_version("gen8_6_mcts")
+
+    # Legacy bare aliases remain strictly pinned to frozen Gen 8.5 (099e192), never a moving target
+    assert get_bot_version("gen8_pure") == get_bot_version("gen8_5_pure")
+    assert get_bot_version("gen8_search") == get_bot_version("gen8_5_search")
+    assert get_bot_version("aclaybrook_gen8_5_lean_v3_pure") == get_bot_version("gen8_5_pure")
+    assert get_bot_version("aclaybrook_gen8_5_lean_v3_search_v3_clean") == get_bot_version("gen8_5_search")
+    assert get_bot_version("aclaybrook_gen8_6_pure") == get_bot_version("gen8_6_pure")
+    assert get_bot_version("aclaybrook_gen8_6_search_v3") == get_bot_version("gen8_6_search")
+    assert get_bot_version("aclaybrook_gen8_6_mcts_v4") == get_bot_version("gen8_6_mcts")
 
 
-@pytest.mark.skipif(not _has_aclaybrook_gen8(), reason="AClaybrook/galcon checkpoint or PyTorch unavailable")
-def test_gen8_pure_and_search_act_and_planet_cap():
-    b_pure = make_bot("gen8_pure")
-    b_search = make_bot("gen8_search")
-    assert isinstance(b_pure, AClaybrookGen8Bot)
-    assert isinstance(b_search, AClaybrookGen8Bot)
+@pytest.mark.skipif(not _has_torch(), reason="PyTorch unavailable")
+def test_gen8_5_and_gen8_6_act_and_planet_cap():
+    bots = {
+        name: make_bot(name, device="cpu")
+        for name in ("gen8_5_pure", "gen8_5_search", "gen8_6_pure", "gen8_6_search", "gen8_6_mcts")
+    }
+    for b in bots.values():
+        assert isinstance(b, AClaybrookGen8Bot)
 
     planets = generate_galcon_map(seed=101, num_planets=16, width=480.0, height=320.0, symmetric=True)
     sim = GalconSim(
@@ -58,11 +71,10 @@ def test_gen8_pure_and_search_act_and_planet_cap():
         max_ticks=240,
         allow_redirect=True,
     )
-    o1 = b_pure.act(sim, 1)
-    o2 = b_search.act(sim, 2)
-    assert isinstance(o1, list)
-    assert isinstance(o2, list)
-    sim.step({1: o1, 2: o2})
+    for name, b in bots.items():
+        o = b.act(sim, 1)
+        assert isinstance(o, list), f"{name} returned non-list"
+    sim.step({1: bots["gen8_6_pure"].act(sim, 1), 2: bots["gen8_5_search"].act(sim, 2)})
     assert sim.tick == 1
 
     # >32 planets should raise clearly instead of silently truncating
@@ -76,14 +88,14 @@ def test_gen8_pure_and_search_act_and_planet_cap():
         allow_redirect=True,
     )
     with pytest.raises(ValueError, match="at most 32 planets"):
-        b_pure.act(sim_big, 1)
+        bots["gen8_6_pure"].act(sim_big, 1)
 
 
-@pytest.mark.skipif(not _has_aclaybrook_gen8(), reason="AClaybrook/galcon checkpoint or PyTorch unavailable")
-def test_gen8_beats_random_in_sim_arena():
+@pytest.mark.skipif(not _has_torch(), reason="PyTorch unavailable")
+def test_gen8_6_beats_random_in_sim_arena():
     arena = SimArena(num_planets=16, width=480.0, height=320.0, max_ticks=120, allow_redirect=True, max_workers=1)
     res = arena.run_round_robin(
-        [make_bot_spec("random"), make_bot_spec("gen8_pure")],
+        [make_bot_spec("random"), make_bot_spec("gen8_6_pure")],
         seeds=[200, 201],
     )
-    assert res.estimates["gen8_pure"].elo > 100.0
+    assert res.estimates["gen8_6_pure"].elo > 100.0

@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""Export AClaybrook Gen 8.5 Lean v3 (`checkpoints/galcon_gen8_pure.pt`) weights to:
-  1. `bot_suite/shared/gen8_cpp/gen8_weights.bin` (exact float32 binary for standalone C++17)
-  2. `bot_suite/aclaybrook_gen8_5_lean_v3_pure/vex/gen8w.vex` (int8 16-group packed pure-VEX weights)
+"""Export AClaybrook Gen 8.5 / Gen 8.6 (`.pt`) weights to:
+  1. Exact float32 binary (`G8W2`) for standalone C++17 (`bot_suite/shared/gen8_cpp/`)
+  2. Int8 16-group packed pure-VEX weights (`gen8w.vex` / `gen86w.vex`)
 """
 from __future__ import annotations
 
 import argparse
-import math
 import struct
 from pathlib import Path
 from typing import List, Tuple
@@ -16,68 +15,75 @@ import torch
 
 GSIZE = 16  # int8 quantization group size for VEX (same as MiniZero mzw.vex)
 
-LINEAR_SPECS: List[Tuple[str, bool]] = [
-    ("tok_in.0", True),
-    ("tok_in.3", True),
-    ("glob_in.0", True),
-    ("glob_in.3", True),
-    ("pair_mlp.0", True),
-    ("pair_mlp.2", True),
-    ("layers.0.qkv", True),
-    ("layers.0.out_proj", True),
-    ("layers.0.ffn.w_gate_up", True),
-    ("layers.0.ffn.w_down", True),
-    ("layers.1.qkv", True),
-    ("layers.1.out_proj", True),
-    ("layers.1.ffn.w_gate_up", True),
-    ("layers.1.ffn.w_down", True),
-    ("step_ctx_proj", True),
-    ("act_gate_head.0", True),
-    ("act_gate_head.2", True),
-    ("tgt_head.0", True),
-    ("tgt_head.2", True),
-    ("sel_own_proj", True),
-    ("sel_tgt_proj", False),
-    ("sel_prod_proj", False),
-    ("sel_ex_proj", False),
-    ("sel_step_proj", False),
-    ("prim_head.1", True),
-    ("prim_head.3", True),
-    ("sec_head.1", True),
-    ("sec_head.3", True),
-    ("pct_head.0", True),
-    ("pct_head.2", True),
-    ("val_key", False),
-    ("val_val", False),
-    ("val_wdl_head.0", True),
-    ("val_wdl_head.3", True),
-    ("val_wdl_head.5", True),
-]
 
-LN_SPECS: List[str] = [
-    "tok_in.1",
-    "glob_in.1",
-    "layers.0.norm1",
-    "layers.0.norm2",
-    "layers.1.norm1",
-    "layers.1.norm2",
-    "final_norm",
-    "val_wdl_head.1",
-]
+def build_specs(n_layers: int) -> Tuple[List[Tuple[str, bool]], List[str]]:
+    linear_specs: List[Tuple[str, bool]] = [
+        ("tok_in.0", True),
+        ("tok_in.3", True),
+        ("glob_in.0", True),
+        ("glob_in.3", True),
+        ("pair_mlp.0", True),
+        ("pair_mlp.2", True),
+    ]
+    for li in range(n_layers):
+        linear_specs.extend(
+            [
+                (f"layers.{li}.qkv", True),
+                (f"layers.{li}.out_proj", True),
+                (f"layers.{li}.ffn.w_gate_up", True),
+                (f"layers.{li}.ffn.w_down", True),
+            ]
+        )
+    linear_specs.extend(
+        [
+            ("step_ctx_proj", True),
+            ("act_gate_head.0", True),
+            ("act_gate_head.2", True),
+            ("tgt_head.0", True),
+            ("tgt_head.2", True),
+            ("sel_own_proj", True),
+            ("sel_tgt_proj", False),
+            ("sel_prod_proj", False),
+            ("sel_ex_proj", False),
+            ("sel_step_proj", False),
+            ("prim_head.1", True),
+            ("prim_head.3", True),
+            ("sec_head.1", True),
+            ("sec_head.3", True),
+            ("pct_head.0", True),
+            ("pct_head.2", True),
+            ("val_key", False),
+            ("val_val", False),
+            ("val_wdl_head.0", True),
+            ("val_wdl_head.3", True),
+            ("val_wdl_head.5", True),
+        ]
+    )
+
+    ln_specs: List[str] = ["tok_in.1", "glob_in.1"]
+    for li in range(n_layers):
+        ln_specs.extend([f"layers.{li}.norm1", f"layers.{li}.norm2"])
+    ln_specs.extend(["final_norm", "val_wdl_head.1"])
+    return linear_specs, ln_specs
 
 
 def _fmt_float(v: float) -> str:
     if v == 0.0:
         return "0"
-    s = f"{float(v):.7g}"
-    return s
+    return f"{float(v):.7g}"
 
 
 def _fmt_float_list(arr: np.ndarray) -> str:
     return ",".join(_fmt_float(float(x)) for x in arr.ravel())
 
 
-def export_all(ckpt_path: Path, bin_out: Path, vex_out: Path, vex_pkg: str = "gen8") -> None:
+def export_all(
+    ckpt_path: Path,
+    bin_out: Path,
+    vex_out: Path,
+    vex_pkg: str = "gen8",
+    model_label: str = "",
+) -> None:
     ck = torch.load(str(ckpt_path), map_location="cpu", weights_only=False)
     cfg = dict(ck["model_config"])
     sd = {k: v.detach().cpu().float().numpy() for k, v in ck["model_state_dict"].items()}
@@ -93,9 +99,11 @@ def export_all(ckpt_path: Path, bin_out: Path, vex_out: Path, vex_pkg: str = "ge
     num_pct = int(cfg["num_pct_buckets"])
     num_vq = int(cfg["num_val_queries"])
     max_sub = int(cfg["max_suborders"])
+    per_layer_pair_bias = 1 if bool(cfg.get("per_layer_pair_bias", False)) else 0
+    midgame_k_max = int(cfg.get("midgame_k_max", 2))
     opening_swap_t = float(ck.get("opening_swap_t", 10.0))
 
-    assert (d_model, n_heads, n_layers, dim_ff) == (96, 4, 2, 192), f"Unexpected config: {cfg}"
+    linear_specs, ln_specs = build_specs(n_layers)
 
     # Collect linear weights transposed [in, out] + biases, LN gamma/beta, and extra vectors
     wlt: List[int] = []  # [in, out, wOff, bOff]
@@ -103,7 +111,7 @@ def export_all(ckpt_path: Path, bin_out: Path, vex_out: Path, vex_pkg: str = "ge
     b_chunks: List[np.ndarray] = []
     w_off = 0
     b_off = 0
-    for name, has_bias in LINEAR_SPECS:
+    for name, has_bias in linear_specs:
         w = sd[f"{name}.weight"]  # [out, in]
         n_out, n_in = int(w.shape[0]), int(w.shape[1])
         wt = np.ascontiguousarray(w.T, dtype=np.float32)  # [in, out]
@@ -120,8 +128,8 @@ def export_all(ckpt_path: Path, bin_out: Path, vex_out: Path, vex_pkg: str = "ge
 
     all_w = np.concatenate(w_chunks, axis=0)
     all_b = np.concatenate(b_chunks, axis=0)
-    ln_g = np.concatenate([sd[f"{n}.weight"].ravel() for n in LN_SPECS], axis=0).astype(np.float32)
-    ln_b = np.concatenate([sd[f"{n}.bias"].ravel() for n in LN_SPECS], axis=0).astype(np.float32)
+    ln_g = np.concatenate([sd[f"{n}.weight"].ravel() for n in ln_specs], axis=0).astype(np.float32)
+    ln_b = np.concatenate([sd[f"{n}.bias"].ravel() for n in ln_specs], axis=0).astype(np.float32)
 
     cls_token = sd["cls_token"].ravel().astype(np.float32)
     w_cls_to_ent = sd["w_cls_to_ent"].ravel().astype(np.float32)
@@ -130,14 +138,19 @@ def export_all(ckpt_path: Path, bin_out: Path, vex_out: Path, vex_pkg: str = "ge
     sec_fleet_bias = float(sd["sec_fleet_bias"].ravel()[0])
     step_emb = sd["step_emb.weight"].ravel().astype(np.float32)
     val_queries = sd["val_queries"].ravel().astype(np.float32)
+    pair_mlp_h = int(sd["pair_mlp.0.weight"].shape[0])
 
-    # 1. Write exact float32 binary for C++17
+    exp_bias_len = (n_layers * n_heads) if per_layer_pair_bias else n_heads
+    assert w_cls_to_ent.size == exp_bias_len, f"w_cls_to_ent={w_cls_to_ent.size} != {exp_bias_len}"
+    assert w_ent_to_cls.size == exp_bias_len, f"w_ent_to_cls={w_ent_to_cls.size} != {exp_bias_len}"
+
+    # 1. Write exact float32 binary for C++17 (G8W2 supports Gen 8.5 & Gen 8.6)
     bin_out.parent.mkdir(parents=True, exist_ok=True)
     with open(bin_out, "wb") as f:
-        f.write(b"G8W1")
+        f.write(b"G8W2")
         f.write(
             struct.pack(
-                "<12if",
+                "<14if",
                 d_model,
                 n_heads,
                 n_layers,
@@ -149,11 +162,13 @@ def export_all(ckpt_path: Path, bin_out: Path, vex_out: Path, vex_pkg: str = "ge
                 num_pct,
                 num_vq,
                 max_sub,
-                len(LINEAR_SPECS),
+                len(linear_specs),
+                per_layer_pair_bias,
+                midgame_k_max,
                 opening_swap_t,
             )
         )
-        f.write(struct.pack("<4i", len(LN_SPECS), int(all_w.size), int(all_b.size), int(step_emb.size // d_model)))
+        f.write(struct.pack("<4i", len(ln_specs), int(all_w.size), int(all_b.size), int(step_emb.size // d_model)))
         f.write(np.asarray(wlt, dtype=np.int32).tobytes())
         f.write(all_w.tobytes())
         f.write(all_b.tobytes())
@@ -171,7 +186,7 @@ def export_all(ckpt_path: Path, bin_out: Path, vex_out: Path, vex_pkg: str = "ge
     q_bytes = np.zeros(all_w.size, dtype=np.uint8)
     wsc: List[float] = []
     max_q_err = 0.0
-    for k in range(len(LINEAR_SPECS)):
+    for k in range(len(linear_specs)):
         n_in, n_out, wo, _ = wlt[k * 4 : k * 4 + 4]
         cnt = n_in * n_out
         ng = (cnt + GSIZE - 1) // GSIZE
@@ -189,23 +204,25 @@ def export_all(ckpt_path: Path, bin_out: Path, vex_out: Path, vex_pkg: str = "ge
             if err > max_q_err:
                 max_q_err = err
 
-    # Pack 3 uint8s into one exact integer float (< 2^24 = 16,777,216)
     pad = (3 - (q_bytes.size % 3)) % 3
-    if pad:
-        q_padded = np.concatenate([q_bytes, np.zeros(pad, dtype=np.uint8)])
-    else:
-        q_padded = q_bytes
+    q_padded = np.concatenate([q_bytes, np.zeros(pad, dtype=np.uint8)]) if pad else q_bytes
     q3 = q_padded.reshape(-1, 3).astype(np.int64)
     wp_ints = q3[:, 0] + q3[:, 1] * 256 + q3[:, 2] * 65536
+
+    total_params = sum(int(v.size) for v in sd.values())
+    if not model_label:
+        if per_layer_pair_bias:
+            model_label = f"aclaybrook_gen8.6 (a93bb71, {total_params // 1000}K)"
+        else:
+            model_label = f"aclaybrook_gen8.5_lean_v3 (099e192, {total_params // 1000}K)"
 
     vex_out.parent.mkdir(parents=True, exist_ok=True)
     lines = [
         f"package {vex_pkg}",
         "",
-        "// Auto-generated by export_gen8_weights.py from AClaybrook/galcon@099e192",
-        "// checkpoint checkpoints/galcon_gen8_pure.pt (Gen 8.5 Lean v3, 408,924 params).",
+        f"// Auto-generated by export_gen8_weights.py from {ckpt_path.name} ({total_params:,} params).",
         "// Do not edit by hand.",
-        'const MODEL_LABEL = "aclaybrook_gen8.5_lean_v3 (099e192, 409K)"',
+        f'const MODEL_LABEL = "{model_label}"',
         f"const D = {d_model}",
         f"const HEADS = {n_heads}",
         f"const LAYERS = {n_layers}",
@@ -213,6 +230,9 @@ def export_all(ckpt_path: Path, bin_out: Path, vex_out: Path, vex_pkg: str = "ge
         f"const TOK_DIM = {token_dim}",
         f"const GLOB_DIM = {glob_dim}",
         f"const PAIR_DIM = {pair_dim}",
+        f"const PAIR_MLP_H = {pair_mlp_h}",
+        f"const PER_LAYER_PAIR_BIAS = {'true' if per_layer_pair_bias else 'false'}",
+        f"const MIDGAME_K_MAX = {midgame_k_max}",
         f"const SEL_EX_DIM = {sel_extra_dim}",
         f"const NPCT = {num_pct}",
         f"const NVALQ = {num_vq}",
@@ -238,14 +258,17 @@ def export_all(ckpt_path: Path, bin_out: Path, vex_out: Path, vex_pkg: str = "ge
     ]
     vex_out.write_text("\n".join(lines), encoding="utf-8")
 
-    print(f"Exported float32 binary: {bin_out} ({bin_out.stat().st_size:,} bytes)")
-    print(f"Exported VEX int8 weights: {vex_out} ({vex_out.stat().st_size:,} bytes, groups={len(wsc)}, max_q_err={max_q_err:.6f})")
+    print(
+        f"Exported {model_label}: bin={bin_out} ({bin_out.stat().st_size:,} B), "
+        f"vex={vex_out} ({vex_out.stat().st_size:,} B, groups={len(wsc)}, max_q_err={max_q_err:.6f})"
+    )
 
 
 def main() -> None:
     repo = Path(__file__).resolve().parents[3]
+    weights_dir = repo / "galcon_bot_arena" / "bots" / "aclaybrook" / "weights"
     p = argparse.ArgumentParser()
-    p.add_argument("--ckpt", type=Path, default=Path("/home/evan/AClaybrook-galcon/checkpoints/galcon_gen8_pure.pt"))
+    p.add_argument("--ckpt", type=Path, default=weights_dir / "gen8_5_lean_v3_099e192.pt")
     p.add_argument("--bin-out", type=Path, default=repo / "bot_suite" / "shared" / "gen8_cpp" / "gen8_weights.bin")
     p.add_argument(
         "--vex-out",
@@ -253,8 +276,9 @@ def main() -> None:
         default=repo / "bot_suite" / "aclaybrook_gen8_5_lean_v3_pure" / "vex" / "gen8w.vex",
     )
     p.add_argument("--vex-pkg", type=str, default="gen8")
+    p.add_argument("--label", type=str, default="")
     args = p.parse_args()
-    export_all(args.ckpt, args.bin_out, args.vex_out, args.vex_pkg)
+    export_all(args.ckpt, args.bin_out, args.vex_out, args.vex_pkg, args.label)
 
 
 if __name__ == "__main__":

@@ -15,6 +15,9 @@ EXPECTED_BOTS = [
     "wafflenn_av1_s5",
     "aclaybrook_gen8_5_lean_v3_pure",
     "aclaybrook_gen8_5_lean_v3_search_v3_clean",
+    "aclaybrook_gen8_6_pure",
+    "aclaybrook_gen8_6_search_v3",
+    "aclaybrook_gen8_6_mcts_v4",
 ]
 
 
@@ -27,8 +30,10 @@ def test_bot_suite_directory_layout() -> None:
     assert (SUITE_DIR / "shared" / "gen8_cpp" / "gen8_core.hpp").is_file()
     assert (SUITE_DIR / "shared" / "gen8_cpp" / "gen8_sim.hpp").is_file()
     assert (SUITE_DIR / "shared" / "gen8_cpp" / "gen8_search.hpp").is_file()
+    assert (SUITE_DIR / "shared" / "gen8_cpp" / "gen8_mcts.hpp").is_file()
     assert (SUITE_DIR / "shared" / "gen8_cpp" / "gen8_capi.cpp").is_file()
     assert (SUITE_DIR / "shared" / "gen8_cpp" / "gen8_weights.bin").is_file()
+    assert (SUITE_DIR / "shared" / "gen8_cpp" / "gen8_6_weights.bin").is_file()
 
     for bot in EXPECTED_BOTS:
         bdir = SUITE_DIR / bot
@@ -78,16 +83,22 @@ def test_bot_suite_minizero_all_languages() -> None:
 
 
 def test_bot_suite_aclaybrook_gen8_all_languages() -> None:
-    pure = SUITE_DIR / "aclaybrook_gen8_5_lean_v3_pure"
-    assert (pure / "cpp" / "bot.cpp").is_file()
-    assert (pure / "cpp" / "Makefile").is_file()
-    assert (pure / "python" / "bot.py").is_file()
-    for fn in ("gen8.vex", "gen8bot.vex", "gen8w.vex", "gen8_test.vex"):
-        assert (pure / "vex" / fn).is_file(), f"Missing pure/vex/{fn}"
-
-    search = SUITE_DIR / "aclaybrook_gen8_5_lean_v3_search_v3_clean"
-    assert (search / "cpp" / "bot.cpp").is_file()
-    assert (search / "cpp" / "Makefile").is_file()
-    assert (search / "python" / "bot.py").is_file()
-    for fn in ("gen8search.vex", "gen8search_test.vex"):
-        assert (search / "vex" / fn).is_file(), f"Missing search/vex/{fn}"
+    specs = [
+        ("aclaybrook_gen8_5_lean_v3_pure", ("gen8.vex", "gen8bot.vex", "gen8w.vex", "gen8_test.vex")),
+        ("aclaybrook_gen8_5_lean_v3_search_v3_clean", ("gen8search.vex", "gen8search_test.vex")),
+        ("aclaybrook_gen8_6_pure", ("gen86.vex", "gen86bot.vex", "gen86w.vex", "gen86_test.vex")),
+        ("aclaybrook_gen8_6_search_v3", ("gen86search.vex", "gen86search_test.vex")),
+        ("aclaybrook_gen8_6_mcts_v4", ("gen86mcts.vex", "gen86mcts_test.vex")),
+    ]
+    for bot, vex_files in specs:
+        bdir = SUITE_DIR / bot
+        assert (bdir / "cpp" / "bot.cpp").is_file()
+        assert (bdir / "cpp" / "Makefile").is_file()
+        assert (bdir / "python" / "bot.py").is_file()
+        for fn in vex_files:
+            assert (bdir / "vex" / fn).is_file(), f"Missing {bot}/vex/{fn}"
+        spec = importlib.util.spec_from_file_location(f"suite_{bot}", bdir / "python" / "bot.py")
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        assert mod.BOT_ID == bot

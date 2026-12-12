@@ -1,0 +1,161 @@
+package gen86
+
+import (
+	"galcon"
+)
+
+// Galcon Playtest (g3) driver for AClaybrook Gen 8.6 Pure (`AClaybrook/galcon@a93bb71`, 4L/128d 1.08M).
+// Reads live `galcon.Items`, maintains per-player ego-centric mirror latch,
+// runs pure-VEX `ActPure`, and issues fleet launches & redirects.
+
+var MapW = 480.0
+var MapH = 320.0
+var FleetSpeed = 40.0
+var TickDt = 0.25
+var MaxTicks = 240
+var AllowRedir = true
+
+var hasMirror = []int{0, 0, 0}
+var mirrorX = []bool{false, false, false}
+var mirrorY = []bool{false, false, false}
+
+func SetMap(w, h, speed float, maxTicks int, allowRedir bool) {
+	MapW = w
+	MapH = h
+	FleetSpeed = speed
+	MaxTicks = maxTicks
+	AllowRedir = allowRedir
+}
+
+func Reset() {
+	for i := 0; i < 3; i++ {
+		hasMirror[i] = 0
+		mirrorX[i] = false
+		mirrorY[i] = false
+	}
+}
+
+func getMirror(pId, pOwner []int, pX, pY, pProd []float, tick, player int) (bool, bool) {
+	slot := player
+	if slot < 0 || slot > 2 {
+		slot = 0
+	}
+	if tick == 0 || hasMirror[slot] == 0 {
+		bestProd := -1.0
+		bx := 0.0
+		by := 0.0
+		for i := 0; i < len(pId); i++ {
+			if pOwner[i] == player && pProd[i] > bestProd {
+				bestProd = pProd[i]
+				bx = pX[i]
+				by = pY[i]
+			}
+		}
+		mirrorX[slot] = bx > MapW*0.5
+		mirrorY[slot] = by > MapH*0.5
+		hasMirror[slot] = 1
+	}
+	return mirrorX[slot], mirrorY[slot]
+}
+
+// Step runs one 4 Hz bot tick for user ID `me` against live `galcon.Items`.
+func Step(me int, tick int) int {
+	if !Init(50000) {
+		return 0
+	}
+	pId := make([]int, 0)
+	pOwner := make([]int, 0)
+	pShips := make([]float, 0)
+	pX := make([]float, 0)
+	pY := make([]float, 0)
+	pProd := make([]float, 0)
+	pRad := make([]float, 0)
+
+	fId := make([]int, 0)
+	fOwner := make([]int, 0)
+	fShips := make([]float, 0)
+	fX := make([]float, 0)
+	fY := make([]float, 0)
+	fTgtId := make([]int, 0)
+	fRad := make([]float, 0)
+
+	meTeam := galcon.Items[galcon.ID(me)].Team
+	for id, it := range galcon.Items {
+		if it.Type == galcon.TypePlanet {
+			ow := 0
+			if it.Owner == galcon.ID(me) {
+				ow = 1
+			} else if it.Team != 0 {
+				ow = 2
+			}
+			pId = append(pId, int(id))
+			pOwner = append(pOwner, ow)
+			pShips = append(pShips, it.Ships)
+			pX = append(pX, it.X)
+			pY = append(pY, it.Y)
+			pProd = append(pProd, it.Production)
+			rad := it.Radius
+			if rad <= 0 {
+				rad = (it.Production + 70.0) * 12.0 / 85.0
+			}
+			pRad = append(pRad, rad)
+		} else if it.Type == galcon.TypeFleet {
+			ow := 2
+			if it.Owner == galcon.ID(me) {
+				ow = 1
+			}
+			fId = append(fId, int(id))
+			fOwner = append(fOwner, ow)
+			fShips = append(fShips, it.Ships)
+			fX = append(fX, it.X)
+			fY = append(fY, it.Y)
+			fTgtId = append(fTgtId, int(it.Target))
+			fRad = append(fRad, it.Radius)
+		}
+	}
+
+	mx, my := getMirror(pId, pOwner, pX, pY, pProd, tick, 1)
+	ords, _, _, _ := ActPure(
+		pId, pOwner, pShips, pX, pY, pProd, pRad,
+		fId, fOwner, fShips, fX, fY, fTgtId, fRad,
+		MapW, MapH, FleetSpeed, tick, TickDt, MaxTicks,
+		1, AllowRedir, mx, my,
+	)
+
+	applied := 0
+	for i := 0; i < len(ords); i++ {
+		o := ords[i]
+		if o.Kind == 1 {
+			p, ok := galcon.Items[galcon.ID(o.SrcId)]
+			if !ok || p.Owner != galcon.ID(me) {
+				continue
+			}
+			ships := floor(p.Ships*float(o.Percent)/100.0 + 0.5)
+			if ships <= 0 {
+				continue
+			}
+			p.Ships -= ships
+			galcon.Items[galcon.ID(o.SrcId)] = p
+			galcon.Insert(galcon.Item{
+				Type:   galcon.TypeFleet,
+				Owner:  galcon.ID(me),
+				Team:   meTeam,
+				Ships:  ships,
+				Source: galcon.ID(o.SrcId),
+				Target: galcon.ID(o.DstId),
+				X:      p.X,
+				Y:      p.Y,
+			})
+			applied++
+		} else if o.Kind == 2 && AllowRedir {
+			f, ok := galcon.Items[galcon.ID(o.SrcId)]
+			if !ok || f.Owner != galcon.ID(me) || f.Target == galcon.ID(o.DstId) {
+				continue
+			}
+			f.Target = galcon.ID(o.DstId)
+			galcon.Items[galcon.ID(o.SrcId)] = f
+			applied++
+		}
+	}
+	return applied
+}
