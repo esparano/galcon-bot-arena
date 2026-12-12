@@ -190,6 +190,13 @@ public:
         release();
     }
 
+    // Free underlying SimState immediately (zero CPU cost vs freeing at tree teardown).
+    void release_state() {
+        release();
+        planets.clear();
+        planets.shrink_to_fit();
+    }
+
     RolloutSim(const RolloutSim& other)
         : width(other.width),
           height(other.height),

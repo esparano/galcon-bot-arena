@@ -30,7 +30,7 @@ public:
     int sims = 24;
     double c_puct = 1.25;
     int leaf_batch = 8;
-    int max_depth = 3;
+    int max_depth = 3; // <= 0 means unlimited depth (no leaf SimState cleanup on depth cap)
     int step_ticks = 0; // 0 = auto from board_step_ticks
     double override_margin = 0.03;
     double early_stop_margin = 0.30;
@@ -181,6 +181,7 @@ private:
         if (nd->sim.done) {
             nd->terminal = true;
             nd->value = (nd->sim.winner == player) ? 2.0 : ((nd->sim.winner == 0) ? 0.0 : -2.0);
+            nd->sim.release_state();
             return;
         }
         const int opp = (player == 1) ? 2 : 1;
@@ -205,7 +206,10 @@ private:
         double heur = nd->sim.eval_heuristic(player, heur_horizon);
         nd->value = vw * static_cast<double>(v_my) + (1.0 - vw) * heur;
 
-        if (nd->depth >= max_depth) return;
+        if (max_depth > 0 && nd->depth >= max_depth) {
+            nd->sim.release_state();
+            return;
+        }
 
         int k_max = effective_k_max(model, static_cast<double>(nd->sim.tick) * nd->sim.tick_dt);
 

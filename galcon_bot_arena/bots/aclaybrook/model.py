@@ -1214,8 +1214,8 @@ class _MCTSNode:
         "N", "children",
     )
 
-    def __init__(self, sim: GalconSim, depth: int, t: float) -> None:
-        self.sim = sim
+    def __init__(self, sim: Optional[GalconSim], depth: int, t: float) -> None:
+        self.sim: Optional[GalconSim] = sim
         self.depth = depth
         self.t = t
         self.terminal = False
@@ -1255,7 +1255,7 @@ class Gen8MCTSV4Agent(Gen8SearchV3Agent):
         sims: int = 24,
         c_puct: float = 1.25,
         leaf_batch: int = 8,
-        max_depth: int = 3,
+        max_depth: Optional[int] = 3,
         step_ticks: Optional[int] = None,
         opp_mode: str = "argmax",
         override_margin: float = 0.03,
@@ -1271,7 +1271,7 @@ class Gen8MCTSV4Agent(Gen8SearchV3Agent):
         self.sims = max(1, int(sims))
         self.c_puct = float(c_puct)
         self.leaf_batch = max(1, int(leaf_batch))
-        self.max_depth = max(1, int(max_depth))
+        self.max_depth: Optional[int] = None if (max_depth is None or int(max_depth) <= 0) else int(max_depth)
         self.step_ticks = None if step_ticks is None else max(1, int(step_ticks))
         self.opp_mode = str(opp_mode)
         self.override_margin = float(override_margin)
@@ -1304,10 +1304,11 @@ class Gen8MCTSV4Agent(Gen8SearchV3Agent):
         opp = 2 if player == 1 else 1
         live: List[_MCTSNode] = []
         for nd in leaves:
-            if nd.sim.done:
+            if nd.sim is not None and nd.sim.done:
                 w = int(nd.sim.winner())
                 nd.terminal = True
                 nd.value = 2.0 if w == player else (0.0 if w == 0 else -2.0)
+                nd.sim = None
             else:
                 live.append(nd)
         if not live:
@@ -1341,7 +1342,8 @@ class Gen8MCTSV4Agent(Gen8SearchV3Agent):
             vw = self.val_weight_open if nd.t < GEN8_OPENING_SWAP_T else self.val_weight
             heur = eval_heuristic(nd.sim, player, self.heur_horizon)
             nd.value = vw * float(v_my[i]) + (1.0 - vw) * float(heur)
-            if nd.depth >= self.max_depth:
+            if self.max_depth is not None and nd.depth >= self.max_depth:
+                nd.sim = None
                 continue
 
             t_cur = float(nd.sim.tick) * float(nd.sim.tick_dt)

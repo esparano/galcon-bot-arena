@@ -27,6 +27,10 @@ void gen8_reset(void* handle) {
     static_cast<Gen8Handle*>(handle)->agent.reset();
 }
 
+void gen8_set_mcts_max_depth(void* handle, int max_depth) {
+    static_cast<Gen8Handle*>(handle)->agent.max_depth = max_depth;
+}
+
 void gen8_eval_state(
     void* handle,
     int n_planets,

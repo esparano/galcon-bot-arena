@@ -265,7 +265,7 @@ class WaffleNNCppAdapter:
 class Gen8CppAdapter:
     """Thin ctypes wrapper around standalone C++17 `libgen8.so` (Gen 8.5 & Gen 8.6 pure/search/mcts)."""
 
-    def __init__(self, mode: str = "pure", generation: str = "8.5") -> None:
+    def __init__(self, mode: str = "pure", generation: str = "8.5", max_depth: Optional[int] = 3) -> None:
         self.mode = mode
         self.generation = str(generation)
         bot_dir_map = {
@@ -289,6 +289,7 @@ class Gen8CppAdapter:
         self.lib.gen8_load.restype = ctypes.c_void_p
         self.lib.gen8_free.argtypes = [ctypes.c_void_p]
         self.lib.gen8_reset.argtypes = [ctypes.c_void_p]
+        self.lib.gen8_set_mcts_max_depth.argtypes = [ctypes.c_void_p, ctypes.c_int]
         self.lib.gen8_eval_state.argtypes = [
             ctypes.c_void_p,
             ctypes.c_int, p_i32, p_i32, p_f64, p_f64, p_f64, p_f64, p_f64,
@@ -323,6 +324,8 @@ class Gen8CppAdapter:
         weights_file = "gen8_6_weights.bin" if self.generation == "8.6" else "gen8_weights.bin"
         bin_path = SUITE_DIR / "shared" / "gen8_cpp" / weights_file
         self.handle = self.lib.gen8_load(str(bin_path).encode("utf-8"))
+        if mode == "mcts":
+            self.lib.gen8_set_mcts_max_depth(self.handle, 0 if max_depth is None else int(max_depth))
 
     def reset(self) -> None:
         self.lib.gen8_reset(self.handle)
