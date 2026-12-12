@@ -10,5 +10,6 @@ make -C bot_suite/aclaybrook_gen8_6_search_v3/cpp all
 ```
 
 - Shared headers: `bot_suite/shared/gen8_cpp/{gen8_core.hpp, gen8_sim.hpp, gen8_search.hpp, gen8_capi.cpp}`
+- Rollout physics: links directly against `galcon_bot_arena/sim/sim_core.cpp` for bit-exact 20 Hz rollouts and `sim_eval_heuristic` (`12/12` exact state parity and `0/83` diverged paired-game ticks vs Python).
 - Exact float32 weights: `bot_suite/shared/gen8_cpp/gen8_6_weights.bin`
 - Zero external dependencies (standard C++17 STL only).

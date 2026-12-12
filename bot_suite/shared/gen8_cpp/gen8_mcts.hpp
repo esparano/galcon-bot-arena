@@ -273,14 +273,15 @@ public:
         const SimUnitInput* units_flat,
         double width, double height, double speed,
         int tick, double tick_dt, int max_ticks,
-        int player, bool allow_redirect, int next_fleet_id = 0
+        int player, bool allow_redirect, int next_fleet_id = 0,
+        double single_owner_seconds = 0.0
     ) {
         if (v3_above_planets > 0 && n_planets > v3_above_planets) {
             return act_search(
                 model, planets, n_planets, fleets, n_fleets,
                 fl_unit_counts, units_flat,
                 width, height, speed, tick, tick_dt, max_ticks,
-                player, allow_redirect, next_fleet_id
+                player, allow_redirect, next_fleet_id, single_owner_seconds
             );
         }
 
@@ -325,7 +326,8 @@ public:
         root.sim.init_from_inputs(
             planets, n_planets, fleets, n_fleets,
             fl_unit_counts, units_flat,
-            width, height, speed, tick, tick_dt, max_ticks, allow_redirect, next_fleet_id
+            width, height, speed, tick, tick_dt, max_ticks, allow_redirect, next_fleet_id,
+            single_owner_seconds
         );
         root.depth = 0;
         root.t = ctx.match_t;

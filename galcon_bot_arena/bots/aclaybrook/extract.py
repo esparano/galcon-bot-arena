@@ -13,6 +13,7 @@ import numpy as np
 import torch
 
 from galcon_bot_arena.sim import GalconSim
+from galcon_bot_arena.sim.sim import evaluate_galcon_state
 
 GEN8_MAX_PLANETS = 32
 GEN8_MAX_FLEETS = 64
@@ -850,108 +851,5 @@ def compute_dynamic_legal_targets(
 
 
 def eval_heuristic(sim: GalconSim, player: int, horizon: int = 24) -> float:
-    """Exact Python port of AClaybrook's ``sim_eval_heuristic`` (horizon=24 ticks)."""
-    if sim.done:
-        w = int(sim.winner())
-        return 1.0 if w == player else (0.0 if w == 0 else -1.0)
-    pids = sorted(sim.planets.keys())
-    np_ = len(pids)
-    if np_ == 0:
-        return 0.0
-    H = horizon if (0 < horizon <= 64) else 24
-    opp = 2 if player == 1 else 1
-    slot_of = {pid: i for i, pid in enumerate(pids)}
-
-    own = [int(sim.planets[pid].owner) for pid in pids]
-    sh = [float(sim.planets[pid].ships) for pid in pids]
-    prod = [float(sim.planets[pid].production) for pid in pids]
-    px = [float(sim.planets[pid].x) for pid in pids]
-    py = [float(sim.planets[pid].y) for pid in pids]
-    prad = [float(sim.planets[pid].radius) for pid in pids]
-
-    my_now_sh = sum(sh[i] for i in range(np_) if own[i] == player)
-    en_now_sh = sum(sh[i] for i in range(np_) if own[i] == opp)
-    my_now_pr = sum(prod[i] for i in range(np_) if own[i] == player)
-    en_now_pr = sum(prod[i] for i in range(np_) if own[i] == opp)
-
-    arr_my = [[0.0] * (H + 1) for _ in range(np_)]
-    arr_en = [[0.0] * (H + 1) for _ in range(np_)]
-    tail_my = 0.0
-    tail_en = 0.0
-    spd_tick = max(1e-6, float(sim.fleet_speed) * float(sim.tick_dt))
-
-    for fl in sim.fleets.values():
-        fsh = float(fl.ships)
-        if fl.owner == player:
-            my_now_sh += fsh
-        elif fl.owner == opp:
-            en_now_sh += fsh
-        ti = slot_of.get(fl.target)
-        if ti is None:
-            continue
-        d = max(0.0, math.hypot(px[ti] - float(fl.x), py[ti] - float(fl.y)) - prad[ti] - SHIP_RADIUS)
-        et = int(math.ceil(d / spd_tick))
-        if et < 1:
-            et = 1
-        if et <= H:
-            if fl.owner == player:
-                arr_my[ti][et] += fsh
-            elif fl.owner == opp:
-                arr_en[ti][et] += fsh
-        else:
-            if fl.owner == player:
-                tail_my += fsh
-            elif fl.owner == opp:
-                tail_en += fsh
-
-    dt = float(sim.tick_dt)
-    for t in range(1, H + 1):
-        for i in range(np_):
-            if own[i] != 0:
-                sh[i] += (prod[i] / PRODUCTION_DIVISOR) * dt
-            am = arr_my[i][t]
-            ae = arr_en[i][t]
-            if am == 0.0 and ae == 0.0:
-                continue
-            if own[i] == player:
-                sh[i] += am
-                if ae > 0.0:
-                    if ae > sh[i]:
-                        sh[i] = ae - sh[i]
-                        own[i] = opp
-                    else:
-                        sh[i] -= ae
-            elif own[i] == opp:
-                sh[i] += ae
-                if am > 0.0:
-                    if am > sh[i]:
-                        sh[i] = am - sh[i]
-                        own[i] = player
-                    else:
-                        sh[i] -= am
-            else:
-                if am >= ae:
-                    net = am - ae
-                    if net > sh[i]:
-                        sh[i] = net - sh[i]
-                        own[i] = player
-                    else:
-                        sh[i] -= net
-                else:
-                    net = ae - am
-                    if net > sh[i]:
-                        sh[i] = net - sh[i]
-                        own[i] = opp
-                    else:
-                        sh[i] -= net
-
-    my_fut_sh = tail_my + sum(sh[i] for i in range(np_) if own[i] == player)
-    en_fut_sh = tail_en + sum(sh[i] for i in range(np_) if own[i] == opp)
-    my_fut_pr = sum(prod[i] for i in range(np_) if own[i] == player)
-    en_fut_pr = sum(prod[i] for i in range(np_) if own[i] == opp)
-
-    ship_adv = (my_now_sh - en_now_sh) / (my_now_sh + en_now_sh + 25.0)
-    fship_adv = (my_fut_sh - en_fut_sh) / (my_fut_sh + en_fut_sh + 25.0)
-    prod_adv = (my_now_pr - en_now_pr) / (my_now_pr + en_now_pr + 60.0)
-    fprod_adv = (my_fut_pr - en_fut_pr) / (my_fut_pr + en_fut_pr + 60.0)
-    return math.tanh(1.5 * (0.45 * ship_adv + 0.90 * fship_adv + 0.50 * prod_adv + 1.10 * fprod_adv))
+    """Exact match to ``galcon_bot_arena/sim/sim_core.cpp:sim_eval_heuristic`` (horizon=24 ticks)."""
+    return float(evaluate_galcon_state(sim, player, horizon=horizon))

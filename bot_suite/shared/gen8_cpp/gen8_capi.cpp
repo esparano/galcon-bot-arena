@@ -116,7 +116,7 @@ int gen8_search_act(
     const double* ux, const double* uy, const double* uhx, const double* uhy,
     int total_units,
     double width, double height, double speed, int tick, double tick_dt, int max_ticks,
-    int player, int allow_redirect, int next_fleet_id,
+    int player, int allow_redirect, int next_fleet_id, double single_owner_seconds,
     int max_orders,
     int32_t* out_kind, int32_t* out_src, int32_t* out_dst, int32_t* out_pct
 ) {
@@ -142,7 +142,7 @@ int gen8_search_act(
         h->model, pl.data(), n_planets, fl.data(), n_fleets,
         u_ptr ? f_ucnt : nullptr, u_ptr,
         width, height, speed, tick, tick_dt, max_ticks,
-        player, allow_redirect != 0, next_fleet_id
+        player, allow_redirect != 0, next_fleet_id, single_owner_seconds
     );
     int n = static_cast<int>(orders.size());
     if (n > max_orders) n = max_orders;
@@ -167,7 +167,7 @@ int gen8_mcts_act(
     const double* ux, const double* uy, const double* uhx, const double* uhy,
     int total_units,
     double width, double height, double speed, int tick, double tick_dt, int max_ticks,
-    int player, int allow_redirect, int next_fleet_id,
+    int player, int allow_redirect, int next_fleet_id, double single_owner_seconds,
     int max_orders,
     int32_t* out_kind, int32_t* out_src, int32_t* out_dst, int32_t* out_pct
 ) {
@@ -193,7 +193,7 @@ int gen8_mcts_act(
         h->model, pl.data(), n_planets, fl.data(), n_fleets,
         u_ptr ? f_ucnt : nullptr, u_ptr,
         width, height, speed, tick, tick_dt, max_ticks,
-        player, allow_redirect != 0, next_fleet_id
+        player, allow_redirect != 0, next_fleet_id, single_owner_seconds
     );
     int n = static_cast<int>(orders.size());
     if (n > max_orders) n = max_orders;

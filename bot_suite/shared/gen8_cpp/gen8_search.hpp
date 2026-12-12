@@ -548,7 +548,8 @@ public:
         const SimUnitInput* units_flat,
         double width, double height, double speed,
         int tick, double tick_dt, int max_ticks,
-        int player, bool allow_redirect, int next_fleet_id = 0
+        int player, bool allow_redirect, int next_fleet_id = 0,
+        double single_owner_seconds = 0.0
     ) {
         RootSearchCtx ctx = build_search_root(
             model, planets, n_planets, fleets, n_fleets,
@@ -561,7 +562,8 @@ public:
         root_sim.init_from_inputs(
             planets, n_planets, fleets, n_fleets,
             fl_unit_counts, units_flat,
-            width, height, speed, tick, tick_dt, max_ticks, allow_redirect, next_fleet_id
+            width, height, speed, tick, tick_dt, max_ticks, allow_redirect, next_fleet_id,
+            single_owner_seconds
         );
 
         const int horizon = (ctx.match_t < model.opening_swap_t) ? rollout_horizon_open : rollout_horizon_mid;

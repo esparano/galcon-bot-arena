@@ -312,7 +312,7 @@ class Gen8CppAdapter:
             ctypes.c_int, p_i32, p_i32, p_f64, p_f64, p_f64, p_i32, p_i32, p_f64,
             p_i32, p_f64, p_f64, p_f64, p_f64, ctypes.c_int,
             ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_int, ctypes.c_double, ctypes.c_int,
-            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_double, ctypes.c_int,
             p_i32, p_i32, p_i32, p_i32,
         ]
         self.lib.gen8_search_act.argtypes = search_argtypes
@@ -382,7 +382,7 @@ class Gen8CppAdapter:
                 f_x.ctypes.data_as(p_f64), f_y.ctypes.data_as(p_f64), f_sr.ctypes.data_as(p_i32), f_tg.ctypes.data_as(p_i32), f_rd.ctypes.data_as(p_f64),
                 f_uc.ctypes.data_as(p_i32), ux.ctypes.data_as(p_f64), uy.ctypes.data_as(p_f64), uhx.ctypes.data_as(p_f64), uhy.ctypes.data_as(p_f64), tot_u,
                 float(sim.width), float(sim.height), float(sim.fleet_speed), int(sim.tick), float(sim.tick_dt), int(sim.max_ticks),
-                int(player), 1 if sim.allow_redirect else 0, int(sim.next_fleet_id), mo,
+                int(player), 1 if sim.allow_redirect else 0, int(sim.next_fleet_id), float(getattr(sim, "single_owner_seconds", 0.0)), mo,
                 ok.ctypes.data_as(p_i32), os_.ctypes.data_as(p_i32), od.ctypes.data_as(p_i32), op.ctypes.data_as(p_i32),
             )
         else:
@@ -698,9 +698,8 @@ def run_parity(states: List[GalconSim]) -> bool:
                 if o_py == o_cpp:
                     matches += 1
             cpp_g.close()
-            # Pure is exact (100%); search/MCTS use standalone rollout sim vs sim_core.cpp so minor leaf tie flips occur
-            min_ratio = 1.0 if gmode == "pure" else (0.70 if gmode == "search" else 0.45)
-            ok_c = (matches / max(1, total)) >= min_ratio
+            # All Gen 8.5 / 8.6 C++17 bots link directly against galcon_bot_arena/sim/sim_core.cpp -> 100% exact parity
+            ok_c = matches == total
             all_ok = all_ok and ok_c
             print(
                 f"  [{'PASS' if ok_c else 'FAIL'}] {gname:46s} C++17 vs Python ({total} states): "
@@ -783,7 +782,7 @@ def run_strength_parity(n_seeds: int = 5) -> bool:
             gname,
             lambda n=gname: make_bot(n, device="cpu"),
             lambda m=gmode, g=ggen: Gen8CppAdapter(m, g),
-            gmode == "pure",
+            True,
             n_seeds if gmode == "pure" else min(2, n_seeds),
         )
         for gname, ggen, gmode, _ in ACLAYBROOK_SPECS
