@@ -1,22 +1,75 @@
-﻿<!doctype html>
+<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Galcon Bot Arena — Hosted Replays</title>
+  <title>Galcon Bot Arena — Hosted 20 Hz Replays</title>
   <style>
-    body { font-family: system-ui, -apple-system, sans-serif; background: #0d1117; color: #e6edf3; max-width: 780px; margin: 48px auto; padding: 0 20px; line-height: 1.5; }
+    :root { color-scheme: dark; }
+    body {
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #0b0f19;
+      color: #e6edf3;
+      max-width: 860px;
+      margin: 0 auto;
+      padding: 32px 18px 56px;
+      line-height: 1.5;
+    }
+    header { border-bottom: 1px solid #1e293b; padding-bottom: 16px; margin-bottom: 20px; }
+    h1 { font-size: 1.45rem; margin: 0 0 6px; letter-spacing: -0.01em; }
+    .sub { color: #94a3b8; font-size: 0.9rem; margin: 0; }
     a { color: #58a6ff; text-decoration: none; }
     a:hover { text-decoration: underline; }
-    .card { background: #161b22; border: 1px solid #30363d; border-radius: 10px; padding: 18px 22px; margin-top: 18px; }
-    .meta { color: #8b949e; font-size: 0.92rem; margin-top: 6px; }
+    .card {
+      background: #111827;
+      border: 1px solid #1e293b;
+      border-radius: 12px;
+      padding: 16px 20px;
+      margin-top: 14px;
+      transition: border-color 0.15s ease;
+    }
+    .card:hover { border-color: #3b82f6; }
+    .card-top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px 14px;
+    }
+    .card-title { font-size: 1.02rem; font-weight: 600; }
+    .pills { display: flex; flex-wrap: wrap; gap: 6px; }
+    .pill {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.76rem;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: #1e293b;
+      color: #cbd5e1;
+      border: 1px solid #334155;
+      white-space: nowrap;
+    }
+    .pill-score {
+      background: rgba(74, 158, 255, 0.16);
+      color: #7cc0ff;
+      border-color: rgba(74, 158, 255, 0.4);
+      font-weight: 600;
+    }
+    .meta { color: #94a3b8; font-size: 0.85rem; margin-top: 8px; }
+    .notes { color: #cbd5e1; font-size: 0.84rem; margin-top: 6px; }
   </style>
 </head>
 <body>
-  <h1>Galcon Bot Arena — Hosted 20 Hz Replays</h1>
-  <div class="card">
-    <strong><a href="./replays/gz_0.7.4_vs_gen8_6_soup4_mcts_20replays.html">GalconZero v0.7.4 (50-sim MCTS) vs Austin Gen 8.6 Soup4 MCTS — 20 Games</a></strong>
-    <div class="meta">20p standard symmetric (542×361, redirect ON, 0.25s simultaneous ticks) • Seeds 200501–200520 • Score: 18W–0D–2L (GalconZero Blue/Left vs Gen 8.6 Soup4 MCTS Red/Right)</div>
-  </div>
+  <header>
+    <h1>Galcon Bot Arena — Hosted 20 Hz Replays</h1>
+    <p class="sub">Interactive 20 Hz multi-ship HTML5 replays from <a href="https://github.com/esparano/galcon-bot-arena">esparano/galcon-bot-arena</a> (newest first).</p>
+  </header>
+  <article class="card">
+    <div class="card-top">
+      <a class="card-title" href="./replays/gz_0.7.4_vs_gen8_6_soup4_mcts_20replays.html">GalconZero v0.7.4 (50-sim MCTS, 2386 Elo) vs Austin Gen 8.6 Soup4 MCTS (2238 Elo)</a>
+      <div class="pills"><span class="pill pill-score">18W–0D–2L</span><span class="pill">20 games</span><span class="pill">2026-12-13</span><span class="pill">42.9 MB</span></div>
+    </div>
+    <div class="meta">20p 542×361 (0.25s ticks) • Seeds 200501–200520 • GalconZero v0.7.4 (50-sim MCTS) (Blue/L) vs bot:gen8_6_soup4_mcts (Red/R)</div>
+    <div class="notes">20p standard symmetric (542×361, redirect ON, 0.25s simultaneous ticks) • Held-out seeds 200501–200520 (10 P1 / 10 P2, perspective normalized)</div>
+  </article>
 </body>
 </html>

@@ -1,0 +1,26 @@
+{
+  "repo": "esparano/galcon-bot-arena",
+  "base_url": "https://esparano.github.io/galcon-bot-arena",
+  "replays": [
+    {
+      "slug": "gz_0.7.4_vs_gen8_6_soup4_mcts_20replays",
+      "path": "replays/gz_0.7.4_vs_gen8_6_soup4_mcts_20replays.html",
+      "url": "https://esparano.github.io/galcon-bot-arena/replays/gz_0.7.4_vs_gen8_6_soup4_mcts_20replays.html",
+      "title": "GalconZero v0.7.4 (50-sim MCTS, 2386 Elo) vs Austin Gen 8.6 Soup4 MCTS (2238 Elo)",
+      "notes": "20p standard symmetric (542\u00d7361, redirect ON, 0.25s simultaneous ticks) \u2022 Held-out seeds 200501\u2013200520 (10 P1 / 10 P2, perspective normalized)",
+      "published_at": "2026-12-13T07:45:45Z",
+      "games": 20,
+      "p1_name": "GalconZero v0.7.4 (50-sim MCTS)",
+      "p2_name": "bot:gen8_6_soup4_mcts",
+      "wins": 18,
+      "draws": 0,
+      "losses": 2,
+      "score": "18W\u20130D\u20132L",
+      "seeds": "200501\u2013200520",
+      "ruleset": "20p 542\u00d7361 (0.25s ticks)",
+      "size_mb": 42.9,
+      "category": "GalconZero v0.7.4 vs Austin Gen 8.6 Soup4 MCTS"
+    }
+  ],
+  "updated_at": "2026-12-13T07:45:45Z"
+}
