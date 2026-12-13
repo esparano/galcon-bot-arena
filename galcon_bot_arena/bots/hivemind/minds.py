@@ -1423,6 +1423,7 @@ class DefendMind(Mind):
         prod_rate = 1.0 / float(PRODUCTION_DIVISOR)
 
         # 1. Economic reinforce bonus proportional to discounted future production of the threatened planet!
+        #    Only credit legs/fleets that physically arrive BEFORE the planet is lost (`first_loss_eta`).
         if action.target_id is not None and action.target_id in ctx.threatened_ids and not action.has_tag("defend"):
             tp = sim.planets.get(action.target_id)
             if tp is not None and tp.owner == ctx.player:
@@ -1430,12 +1431,27 @@ class DefendMind(Mind):
                 delay = tl.first_loss_eta if math.isfinite(tl.first_loss_eta) else (
                     tl.first_enemy_eta if math.isfinite(tl.first_enemy_eta) else 0.0
                 )
+                deadline = (
+                    float(tl.first_loss_eta) + float(sim.tick_dt)
+                    if math.isfinite(tl.first_loss_eta)
+                    else float("inf")
+                )
                 def_val = _planet_defense_value(ctx, tp, delay_sec=delay, saved_garrison=ctx.live_ships.get(tp.id, 0.0))
                 if action.action_type == "send":
-                    contrib = sum(leg.desired_ships for leg in action.send_legs)
+                    contrib = sum(
+                        leg.desired_ships
+                        for leg in action.send_legs
+                        if (ctx.tunnels.dist_for_ships(leg.src_id, tp.id, leg.desired_ships) / speed) <= deadline
+                    )
                 elif action.action_type == "redirect":
                     contrib = sum(
-                        float(sim.fleets[fid].ships) for fid in action.fleet_ids if fid in sim.fleets
+                        float(sim.fleets[fid].ships)
+                        for fid in action.fleet_ids
+                        if fid in sim.fleets
+                        and fleet_calibrated_eta(
+                            sim.fleets[fid], tp, sim, include_turn=(sim.fleets[fid].target != tp.id)
+                        )
+                        <= deadline
                     )
                 else:
                     contrib = 0.0
@@ -1749,9 +1765,12 @@ class FloatDefenseMind(Mind):
         reasons: List[str] = []
 
         # 1. Unbounded PV-scaled reward for reinforcing an under-covered cluster planet
+        #    (skip planets already marked doomed in `defended_need_remaining`, and only credit
+        #    reinforcements that arrive in time to cover the threat!).
         if (
             action.target_id is not None
             and action.target_id in ctx.redir_def_deficit
+            and action.target_id not in ctx.defended_need_remaining
             and not action.has_tag("redir_defend")
         ):
             tp = sim.planets.get(action.target_id)
@@ -1759,14 +1778,40 @@ class FloatDefenseMind(Mind):
                 deficit = ctx.redir_def_deficit[tp.id]
                 target_goal = max(deficit, ctx.redir_def_target.get(tp.id, deficit))
                 threat_eta = ctx.redir_def_eta.get(tp.id, 0.0)
-                ships = action.planned_ships(sim)
-                pv = _planet_defense_value(ctx, tp, delay_sec=threat_eta, saved_garrison=ctx.live_ships.get(tp.id, 0.0))
-                cov_frac = min(1.0, min(deficit, ships) / max(1.0, target_goal))
-                urgency = math.exp(-threat_eta / tau_u)
-                boost = par.redir_def_grade_reinforce_scale * pv * cov_frac * urgency
-                if boost > 1e-4:
-                    delta += boost
-                    reasons.append(f"covers P{tp.id} (PV)")
+                tl_tp = ctx.timelines.get(tp.id)
+                loss_cap = (
+                    float(tl_tp.first_loss_eta) + float(sim.tick_dt)
+                    if (tl_tp is not None and math.isfinite(tl_tp.first_loss_eta))
+                    else float("inf")
+                )
+                if action.action_type == "send":
+                    ships = sum(
+                        leg.desired_ships
+                        for leg in action.send_legs
+                        if (ctx.tunnels.dist_for_ships(leg.src_id, tp.id, leg.desired_ships) / speed) <= loss_cap
+                    )
+                elif action.action_type == "redirect":
+                    ships = sum(
+                        float(sim.fleets[fid].ships)
+                        for fid in action.fleet_ids
+                        if fid in sim.fleets
+                        and fleet_calibrated_eta(
+                            sim.fleets[fid], tp, sim, include_turn=(sim.fleets[fid].target != tp.id)
+                        )
+                        <= loss_cap
+                    )
+                else:
+                    ships = 0.0
+                if ships > 1e-4:
+                    pv = _planet_defense_value(
+                        ctx, tp, delay_sec=threat_eta, saved_garrison=ctx.live_ships.get(tp.id, 0.0)
+                    )
+                    cov_frac = min(1.0, min(deficit, ships) / max(1.0, target_goal))
+                    urgency = math.exp(-threat_eta / tau_u)
+                    boost = par.redir_def_grade_reinforce_scale * pv * cov_frac * urgency
+                    if boost > 1e-4:
+                        delta += boost
+                        reasons.append(f"covers P{tp.id} (PV)")
 
         # 2. Unbounded PV-scaled penalty for draining soft cluster cover (non-overlapping with DefendMind
         #    explicit reserves, and crediting pre-arrival neutral payback!)

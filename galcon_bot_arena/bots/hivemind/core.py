@@ -40,6 +40,14 @@ def resolve_merge_mode(m1: MergeMode, m2: MergeMode) -> MergeMode:
     return "sum"
 
 
+def ships_for_send_percent(planet_ships: float, pct: int) -> float:
+    """Exact Galcon round-half-up ship count launched from ``planet_ships`` at ``pct`` (5..100)."""
+    if planet_ships < 1.0 - 1e-9 or pct < 5:
+        return 0.0
+    p_clamped = max(5, min(100, int(pct)))
+    return min(float(planet_ships), float(int(math.floor(float(planet_ships) * (p_clamped / 100.0) + 0.5))))
+
+
 def exact_send_percent(
     planet_ships: float,
     desired_ships: float,
@@ -57,9 +65,12 @@ def exact_send_percent(
     pct = max(5, min(100, ((raw_pct + 4) // 5) * 5))
 
     def _sent(p_val: int) -> float:
-        return min(float(planet_ships), float(int(math.floor(float(planet_ships) * (p_val / 100.0) + 0.5))))
+        return ships_for_send_percent(planet_ships, p_val)
 
     sent = _sent(pct)
+    while pct > 5 and _sent(pct - 5) >= target - 1e-6:
+        pct -= 5
+        sent = _sent(pct)
     while pct < 100 and sent < target - 1e-6 and _sent(pct + 5) <= avail + 1e-6:
         pct += 5
         sent = _sent(pct)
@@ -467,6 +478,8 @@ class HiveContext:
         use_tunnel: bool = True,
         respect_reservations: bool = True,
         tap_soft_reserves: bool = False,
+        fixed_percent: Optional[int] = None,
+        forced_dst: Optional[int] = None,
     ) -> float:
         """Queue a ``SendOrder`` (optionally via owned/planned-capture tunnel alias) and update accounting."""
         if src_id == dst_id:
@@ -478,10 +491,22 @@ class HiveContext:
             res = max(0.0, self.reservations.get(src_id) - self.redir_def_reserved.get(src_id, 0.0))
         else:
             res = self.reservations.get(src_id)
-        pct, sent = exact_send_percent(cur_ships, desired_ships, res)
-        if pct <= 0 or sent < 1.0 - 1e-9:
+        avail = max(0.0, float(cur_ships) - max(0.0, float(res)))
+        if fixed_percent is not None:
+            pct = max(5, min(100, int(fixed_percent)))
+            sent = ships_for_send_percent(cur_ships, pct)
+            if sent < 1.0 - 1e-9 or sent > avail + 1e-6:
+                return 0.0
+        else:
+            pct, sent = exact_send_percent(cur_ships, desired_ships, res)
+            if pct <= 0 or sent < 1.0 - 1e-9:
+                return 0.0
+        if forced_dst is not None:
+            actual_dst = int(forced_dst)
+        else:
+            actual_dst = self.resolve_tunnel_hop(src_id, dst_id, sent) if use_tunnel else dst_id
+        if actual_dst == src_id:
             return 0.0
-        actual_dst = self.resolve_tunnel_hop(src_id, dst_id, sent) if use_tunnel else dst_id
         self.orders.append(SendOrder(src_id=src_id, dst_id=actual_dst, percent=pct))
         self.live_ships[src_id] = max(0.0, cur_ships - sent)
         self.pending_sends.append((src_id, actual_dst, sent))

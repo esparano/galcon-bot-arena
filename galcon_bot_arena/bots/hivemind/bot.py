@@ -23,12 +23,23 @@ Architecture:
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from galcon_bot_arena.sim import GalconSim, Order, SendOrder
 
-from .core import Action, DecisionTrace, HiveContext, Mind, Opinion, consolidate_actions, exact_send_percent
+from .core import (
+    Action,
+    DecisionTrace,
+    HiveContext,
+    Mind,
+    Opinion,
+    SendLeg,
+    consolidate_actions,
+    exact_send_percent,
+    ships_for_send_percent,
+)
 from .expand import MinimaxExpandMind, RushMind
 from .future import ShipReservations, build_planet_timelines
 from .minds import (
@@ -127,6 +138,21 @@ def load_default_params(allow_redirect: bool) -> HiveMindParams:
     return loaded
 
 
+@dataclass
+class _TickMoveLock:
+    """Enforces Galcon / MiniZero single-click legality on a tick when ``one_move_per_tick=True``.
+
+    One Galcon move is a single clicked destination ``dst_id`` combining:
+    - Any subset of friendly planets (each at most once, tracked in ``used_src_ids``) sending to
+      ``dst_id`` at ONE shared send percentage ``pct`` (5..100 in 5% steps), AND/OR
+    - Any subset of pre-tick friendly fleets redirecting to that exact same ``dst_id``.
+    """
+
+    dst_id: Optional[int] = None
+    pct: Optional[int] = None
+    used_src_ids: Set[int] = field(default_factory=set)
+
+
 class HiveMindBot:
     """Modular, parameterizable Propose + Grade HiveMind bot (``GalconBot`` protocol)."""
 
@@ -142,6 +168,7 @@ class HiveMindBot:
         weight_policy: Optional[MindWeightPolicy] = None,
         record_trace: bool = False,
         max_rounds: int = 16,
+        one_move_per_tick: bool = True,
     ) -> None:
         self._geom: Optional[StaticMapGeometry] = None
         self._geom_sig: Optional[Tuple[Tuple[int, int, int, int], ...]] = None
@@ -169,6 +196,7 @@ class HiveMindBot:
         self.minds: List[Mind] = list(minds) if minds is not None else default_minds()
         self.record_trace: bool = bool(record_trace)
         self.max_rounds: int = max(1, int(max_rounds))
+        self.one_move_per_tick: bool = bool(one_move_per_tick)
         self.last_decision_trace: Optional[DecisionTrace] = None
 
     def reset(self) -> None:
@@ -280,11 +308,12 @@ class HiveMindBot:
         for mind in self.minds:
             mind.prepare(ctx)
 
-        # Phase 2: Iterative Propose -> Augment -> Consolidate -> Grade -> Execute loop on live state.
+        # Phase 2: Iterative Propose -> Augment -> Consolidate -> (Lock/Snap) -> Grade -> Execute loop.
         first_round_candidates: List[Action] = []
         trace_rounds: List[Tuple[List[Action], Optional[Action]]] = []
         chosen: List[Action] = []
         pass_floor = mind_weights.get("Pass", default_mw).propose_bias
+        move_lock = _TickMoveLock()
 
         for round_idx in range(self.max_rounds):
             candidates: List[Action] = []
@@ -322,6 +351,13 @@ class HiveMindBot:
             if not candidates:
                 break
 
+            # Under 1-move-per-tick (Round 1+), filter & snap candidates to Round 0's locked
+            # actual first-hop destination & send percentage before grading against Pass.
+            if self.one_move_per_tick and move_lock.dst_id is not None:
+                candidates = self._filter_and_snap_for_move_lock(candidates, ctx, move_lock)
+                if not any(a.action_type != "pass" for a in candidates):
+                    break
+
             for action in candidates:
                 contrib = set(action.contributing_minds())
                 for mind in self.minds:
@@ -348,7 +384,7 @@ class HiveMindBot:
             for action in candidates:
                 if action.action_type == "pass" or action.overall_priority() <= pass_floor:
                     break
-                if self._try_execute_action(action, ctx):
+                if self._try_execute_action(action, ctx, move_lock=move_lock if self.one_move_per_tick else None):
                     ctx.acted_minds.update(action.contributing_minds())
                     if action.on_executed is not None:
                         action.on_executed(ctx)
@@ -431,12 +467,224 @@ class HiveMindBot:
                 rem_ships[o.src_id] = max(0.0, cur - sent)
         return out
 
-    def _try_execute_action(self, action: Action, ctx: HiveContext) -> bool:
+    @staticmethod
+    def _leg_reservation_and_avail(leg: SendLeg, ctx: HiveContext) -> Tuple[float, float, float]:
+        """Return ``(cur_ships, reserved_ships, avail_ships)`` for a ``SendLeg``."""
+        cur = float(ctx.live_ships.get(leg.src_id, 0.0))
+        if not leg.respect_reservations:
+            res = 0.0
+        elif leg.tap_soft_reserves:
+            res = max(0.0, float(ctx.reservations.get(leg.src_id)) - float(ctx.redir_def_reserved.get(leg.src_id, 0.0)))
+        else:
+            res = float(ctx.reservations.get(leg.src_id))
+        avail = max(0.0, cur - max(0.0, res))
+        return cur, res, avail
+
+    @classmethod
+    def _resolve_leg_spec(
+        cls, leg: SendLeg, target_id: int, ctx: HiveContext
+    ) -> Optional[Tuple[int, int, float]]:
+        """Resolve ``(actual_hop_dst, pct, sent_ships)`` for ``leg`` on live ``ctx`` without mutating state."""
+        if leg.src_id == target_id:
+            return None
+        cur, res, avail = cls._leg_reservation_and_avail(leg, ctx)
+        want = min(avail, float(leg.desired_ships))
+        if want < 1.0 - 1e-9:
+            return None
+        pct, sent = exact_send_percent(cur, want, res)
+        if pct <= 0 or sent < 1.0 - 1e-9:
+            return None
+        actual_dst = ctx.resolve_tunnel_hop(leg.src_id, target_id, sent) if leg.use_tunnel else int(target_id)
+        if actual_dst == leg.src_id:
+            return None
+        return actual_dst, pct, sent
+
+    @classmethod
+    def _filter_and_snap_for_move_lock(
+        cls,
+        candidates: Sequence[Action],
+        ctx: HiveContext,
+        lock: _TickMoveLock,
+    ) -> List[Action]:
+        """Filter Round 1+ candidates to those legally combinable into ``lock``'s single Galcon move.
+
+        - Redirects targeting ``lock.dst_id`` (unredirected pre-tick fleets) are kept cleanly
+          (matching Galcon & MiniZero ``multiselect_allow_joint=True``).
+        - Sends whose actual first-hop destination equals ``lock.dst_id`` from planets not in
+          ``lock.used_src_ids`` are:
+            * kept unmodified if ``lock.pct is None`` (Round 0 was a redirect, no send yet);
+            * snapped to ``lock.pct`` (snap-down + 1-ship rounding tolerance, strictly respecting
+              hard reservations) and proportionally re-weighted so all minds re-grade the exact
+              snapped ship counts against ``Pass``.
+        """
+        assert lock.dst_id is not None
+        locked_dst = int(lock.dst_id)
+        locked_pct = lock.pct
+        out: List[Action] = []
+
+        for action in candidates:
+            if action.action_type == "pass":
+                out.append(action)
+                continue
+
+            if action.action_type == "redirect":
+                if action.target_id != locked_dst or not ctx.sim.allow_redirect:
+                    continue
+                rem_fids = [
+                    fid
+                    for fid in action.fleet_ids
+                    if fid not in ctx.redirected_fleets
+                    and (fl := ctx.sim.fleets.get(fid)) is not None
+                    and fl.owner == ctx.player
+                    and fl.target != locked_dst
+                ]
+                if not rem_fids:
+                    continue
+                if len(rem_fids) == len(action.fleet_ids):
+                    out.append(action)
+                else:
+                    orig_sh = sum(
+                        float(ctx.sim.fleets[fid].ships)
+                        for fid in action.fleet_ids
+                        if fid in ctx.sim.fleets
+                    )
+                    rem_sh = sum(float(ctx.sim.fleets[fid].ships) for fid in rem_fids)
+                    scale = min(1.0, rem_sh / max(1e-6, orig_sh)) if action.initial_priority > 0.0 else 1.0
+                    out.append(
+                        Action.make_redirect(
+                            priority=action.initial_priority * scale,
+                            mind=action.mind_name,
+                            description=action.description,
+                            target_id=locked_dst,
+                            fleet_ids=rem_fids,
+                            tags=action.tags,
+                            meta=dict(action.meta),
+                            on_executed=action.on_executed,
+                        )
+                    )
+                continue
+
+            if action.action_type != "send" or action.target_id is None or not action.send_legs:
+                continue
+
+            orig_total = sum(float(lg.desired_ships) for lg in action.send_legs)
+            if orig_total < 1e-6:
+                continue
+
+            if locked_pct is None:
+                # Round 0 was a Redirect to `locked_dst`; any send resolving to `locked_dst` is eligible!
+                kept_legs: List[SendLeg] = []
+                for lg in action.send_legs:
+                    if lg.src_id in lock.used_src_ids:
+                        continue
+                    spec = cls._resolve_leg_spec(lg, action.target_id, ctx)
+                    if spec is not None and spec[0] == locked_dst:
+                        kept_legs.append(lg)
+                if not kept_legs:
+                    continue
+                if len(kept_legs) == len(action.send_legs):
+                    out.append(action)
+                else:
+                    kept_tot = sum(float(lg.desired_ships) for lg in kept_legs)
+                    scale = min(1.0, kept_tot / orig_total) if action.initial_priority > 0.0 else 1.0
+                    out.append(
+                        Action.make_send(
+                            priority=action.initial_priority * scale,
+                            mind=action.mind_name,
+                            description=action.description,
+                            target_id=action.target_id,
+                            legs=kept_legs,
+                            plans=action.plans,
+                            tags=action.tags,
+                            meta=dict(action.meta),
+                            on_executed=action.on_executed,
+                            ship_merge=action.ship_merge,
+                            prio_merge=action.prio_merge,
+                            combine_only=action.combine_only,
+                            source_minds=action.contributing_minds(),
+                        )
+                    )
+                continue
+
+            # locked_pct is set: snap-and-regrade every eligible leg at `locked_pct`
+            snapped_legs: List[SendLeg] = []
+            changed_any = False
+            for lg in action.send_legs:
+                if lg.src_id in lock.used_src_ids or lg.src_id == locked_dst:
+                    continue
+                cur, _res, avail = cls._leg_reservation_and_avail(lg, ctx)
+                snapped_sent = ships_for_send_percent(cur, locked_pct)
+                if snapped_sent < 1.0 - 1e-9 or snapped_sent > avail + 1e-6:
+                    continue
+                # Snap-down + 1-ship rounding tolerance: never blindly dump 50s on a 2s defend/expand/split leg
+                if snapped_sent > float(lg.desired_ships) + 1.0 + 1e-6:
+                    continue
+                hop = (
+                    ctx.resolve_tunnel_hop(lg.src_id, action.target_id, snapped_sent)
+                    if lg.use_tunnel
+                    else int(action.target_id)
+                )
+                if hop != locked_dst:
+                    continue
+                if abs(snapped_sent - float(lg.desired_ships)) > 0.5:
+                    changed_any = True
+                snapped_legs.append(
+                    SendLeg(
+                        src_id=lg.src_id,
+                        desired_ships=snapped_sent,
+                        use_tunnel=lg.use_tunnel,
+                        respect_reservations=lg.respect_reservations,
+                        tap_soft_reserves=lg.tap_soft_reserves,
+                    )
+                )
+
+            if not snapped_legs:
+                continue
+
+            snapped_tot = sum(float(lg.desired_ships) for lg in snapped_legs)
+            scale = min(1.0, snapped_tot / orig_total) if action.initial_priority > 0.0 else 1.0
+            meta_copy = dict(action.meta)
+            meta_copy["locked_pct"] = int(locked_pct)
+            meta_copy["forced_hop_dst"] = locked_dst
+            desc = (
+                f"{action.description} [snap {locked_pct}%->{snapped_tot:.0f}s]"
+                if (changed_any or len(snapped_legs) < len(action.send_legs))
+                else action.description
+            )
+            out.append(
+                Action.make_send(
+                    priority=action.initial_priority * scale,
+                    mind=action.mind_name,
+                    description=desc,
+                    target_id=action.target_id,
+                    legs=snapped_legs,
+                    plans=action.plans,
+                    tags=action.tags,
+                    meta=meta_copy,
+                    on_executed=action.on_executed,
+                    ship_merge=action.ship_merge,
+                    prio_merge=action.prio_merge,
+                    combine_only=action.combine_only,
+                    source_minds=action.contributing_minds(),
+                )
+            )
+
+        return out
+
+    def _try_execute_action(
+        self,
+        action: Action,
+        ctx: HiveContext,
+        *,
+        move_lock: Optional[_TickMoveLock] = None,
+    ) -> bool:
         """Execute one winning Action against current ``ctx`` and update state."""
         sim = ctx.sim
 
         if action.action_type == "redirect":
             if not sim.allow_redirect or action.target_id is None:
+                return False
+            if move_lock is not None and move_lock.dst_id is not None and action.target_id != move_lock.dst_id:
                 return False
             issued_any = False
             for fid in action.fleet_ids:
@@ -445,8 +693,11 @@ class HiveMindBot:
                     continue
                 if ctx.issue_redirect(fl, action.target_id):
                     issued_any = True
-            if issued_any and action.has_tag("defend"):
-                ctx.defend_queued_ids.add(action.target_id)
+            if issued_any:
+                if move_lock is not None and move_lock.dst_id is None:
+                    move_lock.dst_id = int(action.target_id)
+                if action.has_tag("defend"):
+                    ctx.defend_queued_ids.add(action.target_id)
             return issued_any
 
         if action.action_type != "send" or action.target_id is None or not action.send_legs:
@@ -478,38 +729,121 @@ class HiveMindBot:
 
         launched = 0.0
         is_evac = action.has_tag("evacuate")
-        for leg in action.send_legs:
-            if not leg.respect_reservations:
-                avail = ctx.live_ships.get(leg.src_id, 0.0)
-            elif leg.tap_soft_reserves:
-                avail = ctx.available_ships_for_defense(leg.src_id)
+        all_legs_executed = True
+
+        if move_lock is None:
+            for leg in action.send_legs:
+                if not leg.respect_reservations:
+                    avail = ctx.live_ships.get(leg.src_id, 0.0)
+                elif leg.tap_soft_reserves:
+                    avail = ctx.available_ships_for_defense(leg.src_id)
+                else:
+                    avail = ctx.available_ships(leg.src_id)
+                want = min(avail, leg.desired_ships)
+                if want >= 1.0:
+                    sent = ctx.issue_send(
+                        leg.src_id,
+                        target_id,
+                        want,
+                        use_tunnel=leg.use_tunnel,
+                        respect_reservations=leg.respect_reservations,
+                        tap_soft_reserves=leg.tap_soft_reserves,
+                    )
+                    launched += sent
+                    if sent > 0.0 and is_evac:
+                        ctx.extra_inc_my[leg.src_id] = ctx.extra_inc_my.get(leg.src_id, 0.0) - sent
+        else:
+            # Strict single-Galcon-move execution: never alter Round 0's leg percentages!
+            if move_lock.pct is not None:
+                # Round 1+ snap-and-regrade execution at locked (dst_id, pct)
+                assert move_lock.dst_id is not None
+                for leg in action.send_legs:
+                    if leg.src_id in move_lock.used_src_ids:
+                        all_legs_executed = False
+                        continue
+                    sent = ctx.issue_send(
+                        leg.src_id,
+                        target_id,
+                        leg.desired_ships,
+                        use_tunnel=leg.use_tunnel,
+                        respect_reservations=leg.respect_reservations,
+                        tap_soft_reserves=leg.tap_soft_reserves,
+                        fixed_percent=move_lock.pct,
+                        forced_dst=move_lock.dst_id,
+                    )
+                    if sent >= 1.0 - 1e-9:
+                        launched += sent
+                        move_lock.used_src_ids.add(leg.src_id)
+                        if is_evac:
+                            ctx.extra_inc_my[leg.src_id] = ctx.extra_inc_my.get(leg.src_id, 0.0) - sent
+                    else:
+                        all_legs_executed = False
             else:
-                avail = ctx.available_ships(leg.src_id)
-            want = min(avail, leg.desired_ships)
-            if want >= 1.0:
-                sent = ctx.issue_send(
-                    leg.src_id,
-                    target_id,
-                    want,
-                    use_tunnel=leg.use_tunnel,
-                    respect_reservations=leg.respect_reservations,
-                    tap_soft_reserves=leg.tap_soft_reserves,
-                )
-                launched += sent
-                if sent > 0.0 and is_evac:
-                    ctx.extra_inc_my[leg.src_id] = ctx.extra_inc_my.get(leg.src_id, 0.0) - sent
+                # First send of this tick (either Round 0, or Round 1 after a Round 0 Redirect to dst_id)
+                resolved: List[Tuple[SendLeg, int, int, float]] = []
+                for leg in action.send_legs:
+                    if leg.src_id in move_lock.used_src_ids:
+                        continue
+                    spec = self._resolve_leg_spec(leg, target_id, ctx)
+                    if spec is None:
+                        continue
+                    hop_dst, pct, sh = spec
+                    if move_lock.dst_id is not None and hop_dst != move_lock.dst_id:
+                        continue
+                    resolved.append((leg, hop_dst, pct, sh))
+                if not resolved:
+                    return False
+
+                if action.has_tag("rush") and len(resolved) > 1:
+                    # For full-map rushes, launch the largest-ship matching (hop_dst, pct) wave together
+                    group_ships: Dict[Tuple[int, int], float] = {}
+                    for _lg, hd, pc, sh in resolved:
+                        group_ships[(hd, pc)] = group_ships.get((hd, pc), 0.0) + sh
+                    anchor_dst, anchor_pct = max(group_ships.items(), key=lambda kv: kv[1])[0]
+                else:
+                    # Preserve primary leg's exact unmodified (hop_dst, pct); rely on Round 1+ for extra planets
+                    anchor_dst, anchor_pct = resolved[0][1], resolved[0][2]
+
+                executed_count = 0
+                for leg, hop_dst, pct, _sh in resolved:
+                    if hop_dst != anchor_dst or pct != anchor_pct or leg.src_id in move_lock.used_src_ids:
+                        continue
+                    sent = ctx.issue_send(
+                        leg.src_id,
+                        target_id,
+                        leg.desired_ships,
+                        use_tunnel=leg.use_tunnel,
+                        respect_reservations=leg.respect_reservations,
+                        tap_soft_reserves=leg.tap_soft_reserves,
+                        fixed_percent=anchor_pct,
+                        forced_dst=anchor_dst,
+                    )
+                    if sent >= 1.0 - 1e-9:
+                        launched += sent
+                        move_lock.used_src_ids.add(leg.src_id)
+                        executed_count += 1
+                        if is_evac:
+                            ctx.extra_inc_my[leg.src_id] = ctx.extra_inc_my.get(leg.src_id, 0.0) - sent
+
+                if executed_count > 0:
+                    move_lock.dst_id = anchor_dst
+                    move_lock.pct = anchor_pct
+                all_legs_executed = executed_count == len(resolved) and len(resolved) == len(action.send_legs)
 
         if launched < 1.0 - 1e-9:
             return False
 
-        if action.has_tag("defend"):
+        if action.has_tag("defend") and all_legs_executed:
             ctx.defend_queued_ids.add(target_id)
 
         for plan in action.plans:
             if plan.kind == "expand_relay":
-                ctx.expand_relayed_targets.add(plan.target_id)
+                if all_legs_executed:
+                    ctx.expand_relayed_targets.add(plan.target_id)
                 continue
             if plan.kind == "expand_capture":
+                if not all_legs_executed and launched < float(action.meta.get("need", 0.0)) - 1e-6:
+                    continue
                 ctx.planned_captures[plan.target_id] = float(plan.data.get("cap_dist", 0.0))
                 if ctx.my_tunnels is not None and not ctx.my_tunnels.is_tunnelable(plan.target_id):
                     if ctx.tunnel_cache is not None:

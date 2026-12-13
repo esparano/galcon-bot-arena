@@ -344,6 +344,7 @@ def _simulate_full_attack_discrete_flow(
     symmetric_neutral: bool = False,
     exclude_planet_ids: Optional[Set[int]] = None,
     route_pending_via_dst: bool = False,
+    planet_prod_scale: Optional[Dict[int, float]] = None,
 ) -> FullAttackResult:
     """Calibrated 0.25s discrete tunnel-tree flow FullAttack simulator with 0.5s timeline output."""
     n = geom.n
@@ -431,7 +432,12 @@ def _simulate_full_attack_discrete_flow(
         idx = id_to_idx[pid]
         if exclude_planet_ids and pid in exclude_planet_ids and pid != target_id:
             continue
-        p_prod_tick[idx] = max(0.0, float(p.production)) * prod_per_tick
+        p_scale = (
+            float(planet_prod_scale[pid])
+            if (planet_prod_scale is not None and pid in planet_prod_scale)
+            else 1.0
+        )
+        p_prod_tick[idx] = max(0.0, float(p.production)) * prod_per_tick * p_scale
         po = p.owner
         raw_sh = (
             float(planet_ships_override[pid])
@@ -856,6 +862,7 @@ def simulate_full_attack(
     symmetric_neutral: bool = False,
     exclude_planet_ids: Optional[Set[int]] = None,
     route_pending_via_dst: bool = False,
+    planet_prod_scale: Optional[Dict[int, float]] = None,
 ) -> FullAttackResult:
     """Calibrated all-out mutual attack simulation onto ``target_id``.
 
@@ -931,6 +938,7 @@ def simulate_full_attack(
             symmetric_neutral=symmetric_neutral,
             exclude_planet_ids=exclude_planet_ids,
             route_pending_via_dst=route_pending_via_dst,
+            planet_prod_scale=planet_prod_scale,
         )
 
     # Events: (dist, kind, owner, is_planet, obj_id, ships, prod)

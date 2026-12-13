@@ -38,7 +38,7 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from galcon_bot_arena.sim import PRODUCTION_DIVISOR, Planet
 
-from .core import Action, HiveContext, Mind, Opinion, SendLeg, exact_send_percent
+from .core import Action, HiveContext, Mind, Opinion, SendLeg, exact_send_percent, ships_for_send_percent
 from .future import FullAttackResult, ShipReservations, simulate_full_attack
 from .tunnels import MapTunnels, fleet_calibrated_eta
 
@@ -97,6 +97,7 @@ class _FrontNetworkState:
     paired_friendlies: Dict[int, Set[int]] = field(default_factory=dict)
     theater_excl_def: Dict[int, Set[int]] = field(default_factory=dict)
     theater_excl_off: Dict[int, Set[int]] = field(default_factory=dict)
+    theater_en_scale_def: Dict[int, Dict[int, float]] = field(default_factory=dict)
     fa_def: Dict[int, FullAttackResult] = field(default_factory=dict)
     fa_off: Dict[int, FullAttackResult] = field(default_factory=dict)
     def_val: Dict[int, float] = field(default_factory=dict)
@@ -188,6 +189,7 @@ class FeedFrontMind(Mind):
         ships_override: Optional[Dict[int, float]] = None,
         pending_sends: Optional[Sequence[Tuple[int, int, float]]] = None,
         route_pending_via_dst: bool = False,
+        en_force_scale: Optional[Dict[int, float]] = None,
     ) -> FullAttackResult:
         sim = ctx.sim
         if (
@@ -196,12 +198,20 @@ class FeedFrontMind(Mind):
             and pending_sends is None
             and not route_pending_via_dst
             and not net.planned_cap_dists
+            and not en_force_scale
         ):
             return ctx.get_full_attack(target_id)
         merged_plans = dict(ctx.planned_captures)
         for pid, d_cap in net.planned_cap_dists.items():
             if pid not in merged_plans or d_cap < merged_plans[pid]:
                 merged_plans[pid] = d_cap
+        sh_ov = dict(ships_override) if ships_override is not None else dict(ctx.live_ships)
+        if en_force_scale:
+            for epid, frac in en_force_scale.items():
+                ep = sim.planets.get(epid)
+                if ep is not None and ep.owner == ctx.opp:
+                    base_sh = float(sh_ov.get(epid, ep.ships))
+                    sh_ov[epid] = base_sh * float(frac)
         return simulate_full_attack(
             sim,
             ctx.tunnels,
@@ -210,12 +220,13 @@ class FeedFrontMind(Mind):
             reservations=ctx.reservations,
             planned_captures=merged_plans,
             allow_enemy_redirect=sim.allow_redirect,
-            planet_ships_override=ships_override if ships_override is not None else ctx.live_ships,
+            planet_ships_override=sh_ov,
             pending_sends=pending_sends if pending_sends is not None else ctx.pending_sends,
             my_tunnels=net.t_view,
             en_tunnels=net.t_en,
             exclude_planet_ids=exclude_ids if exclude_ids else None,
             route_pending_via_dst=route_pending_via_dst,
+            planet_prod_scale=en_force_scale if en_force_scale else None,
         )
 
     def _build_front_network(self, ctx: HiveContext) -> _FrontNetworkState:
@@ -359,17 +370,55 @@ class FeedFrontMind(Mind):
                 comp_my_by_e[eid_c] = my_comp
                 comp_en_by_e[eid_c] = en_comp
 
+        # Precompute inverse-distance allocation shares for enemy fronts shared across 2+ friendly fronts
+        # (enemy ships can only be in one place at once, so a shared middle enemy front splits its
+        # threat across its paired friendly fronts inversely proportional to tunnel distance).
+        en_alloc_to_f: Dict[Tuple[int, int], float] = {}
+        for eid, pf_set in net.paired_friendlies.items():
+            if len(pf_set) <= 1:
+                for fid_p in pf_set:
+                    en_alloc_to_f[(eid, fid_p)] = 1.0
+            else:
+                inv_d = {fid_p: 1.0 / max(1.0, float(t_en.dist(eid, fid_p))) for fid_p in pf_set}
+                inv_sum = sum(inv_d.values())
+                for fid_p, w_val in inv_d.items():
+                    en_alloc_to_f[(eid, fid_p)] = (w_val / inv_sum) if inv_sum > 1e-9 else (1.0 / len(pf_set))
+
         for fp in front_planets:
             fid = fp.id
+            en_scale: Dict[int, float] = {}
             if net.is_one_vs_one:
                 excl_def: Set[int] = set()
             else:
-                my_in_theater = comp_my_by_f.get(fid, all_my_active)
-                en_in_theater = comp_en_by_f.get(fid, all_en_active)
+                # Each front's local defense FA counts `fid` + its theater's rear planets + in-flight
+                # fleets heading to `fid`, EXCLUDING sibling friendly fronts (pinned guarding their
+                # own front, along with in-flight fleets committed to them) and EXCLUDING enemy
+                # fronts not paired with `fid`. Shared enemy fronts (and their feed networks) are
+                # allocated inversely by distance so enemy ships are never cloned across sibling fronts.
+                my_in_theater = comp_my_by_f.get(fid, all_my_active) - (net.front_ids - {fid})
+                paired_e = net.paired_enemies.get(fid)
+                if paired_e:
+                    en_in_theater: Set[int] = set(paired_e)
+                    for eid_p in paired_e:
+                        share = en_alloc_to_f.get((eid_p, fid), 1.0)
+                        if share < 0.9999:
+                            en_scale[eid_p] = share
+                        for er_id in net.en_feed_network.get(eid_p, ()):
+                            en_in_theater.add(er_id)
+                            if share < 0.9999:
+                                en_scale[er_id] = share
+                else:
+                    en_in_theater = comp_en_by_f.get(fid, all_en_active)
                 excl_def = (all_my_active - my_in_theater) | (all_en_active - en_in_theater)
             net.theater_excl_def[fid] = excl_def
+            net.theater_en_scale_def[fid] = en_scale
             fa_d = self._run_theater_fa(
-                ctx, net, fid, exclude_ids=excl_def, route_pending_via_dst=bool(ctx.pending_sends)
+                ctx,
+                net,
+                fid,
+                exclude_ids=excl_def,
+                route_pending_via_dst=bool(ctx.pending_sends),
+                en_force_scale=en_scale,
             )
             net.fa_def[fid] = fa_d
             net.def_val[fid] = _score_fa_timeline(fa_d, fp.production, tau_h)
@@ -519,6 +568,7 @@ class FeedFrontMind(Mind):
 
         # 1. Defense Full-Attack on `front_id`
         excl_def = net.theater_excl_def.get(front_id, set())
+        en_scale_def = net.theater_en_scale_def.get(front_id)
         k_def = (src_id, front_id)
         if k_def in base_def_no_src_cache:
             v_def_wo, def_m_wo = base_def_no_src_cache[k_def]
@@ -534,6 +584,7 @@ class FeedFrontMind(Mind):
                     exclude_ids=excl_def,
                     ships_override=ov_wo,
                     route_pending_via_dst=bool(ctx.pending_sends),
+                    en_force_scale=en_scale_def,
                 )
                 v_def_wo = _score_fa_timeline(fa_wo, fp.production, tau_h)
                 def_m_wo = min(float(fa_wo.net_ships), float(fa_wo.min_net_ships))
@@ -557,6 +608,7 @@ class FeedFrontMind(Mind):
                 exclude_ids=excl_def,
                 ships_override=ov_staged,
                 route_pending_via_dst=bool(ctx.pending_sends),
+                en_force_scale=en_scale_def,
             )
         else:
             fa_def_w = self._run_theater_fa(
@@ -567,6 +619,7 @@ class FeedFrontMind(Mind):
                 ships_override=ov_wo,
                 pending_sends=pending_with,
                 route_pending_via_dst=True,
+                en_force_scale=en_scale_def,
             )
         v_def_w = _score_fa_timeline(fa_def_w, fp.production, tau_h)
         dv_def = max(0.0, v_def_w - v_def_wo)
@@ -667,9 +720,20 @@ class FeedFrontMind(Mind):
             eta_cop = self._enemy_cop_tunnel_eta(p.id, t_view, enemy_planets, speed)
             dist_factor = (max(0.25, eta_cop) / cop_ref) ** cop_exp
 
+            def _is_doomed_before_arrival(src_id: int, fp_obj: Planet, sh_amt: float) -> bool:
+                if fp_obj.owner != ctx.player or fp_obj.id not in ctx.defended_need_remaining:
+                    return False
+                tl_f = ctx.timelines.get(fp_obj.id)
+                if tl_f is None or not tl_f.will_flip_to_enemy or not math.isfinite(tl_f.first_loss_eta):
+                    return False
+                eta_f = t_view.dist_for_ships(src_id, fp_obj.id, sh_amt) / speed
+                return eta_f > tl_f.first_loss_eta
+
             # Fast path for 1-vs-1: no multi-front choice needed, just shuttle spare ships forward!
             if net.is_one_vs_one:
                 fp = net.front_planets[0]
+                if _is_doomed_before_arrival(p.id, fp, full_spare):
+                    continue
                 hop_id = self._resolve_hop(ctx, t_view, net, p.id, fp.id, full_spare)
                 def_m = net.def_margin.get(fp.id, 0.0)
                 tact_boost = w_weak_tb * max(0.0, -math.tanh(def_m / 25.0))
@@ -694,6 +758,8 @@ class FeedFrontMind(Mind):
             def_front_id = net.my_default_front.get(p.id)
             cand_fronts: List[Planet] = []
             for fp in net.front_planets:
+                if _is_doomed_before_arrival(p.id, fp, full_spare):
+                    continue
                 fid = fp.id
                 is_default = fid == def_front_id
                 is_weak = net.def_margin.get(fid, 0.0) < -0.5
@@ -703,7 +769,9 @@ class FeedFrontMind(Mind):
                 if is_default or is_closer_to_enemy or is_weak:
                     cand_fronts.append(fp)
             if not cand_fronts:
-                cand_fronts = list(net.front_planets)
+                cand_fronts = [fp for fp in net.front_planets if not _is_doomed_before_arrival(p.id, fp, full_spare)]
+            if not cand_fronts:
+                continue
 
             # Relative detour anchor: S's closest candidate front gets detour=0 (no penalty on deep rear!)
             etas_to_f = {fp.id: t_view.dist(p.id, fp.id) / speed for fp in cand_fronts}
@@ -735,16 +803,30 @@ class FeedFrontMind(Mind):
             tot_saveable_dv = sum(dvd for _, dvd in saveable_weak_hops.values())
 
             # Deduplicate identical first-hop sends (S -> hop_M) by keeping highest-priority front F
-            best_by_hop: Dict[int, Tuple[float, int, float, str]] = {}
+            best_by_hop: Dict[int, Tuple[float, int, float, str, bool]] = {}
             best_overall: Optional[Tuple[float, int, int]] = None
+            cur_live_p = float(ctx.live_ships.get(p.id, 0.0))
 
             for fp, def_m, dv_def, dv_off in raw_evals:
                 fid = fp.id
                 send_amt = full_spare
+                is_split_send = False
                 if len(distinct_weak_hops) >= 2 and fid in saveable_weak_hops and tot_saveable_dv > 1e-6:
                     prop_share = full_spare * (saveable_weak_hops[fid][1] / tot_saveable_dv)
                     if prop_share >= 1.0 and prop_share < full_spare - 1.0:
-                        send_amt = prop_share
+                        # Snap proportional split to nearest 5% Galcon send increment so an exact
+                        # 50/50 split (e.g. 35.001 / 70) lands cleanly on 50% (35s) instead of
+                        # ceiling-jumping to 55% (39s).
+                        if cur_live_p >= 2.0:
+                            near_pct = max(5, min(95, int(round((prop_share / cur_live_p) * 20.0)) * 5))
+                            snapped_amt = ships_for_send_percent(cur_live_p, near_pct)
+                            if 1.0 - 1e-6 <= snapped_amt < full_spare - 1.0 + 1e-6:
+                                send_amt = snapped_amt
+                            else:
+                                send_amt = prop_share
+                        else:
+                            send_amt = prop_share
+                        is_split_send = True
                         dv_def, dv_off, _ = self._marginal_tactical_value(
                             ctx, net, p.id, fid, send_amt, base_def_no_src, base_off_no_src
                         )
@@ -766,7 +848,7 @@ class FeedFrontMind(Mind):
                 )
                 prev = best_by_hop.get(hop_id)
                 if prev is None or prio > prev[0]:
-                    best_by_hop[hop_id] = (prio, fid, send_amt, desc)
+                    best_by_hop[hop_id] = (prio, fid, send_amt, desc, is_split_send)
                 if best_overall is None or prio > best_overall[0]:
                     best_overall = (prio, hop_id, fid)
 
@@ -774,7 +856,7 @@ class FeedFrontMind(Mind):
                 ctx.forward_targets[p.id] = best_overall[1]
                 self._rear_dest_front[p.id] = best_overall[2]
 
-            for hop_id, (prio, fid, send_amt, desc) in best_by_hop.items():
+            for hop_id, (prio, fid, send_amt, desc, is_split_send) in best_by_hop.items():
                 actions.append(
                     Action.make_send(
                         priority=prio,
@@ -783,8 +865,8 @@ class FeedFrontMind(Mind):
                         target_id=hop_id,
                         legs=[SendLeg(src_id=p.id, desired_ships=send_amt, use_tunnel=False)],
                         tags=("feed",),
-                        meta={"dest_front_id": fid},
-                        ship_merge="sum",
+                        meta={"dest_front_id": fid, "split_rescue": is_split_send},
+                        ship_merge="cap" if is_split_send else "sum",
                         prio_merge="sum",
                     )
                 )

@@ -1194,9 +1194,14 @@ def test_surrender_mind_splits_multi_fleet_crash_across_enemy_planets_without_fl
     sim = GalconSim(planets, [fl1, fl2], allow_redirect=True, use_cpp=True)
     sim.tick = 60
     bot = HiveMindBot(record_trace=True)
-    orders = bot.act(sim, player=1)
-
-    redirs = {o.fleet_id: o.dst_id for o in orders if isinstance(o, RedirOrder)}
+    orders0 = bot.act(sim, player=1)
+    redirs = {o.fleet_id: o.dst_id for o in orders0 if isinstance(o, RedirOrder)}
+    assert len(redirs) == 1, f"Under 1-move-per-tick, T0 redirects 1 fleet to one target: {orders0}"
+    sim.step({1: orders0, 2: []})
+    orders1 = bot.act(sim, player=1)
+    for o in orders1:
+        if isinstance(o, RedirOrder):
+            redirs[o.fleet_id] = o.dst_id
     assert set(redirs.keys()) == {985, 986}
     assert set(redirs.values()) == {3, 4}
 
@@ -2464,28 +2469,37 @@ def test_feed_front_network_topologies_and_cop_urgency() -> None:
     """
     from galcon_bot_arena.bots.hivemind import FeedFrontMind, HiveMindBot, HiveMindParams, PassMind
 
-    def _run_t0(planets, fleets=None):
+    def _run_t0(planets, fleets=None, *, one_move_per_tick: bool = True):
         sim = GalconSim(planets, fleets or [], width=480.0, height=320.0, allow_redirect=True, use_cpp=True)
-        bot = HiveMindBot(minds=[FeedFrontMind(), PassMind()], params=HiveMindParams(), record_trace=True)
+        bot = HiveMindBot(
+            minds=[FeedFrontMind(), PassMind()],
+            params=HiveMindParams(),
+            record_trace=True,
+            one_move_per_tick=one_move_per_tick,
+        )
         bot.reset()
         ords = bot.act(sim, 1)
-        return ords, bot.last_decision_trace
+        return ords, bot.last_decision_trace, sim, bot
 
-    # 1. 1:1 Multi-hop chain: deep rear P1 outranks closer rear P2
-    ords1, tr1 = _run_t0([
+    # 1. 1:1 Multi-hop chain: deep rear P1 outranks closer rear P2 on T0, and P2 forwards to P3 on T1!
+    ords1, tr1, sim1, bot1 = _run_t0([
         Planet(1, 1, 15.0, 55.0, 160.0, 60.0, 18.0),
         Planet(2, 1, 15.0, 145.0, 160.0, 60.0, 18.0),
         Planet(3, 1, 30.0, 235.0, 160.0, 80.0, 20.0),
         Planet(4, 2, 30.0, 355.0, 160.0, 80.0, 20.0),
         Planet(5, 2, 15.0, 445.0, 160.0, 60.0, 18.0),
     ])
-    assert isinstance(ords1[0], SendOrder) and ords1[0].src_id == 1 and ords1[0].dst_id == 2, (
-        f"1:1 chain: deeper P1 must launch before closer P2 via next hop P2, got {ords1}"
+    assert len(ords1) == 1 and isinstance(ords1[0], SendOrder) and ords1[0].src_id == 1 and ords1[0].dst_id == 2, (
+        f"1:1 chain T0: deeper P1 must launch first via next hop P2 (1 move/tick), got {ords1}"
     )
-    assert any(isinstance(o, SendOrder) and o.src_id == 2 and o.dst_id == 3 for o in ords1)
+    sim1.step({1: ords1, 2: []})
+    ords1_t1 = bot1.act(sim1, 1)
+    assert any(isinstance(o, SendOrder) and o.src_id == 2 and o.dst_id == 3 for o in ords1_t1), (
+        f"1:1 chain T1: P2 must forward to P3 on next tick, got {ords1_t1}"
+    )
 
     # 2. 2:1 Triangle: P1 proposes both F1(2) & F2(3) and rescues weak F1(2) first
-    ords2, tr2 = _run_t0([
+    ords2, tr2, _, _ = _run_t0([
         Planet(1, 1, 28.0, 90.0, 160.0, 70.0, 19.0),
         Planet(2, 1, 18.0, 220.0, 75.0, 85.0, 21.0),
         Planet(3, 1, 60.0, 220.0, 245.0, 85.0, 21.0),
@@ -2498,9 +2512,9 @@ def test_feed_front_network_topologies_and_cop_urgency() -> None:
         f"2:1 must balance weak top front P2 first, got {ords2}"
     )
 
-    # 3. 2:2 Split Flanks Rescue: South rear P2 deviates from strong South P4 to rescue weak North P3,
-    #    while front planet P4 never sends sideways to P3 (keeps all 72s for its own front)!
-    ords3, _ = _run_t0([
+    # 3. 2:2 Split Flanks Rescue: South rear P2 AND North rear P1 BOTH piggyback 100% -> P3 in ONE
+    #    single Galcon multi-select click, while front planet P4 never sends sideways to P3!
+    ords3, _, _, _ = _run_t0([
         Planet(1, 1, 12.0, 85.0, 60.0, 60.0, 18.0),
         Planet(2, 1, 25.0, 95.0, 260.0, 65.0, 18.0),
         Planet(3, 1, 18.0, 205.0, 60.0, 90.0, 22.0),
@@ -2510,15 +2524,17 @@ def test_feed_front_network_topologies_and_cop_urgency() -> None:
         Planet(7, 2, 15.0, 435.0, 60.0, 60.0, 18.0),
         Planet(8, 2, 10.0, 435.0, 260.0, 55.0, 17.0),
     ])
-    assert any(isinstance(o, SendOrder) and o.src_id == 2 and o.dst_id == 3 for o in ords3), (
-        f"2:2 Rescue: South rear P2 must deviate to rescue weak North P3, got {ords3}"
+    assert {o.src_id for o in ords3 if isinstance(o, SendOrder)} == {1, 2}, (
+        f"2:2 Rescue: both P2 and P1 must multi-select rescue weak North P3 on T0, got {ords3}"
     )
+    assert {o.dst_id for o in ords3 if isinstance(o, SendOrder)} == {3}
+    assert {o.percent for o in ords3 if isinstance(o, SendOrder)} == {100}
     assert all(not (isinstance(o, SendOrder) and o.src_id == 4) for o in ords3), (
         f"2:2 Rescue: Front planet P4 must NOT shuttle sideways to P3, got {ords3}"
     )
 
     # 4. 2:2 Avoid doomed sunk cost (5 vs 130): P1 feeds winnable South P3 instead of doomed North P2
-    ords4, _ = _run_t0([
+    ords4, _, _, _ = _run_t0([
         Planet(1, 1, 20.0, 95.0, 145.0, 70.0, 19.0),
         Planet(2, 1, 5.0, 210.0, 65.0, 75.0, 20.0),
         Planet(3, 1, 36.0, 210.0, 255.0, 85.0, 21.0),
@@ -2529,21 +2545,37 @@ def test_feed_front_network_topologies_and_cop_urgency() -> None:
         f"2:2 Avoid Doomed: P1 must send cleanly to winnable South P3 (not doomed P2), got {ords4}"
     )
 
-    # 5. 2:2 Dual-Weak Split Rescue + cross-round SendOrder coalescing:
-    #    P1(70s) saves BOTH P2 and P3 and emits EXACTLY 2 coalesced SendOrders (1 per target)!
-    ords5, _ = _run_t0([
+    # 5. 2:2 Dual-Weak Split Rescue: P1(70s) sends exact 50% (35s) -> P2 on T0, 100% (35s) -> P3 on T1,
+    #    and keeps P2 & P3 evenly balanced across 18 ticks! Also verify multi-move coalescing mode.
+    s5_planets = [
         Planet(1, 1, 70.0, 95.0, 160.0, 95.0, 22.0),
         Planet(2, 1, 20.0, 215.0, 60.0, 85.0, 21.0),
         Planet(3, 1, 22.0, 215.0, 260.0, 85.0, 21.0),
         Planet(4, 2, 42.0, 345.0, 60.0, 85.0, 21.0),
         Planet(5, 2, 42.0, 345.0, 260.0, 85.0, 21.0),
-    ])
-    assert len(ords5) == 2 and {o.dst_id for o in ords5 if isinstance(o, SendOrder)} == {2, 3}, (
-        f"2:2 Split Rescue: expected exactly 2 coalesced SendOrders (P1->P2 & P1->P3), got {ords5}"
+    ]
+    ords5_t0, _, sim5, bot5 = _run_t0([Planet(**vars(p)) for p in s5_planets])
+    assert len(ords5_t0) == 1 and isinstance(ords5_t0[0], SendOrder) and ords5_t0[0].dst_id == 2 and ords5_t0[0].percent == 50, (
+        f"2:2 Split Rescue T0: expected exact 50% P1->P2, got {ords5_t0}"
     )
+    sim5.step({1: ords5_t0, 2: []})
+    ords5_t1 = bot5.act(sim5, 1)
+    assert len(ords5_t1) == 1 and isinstance(ords5_t1[0], SendOrder) and ords5_t1[0].dst_id == 3 and ords5_t1[0].percent == 100, (
+        f"2:2 Split Rescue T1: expected 100% P1->P3, got {ords5_t1}"
+    )
+    sim5.step({1: ords5_t1, 2: []})
+    for _ in range(16):
+        sim5.step({1: bot5.act(sim5, 1), 2: []})
+    p2_tot = sim5.planets[2].ships + sum(fl.ships for fl in sim5.fleets.values() if fl.owner == 1 and fl.target == 2)
+    p3_tot = sim5.planets[3].ships + sum(fl.ships for fl in sim5.fleets.values() if fl.owner == 1 and fl.target == 3)
+    assert abs(p2_tot - p3_tot) <= 3.5, f"2:2 Split Rescue must keep P2 & P3 balanced, got {p2_tot:.1f} vs {p3_tot:.1f}"
 
-    # 6. 2:3 Even Multi-Front (~128 vs 129): P1(70s) splits roughly evenly across BOTH P3 & P4!
-    ords6_even, _ = _run_t0([
+    ords5_mm, _, _, _ = _run_t0([Planet(**vars(p)) for p in s5_planets], one_move_per_tick=False)
+    assert len(ords5_mm) == 2 and {o.dst_id for o in ords5_mm if isinstance(o, SendOrder)} == {2, 3}
+
+    # 6. 2:3 Even Multi-Front (~128 vs 129): P1(70s) splits 50% -> P3 (T0) and 100% -> P4 (T1),
+    #    and inverse-distance enemy allocation keeps P3 & P4 evenly balanced across 18 ticks!
+    ords6_t0, _, sim6, bot6 = _run_t0([
         Planet(1, 1, 70.0, 115.0, 160.0, 95.0, 22.0),
         Planet(2, 1, 16.0, 45.0, 100.0, 55.0, 17.0),
         Planet(3, 1, 20.0, 215.0, 95.0, 85.0, 21.0),
@@ -2553,12 +2585,22 @@ def test_feed_front_network_topologies_and_cop_urgency() -> None:
         Planet(7, 2, 42.0, 355.0, 265.0, 80.0, 20.0),
         Planet(8, 0, 50.0, 225.0, 160.0, 35.0, 20.0),
     ])
-    p1_dsts = {o.dst_id for o in ords6_even if isinstance(o, SendOrder) and o.src_id == 1}
-    assert p1_dsts == {3, 4}, f"2:3 Multi-Front: P1 must split across BOTH P3 and P4, got {ords6_even}"
+    assert len(ords6_t0) == 1 and isinstance(ords6_t0[0], SendOrder) and ords6_t0[0].src_id == 1 and ords6_t0[0].percent == 50
+    first_f = ords6_t0[0].dst_id
+    sim6.step({1: ords6_t0, 2: []})
+    ords6_t1 = bot6.act(sim6, 1)
+    assert len(ords6_t1) == 1 and isinstance(ords6_t1[0], SendOrder) and ords6_t1[0].src_id == 1
+    assert {first_f, ords6_t1[0].dst_id} == {3, 4}, f"2:3 Multi-Front must split across P3 & P4 on T0/T1, got {ords6_t0}, {ords6_t1}"
+    sim6.step({1: ords6_t1, 2: []})
+    for _ in range(16):
+        sim6.step({1: bot6.act(sim6, 1), 2: []})
+    p3_s6 = sim6.planets[3].ships + sum(fl.ships for fl in sim6.fleets.values() if fl.owner == 1 and fl.target == 3)
+    p4_s6 = sim6.planets[4].ships + sum(fl.ships for fl in sim6.fleets.values() if fl.owner == 1 and fl.target == 4)
+    assert abs(p3_s6 - p4_s6) <= 4.0, f"2:3 Multi-Front must keep P3 & P4 evenly balanced, got {p3_s6:.1f} vs {p4_s6:.1f}"
 
     # 7. 2:3 With Planned-Capture Center Neutral P4 + Obstacle P8 blocking P1->P2:
     #    P1 routes around dead-center obstacle P8 through planned-capture P4 (zero direct P1->P2 sends!)
-    ords7, _ = _run_t0(
+    ords7, _, _, _ = _run_t0(
         [
             Planet(1, 1, 40.0, 85.0, 160.0, 85.0, 21.0),
             Planet(2, 1, 28.0, 205.0, 65.0, 80.0, 20.0),
@@ -2577,3 +2619,168 @@ def test_feed_front_network_topologies_and_cop_urgency() -> None:
     assert all(not (isinstance(o, SendOrder) and o.src_id == 1 and o.dst_id == 2) for o in ords7), (
         f"2:3 Planned Front: P1->P2 must avoid dead-center obstacle P8 via P4, got {ords7}"
     )
+
+
+def test_one_move_per_tick_galcon_legality_and_snap_regrade() -> None:
+    """Verify HiveMindBot's default-on ``one_move_per_tick=True`` mode:
+    1. ``exact_send_percent`` never double-rounds up (70s wanting 39s stays at 55%, not 60%).
+    2. Snap-and-regrade piggybacking: Round 0 sends P1->P3 @ 50%; Round 1 snaps P2->P3 (wanting 100%)
+       down to 50% so P1 & P2 share one Galcon click, while a sensitive small 2s send is NOT snapped UP.
+    3. Joint Send + Redirect to the SAME target in the SAME tick (Galcon & MiniZero
+       ``multiselect_allow_joint=True``), both Redir->Send and Send->Redir.
+    4. Multi-leg Round 0 preservation: primary leg executes at its exact unmodified percentage,
+       never warping sensitive percentages.
+    5. Full 40-tick 16p match invariant: every tick has <=1 distinct dst_id across sends+redirects,
+       <=1 distinct send percent, unique src_ids, and unique fleet_ids.
+    """
+    from galcon_bot_arena.bots import make_bot
+    from galcon_bot_arena.bots.hivemind import HiveMindBot, HiveMindParams, PassMind
+    from galcon_bot_arena.bots.hivemind.core import Action, Mind, SendLeg, exact_send_percent
+    from galcon_bot_arena.sim import generate_galcon_map
+
+    # 1. exact_send_percent idempotence (no overshoot from 55% to 60%!)
+    assert exact_send_percent(70.0, 39.0, 0.0) == (55, 39.0)
+    assert exact_send_percent(70.0, 35.0, 0.0) == (50, 35.0)
+
+    # 2. Snap-and-regrade: P1 sends 50% -> P3 in R0; P2 (wanting 100% -> P3) snaps to 50% and joins!
+    #    P4 (wanting only 2s -> P3 out of 40s = 5%) must NOT be snapped UP to 50% (20s)!
+    class _SnapTestMind(Mind):
+        name = "SnapTest"
+
+        def suggest_actions(self, ctx):
+            out = []
+            if ctx.live_ships.get(1, 0.0) >= 35.0:
+                out.append(Action.make_send(priority=30.0, mind=self.name, description="p1_half", target_id=3, legs=[SendLeg(1, 35.0, use_tunnel=False)]))
+            if ctx.live_ships.get(2, 0.0) >= 20.0:
+                out.append(Action.make_send(priority=20.0, mind=self.name, description="p2_full", target_id=3, legs=[SendLeg(2, 20.0, use_tunnel=False)]))
+            if ctx.live_ships.get(4, 0.0) >= 40.0:
+                out.append(Action.make_send(priority=15.0, mind=self.name, description="p4_tiny", target_id=3, legs=[SendLeg(4, 2.0, use_tunnel=False)]))
+            if ctx.live_ships.get(5, 0.0) >= 20.0:
+                out.append(Action.make_send(priority=25.0, mind=self.name, description="p5_other_dst", target_id=6, legs=[SendLeg(5, 20.0, use_tunnel=False)]))
+            return out
+
+    sim_s = GalconSim(
+        [
+            Planet(1, 1, 70.0, 80.0, 80.0, 80.0, 20.0),
+            Planet(2, 1, 20.0, 80.0, 160.0, 60.0, 18.0),
+            Planet(3, 1, 20.0, 220.0, 120.0, 80.0, 20.0),
+            Planet(4, 1, 40.0, 80.0, 240.0, 60.0, 18.0),
+            Planet(5, 1, 20.0, 140.0, 260.0, 60.0, 18.0),
+            Planet(6, 2, 50.0, 380.0, 160.0, 80.0, 20.0),
+        ],
+        [],
+        allow_redirect=True,
+        use_cpp=True,
+    )
+    bot_s = HiveMindBot(minds=[_SnapTestMind(), PassMind()], one_move_per_tick=True, record_trace=True)
+    ords_s = bot_s.act(sim_s, 1)
+    assert {(o.src_id, o.dst_id, o.percent) for o in ords_s if isinstance(o, SendOrder)} == {
+        (1, 3, 50),
+        (2, 3, 50),
+    }, f"Expected P1 & snapped P2 at 50% -> P3 (rejecting tiny P4 snap-UP and other-dst P5), got {ords_s}"
+
+    # 3. Joint Send + Redirect to the SAME target in the SAME tick (both R0=Redir->R1=Send and R0=Send->R1=Redir)
+    class _JointTestMind(Mind):
+        name = "JointTest"
+
+        def __init__(self, redir_first: bool):
+            self.redir_first = redir_first
+
+        def suggest_actions(self, ctx):
+            out = []
+            if 501 not in ctx.redirected_fleets:
+                out.append(
+                    Action.make_redirect(
+                        priority=40.0 if self.redir_first else 20.0,
+                        mind=self.name,
+                        description="redir_to_3",
+                        target_id=3,
+                        fleet_ids=[501],
+                    )
+                )
+            if ctx.live_ships.get(1, 0.0) >= 20.0:
+                out.append(
+                    Action.make_send(
+                        priority=20.0 if self.redir_first else 40.0,
+                        mind=self.name,
+                        description="send_to_3",
+                        target_id=3,
+                        legs=[SendLeg(1, 10.0, use_tunnel=False)],
+                    )
+                )
+            if 502 not in ctx.redirected_fleets:
+                out.append(Action.make_redirect(priority=10.0, mind=self.name, description="redir_other_dst", target_id=6, fleet_ids=[502]))
+            return out
+
+    for redir_first in (True, False):
+        sim_j = GalconSim(
+            [
+                Planet(1, 1, 20.0, 80.0, 120.0, 80.0, 20.0),
+                Planet(3, 1, 20.0, 220.0, 120.0, 80.0, 20.0),
+                Planet(6, 2, 50.0, 380.0, 160.0, 80.0, 20.0),
+            ],
+            [
+                Fleet(id=501, owner=1, ships=10.0, x=150.0, y=80.0, source=1, target=6, radius=3.0, num_units=1),
+                Fleet(id=502, owner=1, ships=10.0, x=150.0, y=200.0, source=1, target=1, radius=3.0, num_units=1),
+            ],
+            allow_redirect=True,
+            use_cpp=True,
+        )
+        bot_j = HiveMindBot(minds=[_JointTestMind(redir_first), PassMind()], one_move_per_tick=True)
+        ords_j = bot_j.act(sim_j, 1)
+        sends_j = [o for o in ords_j if isinstance(o, SendOrder)]
+        redirs_j = [o for o in ords_j if isinstance(o, RedirOrder)]
+        assert len(sends_j) == 1 and (sends_j[0].src_id, sends_j[0].dst_id, sends_j[0].percent) == (1, 3, 50)
+        assert len(redirs_j) == 1 and (redirs_j[0].fleet_id, redirs_j[0].dst_id) == (501, 3)
+
+    # 4. Multi-leg Round 0 preservation: P1 needs 40% (12s/30s) & P2 needs 75% (15s/20s) ->
+    #    R0 executes P1 at EXACT 40% (never warping P1!), and R1 snaps P2 down to 40% (8s) for free early help!
+    class _MultiLegMind(Mind):
+        name = "MultiLeg"
+
+        def suggest_actions(self, ctx):
+            legs = []
+            if ctx.live_ships.get(1, 0.0) >= 12.0:
+                legs.append(SendLeg(1, 12.0, use_tunnel=False))
+            if ctx.live_ships.get(2, 0.0) >= 15.0:
+                legs.append(SendLeg(2, 15.0, use_tunnel=False))
+            return [Action.make_send(priority=50.0, mind=self.name, description="joint_def", target_id=3, legs=legs)] if legs else []
+
+    sim_m = GalconSim(
+        [
+            Planet(1, 1, 30.0, 80.0, 80.0, 80.0, 20.0),
+            Planet(2, 1, 20.0, 80.0, 180.0, 60.0, 18.0),
+            Planet(3, 1, 10.0, 220.0, 130.0, 80.0, 20.0),
+            Planet(4, 2, 50.0, 380.0, 130.0, 80.0, 20.0),
+        ],
+        [],
+        allow_redirect=True,
+        use_cpp=True,
+    )
+    bot_m = HiveMindBot(minds=[_MultiLegMind(), PassMind()], one_move_per_tick=True)
+    ords_m = bot_m.act(sim_m, 1)
+    assert {(o.src_id, o.dst_id, o.percent) for o in ords_m if isinstance(o, SendOrder)} == {
+        (1, 3, 40),
+        (2, 3, 40),
+    }, f"Expected R0 P1 at exact 40% + R1 snapped P2 at 40%, got {ords_m}"
+
+    # 5. Full 40-tick 16p match Galcon single-move invariant on default HiveMindBot
+    sim_g = GalconSim(generate_galcon_map(seed=2002, num_planets=16), [], allow_redirect=True, max_ticks=60, use_cpp=True)
+    hm = HiveMindBot(params=HiveMindParams())
+    opp = make_bot("waffleopt")
+    hm.reset()
+    opp.reset()
+    assert hm.one_move_per_tick is True
+    for t in range(40):
+        ords = hm.act(sim_g, 1)
+        dsts = {o.dst_id for o in ords}
+        pcts = {o.percent for o in ords if isinstance(o, SendOrder)}
+        srcs = [o.src_id for o in ords if isinstance(o, SendOrder)]
+        fids = [o.fleet_id for o in ords if isinstance(o, RedirOrder)]
+        assert len(dsts) <= 1, f"Tick {t}: multiple destinations in 1-move mode: {ords}"
+        assert len(pcts) <= 1, f"Tick {t}: multiple send percentages in 1-move mode: {ords}"
+        assert len(srcs) == len(set(srcs)), f"Tick {t}: duplicate source planet in 1-move mode: {ords}"
+        assert len(fids) == len(set(fids)), f"Tick {t}: duplicate fleet redirect in 1-move mode: {ords}"
+        sim_g.step({1: ords, 2: opp.act(sim_g, 2)})
+        if sim_g.done:
+            break

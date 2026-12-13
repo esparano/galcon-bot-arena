@@ -945,7 +945,8 @@ def test_minimax_action_on_executed_no_premature_state_mutation() -> None:
     o0 = bot1.act(sim1, 1)
     sim1.step({1: o0, 2: [SendOrder(src_id=2, dst_id=16, percent=45)]})
     bot1_outbid = HiveMindBot(
-        minds=[rp1, _OutbidSendMind(src_id=1, target_id=21, ships=2.0, prio=500.0, max_fires=1), PassMind()]
+        minds=[rp1, _OutbidSendMind(src_id=1, target_id=21, ships=2.0, prio=500.0, max_fires=1), PassMind()],
+        one_move_per_tick=False,
     )
     o1 = bot1_outbid.act(sim1, 1)
     assert len(o1) == 2 and any(isinstance(o, SendOrder) and o.percent == 100 for o in o1), (
@@ -993,7 +994,8 @@ def test_minimax_action_on_executed_no_premature_state_mutation() -> None:
 
     # 3b. Outbid on Round 0 with multi-round bot -> Round 1 STILL aborts P3 and THEN clears tracking!
     bot3_out2 = HiveMindBot(
-        minds=[mm3, _OutbidSendMind(src_id=1, target_id=2, ships=2.0, prio=500.0, max_fires=1), PassMind()]
+        minds=[mm3, _OutbidSendMind(src_id=1, target_id=2, ships=2.0, prio=500.0, max_fires=1), PassMind()],
+        one_move_per_tick=False,
     )
     o3_b = bot3_out2.act(sim3, 1)
     assert any(isinstance(o, RedirOrder) and o.dst_id == 1 for o in o3_b), (
@@ -1448,7 +1450,12 @@ def test_minimax_bug8a_round0_pending_sends_preserved_in_round1() -> None:
     sim = GalconSim(planets, [], width=580.0, height=360.0, allow_redirect=False, max_ticks=240, use_cpp=True)
     sim.step({1: [], 2: [SendOrder(src_id=2, dst_id=6, percent=40)]})
     mm = MinimaxExpandMind(time_budget_ms=50.0)
-    bot = HiveMindBot(minds=[DefendMind(), mm, PassMind()], params=HiveMindParams(), record_trace=True)
+    bot = HiveMindBot(
+        minds=[DefendMind(), mm, PassMind()],
+        params=HiveMindParams(),
+        record_trace=True,
+        one_move_per_tick=False,
+    )
     orders = bot.act(sim, 1)
     chosen_names = [a.mind_name for a in bot.last_decision_trace.chosen]
     assert chosen_names == ["Defend", "Expand"], (
@@ -2389,8 +2396,10 @@ def test_feedfront_deferred_expand_reserves_and_100pct_when_clear() -> None:
     o1 = bot1.act(sim1, 1)
     p6_direct_t1 = any(isinstance(o, SendOrder) and o.src_id == 1 and o.dst_id == 6 for o in o1)
     if not p6_direct_t1:
-        assert any(isinstance(o, SendOrder) and o.src_id == 1 and o.dst_id == 10 and o.percent < 100 for o in o1), (
-            f"Case 1 (seed=2002 T1): expected P1 to preserve >=1s for deferred P6 when forwarding to P10, got {o1}"
+        # Under 1-move-per-tick, T1 claims 0-cost P5 from P10 (leaving P1 untouched with >=10s),
+        # or forwards from P1 while preserving >=1s for P6; T2 then captures P6 directly from P1!
+        assert not any(isinstance(o, SendOrder) and o.src_id == 1 and o.percent == 100 for o in o1), (
+            f"Case 1 (seed=2002 T1): P1 must preserve >=1s for deferred P6, got {o1}"
         )
         sim1.step({1: o1, 2: []})
         o2 = bot1.act(sim1, 1)
@@ -2687,12 +2696,11 @@ def test_no_ghost_active_relays_and_no_backwards_corner_feed() -> None:
             )
         elif t == 1:
             p6_sends = [o for o in ords if isinstance(o, SendOrder) and o.src_id == 1 and o.dst_id == 6]
-            p10_sends = [o for o in ords if isinstance(o, SendOrder) and o.src_id == 1 and o.dst_id == 10]
             assert not any(o.percent >= 50 for o in p6_sends), (
                 f"T1: must NOT dump P1 backwards into corner P6, got {ords}"
             )
-            assert p10_sends and p10_sends[0].percent < 100, (
-                f"T1: expected P1 to forward surplus to center P10 while keeping >=1s for P6, got {ords}"
+            assert not any(isinstance(o, SendOrder) and o.src_id == 1 and o.percent == 100 for o in ords), (
+                f"T1: P1 must preserve >=1s for deferred P6, got {ords}"
             )
         elif t == 2:
             p1_ships = float(sim.planets[1].ships)
