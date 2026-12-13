@@ -138,10 +138,24 @@ var NeutralOwner ID = 1
 // NeutralColor is the color used for neutral planets/items
 var NeutralColor = atoc("#555555")
 
+// Planet area grows evenly with production: radius squared is
+// RadiusSquaredAtZero plus RadiusSquaredPerProduction for every point of production,
+// which gives radius 6 at production 0 and 24 at production 100.
+const (
+	RadiusSquaredAtZero        = 36.0
+	RadiusSquaredPerProduction = 5.4
+)
+
 // ProductionToRadius converts a production value to a planet radius.
-// Formula: 8.0 + production * 0.16 (gives radius 8-24 for production 0-100)
 func ProductionToRadius(production float) float {
-	return 8.0 + production*0.16
+	return sqrt(max(0.0, RadiusSquaredAtZero+production*RadiusSquaredPerProduction))
+}
+
+// RadiusToProduction is ProductionToRadius turned around: the production whose
+// planet has the given radius. A radius under the production-0 size gives a
+// negative production.
+func RadiusToProduction(radius float) float {
+	return (max(0.0, radius)*max(0.0, radius) - RadiusSquaredAtZero) / RadiusSquaredPerProduction
 }
 
 // CalculateBounds computes game bounds based on total planet count.
@@ -188,6 +202,13 @@ func CalcView(items map[ID]Item) vec4 {
 
 // Padding is the standard padding between planets.
 const Padding = 8
+
+// FleetUnits is how many units a fleet of ships is split into: one per ship
+// for small fleets, then fewer, heavier units as fleets grow. It matches the
+// host's galcon.FleetUnits.
+func FleetUnits(ships float) int {
+	return max(1, int(min(ships, sqrt(ships*17.0))))
+}
 
 // IsPlayerFleet returns true if the fleet was created by a player (client-side),
 // false if it was created by a bot (server-side).

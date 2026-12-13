@@ -1,0 +1,182 @@
+<#
+.SYNOPSIS
+    Packages a 100% self-contained pure-VEX Galcon Playtest mod zip (matching
+    Waffle's galcon_nn_mod zip layout) with bridge-only UI options hidden.
+#>
+param(
+    [string]$OutZip = "C:\Users\Evan\Downloads\galcon_bot_arena_mod.zip",
+    [string]$RootName = "galcon_bot_arena_mod",
+    [string]$Vexigo = "C:\Program Files (x86)\Steam\steamapps\common\Galcon Playtest\mods\vexigo.exe",
+    [switch]$SkipVerify
+)
+
+$ErrorActionPreference = "Stop"
+$srcRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
+$tmpBase = Join-Path ([System.IO.Path]::GetTempPath()) ("gba_mod_pkg_" + [System.Guid]::NewGuid().ToString("N").Substring(0, 8))
+$stage = Join-Path $tmpBase $RootName
+
+try {
+    New-Item -ItemType Directory -Path $stage -Force | Out-Null
+
+    # Exact minimal file list (mirrors galcon_nn_mod zip; excludes local.sqlite*, logs, *_test.vex, dev, nibbles, start_bridge.ps1)
+    $files = @(
+        "PLAY.txt",
+        "vex.mod",
+        "bridge/bridge.vex",
+        "classic/common.vex",
+        "classic/glue.vex",
+        "classic/sparky.vex",
+        "classic/sparkyn.vex",
+        "classic/waffle.vex",
+        "galcon/galcon.vex",
+        "grid/grid.vex",
+        "grid/style.vex",
+        "hello/hello.vex",
+        "planets/styles/styles.vex",
+        "nn/nn.vex",
+        "nn/nnbot.vex",
+        "nn/nnw.vex",
+        "nn/nnw_stubs.vex",
+        "mznet/mznet.vex",
+        "mznet/mzbot.vex",
+        "mznet/mzw.vex",
+        "gen86soup4/gen86soup4.vex",
+        "gen86soup4/gen86soup4bot.vex",
+        "gen86soup4/gen86soup4w.vex",
+        "nnarcade/nnarcade.vex",
+        "nnarcade/record.vex",
+        "nnarcade/README.txt"
+    )
+
+    foreach ($rel in $files) {
+        $src = Join-Path $srcRoot $rel
+        if (-not (Test-Path $src)) {
+            throw "Missing required mod file: $src"
+        }
+        $dst = Join-Path $stage $rel
+        $dstDir = Split-Path -Parent $dst
+        if (-not (Test-Path $dstDir)) {
+            New-Item -ItemType Directory -Path $dstDir -Force | Out-Null
+        }
+        Copy-Item -Path $src -Destination $dst -Force
+    }
+
+    # Hide bridge-only UI options in the standalone zip
+    $nnarcadePath = Join-Path $stage "nnarcade\nnarcade.vex"
+    $raw = Get-Content -Path $nnarcadePath -Raw
+    if ($raw -notmatch "EnableBridgeUI = true") {
+        throw "Could not find 'EnableBridgeUI = true' in nnarcade.vex"
+    }
+    $patched = $raw -replace "EnableBridgeUI = true", "EnableBridgeUI = false"
+    [System.IO.File]::WriteAllText($nnarcadePath, $patched, (New-Object System.Text.UTF8Encoding($false)))
+
+    # Verify the exact staged standalone mod compiles and passes tests with EnableBridgeUI = false
+    if (-not $SkipVerify -and (Test-Path $Vexigo)) {
+        $tmpTest = Join-Path $stage "nnarcade\_pkg_verify_test.vex"
+        $testSrc = @'
+package nnarcade
+
+import (
+	"galcon"
+	"gen86soup4"
+	"mznet"
+	"nn"
+)
+
+func testStandalonePackageMenuAndBots() {
+	if EnableBridgeUI {
+		panic("expected EnableBridgeUI=false in standalone package")
+	}
+	for _, s := range menuSides(true) {
+		if isBridgeSide(s) {
+			panic("bridge side exposed in blue menu: " + SideLabel(s))
+		}
+	}
+	for _, s := range menuSides(false) {
+		if isBridgeSide(s) {
+			panic("bridge side exposed in red menu: " + SideLabel(s))
+		}
+	}
+	if sideOf("mzmcts", SideNet) != SideNet || sideOf("hivemind", SideNet) != SideNet || sideOf("arena", SideNet) != SideNet {
+		panic("sideOf did not guard bridge sides")
+	}
+	// Render both menu tabs cleanly with EnableBridgeUI=false
+	R = Room{Set: true, Tab: TabPlayers, NPlanets: 20, LimitMin: 3, Blue: SideYou, Red: SideNet, Speed: 1, Countdown: 3, ProdMin: 15, ProdMax: 100, CostMin: 0, CostMax: 50, HomeShips: 100, RedHome: 100, BlueAPM: 240, RedAPM: 240, SpacingPct: 100, SizePct: 100, WidePct: 100, T: 10.0}
+	showMenu()
+	R.Tab = TabMap
+	showMenu()
+
+	// Smoke-test all 5 standalone pure-VEX bots
+	for _, side := range []int{SideNet, SideMzPure, SideMzVex, SideMz50ms, SideSoup4} {
+		R.Blue = SideYou
+		R.Red = side
+		R.Countdown = 0
+		R.NextSeed, R.HasNextSeed = 202, true
+		startGalcon()
+		if isNet(side) {
+			for !nn.Ready() { nn.Init(50000) }
+			NNReady = true
+		}
+		if isMzVexSide(side) {
+			for !mznet.Ready() { mznet.Init(50000) }
+			MZReady = true
+		}
+		if side == SideSoup4 {
+			for !gen86soup4.Ready() { gen86soup4.Init(50000) }
+			Soup4Ready = true
+		}
+		for i := 0; i < 60; i++ {
+			R.T += 0.05
+			tickGalcon()
+		}
+		nf := 0
+		for _, it := range galcon.Items {
+			if it.Type == galcon.TypeFleet && it.Owner == Bot { nf++ }
+		}
+		if nf == 0 {
+			panic("standalone bot launched 0 fleets: " + SideLabel(side))
+		}
+		println("standalone zip verify OK:", SideLabel(side), "fleets=", nf)
+	}
+}
+'@
+        [System.IO.File]::WriteAllText($tmpTest, $testSrc, (New-Object System.Text.UTF8Encoding($false)))
+        try {
+            Push-Location $stage
+            & $Vexigo test nnarcade
+            if ($LASTEXITCODE -ne 0) {
+                throw "vexigo test failed on staged standalone mod (exit $LASTEXITCODE)"
+            }
+            Pop-Location
+        } finally {
+            Remove-Item -Path $tmpTest -Force -ErrorAction SilentlyContinue
+            Get-ChildItem -Path $stage -Recurse -Filter "local.sqlite*" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    # Build zip with POSIX forward-slash entry paths so it extracts cleanly on Windows, macOS, and Linux
+    $outDir = Split-Path -Parent $OutZip
+    if ($outDir -and -not (Test-Path $outDir)) {
+        New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+    }
+    if (Test-Path $OutZip) {
+        Remove-Item -Path $OutZip -Force
+    }
+    Add-Type -AssemblyName System.IO.Compression
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = [System.IO.Compression.ZipFile]::Open($OutZip, [System.IO.Compression.ZipArchiveMode]::Create)
+    try {
+        foreach ($rel in $files) {
+            $srcFile = Join-Path $stage $rel
+            $entryName = ($RootName + "/" + ($rel -replace "\\", "/"))
+            [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $srcFile, $entryName, [System.IO.Compression.CompressionLevel]::Optimal) | Out-Null
+        }
+    } finally {
+        $zip.Dispose()
+    }
+
+    $info = Get-Item $OutZip
+    Write-Host ("Packaged standalone mod: {0} ({1:N2} MB, {2} files)" -f $info.FullName, ($info.Length / 1MB), $files.Count)
+} finally {
+    Remove-Item -Path $tmpBase -Recurse -Force -ErrorAction SilentlyContinue
+}

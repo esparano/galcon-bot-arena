@@ -103,6 +103,14 @@ const LimitedTip = "A second neural net that plays with tied hands. Each order s
 const NoCountsText = "NO-COUNTS NET: READS NO SHIP COUNTS, ONLY BOTH SIDES' TOTALS"
 const NoCountsTip = "A third neural net that plays without reading ship counts. It does not see how many ships are on any planet or in any fleet, its own or yours: only each side's total. It still sees who owns what, where fleets are and where they are heading. It is much weaker than NEURAL NET."
 
+const (
+	// EnableBridgeUI controls whether external SQLite bridge seats (GZ BRIDGE,
+	// HIVEMIND, ARENA BOT), the bridge status banner, and the ARENA BOT box are
+	// shown in the menu. Flipped to false by package_standalone_mod.ps1 for
+	// self-contained release zips.
+	EnableBridgeUI = true
+)
+
 const NetTip = "WaffleNN av1_s5 (5-copy model soup, TF=73/GF=21, D=96, 2L, 329K): standalone pure-VEX neural net (~2125 Elo on 20p, +101 Elo over im7_ctl)."
 const MzText = "PURE VEX (NO BRIDGE): WAFFLENN AV1, GALCONZERO PURE / K4 / 50MS, & GEN 8.6 SOUP4"
 const MzPureTip = "GalconZero v0.7.4 Pure (0-sim raw policy): fastest standalone pure-VEX v6 Entity Transformer (~2-4 ms/move, no bridge)."
@@ -180,11 +188,14 @@ func menuSides(blue bool) []int {
 	if nn.HasNoCounts() {
 		sides = append(sides, SideNoCounts)
 	}
-	return append(sides,
+	sides = append(sides,
 		SideMzPure, SideMzVex, SideMz50ms, SideSoup4,
 		SideWaffle, SideSparky, SideSparkyN,
-		SideMzMcts, SideHiveMind, SideArena,
 	)
+	if EnableBridgeUI {
+		sides = append(sides, SideMzMcts, SideHiveMind, SideArena)
+	}
+	return sides
 }
 
 // SideName is how a side's player is named on the board and in results.
@@ -320,11 +331,20 @@ func sideOf(key string, fallback int) int {
 	case "soup4":
 		return SideSoup4
 	case "mzmcts":
-		return SideMzMcts
+		if EnableBridgeUI {
+			return SideMzMcts
+		}
+		return SideNet
 	case "hivemind":
-		return SideHiveMind
+		if EnableBridgeUI {
+			return SideHiveMind
+		}
+		return SideNet
 	case "arena":
-		return SideArena
+		if EnableBridgeUI {
+			return SideArena
+		}
+		return SideNet
 	}
 	return fallback
 }
@@ -825,11 +845,13 @@ func playersTab(m *grid.Grid, bestTime float) {
 	if nn.HasNoCounts() {
 		notes = append(notes, menuNote(NoCountsText))
 	}
-	bridgeStatus := "BRIDGE: OFFLINE (RUN g3_mod/start_bridge.ps1 FOR GZ BRIDGE / HIVEMIND / ARENA)"
-	if bridge.Online() {
-		bridgeStatus = "BRIDGE: ONLINE (GZ BRIDGE / HIVEMIND / ARENA READY)"
+	if EnableBridgeUI {
+		bridgeStatus := "BRIDGE: OFFLINE (RUN g3_mod/start_bridge.ps1 FOR GZ BRIDGE / HIVEMIND / ARENA)"
+		if bridge.Online() {
+			bridgeStatus = "BRIDGE: ONLINE (GZ BRIDGE / HIVEMIND / ARENA READY)"
+		}
+		notes = append(notes, menuNote(bridgeStatus))
 	}
-	notes = append(notes, menuNote(bridgeStatus))
 	if bestTime > 0 {
 		notes = append(notes, menuNote("BEST WIN AGAINST WAFFLENN AV1: "+FormatSeconds(bestTime)))
 	}
@@ -957,7 +979,9 @@ func gamePanels(m *grid.Grid) {
 	grid.AddTable(m, "boxes", grid.Table{Items: boxes})
 	rules := sliderRow("COUNTDOWN", "countdown", R.Countdown, 0, 5, 1, 0, MenuAccent, CountdownTip)
 	rules = append(rules, grid.Choice{Type: grid.TableRef, Name: "boxes", Y: 1, Cols: 2, CellAlign: -1})
-	rules = append(rules, inputRow("ARENA BOT", "arenabot", R.ArenaBot, 32, 2, MenuAccent, ArenaBotTip)...)
+	if EnableBridgeUI {
+		rules = append(rules, inputRow("ARENA BOT", "arenabot", R.ArenaBot, 32, 2, MenuAccent, ArenaBotTip)...)
+	}
 	grid.AddTable(m, "rules", grid.Table{ExpandX: true, Pad: grid.PanelPad, RowGap: grid.StackGap, Items: rules})
 }
 
