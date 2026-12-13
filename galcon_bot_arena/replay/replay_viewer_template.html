@@ -41,24 +41,24 @@
     </div>
 
     <!-- Match Selector Tabs -->
-    <div id="matchTabs" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2"></div>
+    <div id="matchTabs" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-[210px] overflow-y-auto sm:max-h-none sm:overflow-visible"></div>
 
     <!-- Main Viewer + Side Panel Grid -->
     <div id="viewerSplitGrid" class="grid grid-cols-1 gap-4 items-start">
       <!-- Main Viewer Card -->
       <div class="bg-[var(--card,#111827)] border border-[var(--border,#1e293b)] rounded-xl overflow-hidden shadow-sm min-w-0">
       <!-- Scoreboard HUD -->
-      <div class="px-4 py-2 border-b border-[var(--border,#1e293b)] flex flex-col gap-1.5 text-xs">
-        <div class="grid grid-cols-2 items-center gap-3 h-6">
-          <div class="flex items-center gap-2 min-w-0 overflow-hidden">
+      <div class="px-3 sm:px-4 py-2 border-b border-[var(--border,#1e293b)] flex flex-col gap-1.5 text-xs">
+        <div class="grid grid-cols-2 items-center gap-2 sm:gap-3 h-6">
+          <div class="flex items-center gap-1.5 sm:gap-2 min-w-0 overflow-hidden">
             <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:#4A9EFF"></span>
             <span id="hudP1Name" class="font-semibold truncate min-w-0 text-[var(--foreground,#e2e8f0)]">P1</span>
-            <span id="hudP1Stats" class="font-mono tabular-nums whitespace-nowrap shrink-0 min-w-[118px] text-[var(--muted-foreground,#94a3b8)]"></span>
-            <span id="hudP1Val" class="hidden px-1.5 py-0.5 rounded font-mono tabular-nums text-[11px] font-semibold border whitespace-nowrap shrink-0 w-[78px] text-center"></span>
+            <span id="hudP1Stats" class="font-mono tabular-nums whitespace-nowrap shrink-0 text-[11px] sm:text-xs sm:min-w-[118px] text-[var(--muted-foreground,#94a3b8)]"></span>
+            <span id="hudP1Val" class="hidden px-1 sm:px-1.5 py-0.5 rounded font-mono tabular-nums text-[10px] sm:text-[11px] font-semibold border whitespace-nowrap shrink-0 sm:w-[78px] text-center"></span>
           </div>
-          <div class="flex items-center justify-end gap-2 min-w-0 overflow-hidden">
-            <span id="hudP2Val" class="hidden px-1.5 py-0.5 rounded font-mono tabular-nums text-[11px] font-semibold border whitespace-nowrap shrink-0 w-[78px] text-center"></span>
-            <span id="hudP2Stats" class="font-mono tabular-nums whitespace-nowrap shrink-0 min-w-[118px] text-right text-[var(--muted-foreground,#94a3b8)]"></span>
+          <div class="flex items-center justify-end gap-1.5 sm:gap-2 min-w-0 overflow-hidden">
+            <span id="hudP2Val" class="hidden px-1 sm:px-1.5 py-0.5 rounded font-mono tabular-nums text-[10px] sm:text-[11px] font-semibold border whitespace-nowrap shrink-0 sm:w-[78px] text-center"></span>
+            <span id="hudP2Stats" class="font-mono tabular-nums whitespace-nowrap shrink-0 text-[11px] sm:text-xs sm:min-w-[118px] text-right text-[var(--muted-foreground,#94a3b8)]"></span>
             <span id="hudP2Name" class="font-semibold truncate min-w-0 text-[var(--foreground,#e2e8f0)]">P2</span>
             <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:#FF5C5C"></span>
           </div>
@@ -410,7 +410,19 @@
         elValueSparkTitle.title = titleTxt;
       }
       buildTabs();
+      syncMobileCanvasAspect();
       renderAll();
+    }
+
+    function syncMobileCanvasAspect() {
+      const wrap = document.getElementById('afterCanvasWrap');
+      const r = REPLAYS[currentIdx];
+      if (!wrap || !r) return;
+      if (window.innerWidth < 640 && r.grid_max_x > 0 && r.grid_max_y > 0) {
+        wrap.style.aspectRatio = `${r.grid_max_x} / ${r.grid_max_y}`;
+      } else {
+        wrap.style.aspectRatio = '';
+      }
     }
 
     function replayHasTraces(r) {
@@ -1200,7 +1212,8 @@
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, w, h);
 
-      const pad = 16 * dpr;
+      const isMobileCanvas = (w / dpr) < 640;
+      const pad = (isMobileCanvas ? 6 : 16) * dpr;
       const worldW = 2 * r.grid_max_x;
       const worldH = 2 * r.grid_max_y;
       const scale = Math.min((w - 2 * pad) / worldW, (h - 2 * pad) / worldH);
@@ -1283,7 +1296,8 @@
         if (owner === 1 || owner === 2) {
           ctx.save();
           ctx.beginPath();
-          ctx.arc(px, py, rad + 5 * dpr, 0, Math.PI * 2);
+          const glowPad = isMobileCanvas ? Math.max(2 * dpr, 3.0 * scale) : 5 * dpr;
+          ctx.arc(px, py, rad + glowPad, 0, Math.PI * 2);
           ctx.fillStyle = owner === 1 ? COLOR_P1_GLOW : COLOR_P2_GLOW;
           ctx.fill();
           ctx.restore();
@@ -1297,27 +1311,35 @@
         ctx.fillStyle = pGrad;
         ctx.fill();
 
-        ctx.lineWidth = 1.4 * dpr;
+        ctx.lineWidth = (isMobileCanvas ? 1.0 : 1.4) * dpr;
         ctx.strokeStyle = 'rgba(255,255,255,0.45)';
         ctx.stroke();
 
         ctx.fillStyle = 'rgba(255,255,255,0.55)';
-        ctx.font = `600 ${Math.round(8.5 * dpr)}px ui-monospace, monospace`;
+        const pIdFont = isMobileCanvas ? Math.max(5.5 * dpr, 5.2 * scale) : 8.5 * dpr;
+        const pIdOffset = isMobileCanvas ? Math.max(3.5 * dpr, 4.0 * scale) : 6.5 * dpr;
+        ctx.font = `600 ${Math.round(pIdFont)}px ui-monospace, monospace`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(`P${pStatic[0]}`, px, py - rad - 6.5 * dpr);
+        ctx.fillText(`P${pStatic[0]}`, px, py - rad - pIdOffset);
 
-        const fontSize = Math.max(11 * dpr, Math.min(18 * dpr, rad * 0.72));
+        const fontSize = isMobileCanvas
+          ? Math.max(6.5 * dpr, Math.min(13 * dpr, rad * 0.78))
+          : Math.max(11 * dpr, Math.min(18 * dpr, rad * 0.72));
         ctx.fillStyle = '#FFFFFF';
         ctx.font = `700 ${Math.round(fontSize)}px ui-sans-serif, system-ui, sans-serif`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(String(Math.floor(ships)), px, elChkProd.checked ? py - 2.5 * dpr : py);
+        const shipYOff = isMobileCanvas ? fontSize * 0.22 : 2.5 * dpr;
+        ctx.fillText(String(Math.floor(ships)), px, elChkProd.checked ? py - shipYOff : py);
 
         if (elChkProd.checked) {
           ctx.fillStyle = 'rgba(255,255,255,0.75)';
-          ctx.font = `500 ${Math.round(9 * dpr)}px ui-monospace, monospace`;
-          ctx.fillText(`+${prod}`, px, py + fontSize * 0.56);
+          const prodFont = isMobileCanvas
+            ? Math.max(5.5 * dpr, Math.min(8.5 * dpr, rad * 0.48))
+            : 9 * dpr;
+          ctx.font = `500 ${Math.round(prodFont)}px ui-monospace, monospace`;
+          ctx.fillText(`+${prod}`, px, py + fontSize * (isMobileCanvas ? 0.62 : 0.56));
         }
       }
 
@@ -1326,7 +1348,9 @@
       f1.f.forEach(fl => { nextFleetsById[fl[0]] = fl; });
 
       let liveUnits = 0;
-      const g2SpriteSize = Math.max(11.5 * dpr, 13.5 * scale);
+      const g2SpriteSize = isMobileCanvas
+        ? Math.max(4.5 * dpr, 13.5 * scale)
+        : Math.max(11.5 * dpr, 13.5 * scale);
       const subStepDist = FLEET_SPEED * r.sub_dt;
 
       for (let i = 0; i < f0.f.length; i++) {
@@ -1361,23 +1385,24 @@
           const ships = (fl0[2] * 0.1) * (drawUnits.length / Math.max(1, n0));
           const label = String(Math.max(1, Math.round(ships)));
           ctx.save();
-          ctx.font = `700 ${Math.round(10 * dpr)}px ui-monospace, monospace`;
+          const badgeFont = isMobileCanvas ? Math.max(6 * dpr, 5.8 * scale) : 10 * dpr;
+          ctx.font = `700 ${Math.round(badgeFont)}px ui-monospace, monospace`;
           const tw = ctx.measureText(label).width;
-          const bw = tw + 8 * dpr;
-          const bh = 14 * dpr;
+          const bw = tw + (isMobileCanvas ? 4.5 : 8) * dpr;
+          const bh = isMobileCanvas ? Math.max(8.5 * dpr, badgeFont + 3.5 * dpr) : 14 * dpr;
           const bx = wx(cx) - bw * 0.5;
           const by = wy(cy) - bh * 0.5;
           ctx.fillStyle = 'rgba(11, 16, 29, 0.78)';
           ctx.strokeStyle = col;
-          ctx.lineWidth = 1 * dpr;
+          ctx.lineWidth = (isMobileCanvas ? 0.8 : 1) * dpr;
           ctx.beginPath();
-          ctx.roundRect(bx, by, bw, bh, 4 * dpr);
+          ctx.roundRect(bx, by, bw, bh, (isMobileCanvas ? 2.5 : 4) * dpr);
           ctx.fill();
           ctx.stroke();
           ctx.fillStyle = '#FFFFFF';
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
-          ctx.fillText(label, wx(cx), wy(cy) + 0.5 * dpr);
+          ctx.fillText(label, wx(cx), wy(cy) + (isMobileCanvas ? 0.25 : 0.5) * dpr);
           ctx.restore();
         }
       }
@@ -1858,14 +1883,22 @@
       renderAll();
     }
     sparkCanvas.addEventListener('mousedown', e => { draggingSpark = true; scrubCanvasFromEvent(e, sparkCanvas, 6, 6); });
+    sparkCanvas.addEventListener('touchstart', e => { if (e.touches[0]) { draggingSpark = true; scrubCanvasFromEvent(e.touches[0], sparkCanvas, 6, 6); } }, { passive: true });
     if (valueSparkCanvas) {
       valueSparkCanvas.addEventListener('mousedown', e => { draggingValueSpark = true; scrubCanvasFromEvent(e, valueSparkCanvas, 28, 8); });
+      valueSparkCanvas.addEventListener('touchstart', e => { if (e.touches[0]) { draggingValueSpark = true; scrubCanvasFromEvent(e.touches[0], valueSparkCanvas, 28, 8); } }, { passive: true });
     }
     window.addEventListener('mousemove', e => {
       if (draggingSpark) scrubCanvasFromEvent(e, sparkCanvas, 6, 6);
       else if (draggingValueSpark) scrubCanvasFromEvent(e, valueSparkCanvas, 28, 8);
     });
+    window.addEventListener('touchmove', e => {
+      if (!e.touches[0]) return;
+      if (draggingSpark) scrubCanvasFromEvent(e.touches[0], sparkCanvas, 6, 6);
+      else if (draggingValueSpark) scrubCanvasFromEvent(e.touches[0], valueSparkCanvas, 28, 8);
+    }, { passive: true });
     window.addEventListener('mouseup', () => { draggingSpark = false; draggingValueSpark = false; });
+    window.addEventListener('touchend', () => { draggingSpark = false; draggingValueSpark = false; });
 
     window.addEventListener('keydown', e => {
       if (e.target && ['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName)) return;
@@ -1879,7 +1912,7 @@
       }
     });
 
-    window.addEventListener('resize', renderAll);
+    window.addEventListener('resize', () => { syncMobileCanvasAspect(); renderAll(); });
     window.addEventListener('themechange', renderAll);
 
     if (REPLAYS.length > 0) {
