@@ -597,7 +597,7 @@ def _simulate_full_attack_discrete_flow(
             if sent_ships <= 0.0:
                 continue
             dst_p = sim.planets.get(dst_id)
-            if dst_p is None or (dst_p.owner == 0 and dst_id != target_id):
+            if dst_p is None or (dst_p.owner == 0 and dst_id != target_id and dst_id not in plans):
                 continue
             if exclude_planet_ids and dst_id in exclude_planet_ids and dst_id != target_id:
                 continue
@@ -988,7 +988,7 @@ def simulate_full_attack(
             if sent_ships <= 0.0:
                 continue
             dst_p = sim.planets.get(dst_id)
-            if dst_p is None or (dst_p.owner == 0 and dst_id != target_id):
+            if dst_p is None or (dst_p.owner == 0 and dst_id != target_id and dst_id not in plans):
                 continue
             if exclude_planet_ids and dst_id in exclude_planet_ids and dst_id != target_id:
                 continue

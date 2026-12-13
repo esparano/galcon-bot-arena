@@ -398,26 +398,60 @@ class HiveContext:
 
         Allows tunneling through owned planets AND planned-capture neutrals whenever our send
         arrives strictly after the neutral's capture ETA (so we are never the first fleet to hit
-        an uncaptured neutral) and routing via that hop reduces total calibrated distance.
+        an uncaptured neutral) and routing via that hop reduces effective calibrated distance
+        (including obstacle split-cloud tail when a blocking planet sits dead-center in the corridor).
         """
         if src_id == dst_id:
             return dst_id
         cap_etas = self.planned_tunnel_cap_etas()
         t_plan = self.get_planned_tunnels()
+        speed = max(1e-6, float(self.sim.fleet_speed))
+        tick_dt = max(0.0, float(self.sim.tick_dt))
+        s_amt = max(1.0, float(ships))
+
+        def _is_hop_ready(hid: int) -> bool:
+            hp = self.sim.planets.get(hid)
+            if hp is None:
+                return False
+            if hp.owner == self.player:
+                return True
+            if hp.owner == 0 and hid in cap_etas:
+                arr_eta = t_plan.direct_dist_for_ships(src_id, hid, s_amt) / speed
+                return arr_eta > cap_etas[hid] + tick_dt
+            return False
+
         hop = t_plan.alias_id(src_id, dst_id)
-        if hop != src_id and hop != dst_id:
-            hop_p = self.sim.planets.get(hop)
-            if hop_p is not None and hop_p.owner == self.player:
+        if hop != src_id and hop != dst_id and _is_hop_ready(hop):
+            hp = self.sim.planets.get(hop)
+            if hp is not None and hp.owner == self.player:
                 return hop
-            if hop_p is not None and hop_p.owner == 0 and hop in cap_etas:
-                speed = max(1e-6, float(self.sim.fleet_speed))
-                tick_dt = max(0.0, float(self.sim.tick_dt))
-                s_amt = max(1.0, float(ships))
-                arr_eta = t_plan.direct_dist_for_ships(src_id, hop, s_amt) / speed
-                d_via = t_plan.dist_for_ships(src_id, dst_id, s_amt)
-                d_dir = t_plan.direct_dist_for_ships(src_id, dst_id, s_amt)
-                if arr_eta > cap_etas[hop] + tick_dt and d_via < d_dir - 1e-3:
-                    return hop
+            d_via = t_plan.dist_for_ships(src_id, dst_id, s_amt)
+            d_dir = t_plan.direct_dist_for_ships(src_id, dst_id, s_amt)
+            if d_via < d_dir - 1e-3:
+                return hop
+
+        # Obstacle-tail routing check: if a blocking planet sits in the direct corridor
+        # `src_id -> dst_id`, test whether routing around it via a clean owned or planned-capture
+        # tunnel hop gets the full fleet there faster (accounting for calibrated obstacle tail +
+        # 1-tick re-launch latency).
+        obs_det = t_plan.geom.fleet_obstacle_detour_dist(src_id, dst_id, s_amt)
+        if obs_det > 1.0:
+            relaunch_d = speed * tick_dt
+            d_eff_dir = t_plan.direct_dist_with_obs_tail(src_id, dst_id, s_amt, tail_weight=0.5)
+            best_obs_hop: Optional[Tuple[float, int]] = None
+            for hid in cap_etas:
+                if hid == src_id or hid == dst_id or not _is_hop_ready(hid):
+                    continue
+                d_leg1 = t_plan.direct_dist_with_obs_tail(src_id, hid, s_amt, tail_weight=0.5)
+                if d_leg1 + relaunch_d >= d_eff_dir:
+                    continue
+                d_leg2 = t_plan.direct_dist_with_obs_tail(hid, dst_id, s_amt, tail_weight=0.5)
+                d_tot = d_leg1 + d_leg2 + relaunch_d
+                if d_tot < d_eff_dir - 1e-3 and (best_obs_hop is None or d_tot < best_obs_hop[0]):
+                    best_obs_hop = (d_tot, hid)
+            if best_obs_hop is not None:
+                return best_obs_hop[1]
+
         owned_hop = self.tunnels.alias_id(src_id, dst_id)
         owned_p = self.sim.planets.get(owned_hop)
         if owned_hop != src_id and owned_hop != dst_id and owned_p is not None and owned_p.owner == self.player:

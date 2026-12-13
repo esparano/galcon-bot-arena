@@ -819,7 +819,7 @@ class HiveMindParams:
         6.0, 1.5, 16.0, "feed", "Future time-discount constant (s) for Full-Attack hold-time & ownership swings"
     )
     feed_weak_tiebreak_weight: float = _p(
-        1.2, 0.0, 5.0, "feed", "Smooth tiebreaker favoring weaker fronts when Full-Attack margins are steady"
+        0.35, 0.0, 5.0, "feed", "Minor smooth tiebreaker favoring weaker fronts when Full-Attack margins are steady"
     )
     feed_detour_penalty: float = _p(
         0.45, 0.0, 3.0, "feed", "Relative detour penalty (per extra sec vs S's nearest front) for front tiebreaking"

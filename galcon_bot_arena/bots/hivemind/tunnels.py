@@ -521,6 +521,39 @@ class StaticMapGeometry:
             return 0.0
         return self.fleet_direct_dist_by_idx(self.id_to_idx[src_id], self.id_to_idx[dst_id], ships)
 
+    def fleet_obstacle_detour_dist(self, src_id: int, dst_id: int, ships: float) -> float:
+        """Pure obstacle detour distance (excluding spawn lag) for ``ships`` along ``src_id -> dst_id``."""
+        if src_id == dst_id:
+            return 0.0
+        i = self.id_to_idx[src_id]
+        j = self.id_to_idx[dst_id]
+        obs_ij = self.corridor_obs[i][j]
+        if not obs_ij:
+            return 0.0
+        d_full = _eval_directed_flight_dist(self.raw_dist[i][j], self.radii[i], obs_ij, ships)
+        d_clear = _eval_directed_flight_dist(self.raw_dist[i][j], self.radii[i], (), ships)
+        return max(0.0, d_full - d_clear)
+
+    def fleet_direct_dist_with_obs_tail(
+        self, src_id: int, dst_id: int, ships: float, tail_weight: float = 0.5
+    ) -> float:
+        """Effective directed distance including ``tail_weight`` of calibrated obstacle split-cloud tail.
+
+        Zero-obstacle corridors are unchanged; dead-center blockers (which stall/split trailing ships
+        around the long side by ``FLEET_SPREAD_TAIL_OBS * obs_det``) pay their calibrated tail cost.
+        """
+        if src_id == dst_id:
+            return 0.0
+        i = self.id_to_idx[src_id]
+        j = self.id_to_idx[dst_id]
+        obs_ij = self.corridor_obs[i][j]
+        if not obs_ij or tail_weight <= 0.0:
+            return self.fleet_direct_dist_by_idx(i, j, ships)
+        d_full = _eval_directed_flight_dist(self.raw_dist[i][j], self.radii[i], obs_ij, ships)
+        d_clear = _eval_directed_flight_dist(self.raw_dist[i][j], self.radii[i], (), ships)
+        obs_det = max(0.0, d_full - d_clear)
+        return d_full + float(tail_weight) * FLEET_SPREAD_TAIL_OBS * obs_det
+
 
 class MapTunnels:
     """Dynamic shortest-path tunnel graph over non-neutral (and planned-capture) planets.
@@ -681,6 +714,12 @@ class MapTunnels:
     def direct_dist_for_ships(self, src_id: int, dst_id: int, ships: float) -> float:
         """Directed fleet-size-aware direct flight distance for ``ships`` leaving ``src_id``."""
         return self.geom.fleet_direct_dist(src_id, dst_id, ships)
+
+    def direct_dist_with_obs_tail(
+        self, src_id: int, dst_id: int, ships: float, tail_weight: float = 0.5
+    ) -> float:
+        """Fleet-size-aware direct distance including calibrated obstacle split-cloud tail cost."""
+        return self.geom.fleet_direct_dist_with_obs_tail(src_id, dst_id, ships, tail_weight=tail_weight)
 
     def dist_for_ships(self, src_id: int, dst_id: int, ships: float) -> float:
         """Directed fleet-size-aware shortest path (direct vs. multi-hop tunnel) for ``ships``."""

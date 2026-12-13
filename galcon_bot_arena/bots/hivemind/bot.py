@@ -26,9 +26,9 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from galcon_bot_arena.sim import GalconSim, Order
+from galcon_bot_arena.sim import GalconSim, Order, SendOrder
 
-from .core import Action, DecisionTrace, HiveContext, Mind, Opinion, consolidate_actions
+from .core import Action, DecisionTrace, HiveContext, Mind, Opinion, consolidate_actions, exact_send_percent
 from .expand import MinimaxExpandMind, RushMind
 from .future import ShipReservations, build_planet_timelines
 from .minds import (
@@ -363,19 +363,73 @@ class HiveMindBot:
             if not executed:
                 break
 
+        final_orders = self._coalesce_same_tick_sends(sim, ctx.orders, ctx.pending_sends)
         if self.record_trace:
             self.last_decision_trace = DecisionTrace(
                 tick=sim.tick,
                 player=player,
                 candidates=first_round_candidates,
                 chosen=chosen,
-                orders=list(ctx.orders),
+                orders=list(final_orders),
                 features=features,
                 mind_weights=dict(mind_weights),
                 rounds=trace_rounds,
             )
 
-        return ctx.orders
+        return final_orders
+
+    @staticmethod
+    def _coalesce_same_tick_sends(
+        sim: GalconSim,
+        orders: Sequence[Order],
+        pending_sends: Sequence[Tuple[int, int, float]],
+    ) -> List[Order]:
+        """Coalesce duplicate same-tick ``(src_id, dst_id)`` ``SendOrder``s emitted across rounds.
+
+        Within-round ``consolidate_actions()`` merges compatible proposals before voting; this
+        post-pass ensures that if multiple rounds on the same tick send from the same planet to
+        the same destination, the sim receives ONE clean combined ``SendOrder`` per ``(src, dst)``.
+        """
+        seen_pairs: set[Tuple[int, int]] = set()
+        has_dup = False
+        for o in orders:
+            if isinstance(o, SendOrder):
+                key = (o.src_id, o.dst_id)
+                if key in seen_pairs:
+                    has_dup = True
+                    break
+                seen_pairs.add(key)
+        if not has_dup:
+            return list(orders)
+
+        # Sum sent ships per unique (src_id, dst_id) preserving first-seen order
+        summed: Dict[Tuple[int, int], float] = {}
+        for src_id, dst_id, sh in pending_sends:
+            k = (int(src_id), int(dst_id))
+            summed[k] = summed.get(k, 0.0) + max(0.0, float(sh))
+
+        rem_ships: Dict[int, float] = {
+            pid: float(p.ships) for pid, p in sim.planets.items()
+        }
+        emitted_keys: set[Tuple[int, int]] = set()
+        out: List[Order] = []
+        for o in orders:
+            if not isinstance(o, SendOrder):
+                out.append(o)
+                continue
+            key = (o.src_id, o.dst_id)
+            if key in emitted_keys:
+                continue
+            emitted_keys.add(key)
+            desired = summed.get(key, 0.0)
+            cur = rem_ships.get(o.src_id, 0.0)
+            if cur < 1.0 - 1e-9 or desired < 1.0 - 1e-9:
+                continue
+            pct, sent = exact_send_percent(cur, min(cur, desired), 0.0)
+            if pct > 0 and sent >= 1.0 - 1e-9:
+                out.append(SendOrder(src_id=o.src_id, dst_id=o.dst_id, percent=pct))
+                rem_ships[o.src_id] = max(0.0, cur - sent)
+        return out
 
     def _try_execute_action(self, action: Action, ctx: HiveContext) -> bool:
         """Execute one winning Action against current ``ctx`` and update state."""

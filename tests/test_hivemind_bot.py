@@ -1916,8 +1916,8 @@ def test_snipe_front_edge_defend_rush_and_feed_front_upgrades() -> None:
     ff_acts = ff.suggest_actions(ctx_ff)
     # 1.5-ship trickle send from rear P1 is proposed (not blocked by a >=2.0 cutoff!)
     assert any(a.action_type == "send" and a.send_legs[0].src_id == 1 for a in ff_acts)
-    # Strong front P2 proposes rebalancing toward weaker pressured front P3!
-    assert any(a.has_tag("feed_rebalance") and a.send_legs[0].src_id == 2 and a.target_id == 3 for a in ff_acts)
+    # Front planets do NOT shuttle sideways to other front planets in FeedFrontMind!
+    assert not any(a.has_tag("feed_rebalance") and a.send_legs[0].src_id == 2 for a in ff_acts)
     # Forward-tunnel redirect proposed smoothly for rear-bound fleet!
     assert any(a.has_tag("redirect_forward") and a.fleet_ids == (998,) for a in ff_acts)
 
@@ -2498,7 +2498,8 @@ def test_feed_front_network_topologies_and_cop_urgency() -> None:
         f"2:1 must balance weak top front P2 first, got {ords2}"
     )
 
-    # 3. 2:2 Split Flanks Rescue: South rear P2 deviates from strong South P4 to rescue weak North P3
+    # 3. 2:2 Split Flanks Rescue: South rear P2 deviates from strong South P4 to rescue weak North P3,
+    #    while front planet P4 never sends sideways to P3 (keeps all 72s for its own front)!
     ords3, _ = _run_t0([
         Planet(1, 1, 12.0, 85.0, 60.0, 60.0, 18.0),
         Planet(2, 1, 25.0, 95.0, 260.0, 65.0, 18.0),
@@ -2511,6 +2512,9 @@ def test_feed_front_network_topologies_and_cop_urgency() -> None:
     ])
     assert any(isinstance(o, SendOrder) and o.src_id == 2 and o.dst_id == 3 for o in ords3), (
         f"2:2 Rescue: South rear P2 must deviate to rescue weak North P3, got {ords3}"
+    )
+    assert all(not (isinstance(o, SendOrder) and o.src_id == 4) for o in ords3), (
+        f"2:2 Rescue: Front planet P4 must NOT shuttle sideways to P3, got {ords3}"
     )
 
     # 4. 2:2 Avoid doomed sunk cost (5 vs 130): P1 feeds winnable South P3 instead of doomed North P2
@@ -2525,7 +2529,8 @@ def test_feed_front_network_topologies_and_cop_urgency() -> None:
         f"2:2 Avoid Doomed: P1 must send cleanly to winnable South P3 (not doomed P2), got {ords4}"
     )
 
-    # 5. 2:2 Dual-Weak Split Rescue: P1(70s) saves BOTH P2 (R0) and P3 (R1) on Tick 0!
+    # 5. 2:2 Dual-Weak Split Rescue + cross-round SendOrder coalescing:
+    #    P1(70s) saves BOTH P2 and P3 and emits EXACTLY 2 coalesced SendOrders (1 per target)!
     ords5, _ = _run_t0([
         Planet(1, 1, 70.0, 95.0, 160.0, 95.0, 22.0),
         Planet(2, 1, 20.0, 215.0, 60.0, 85.0, 21.0),
@@ -2533,13 +2538,27 @@ def test_feed_front_network_topologies_and_cop_urgency() -> None:
         Planet(4, 2, 42.0, 345.0, 60.0, 85.0, 21.0),
         Planet(5, 2, 42.0, 345.0, 260.0, 85.0, 21.0),
     ])
-    first_two_dsts = {o.dst_id for o in ords5[:2] if isinstance(o, SendOrder) and o.src_id == 1}
-    assert first_two_dsts == {2, 3}, (
-        f"2:2 Split Rescue: P1(70s) must split R0 & R1 to rescue BOTH weak P2 and weak P3, got {ords5}"
+    assert len(ords5) == 2 and {o.dst_id for o in ords5 if isinstance(o, SendOrder)} == {2, 3}, (
+        f"2:2 Split Rescue: expected exactly 2 coalesced SendOrders (P1->P2 & P1->P3), got {ords5}"
     )
 
-    # 6. 2:3 With Planned-Capture Center Neutral P4: P1 immediately feeds new center front P4!
-    ords6, _ = _run_t0(
+    # 6. 2:3 Even Multi-Front (~128 vs 129): P1(70s) splits roughly evenly across BOTH P3 & P4!
+    ords6_even, _ = _run_t0([
+        Planet(1, 1, 70.0, 115.0, 160.0, 95.0, 22.0),
+        Planet(2, 1, 16.0, 45.0, 100.0, 55.0, 17.0),
+        Planet(3, 1, 20.0, 215.0, 95.0, 85.0, 21.0),
+        Planet(4, 1, 22.0, 215.0, 225.0, 85.0, 21.0),
+        Planet(5, 2, 42.0, 355.0, 55.0, 80.0, 20.0),
+        Planet(6, 2, 45.0, 350.0, 160.0, 85.0, 21.0),
+        Planet(7, 2, 42.0, 355.0, 265.0, 80.0, 20.0),
+        Planet(8, 0, 50.0, 225.0, 160.0, 35.0, 20.0),
+    ])
+    p1_dsts = {o.dst_id for o in ords6_even if isinstance(o, SendOrder) and o.src_id == 1}
+    assert p1_dsts == {3, 4}, f"2:3 Multi-Front: P1 must split across BOTH P3 and P4, got {ords6_even}"
+
+    # 7. 2:3 With Planned-Capture Center Neutral P4 + Obstacle P8 blocking P1->P2:
+    #    P1 routes around dead-center obstacle P8 through planned-capture P4 (zero direct P1->P2 sends!)
+    ords7, _ = _run_t0(
         [
             Planet(1, 1, 40.0, 85.0, 160.0, 85.0, 21.0),
             Planet(2, 1, 28.0, 205.0, 65.0, 80.0, 20.0),
@@ -2552,6 +2571,9 @@ def test_feed_front_network_topologies_and_cop_urgency() -> None:
         ],
         [Fleet(id=900, owner=1, ships=3.0, x=198.0, y=160.0, source=1, target=4, radius=2.0, num_units=3)],
     )
-    assert isinstance(ords6[0], SendOrder) and ords6[0].src_id == 1 and ords6[0].dst_id == 4, (
-        f"2:3 Planned Front: P1 must immediately feed newly captured center front P4, got {ords6}"
+    assert any(isinstance(o, SendOrder) and o.src_id == 1 and o.dst_id == 4 for o in ords7), (
+        f"2:3 Planned Front: P1 must route through planned-capture P4, got {ords7}"
+    )
+    assert all(not (isinstance(o, SendOrder) and o.src_id == 1 and o.dst_id == 2) for o in ords7), (
+        f"2:3 Planned Front: P1->P2 must avoid dead-center obstacle P8 via P4, got {ords7}"
     )
