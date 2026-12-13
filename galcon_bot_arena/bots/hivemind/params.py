@@ -800,6 +800,30 @@ class HiveMindParams:
     feed_grade_extend_tau_sec: float = _p(
         2.5, 0.4, 8.0, "feed", "Smooth ETA decay (s) for extending our main front onto neutrals"
     )
+    feed_cop_dist_exp: float = _p(
+        1.0, 0.0, 3.0, "feed", "Power exponent on tunnel ETA from source S to enemy CoP (urgency bonus for deep rear)"
+    )
+    feed_cop_ref_sec: float = _p(
+        4.0, 1.0, 12.0, "feed", "Reference tunnel ETA (s) normalizing enemy CoP distance urgency factor"
+    )
+    feed_shuttle_ship_weight: float = _p(
+        0.08, 0.0, 1.0, "feed", "Linear ship-value scale on spare_ships * (eta_cop/ref)^alpha for rear->front shuttling"
+    )
+    feed_tactical_def_weight: float = _p(
+        1.0, 0.0, 3.0, "feed", "Priority weight on discounted defense Full-Attack value gain (balance weaknesses first)"
+    )
+    feed_tactical_off_weight: float = _p(
+        0.65, 0.0, 3.0, "feed", "Priority weight on discounted offense Full-Attack value gain (push advantage)"
+    )
+    feed_hold_discount_tau_sec: float = _p(
+        6.0, 1.5, 16.0, "feed", "Future time-discount constant (s) for Full-Attack hold-time & ownership swings"
+    )
+    feed_weak_tiebreak_weight: float = _p(
+        1.2, 0.0, 5.0, "feed", "Smooth tiebreaker favoring weaker fronts when Full-Attack margins are steady"
+    )
+    feed_detour_penalty: float = _p(
+        0.45, 0.0, 3.0, "feed", "Relative detour penalty (per extra sec vs S's nearest front) for front tiebreaking"
+    )
 
     # ------------------------------------------------------------------
     # 8b2. TunnelRedirectMind Parameters (In-Flight Tunnel Shortcut Efficiency)

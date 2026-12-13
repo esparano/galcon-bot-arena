@@ -342,6 +342,8 @@ def _simulate_full_attack_discrete_flow(
     settle_sec: float,
     min_horizon_sec: float,
     symmetric_neutral: bool = False,
+    exclude_planet_ids: Optional[Set[int]] = None,
+    route_pending_via_dst: bool = False,
 ) -> FullAttackResult:
     """Calibrated 0.25s discrete tunnel-tree flow FullAttack simulator with 0.5s timeline output."""
     n = geom.n
@@ -427,6 +429,8 @@ def _simulate_full_attack_discrete_flow(
     for p in sim.planets.values():
         pid = p.id
         idx = id_to_idx[pid]
+        if exclude_planet_ids and pid in exclude_planet_ids and pid != target_id:
+            continue
         p_prod_tick[idx] = max(0.0, float(p.production)) * prod_per_tick
         po = p.owner
         raw_sh = (
@@ -526,6 +530,8 @@ def _simulate_full_attack_discrete_flow(
         tp = sim.planets.get(fl.target)
         if tp is None:
             continue
+        if exclude_planet_ids and tp.id in exclude_planet_ids and tp.id != target_id:
+            continue
         is_my = fl.owner == player
         own_s = 1 if is_my else -1
         t_own = t_my if is_my else t_en
@@ -593,9 +599,11 @@ def _simulate_full_attack_discrete_flow(
             dst_p = sim.planets.get(dst_id)
             if dst_p is None or (dst_p.owner == 0 and dst_id != target_id):
                 continue
+            if exclude_planet_ids and dst_id in exclude_planet_ids and dst_id != target_id:
+                continue
             s_idx = id_to_idx[src_id]
             d_idx = id_to_idx[dst_id]
-            if ps_can_redir or dst_id == target_id:
+            if (ps_can_redir and not route_pending_via_dst) or dst_id == target_id:
                 d_p = t_ps.dist_for_ships_with_relay_by_idx(s_idx, t_idx, sent_ships, relay_dist)
                 pending_deposits.append((ps_own_s, t_idx, d_p, float(sent_ships)))
                 if d_p > max_d:
@@ -846,6 +854,8 @@ def simulate_full_attack(
     use_discrete_flow: Optional[bool] = None,
     min_horizon_sec: float = 0.0,
     symmetric_neutral: bool = False,
+    exclude_planet_ids: Optional[Set[int]] = None,
+    route_pending_via_dst: bool = False,
 ) -> FullAttackResult:
     """Calibrated all-out mutual attack simulation onto ``target_id``.
 
@@ -919,6 +929,8 @@ def simulate_full_attack(
             settle_sec=settle_sec,
             min_horizon_sec=min_horizon_sec,
             symmetric_neutral=symmetric_neutral,
+            exclude_planet_ids=exclude_planet_ids,
+            route_pending_via_dst=route_pending_via_dst,
         )
 
     # Events: (dist, kind, owner, is_planet, obj_id, ships, prod)
@@ -978,8 +990,10 @@ def simulate_full_attack(
             dst_p = sim.planets.get(dst_id)
             if dst_p is None or (dst_p.owner == 0 and dst_id != target_id):
                 continue
+            if exclude_planet_ids and dst_id in exclude_planet_ids and dst_id != target_id:
+                continue
             s_idx = id_to_idx[src_id]
-            if ps_can_redir or dst_id == target_id:
+            if (ps_can_redir and not route_pending_via_dst) or dst_id == target_id:
                 d = t_ps.dist_for_ships_with_relay_by_idx(s_idx, t_idx, sent_ships, relay_dist)
             else:
                 d_idx = id_to_idx[dst_id]
@@ -997,6 +1011,8 @@ def simulate_full_attack(
             continue
         tp = sim.planets.get(fl.target)
         if tp is None:
+            continue
+        if exclude_planet_ids and tp.id in exclude_planet_ids and tp.id != target_id:
             continue
         is_my = fl.owner == player
         t_own = t_my if is_my else t_en

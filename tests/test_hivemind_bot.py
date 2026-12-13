@@ -2446,3 +2446,112 @@ def test_full_attack_discrete_flow_timeline_and_planned_captures() -> None:
     )
     assert res_with_plan.owns_at_end is True
     assert res_with_plan.min_net_ships >= res_no_plan.min_net_ships - 2.0
+
+
+def test_feed_front_network_topologies_and_cop_urgency() -> None:
+    """Verify redesigned tunnel-network FeedFrontMind across key multi-front topologies:
+    1. 1:1 multi-hop chain: deep rear P1 (15s) strictly outranks closer rear P2 (15s) via
+       tunnel-ETA to enemy CoP urgency bonus, sending to next hop P2 with zero short-hop penalty.
+    2. 2:1 triangle: equidistant rear P1 proposes BOTH F1 & F2 and rescues weak top F1 first.
+    3. 2:2 split flanks rescue: theater isolation lets strong South rear P2 deviate from South F2
+       to rescue weak North F1 (plus unpinned South F2 pitches in).
+    4. 2:2 avoid doomed sunk cost: P1 refuses doomed North (5 vs 130) even though closer, and
+       reinforces winnable South instead.
+    5. 2:2 dual-weak split rescue: big shared home P1(70s) splits rescue across R0 (P1->P2) and
+       R1 (P1->P3) on the exact same tick via live multi-round refresh.
+    6. 2:3 with planned-capture center neutral: P1 recognizes in-flight neutral capture P4 as a
+       new weak center front and feeds P4 immediately.
+    """
+    from galcon_bot_arena.bots.hivemind import FeedFrontMind, HiveMindBot, HiveMindParams, PassMind
+
+    def _run_t0(planets, fleets=None):
+        sim = GalconSim(planets, fleets or [], width=480.0, height=320.0, allow_redirect=True, use_cpp=True)
+        bot = HiveMindBot(minds=[FeedFrontMind(), PassMind()], params=HiveMindParams(), record_trace=True)
+        bot.reset()
+        ords = bot.act(sim, 1)
+        return ords, bot.last_decision_trace
+
+    # 1. 1:1 Multi-hop chain: deep rear P1 outranks closer rear P2
+    ords1, tr1 = _run_t0([
+        Planet(1, 1, 15.0, 55.0, 160.0, 60.0, 18.0),
+        Planet(2, 1, 15.0, 145.0, 160.0, 60.0, 18.0),
+        Planet(3, 1, 30.0, 235.0, 160.0, 80.0, 20.0),
+        Planet(4, 2, 30.0, 355.0, 160.0, 80.0, 20.0),
+        Planet(5, 2, 15.0, 445.0, 160.0, 60.0, 18.0),
+    ])
+    assert isinstance(ords1[0], SendOrder) and ords1[0].src_id == 1 and ords1[0].dst_id == 2, (
+        f"1:1 chain: deeper P1 must launch before closer P2 via next hop P2, got {ords1}"
+    )
+    assert any(isinstance(o, SendOrder) and o.src_id == 2 and o.dst_id == 3 for o in ords1)
+
+    # 2. 2:1 Triangle: P1 proposes both F1(2) & F2(3) and rescues weak F1(2) first
+    ords2, tr2 = _run_t0([
+        Planet(1, 1, 28.0, 90.0, 160.0, 70.0, 19.0),
+        Planet(2, 1, 18.0, 220.0, 75.0, 85.0, 21.0),
+        Planet(3, 1, 60.0, 220.0, 245.0, 85.0, 21.0),
+        Planet(4, 2, 55.0, 355.0, 160.0, 95.0, 22.0),
+        Planet(5, 2, 20.0, 440.0, 160.0, 60.0, 18.0),
+    ])
+    r0_targets = {c.target_id for c in tr2.rounds[0][0] if c.mind_name == "FeedFront" and c.action_type == "send"}
+    assert {2, 3}.issubset(r0_targets), f"2:1 must propose one action per (S, F) pair, got targets {r0_targets}"
+    assert isinstance(ords2[0], SendOrder) and ords2[0].src_id == 1 and ords2[0].dst_id == 2, (
+        f"2:1 must balance weak top front P2 first, got {ords2}"
+    )
+
+    # 3. 2:2 Split Flanks Rescue: South rear P2 deviates from strong South P4 to rescue weak North P3
+    ords3, _ = _run_t0([
+        Planet(1, 1, 12.0, 85.0, 60.0, 60.0, 18.0),
+        Planet(2, 1, 25.0, 95.0, 260.0, 65.0, 18.0),
+        Planet(3, 1, 18.0, 205.0, 60.0, 90.0, 22.0),
+        Planet(4, 1, 72.0, 205.0, 260.0, 85.0, 21.0),
+        Planet(5, 2, 52.0, 345.0, 60.0, 90.0, 22.0),
+        Planet(6, 2, 28.0, 345.0, 260.0, 75.0, 20.0),
+        Planet(7, 2, 15.0, 435.0, 60.0, 60.0, 18.0),
+        Planet(8, 2, 10.0, 435.0, 260.0, 55.0, 17.0),
+    ])
+    assert any(isinstance(o, SendOrder) and o.src_id == 2 and o.dst_id == 3 for o in ords3), (
+        f"2:2 Rescue: South rear P2 must deviate to rescue weak North P3, got {ords3}"
+    )
+
+    # 4. 2:2 Avoid doomed sunk cost (5 vs 130): P1 feeds winnable South P3 instead of doomed North P2
+    ords4, _ = _run_t0([
+        Planet(1, 1, 20.0, 95.0, 145.0, 70.0, 19.0),
+        Planet(2, 1, 5.0, 210.0, 65.0, 75.0, 20.0),
+        Planet(3, 1, 36.0, 210.0, 255.0, 85.0, 21.0),
+        Planet(4, 2, 130.0, 340.0, 65.0, 100.0, 24.0),
+        Planet(5, 2, 46.0, 340.0, 255.0, 85.0, 21.0),
+    ])
+    assert len(ords4) == 1 and isinstance(ords4[0], SendOrder) and ords4[0].src_id == 1 and ords4[0].dst_id == 3, (
+        f"2:2 Avoid Doomed: P1 must send cleanly to winnable South P3 (not doomed P2), got {ords4}"
+    )
+
+    # 5. 2:2 Dual-Weak Split Rescue: P1(70s) saves BOTH P2 (R0) and P3 (R1) on Tick 0!
+    ords5, _ = _run_t0([
+        Planet(1, 1, 70.0, 95.0, 160.0, 95.0, 22.0),
+        Planet(2, 1, 20.0, 215.0, 60.0, 85.0, 21.0),
+        Planet(3, 1, 22.0, 215.0, 260.0, 85.0, 21.0),
+        Planet(4, 2, 42.0, 345.0, 60.0, 85.0, 21.0),
+        Planet(5, 2, 42.0, 345.0, 260.0, 85.0, 21.0),
+    ])
+    first_two_dsts = {o.dst_id for o in ords5[:2] if isinstance(o, SendOrder) and o.src_id == 1}
+    assert first_two_dsts == {2, 3}, (
+        f"2:2 Split Rescue: P1(70s) must split R0 & R1 to rescue BOTH weak P2 and weak P3, got {ords5}"
+    )
+
+    # 6. 2:3 With Planned-Capture Center Neutral P4: P1 immediately feeds new center front P4!
+    ords6, _ = _run_t0(
+        [
+            Planet(1, 1, 40.0, 85.0, 160.0, 85.0, 21.0),
+            Planet(2, 1, 28.0, 205.0, 65.0, 80.0, 20.0),
+            Planet(3, 1, 28.0, 205.0, 255.0, 80.0, 20.0),
+            Planet(4, 0, 1.0, 235.0, 160.0, 95.0, 22.0),
+            Planet(5, 2, 26.0, 365.0, 55.0, 75.0, 20.0),
+            Planet(6, 2, 42.0, 365.0, 160.0, 90.0, 22.0),
+            Planet(7, 2, 26.0, 365.0, 265.0, 75.0, 20.0),
+            Planet(8, 0, 35.0, 150.0, 105.0, 40.0, 18.0),
+        ],
+        [Fleet(id=900, owner=1, ships=3.0, x=198.0, y=160.0, source=1, target=4, radius=2.0, num_units=3)],
+    )
+    assert isinstance(ords6[0], SendOrder) and ords6[0].src_id == 1 and ords6[0].dst_id == 4, (
+        f"2:3 Planned Front: P1 must immediately feed newly captured center front P4, got {ords6}"
+    )
