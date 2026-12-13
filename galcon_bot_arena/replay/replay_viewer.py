@@ -580,10 +580,12 @@ def record_sim_match_20hz(
     resign_threshold: float = -0.95,
     value_label: Optional[str] = None,
     record_traces: bool = True,
+    planets: Optional[Sequence[Any]] = None,
+    fleets: Optional[Sequence[Any]] = None,
 ) -> Dict[str, Any]:
     """Record a simultaneous-tick ``GalconSim`` match at exact 20 Hz substep resolution."""
     resolved_w, resolved_h = resolve_map_dimensions(
-        num_planets=num_planets,
+        num_planets=len(planets) if planets is not None else num_planets,
         symmetric=symmetric,
         width=width,
         height=height,
@@ -591,22 +593,23 @@ def record_sim_match_20hz(
         auto_size=auto_size,
         aspect_ratio=aspect_ratio,
     )
-    planets = generate_galcon_map(
-        seed=seed,
-        num_planets=num_planets,
-        width=resolved_w,
-        height=resolved_h,
-        home_ships=home_ships,
-        home_prod=home_prod,
-        neutral_ships_min=neutral_ships_min,
-        neutral_ships_max=neutral_ships_max,
-        neutral_prod_min=neutral_prod_min,
-        neutral_prod_max=neutral_prod_max,
-        symmetric=symmetric,
-    )
+    if planets is None:
+        planets = generate_galcon_map(
+            seed=seed,
+            num_planets=num_planets,
+            width=resolved_w,
+            height=resolved_h,
+            home_ships=home_ships,
+            home_prod=home_prod,
+            neutral_ships_min=neutral_ships_min,
+            neutral_ships_max=neutral_ships_max,
+            neutral_prod_min=neutral_prod_min,
+            neutral_prod_max=neutral_prod_max,
+            symmetric=symmetric,
+        )
     sim = GalconSim(
-        planets,
-        [],
+        list(planets),
+        list(fleets) if fleets is not None else [],
         width=resolved_w,
         height=resolved_h,
         fleet_speed=fleet_speed,
