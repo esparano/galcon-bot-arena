@@ -6,7 +6,7 @@ Standalone Pure-VEX Neural Nets (no external bridge required):
 - GALCONZERO PURE : GalconZero v0.7.4 (iter 78,400) 0-sim raw policy (~2-4 ms/move; ~2214 Elo on 20p).
 - GALCONZERO K4   : GalconZero v0.7.4 1-tick K=4 value-head reranker + opp reply (~6-14 ms/move).
 - GALCONZERO 50MS : GalconZero v0.7.4 14-sim Sampled Gumbel MCTS (K=4, m=4, c_scale=0.5, ~23-43 ms/move; ~2297 Elo on 20p).
-- GEN 8.6 SOUP4   : AClaybrook Gen 8.6 Soup4 Pure (92bbc26, 4L/128d 1.08M, <=32 planets, ~15-52 ms/move; ~2158 Elo on 20p; plays best with COST MAX = 35 / CLASSIC = ON).
+- GEN 8.6 S4 PURE : AClaybrook Gen 8.6 Soup4 Pure (92bbc26, 4L/128d 1.08M, <=32 planets, ~15-52 ms/move; ~2158 Elo on 20p; plays best with COST MAX = 35 / CLASSIC = ON).
 
 Classic & Optional SQLite Bridge Bots (run g3_mod/start_bridge.ps1):
 - WAFFLE, SPARKY, SPARKY+ (classic heuristics)

@@ -6,7 +6,7 @@ Included standalone pure-VEX neural nets (no external Python/bridge needed):
 - GALCONZERO PURE : GalconZero v0.7.4 (iter 78,400) 0-sim raw policy (~2-4 ms/move; ~2214 Elo on 20p).
 - GALCONZERO K4   : GalconZero v0.7.4 1-tick K=4 value-head reranker + opp reply (~6-14 ms/move).
 - GALCONZERO 50MS : GalconZero v0.7.4 14-sim Sampled Gumbel MCTS (K=4, m=4, c_scale=0.5, ~23-43 ms/move; ~2297 Elo on 20p).
-- GEN 8.6 SOUP4   : AClaybrook Gen 8.6 Soup4 Pure (92bbc26, 4L/128d 1.08M, <=32 planets, ~15-52 ms/move; ~2158 Elo on 20p).
+- GEN 8.6 S4 PURE : AClaybrook Gen 8.6 Soup4 Pure (92bbc26, 4L/128d 1.08M, <=32 planets, ~15-52 ms/move; ~2158 Elo on 20p).
                     Tip: Soup4 was trained on standard 1.5:1 maps with 0-35 neutral ships; it plays
                     strongest if you lower COST MAX to 35 (or toggle SYMMETRIC MAPS off / WIDE % to 75).
 
@@ -23,7 +23,7 @@ How to play:
      both sides' ship counts visible). Each side has its own APM cap (240 = full strength)
      and HOME starting ships slider, plus MINUTES, SPEED %, SEED, COUNTDOWN, FRENZY, and
      SHOW ENEMY SHIPS.
-   - MAP: set PLANETS (4-100; note GEN 8.6 SOUP4 supports <=32 planets), neutral PROD/COST
+   - MAP: set PLANETS (4-100; note GEN 8.6 S4 PURE supports <=32 planets), neutral PROD/COST
      ranges, COST BY PRODUCTION, SYMMETRIC MAPS vs Classic, SPACING %, MAP SIZE %, WIDE %,
      and optional fixed SEED.
    - Press Esc in-game for RESUME, NEW MAP, NET PLAYS (hand over to a bot), SURRENDER, or MENU.

@@ -112,7 +112,7 @@ const (
 )
 
 const NetTip = "WaffleNN av1_s5 (5-copy model soup, TF=73/GF=21, D=96, 2L, 329K): standalone pure-VEX neural net (~2125 Elo on 20p, +101 Elo over im7_ctl)."
-const MzText = "PURE VEX (NO BRIDGE): WAFFLENN AV1, GALCONZERO PURE / K4 / 50MS, & GEN 8.6 SOUP4"
+const MzText = "PURE VEX (NO BRIDGE): WAFFLENN AV1, GALCONZERO PURE / K4 / 50MS, & GEN 8.6 S4 PURE"
 const MzPureTip = "GalconZero v0.7.4 Pure (0-sim raw policy): fastest standalone pure-VEX v6 Entity Transformer (~2-4 ms/move, no bridge)."
 const MzVexTip = "GalconZero v0.7.4 K4: standalone pure-VEX v6 Entity Transformer + 1-tick K=4 value-head reranker + opponent reply (~7-14 ms/move, no bridge)."
 const Mz50msTip = "GalconZero v0.7.4 50ms (S=14 MCTS): standalone pure-VEX 14-sim Sampled Gumbel MCTS (K=4, m=4, c_scale=0.5, ~30-43 ms/move staged across frames, no bridge)."
@@ -220,7 +220,7 @@ func SideName(side int) string {
 	case SideMz50ms:
 		return "galconzero 50ms"
 	case SideSoup4:
-		return "gen 8.6 soup4"
+		return "gen 8.6 s4 pure"
 	case SideMzMcts:
 		return "gz bridge"
 	case SideHiveMind:
@@ -256,7 +256,7 @@ func SideLabel(side int) string {
 	case SideMz50ms:
 		return "GALCONZERO 50MS"
 	case SideSoup4:
-		return "GEN 8.6 SOUP4"
+		return "GEN 8.6 S4 PURE"
 	case SideMzMcts:
 		return "GZ BRIDGE"
 	case SideHiveMind:
