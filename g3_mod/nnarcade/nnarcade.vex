@@ -103,7 +103,8 @@ const LimitedTip = "A second neural net that plays with tied hands. Each order s
 const NoCountsText = "NO-COUNTS NET: READS NO SHIP COUNTS, ONLY BOTH SIDES' TOTALS"
 const NoCountsTip = "A third neural net that plays without reading ship counts. It does not see how many ships are on any planet or in any fleet, its own or yours: only each side's total. It still sees who owns what, where fleets are and where they are heading. It is much weaker than NEURAL NET."
 
-const MzText = "PURE VEX (NO BRIDGE): GALCONZERO PURE (0-SIM), GALCONZERO K4 (RERANK), GALCONZERO 50MS (14-SIM MCTS), & GEN 8.6 SOUP4"
+const NetTip = "WaffleNN av1_s5 (5-copy model soup, TF=73/GF=21, D=96, 2L, 329K): standalone pure-VEX neural net (~2125 Elo on 20p, +101 Elo over im7_ctl)."
+const MzText = "PURE VEX (NO BRIDGE): WAFFLENN AV1, GALCONZERO PURE / K4 / 50MS, & GEN 8.6 SOUP4"
 const MzPureTip = "GalconZero v0.7.4 Pure (0-sim raw policy): fastest standalone pure-VEX v6 Entity Transformer (~2-4 ms/move, no bridge)."
 const MzVexTip = "GalconZero v0.7.4 K4: standalone pure-VEX v6 Entity Transformer + 1-tick K=4 value-head reranker + opponent reply (~7-14 ms/move, no bridge)."
 const Mz50msTip = "GalconZero v0.7.4 50ms (S=14 MCTS): standalone pure-VEX 14-sim Sampled Gumbel MCTS (K=4, m=4, c_scale=0.5, ~30-43 ms/move staged across frames, no bridge)."
@@ -190,7 +191,7 @@ func menuSides(blue bool) []int {
 func SideName(side int) string {
 	switch side {
 	case SideNet:
-		return "neural net"
+		return "wafflenn av1"
 	case SideWaffle:
 		return "waffle"
 	case SideSparky:
@@ -226,7 +227,7 @@ func SideName(side int) string {
 func SideLabel(side int) string {
 	switch side {
 	case SideNet:
-		return "NEURAL NET"
+		return "WAFFLENN AV1"
 	case SideWaffle:
 		return "WAFFLE"
 	case SideSparky:
@@ -528,7 +529,7 @@ func Tick(dt float) {
 		nn.Init(800)
 		if !NNReady && nn.Ready() {
 			NNReady = true
-			println("nnarcade: network ready")
+			println("nnarcade: wafflenn av1_s5 ready")
 		}
 	}
 	if !MZReady && MZWanted {
@@ -830,7 +831,7 @@ func playersTab(m *grid.Grid, bestTime float) {
 	}
 	notes = append(notes, menuNote(bridgeStatus))
 	if bestTime > 0 {
-		notes = append(notes, menuNote("BEST WIN AGAINST NEURAL NET: "+FormatSeconds(bestTime)))
+		notes = append(notes, menuNote("BEST WIN AGAINST WAFFLENN AV1: "+FormatSeconds(bestTime)))
 	}
 	if len(notes) > 0 {
 		for i := range notes {
@@ -889,6 +890,8 @@ func sideChoice(name string, side, x, y int, checked bool, accent int) []grid.Ch
 	g := name + "-" + SideKey(side)
 	tip := ""
 	switch side {
+	case SideNet:
+		tip = NetTip
 	case SideLimited:
 		tip = LimitedTip
 	case SideNoCounts:
@@ -1464,6 +1467,7 @@ func startGalcon() {
 	R.WantBrBot, R.WantBrPlayer = false, false
 	R.TakeOver = 0
 	nn.Cancel()
+	nn.NewMatch()
 	mznet.Cancel()
 	gen86soup4.Reset()
 	bridge.CancelAll()
@@ -1597,6 +1601,7 @@ func Deal(xid galcon.XID, name string) {
 	w := sqrt(float(n)) * 120 * sx
 	h := sqrt(float(n)) * 57.5 * sy
 	nn.SetMap(w, h)
+	nn.SetMapScale(sx, sy)
 	mznet.SetMap(w, h, LimitSecs())
 	gen86soup4.SetMap(w, h, 40.0, int(LimitSecs()/0.25+0.5), true)
 	recW, recH = w, h
@@ -1682,6 +1687,7 @@ func dealClassic(n int) {
 		}
 		galcon.Settle(galcon.Items, vec4{-w / 2, -h / 2, w, h})
 		nn.SetMap(w, h)
+		nn.SetMapScale(sx, sy)
 		mznet.SetMap(w, h, LimitSecs())
 		gen86soup4.SetMap(w, h, 40.0, int(LimitSecs()/0.25+0.5), true)
 		recW, recH = w, h
@@ -1707,6 +1713,7 @@ func dealClassic(n int) {
 	// the net sees x on a [0, w] field, mirrored when its home is right of
 	// centre; the field is centred on 0
 	nn.SetMap(w, h)
+	nn.SetMapScale(sx, sy)
 	mznet.SetMap(w, h, LimitSecs())
 	gen86soup4.SetMap(w, h, 40.0, int(LimitSecs()/0.25+0.5), true)
 	recW, recH = w, h
@@ -1877,6 +1884,7 @@ func tickGalcon() {
 			recPending = false
 			recStart()
 		}
+		nn.Track(elapsed)
 		if LimitSecs() == 0 {
 			send(galcon.Message{Action: "/title", Value: FormatClock(elapsed)})
 		} else {

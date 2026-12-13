@@ -27,6 +27,57 @@ func SetMap(w, h float) {
 	OY = h / 2
 	MirrorW = w
 }
+
+// The map's scale against the maps the nets trained on (field 120 x 57.5
+// times the square root of the planet count; MAP SIZE % and WIDE % in the
+// room): 1, 1 on a training-size map. Call it beside SetMap. On a LARGER map
+// Observe divides the position inputs by the scale of their axis and the
+// distance and arrival-time inputs by the mean scale (rescaleMap), so the
+// board reads like a training-size board. Without it the nets go passive as
+// the map grows: on a 200% map the limited and no-counts nets stopped
+// commanding in half of their games (data/bots/rl/README.md, 2026-12-09;
+// measured in the simulator as mapscale.py --norm pos+time). An axis smaller
+// than trained is left alone (scale kept at 1): there the division gained
+// nothing, and it cost the limited net 20 points at 50%.
+var ScaleX = 1.0
+var ScaleY = 1.0
+
+func SetMapScale(sx, sy float) {
+	ScaleX = 1.0
+	ScaleY = 1.0
+	if sx > 1 {
+		ScaleX = sx
+	}
+	if sy > 1 {
+		ScaleY = sy
+	}
+}
+
+func rescaleMap() {
+	if ScaleX == 1 && ScaleY == 1 {
+		return
+	}
+	n := obsP + obsF
+	ix := 1 / ScaleX
+	iy := 1 / ScaleY
+	is := 1 / sqrt(ScaleX*ScaleY)
+	for i := 0; i < n; i++ {
+		o := i * TF
+		obsTok[o+5] *= ix
+		obsTok[o+6] *= iy
+		obsTok[o+13] *= is
+		obsTok[o+14] *= is
+		obsTok[o+16] *= is
+		obsTok[o+17] *= is
+		obsTok[o+18] *= ix
+		obsTok[o+19] *= iy
+		obsTok[o+20] *= is
+		if TF >= 32 {
+			obsTok[o+30] *= is
+			obsTok[o+31] *= is
+		}
+	}
+}
 const SPEED = 40.0
 const UNITR = 6.0
 const SHAPEK = 1.75
@@ -344,6 +395,434 @@ func anyRoutes(P, nT int, G, Gc, add0, add1, col, T, C0, C1 []float) {
 // routes are computed once per target planet and its fleet-to-planet gaps once
 // per fleet. The outputs are bit for bit those of the plain transcription of
 // observe_one (nnbot.vex.bak_slowobs: 4x the time on duel boards).
+// ------------------------------------------------------------------
+// Expansion and growth inputs (TF >= 73 nets; observe_one in data/bots/rl/galcon_env.cpp,
+// "Expansion features" and "Production-aware reinforcement features", reference rl/growfeat.py):
+// planet tokens 47..72 and globals 13..17, 19, 20. Tokens 38..46 and globals 10..12 belong to
+// seats the mod does not have (hands mode, blind) and stay 0.
+
+const PRATE = 0.02 // ships per production point per second
+const NGRID = 81   // the 0.25 s time grid, 0..20 s
+
+// gapsDone: this Observe has filled the gap-time matrices (rbuf 0: planet to planet, rbuf 1:
+// fleet to planet).
+var gapsDone bool
+
+// LeadLock: glob 18 is the expansion-first net's lock (see Observe). Set by StartAs.
+var LeadLock bool
+
+// Lost-planet bookkeeping for glob 18: trackLost[user] = that user has had a planet change
+// owner this match. Track reads the owners; Observe calls it, and a host that calls it every
+// tick misses no capture that is undone between two decisions. A new match is seen by the
+// match time going back, or said with NewMatch.
+var trackOwner = make(map[int]int, 64) // planet item N -> 1 + owner at the last Track
+var trackLost = make(map[int]bool, 8)
+var trackT = -1.0
+
+func NewMatch() {
+	trackOwner = make(map[int]int, 64)
+	trackLost = make(map[int]bool, 8)
+	trackT = -1
+}
+
+// SetLost sets a user's lost-planet flag (tests).
+func SetLost(user int, v bool) {
+	trackLost[user] = v
+}
+
+// Lost reports a user's lost-planet flag.
+func Lost(user int) bool {
+	return trackLost[user]
+}
+
+func Track(t float) {
+	if trackT >= 0 && t < trackT-0.5 {
+		NewMatch()
+	}
+	trackT = t
+	TrackOwners()
+}
+
+// TrackOwners notes every planet's owner and flags the users who lost one
+// since the last call. For a host's tick.
+func TrackOwners() {
+	for _, o := range galcon.Items {
+		if o.Type != galcon.TypePlanet {
+			continue
+		}
+		n := int(o.N)
+		ow := 1 + int(o.Owner)
+		prev := trackOwner[n]
+		if prev != 0 && prev != ow {
+			trackLost[prev-1] = true
+		}
+		trackOwner[n] = ow
+	}
+}
+
+// gapTimes fills the gap-time matrices as the reach block does.
+func gapTimes(P, nf int, pX, pY, pRad, fX, fY []float) {
+	G := rbuf(0, P*P)
+	for a := 0; a < P; a++ {
+		G[a*P+a] = 0
+		for b := a + 1; b < P; b++ {
+			dx := (pX[b] + OX) - (pX[a] + OX)
+			dy := (pY[b] + OY) - (pY[a] + OY)
+			s := sqrt(dx*dx + dy*dy)
+			G[a*P+b] = max(0, s-pRad[a]-pRad[b]) / SPEED
+			G[b*P+a] = max(0, s-pRad[b]-pRad[a]) / SPEED
+		}
+	}
+	FG := rbuf(1, nf*P)
+	for q := 0; q < nf; q++ {
+		for u := 0; u < P; u++ {
+			dx := (pX[u] + OX) - fX[q]
+			dy := (pY[u] + OY) - fY[q]
+			FG[q*P+u] = max(0, sqrt(dx*dx+dy*dy)-pRad[u]-UNITR) / SPEED
+		}
+	}
+	gapsDone = true
+}
+
+var gridU []float   // NGRID x NGRID, 1 where row <= column: running sums by matmul
+var gridB []float   // NGRID x NGRID, 0 where row <= column, else 1e30: running minima by minplus
+var gridT []float   // the grid times
+var gridOne []float // ones
+
+func gridInit() {
+	if len(gridU) != 0 {
+		return
+	}
+	gridU = make([]float, NGRID*NGRID)
+	gridB = make([]float, NGRID*NGRID)
+	gridT = make([]float, NGRID)
+	gridOne = make([]float, NGRID)
+	for k := 0; k < NGRID; k++ {
+		gridT[k] = float(k) * 0.25
+		gridOne[k] = 1
+		for m := 0; m < NGRID; m++ {
+			if k <= m {
+				gridU[k*NGRID+m] = 1
+			} else {
+				gridB[k*NGRID+m] = 1e30
+			}
+		}
+	}
+}
+
+// gridAt: the first grid point at or after time d.
+func gridAt(d float) int {
+	k := int(0 - floor(0-(d/0.25-0.00001)))
+	if k < 0 {
+		return 0
+	}
+	return k
+}
+
+// gridScan: per planet row of X (P x NGRID), cnt = the number of grid points before the row's
+// running maximum first reaches 0.5 (NGRID if it never does) and mx = the row's maximum.
+func gridScan(X []float, P int, cnt, mx []float) {
+	cm := rbuf(60, P*NGRID)
+	copy(cm, minplus(0-X, gridB, P, NGRID, NGRID)) // minus the running maximum
+	c := matmul(min(1, max(0, (cm+0.5)*1e30)), gridOne, P, NGRID, 1)
+	for i := 0; i < P; i++ {
+		cnt[i] = c[i]
+		mx[i] = 0 - cm[i*NGRID+NGRID-1]
+	}
+}
+
+func clamp3(v float) float {
+	return max(-3, min(3, v/100))
+}
+
+// growG: globals 13, 14, 15, 16, 17, 19, 20 of the last growCols.
+var growG = make([]float, 7)
+
+// GrowUs: microseconds spent in the parts of growCols (expansion loops, scatter, grid), summed (timing harness).
+var GrowUs = make([]float, 3)
+
+// growCols fills planet tokens 47..72 of obsTok and growG. G and FG are the gap times
+// (G[a*P+b] planet a to planet b, FG[q*P+u] fleet q to planet u), rel 0 mine / 1 enemy / 2 neutral.
+func growCols(P, nf int, G, FG, rel, pShips, pProd, inc0, inc1, eta0, eta1, fShips, fMine, fTgt []float) {
+	inf0, inf1 := 0.0, 0.0
+	for q := 0; q < nf; q++ {
+		if fMine[q] != 0 {
+			inf0 += fShips[q]
+		} else {
+			inf1 += fShips[q]
+		}
+	}
+	tg0 := micros()
+	// --- 47 payback, 48 / 49 capture times, 50 race, 51 / 52 garrisons within 10 s
+	sd_ := make([]float, P) // a side's other planets: distance and garrison, sorted
+	sv_ := make([]float, P)
+	neutProd, neutMine, neutTheirs := 0.0, 0.0, 0.0
+	for i := 0; i < P; i++ {
+		o := i * TF
+		mine := rel[i] == 0
+		neut := rel[i] == 2
+		enemy := rel[i] == 1
+		vis := pShips[i]
+		if !mine {
+			obsTok[o+47] = min(vis/max(pProd[i]*PRATE, 0.001), 60) / 60
+		}
+		cap0, cap1 := 20.0, 20.0
+		near0, near1 := 0.0, 0.0
+		for sd := 0; sd < 2; sd++ {
+			owns := mine
+			incS, incO, etaS := inc0[i], inc1[i], eta0[i]
+			if sd == 1 {
+				owns = enemy
+				incS, incO, etaS = inc1[i], inc0[i], eta1[i]
+			}
+			need := 0.0
+			if owns {
+				need = 0 - vis + incO - incS
+			} else {
+				need = vis + 1 - incS
+				if !neut {
+					need = need + incO
+				}
+			}
+			n := 0
+			near := 0.0
+			fs := float(sd)
+			for j := 0; j < P; j++ {
+				if j == i || rel[j] != fs {
+					continue
+				}
+				d := G[j*P+i]
+				if d <= 10 {
+					near += pShips[j]
+				}
+				sd_[n] = d
+				sv_[n] = pShips[j]
+				n++
+			}
+			cp := 20.0
+			if need <= 0 {
+				if owns {
+					cp = 0
+				} else {
+					cp = min(etaS, 20)
+				}
+			} else {
+				for a := 1; a < n; a++ {
+					dv, vv := sd_[a], sv_[a]
+					b := a - 1
+					for b >= 0 && (sd_[b] > dv || (sd_[b] == dv && sv_[b] > vv)) {
+						sd_[b+1] = sd_[b]
+						sv_[b+1] = sv_[b]
+						b--
+					}
+					sd_[b+1] = dv
+					sv_[b+1] = vv
+				}
+				acc := 0.0
+				for a := 0; a < n; a++ {
+					acc += sv_[a]
+					if acc >= need {
+						cp = min(sd_[a], 20)
+						break
+					}
+				}
+			}
+			if sd == 0 {
+				cap0, near0 = cp, near
+			} else {
+				cap1, near1 = cp, near
+			}
+		}
+		obsTok[o+48] = cap0 / 20
+		obsTok[o+49] = cap1 / 20
+		obsTok[o+50] = (cap1 - cap0) / 20
+		obsTok[o+51] = near1 / 100
+		obsTok[o+52] = near0 / 100
+		if neut {
+			neutProd += pProd[i]
+			if cap0 < cap1 {
+				neutMine += pProd[i]
+			}
+			if cap1 < cap0 {
+				neutTheirs += pProd[i]
+			}
+		}
+	}
+
+	// --- 53..72: what each side can have at the planet over the next 20 s. Per planet and side
+	// the ships arriving at each grid point (J), the growth that starts counting there (S) and
+	// the planet's own holdings (L: garrison, its owner's fleets already heading there); running
+	// sums along the grid give avail and local.
+	tg1 := micros()
+	gridInit()
+	n81 := P * NGRID
+	J0 := rbuf(40, n81)
+	J1 := rbuf(41, n81)
+	S0 := rbuf(42, n81)
+	S1 := rbuf(43, n81)
+	L0 := rbuf(44, n81)
+	L1 := rbuf(45, n81)
+	clear(J0)
+	clear(J1)
+	clear(S0)
+	clear(S1)
+	clear(L0)
+	clear(L1)
+	lsl0 := make([]float, P)
+	lsl1 := make([]float, P)
+	Nv := make([]float, P)
+	kn0 := make([]float, P)
+	kn1 := make([]float, P)
+	onesP := make([]float, P)
+	for i := 0; i < P; i++ {
+		b := i * NGRID
+		onesP[i] = 1
+		dm0, dm1 := 1e9, 1e9
+		if rel[i] == 0 {
+			gr := pProd[i] * PRATE
+			J0[b] += pShips[i]
+			S0[b] += gr
+			L0[b] += pShips[i]
+			lsl0[i] = gr
+		} else if rel[i] == 1 {
+			gr := pProd[i] * PRATE
+			J1[b] += pShips[i]
+			S1[b] += gr
+			L1[b] += pShips[i]
+			lsl1[i] = gr
+		} else {
+			Nv[i] = pShips[i]
+		}
+		for j := 0; j < P; j++ {
+			if j == i || rel[j] == 2 {
+				continue
+			}
+			d := G[j*P+i]
+			k := gridAt(d)
+			if rel[j] == 0 {
+				dm0 = min(dm0, d)
+				if k < NGRID {
+					gr := pProd[j] * PRATE
+					J0[b+k] += pShips[j] - gr*d
+					S0[b+k] += gr
+				}
+			} else {
+				dm1 = min(dm1, d)
+				if k < NGRID {
+					gr := pProd[j] * PRATE
+					J1[b+k] += pShips[j] - gr*d
+					S1[b+k] += gr
+				}
+			}
+		}
+		for q := 0; q < nf; q++ {
+			k := gridAt(FG[q*P+i])
+			if k >= NGRID {
+				continue
+			}
+			if fMine[q] != 0 {
+				J0[b+k] += fShips[q]
+				if int(fTgt[q]) == i {
+					L0[b+k] += fShips[q]
+				}
+			} else {
+				J1[b+k] += fShips[q]
+				if int(fTgt[q]) == i {
+					L1[b+k] += fShips[q]
+				}
+			}
+		}
+		kn0[i] = float(NGRID - 1)
+		if dm0 < 20 {
+			kn0[i] = float(min(gridAt(dm0), NGRID-1))
+		}
+		kn1[i] = float(NGRID - 1)
+		if dm1 < 20 {
+			kn1[i] = float(min(gridAt(dm1), NGRID-1))
+		}
+	}
+	tg2 := micros()
+	TM := rbuf(46, n81)
+	copy(TM, matmul(onesP, gridT, P, 1, NGRID))
+	AV0 := rbuf(47, n81)
+	AV1 := rbuf(48, n81)
+	LO0 := rbuf(49, n81)
+	LO1 := rbuf(50, n81)
+	NM := rbuf(51, n81)
+	copy(AV0, matmul(J0, gridU, P, NGRID, NGRID)+matmul(S0, gridU, P, NGRID, NGRID)*TM)
+	copy(AV1, matmul(J1, gridU, P, NGRID, NGRID)+matmul(S1, gridU, P, NGRID, NGRID)*TM)
+	copy(LO0, matmul(L0, gridU, P, NGRID, NGRID)+matmul(lsl0, gridT, P, 1, NGRID))
+	copy(LO1, matmul(L1, gridU, P, NGRID, NGRID)+matmul(lsl1, gridT, P, 1, NGRID))
+	copy(NM, matmul(Nv, gridOne, P, 1, NGRID))
+	X := rbuf(52, n81)
+	capc0 := make([]float, P) // contested capture: first grid point, best margin
+	capc1 := make([]float, P)
+	best0 := make([]float, P)
+	best1 := make([]float, P)
+	frec0 := make([]float, P) // free capture: first grid point, peak margin
+	frec1 := make([]float, P)
+	peak0 := make([]float, P)
+	peak1 := make([]float, P)
+	copy(X, AV0-AV1-NM)
+	gridScan(X, P, capc0, best0)
+	copy(X, AV1-AV0-NM)
+	gridScan(X, P, capc1, best1)
+	copy(X, AV0-NM-LO1)
+	gridScan(X, P, frec0, peak0)
+	copy(X, AV1-NM-LO0)
+	gridScan(X, P, frec1, peak1)
+	thr0, thr1 := 0.0, 0.0
+	for i := 0; i < P; i++ {
+		o := i * TF
+		b := i * NGRID
+		mine := rel[i] == 0
+		enemy := rel[i] == 1
+		obsTok[o+53] = AV0[b+8] / 100
+		obsTok[o+54] = AV0[b+16] / 100
+		obsTok[o+55] = AV0[b+32] / 100
+		obsTok[o+56] = AV0[b+64] / 100
+		obsTok[o+57] = AV1[b+8] / 100
+		obsTok[o+58] = AV1[b+16] / 100
+		obsTok[o+59] = AV1[b+32] / 100
+		obsTok[o+60] = AV1[b+64] / 100
+		k0 := int(kn0[i])
+		k1 := int(kn1[i])
+		obsTok[o+65] = AV0[b+k0] / 100
+		obsTok[o+66] = AV1[b+k0] / 100
+		obsTok[o+67] = AV0[b+k1] / 100
+		obsTok[o+68] = AV1[b+k1] / 100
+		if !mine {
+			obsTok[o+61] = min(capc0[i], NGRID-1) * 0.25 / 20
+			obsTok[o+63] = min(frec0[i], NGRID-1) * 0.25 / 20
+			obsTok[o+71] = clamp3(peak0[i])
+		}
+		if !enemy {
+			obsTok[o+62] = min(capc1[i], NGRID-1) * 0.25 / 20
+			obsTok[o+64] = min(frec1[i], NGRID-1) * 0.25 / 20
+			obsTok[o+72] = clamp3(peak1[i])
+		}
+		obsTok[o+69] = clamp3(best0[i])
+		obsTok[o+70] = clamp3(best1[i])
+		if enemy && peak0[i] > 0 {
+			thr0 += min(peak0[i], 300)
+		}
+		if mine && peak1[i] > 0 {
+			thr1 += min(peak1[i], 300)
+		}
+	}
+	tg3 := micros()
+	GrowUs[0] += float(tg1 - tg0)
+	GrowUs[1] += float(tg2 - tg1)
+	GrowUs[2] += float(tg3 - tg2)
+	growG[0] = inf0 / 500
+	growG[1] = inf1 / 500
+	growG[2] = neutProd / 500
+	growG[3] = neutMine / 500
+	growG[4] = neutTheirs / 500
+	growG[5] = thr0 / 500
+	growG[6] = thr1 / 500
+}
+
 func Observe(me int, t float) {
 	var pl []float
 	var fl []float
@@ -513,6 +992,7 @@ func Observe(me int, t float) {
 		}
 	}
 
+	gapsDone = false
 	n := P + F
 	obsP = P
 	obsF = F
@@ -630,6 +1110,7 @@ func Observe(me int, t float) {
 				FG[q*P+u] = max(0, sqrt(dx*dx+dy*dy)-pRad[u]-UNITR) / SPEED
 			}
 		}
+		gapsDone = true
 		if ReachOld {
 			// routes per target planet, computed at the first fleet aimed at it:
 			// own-only times per side (TO, side sd's row c at (sd*nT+c)*P), any-planet
@@ -935,7 +1416,48 @@ func Observe(me int, t float) {
 			}
 		}
 	}
-	obsGlob = make([]float, 10)
+	if TF >= 73 {
+		// the nets with the expansion and growth inputs (data/bots/rl galcon_env_c30.dll on): 21 globals
+		Track(t)
+		rel := make([]float, P) // 0 mine, 1 enemy, 2 neutral
+		anyn := false
+		for i := 0; i < P; i++ {
+			if pMine[i] != 0 {
+				rel[i] = 0
+			} else if pNeut[i] != 0 {
+				rel[i] = 2
+				anyn = true
+			} else {
+				rel[i] = 1
+			}
+		}
+		if !gapsDone {
+			gapTimes(P, nf, pX, pY, pRad, fX, fY)
+		}
+		growCols(P, nf, rbuf(0, P*P), rbuf(1, nf*P), rel, pShips, pProd, inc0, inc1, eta0, eta1, fShips, fMine, fTgt)
+		obsGlob = make([]float, 21)
+		obsGlob[13] = growG[0]
+		obsGlob[14] = growG[1]
+		obsGlob[15] = growG[2]
+		obsGlob[16] = growG[3]
+		obsGlob[17] = growG[4]
+		obsGlob[19] = growG[5]
+		obsGlob[20] = growG[6]
+		// the attack lock (glob 18). The nets were trained with it on while the seat has lost no
+		// planet and a neutral remains; the expansion-first net (LeadLock) with it on while the seat
+		// leads in total ships and a neutral remains, and under it that net may not target enemy planets.
+		if anyn {
+			if LeadLock {
+				if myShips > enShips {
+					obsGlob[18] = 1
+				}
+			} else if !trackLost[me] {
+				obsGlob[18] = 1
+			}
+		}
+	} else {
+		obsGlob = make([]float, 10)
+	}
 	obsGlob[0] = t / 300
 	obsGlob[1] = myShips / 500
 	obsGlob[2] = enShips / 500
@@ -946,6 +1468,7 @@ func Observe(me int, t float) {
 	obsGlob[7] = (myShips + 1) / (myShips + enShips + 2)
 	obsGlob[8] = (myProd + 1) / (myProd + enProd + 2)
 	obsGlob[9] = float(F) / MAXF
+	rescaleMap()
 }
 
 // A move is observe, decide (the network's forward pass), apply. Start
@@ -961,11 +1484,14 @@ func Observe(me int, t float) {
 // command, no redirects, tunnel only. PlayerNoCounts is the no-ship-counts net
 // (nnwns.vex): the default player's path, observation and apply, on that net's
 // weights, whose first layer ignores every ship-count column. A room can so
-// seat any of them on each side.
+// seat any of them on each side. PlayerExpand is the expansion-first net
+// (nnwex.vex): the default path on its weights, with its lock in global 18
+// and enemy planets masked as targets while it is on.
 const (
 	PlayerFull     = 0
 	PlayerLimited  = 1
 	PlayerNoCounts = 2
+	PlayerExpand   = 3
 )
 
 var moveMe int
@@ -1001,6 +1527,10 @@ func StartAs(me int, t float, player int) bool {
 		Want(PlayerNoCounts)
 		return false
 	}
+	if player == PlayerExpand && ExpandNet() < 0 {
+		Want(PlayerExpand)
+		return false
+	}
 	// with no planets left the game is lost: let the last fleets land rather
 	// than redirect them around the map to drag the game out
 	owns := false
@@ -1013,9 +1543,19 @@ func StartAs(me int, t float, player int) bool {
 	if !owns {
 		return false
 	}
+	LeadLock = player == PlayerExpand // its lock: glob 18 = leads in ships and a neutral remains
 	Observe(me, t)
+	LeadLock = false
 	if obsP == 0 {
 		return false
+	}
+	if player == PlayerExpand {
+		// the default pass and apply on the expansion-first net's weights, enemy
+		// planets masked as targets while its lock is on
+		Use(ExpandNet())
+		BeginLocked(obsP, obsF, obsTok, obsFtgt, obsSelok, obsGlob)
+		moveMe, moving, movePlayer = me, true, PlayerExpand
+		return true
 	}
 	if player == PlayerLimited {
 		// as its simulator did (observe_one under the no-redirect rule): its own
