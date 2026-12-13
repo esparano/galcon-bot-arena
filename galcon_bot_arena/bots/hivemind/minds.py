@@ -4285,9 +4285,20 @@ class FeedFrontMind(Mind):
         for p in sim.planets.values():
             if p.owner != ctx.player or p.id in ctx.front_ids:
                 continue
+            # Prefer fronts that actually move ships closer to at least one enemy planet
+            # (avoid shuttling rear ships sideways/backwards into a corner "front" like P6).
+            forward_fronts = [
+                fp
+                for fp in front_planets
+                if any(
+                    t_view.raw_dist(fp.id, ep.id) < t_view.raw_dist(p.id, ep.id) - 1e-3
+                    for ep in enemy_planets
+                )
+            ]
+            cand_fronts = forward_fronts if forward_fronts else front_planets
             best_fp: Optional[Planet] = None
             best_val = -1e18
-            for fp in front_planets:
+            for fp in cand_fronts:
                 eta_pf = max(0.15, t_view.dist(p.id, fp.id) / speed)
                 val = ctx.front_weights[fp.id] / (eta_pf ** eta_exp)
                 if val > best_val:
@@ -4604,6 +4615,10 @@ class FeedFrontMind(Mind):
         if not expand_by_tid:
             return []
 
+        enemy_planets = [p for p in sim.planets.values() if p.owner == ctx.opp]
+        if not enemy_planets:
+            return []
+
         base_planned = set(ctx.planned_captures.keys())
         for p in sim.planets.values():
             if p.owner == 0 and p.id not in base_planned:
@@ -4629,6 +4644,16 @@ class FeedFrontMind(Mind):
 
             for sid, exp_amt in src_map.items():
                 if sid in new_front_ids:
+                    continue
+                # Only forward-shuttle onto neutral `tid` if `tid` is genuinely `sid`'s forward
+                # tunnel hop toward at least one enemy AND strictly closer to that enemy than `sid`
+                # (never shuttle extra ships backwards/sideways into a corner planet like P6!).
+                is_true_forward_hop = any(
+                    t_view.alias_id(sid, ep.id) == tid
+                    and t_view.raw_dist(tid, ep.id) < t_view.raw_dist(sid, ep.id) - 1e-3
+                    for ep in enemy_planets
+                )
+                if not is_true_forward_hop:
                     continue
                 sp = sim.planets.get(sid)
                 if sp is None or sp.owner != ctx.player:

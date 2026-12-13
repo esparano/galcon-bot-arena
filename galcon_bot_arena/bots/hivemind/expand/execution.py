@@ -208,12 +208,6 @@ def build_bundled_expand_action(
         for si, take in target_inflight_used:
             cd_s, cur_sur = avail_inflight[si]
             avail_inflight[si] = (cd_s, max(0.0, cur_sur - take))
-            # Protect landing tail on hub `si` so FeedFront/Attack don't steal it before it launches at `t_pid`!
-            hub_pid = tctx.planet_ids[si]
-            eta_hub_ticks = max(4, int(math.ceil((cd_s / tctx.speed) / sim.tick_dt)) + 4)
-            prev_rel = active_relays.get(hub_pid)
-            if prev_rel is None or prev_rel[0] == t_pid:
-                active_relays[hub_pid] = (t_pid, need, sim.tick + min(16, eta_hub_ticks))
         for _hop_idx, si, take in target_owned_legs:
             avail_owned[si] = max(0.0, avail_owned[si] - take)
 

@@ -2375,7 +2375,9 @@ def test_feedfront_deferred_expand_reserves_and_100pct_when_clear() -> None:
             record_trace=True,
         )
 
-    # 1. Standard seed=2002: P10 (2s) + deferred P6 (1s) + P4 (8s) -> T0 sends 90% to P10, T1 sends P1->P6
+    # 1. Standard seed=2002: P10 (2s) + deferred P6 (1s) + P4 (8s) -> T0 sends 90% to P10,
+    #    T1 grabs closer 0-cost P5 (from P10) & forwards 90% (9s) P1->P10 (keeping >=1s on P1 for P6),
+    #    and T2 immediately captures P6 directly from P1 (never starving P1 or sending sideways from P10).
     sim1 = GalconSim(generate_galcon_map(seed=2002, num_planets=16), [], allow_redirect=True, max_ticks=10, use_cpp=True)
     bot1 = _mk_bot()
     bot1.reset()
@@ -2385,9 +2387,16 @@ def test_feedfront_deferred_expand_reserves_and_100pct_when_clear() -> None:
     )
     sim1.step({1: o0, 2: []})
     o1 = bot1.act(sim1, 1)
-    assert any(isinstance(o, SendOrder) and o.src_id == 1 and o.dst_id == 6 for o in o1), (
-        f"Case 1 (seed=2002 T1): expected direct P1->P6 capture (not sideways from P10), got {o1}"
-    )
+    p6_direct_t1 = any(isinstance(o, SendOrder) and o.src_id == 1 and o.dst_id == 6 for o in o1)
+    if not p6_direct_t1:
+        assert any(isinstance(o, SendOrder) and o.src_id == 1 and o.dst_id == 10 and o.percent < 100 for o in o1), (
+            f"Case 1 (seed=2002 T1): expected P1 to preserve >=1s for deferred P6 when forwarding to P10, got {o1}"
+        )
+        sim1.step({1: o1, 2: []})
+        o2 = bot1.act(sim1, 1)
+        assert any(isinstance(o, SendOrder) and o.src_id == 1 and o.dst_id == 6 for o in o2), (
+            f"Case 1 (seed=2002 T2): expected direct P1->P6 capture (not sideways from P10), got {o2}"
+        )
 
     # 2. Only P10 (1s) + close 5-cost P4 (needs 6s) affordable near P1 -> 5%-safe cap keeps 10s (90% send),
     #    never rounds 94.5% up to 95%, and Tick 1 captures P4 directly from P1 and forwards remaining ships!
@@ -2633,6 +2642,99 @@ def test_rush_punish_mind_standalone_and_coexists_with_minimax_expand() -> None:
     rp_g._active_rush_target = None
     op_idle = rp_g.grade_action(Action.make_redirect(priority=15.0, mind="Expand", description="peel", target_id=3, fleet_ids=[777]), ctx_u)
     assert op_idle is None, f"Non-rushing tick must not penalize redirects, got {op_idle}"
+
+
+def test_no_ghost_active_relays_and_no_backwards_corner_feed() -> None:
+    """Verify two clean fixes on seed=2002:
+    1. FeedFrontMind.augment_candidates() must NOT forward-shuttle extra ships into a corner
+       neutral like P6 that is farther from the enemy than P1 and not P1's forward hop toward Red:
+       - Tick 0 combines P1->P10 (90%)
+       - Tick 1 refuses to dump 100% backwards into corner P6; instead P1 forwards 90% (~9s)
+         straight into center P10 (preserving >=1s on P1), while P10 claims 0-cost P5
+       - Tick 2 captures P6 directly from P1 with minimal ~1s (<=2 ships), never dumping 10s!
+    2. build_bundled_expand_action() must NEVER mutate _active_relays during suggest_actions()
+       before execution: even on the forced-BEFORE branch (where Blue sent P1->P6 100% on Tick 1),
+       no ghost relay leaks onto P6 across Ticks 0..15 and Expand casts zero bogus
+       'drains expand staging save-up' votes on Rush on Tick 13/14!
+    """
+    from galcon_bot_arena.bots import make_bot
+    from galcon_bot_arena.bots.hivemind import (
+        CenterControlMind,
+        ClusterControlMind,
+        FeedFrontMind,
+        HiveMindBot,
+        HiveMindParams,
+        MinimaxExpandMind,
+        PassMind,
+        RushMind,
+    )
+
+    # Part 1: Normal game on seed=2002 — no backwards corner dump into P6.
+    sim = GalconSim(generate_galcon_map(seed=2002, num_planets=16), [], allow_redirect=True, max_ticks=30, use_cpp=True)
+    mm = MinimaxExpandMind(time_budget_ms=100.0)
+    bot = HiveMindBot(
+        minds=[mm, RushMind(), FeedFrontMind(), CenterControlMind(), ClusterControlMind(), PassMind()],
+        params=HiveMindParams(),
+        record_trace=True,
+    )
+    bot.reset()
+
+    for t in range(4):
+        ords = bot.act(sim, 1)
+        if t == 0:
+            assert any(isinstance(o, SendOrder) and o.src_id == 1 and o.dst_id == 10 and o.percent == 90 for o in ords), (
+                f"T0: expected 90% forward-combined send P1->P10, got {ords}"
+            )
+        elif t == 1:
+            p6_sends = [o for o in ords if isinstance(o, SendOrder) and o.src_id == 1 and o.dst_id == 6]
+            p10_sends = [o for o in ords if isinstance(o, SendOrder) and o.src_id == 1 and o.dst_id == 10]
+            assert not any(o.percent >= 50 for o in p6_sends), (
+                f"T1: must NOT dump P1 backwards into corner P6, got {ords}"
+            )
+            assert p10_sends and p10_sends[0].percent < 100, (
+                f"T1: expected P1 to forward surplus to center P10 while keeping >=1s for P6, got {ords}"
+            )
+        elif t == 2:
+            p1_ships = float(sim.planets[1].ships)
+            p6_sends = [o for o in ords if isinstance(o, SendOrder) and o.src_id == 1 and o.dst_id == 6]
+            assert p6_sends, f"T2: expected minimal direct P1->P6 capture, got {ords}"
+            sent_to_p6 = p1_ships * (p6_sends[0].percent / 100.0)
+            assert sent_to_p6 <= 2.5, (
+                f"T2: P1->P6 must send minimal ~1s (NOT 10s backwards into corner!), sent={sent_to_p6:.1f} ({ords})"
+            )
+        assert 6 not in mm._active_relays, f"T{t}: unexpected ghost relay on P6: {mm._active_relays}"
+        sim.step({1: ords, 2: []})
+
+    # Part 2: Forced-BEFORE branch (T1 P1->P6 100% vs waffleopt) — verify zero ghost _active_relays
+    #         leak during suggest_actions() when Expand proposes a P6 relay but Rush wins the tick!
+    sim2 = GalconSim(generate_galcon_map(seed=2002, num_planets=16), [], allow_redirect=True, max_ticks=30, use_cpp=True)
+    mm2 = MinimaxExpandMind(time_budget_ms=100.0)
+    bot2 = HiveMindBot(
+        minds=[mm2, RushMind(), FeedFrontMind(), CenterControlMind(), ClusterControlMind(), PassMind()],
+        params=HiveMindParams(),
+        record_trace=True,
+    )
+    opp2 = make_bot("waffleopt")
+    bot2.reset()
+    opp2.reset()
+
+    for t in range(16):
+        o2 = opp2.act(sim2, 2)
+        if t == 1:
+            o1 = [SendOrder(src_id=1, dst_id=6, percent=100)]
+        else:
+            o1 = bot2.act(sim2, 1)
+            assert 6 not in mm2._active_relays, (
+                f"Forced-BEFORE T{t}: ghost relay leaked onto P6 without executing relay: {mm2._active_relays}"
+            )
+            if t in (13, 14) and bot2.last_decision_trace and bot2.last_decision_trace.rounds:
+                for c in bot2.last_decision_trace.rounds[0][0]:
+                    if c.mind_name == "Rush":
+                        assert all("drains expand staging" not in op.reason for op in c.opinions), (
+                            f"Forced-BEFORE T{t}: stale Expand staging-drain vote on Rush: {c.opinions}"
+                        )
+        sim2.step({1: o1, 2: o2})
+
 
 
 
