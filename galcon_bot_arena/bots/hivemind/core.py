@@ -352,6 +352,78 @@ class HiveContext:
         hard_res = max(0.0, self.reservations.get(planet_id) - soft)
         return max(0.0, cur - hard_res)
 
+    def planned_tunnel_cap_etas(self) -> Dict[int, float]:
+        """Return ``{pid: capture_eta_sec}`` for owned planets and planned-capture neutrals.
+
+        Owned planets carry ``0.0``; neutral planets that are projected to flip to ``self.player``
+        and stay friendly (via in-flight fleets or same-tick ``planned_captures``) carry their
+        earliest stable friendly ownership ETA in seconds.
+        """
+        speed = max(1e-6, float(self.sim.fleet_speed))
+        out: Dict[int, float] = {}
+        for pid, p in self.sim.planets.items():
+            if p.owner == self.player:
+                out[pid] = 0.0
+            elif p.owner == 0:
+                cap_eta = float("inf")
+                tl = self.timelines.get(pid)
+                if tl is not None and tl.final_owner == self.player and math.isfinite(tl.friendly_stable_eta):
+                    cap_eta = tl.friendly_stable_eta
+                if pid in self.planned_captures:
+                    pc_eta = float(self.planned_captures[pid]) / speed
+                    if pc_eta < cap_eta:
+                        cap_eta = pc_eta
+                if math.isfinite(cap_eta):
+                    out[pid] = cap_eta
+        return out
+
+    def get_planned_tunnels(self) -> MapTunnels:
+        """Return a cached ``MapTunnels`` snapshot including owned + planned-capture neutrals."""
+        cap_etas = self.planned_tunnel_cap_etas()
+        extra = [pid for pid in sorted(cap_etas) if not self.tunnels.is_tunnelable(pid)]
+        if not extra:
+            return self.tunnels
+        if self.tunnel_cache is not None:
+            t_view = self.tunnels
+            for pid in extra:
+                t_view = self.tunnel_cache.with_planet(t_view, pid)
+            return t_view
+        t_view = self.tunnels.copy()
+        for pid in extra:
+            t_view.set_tunnelable(pid)
+        return t_view
+
+    def resolve_tunnel_hop(self, src_id: int, dst_id: int, ships: float) -> int:
+        """Resolve the first tunnel hop from ``src_id`` toward ``dst_id``.
+
+        Allows tunneling through owned planets AND planned-capture neutrals whenever our send
+        arrives strictly after the neutral's capture ETA (so we are never the first fleet to hit
+        an uncaptured neutral) and routing via that hop reduces total calibrated distance.
+        """
+        if src_id == dst_id:
+            return dst_id
+        cap_etas = self.planned_tunnel_cap_etas()
+        t_plan = self.get_planned_tunnels()
+        hop = t_plan.alias_id(src_id, dst_id)
+        if hop != src_id and hop != dst_id:
+            hop_p = self.sim.planets.get(hop)
+            if hop_p is not None and hop_p.owner == self.player:
+                return hop
+            if hop_p is not None and hop_p.owner == 0 and hop in cap_etas:
+                speed = max(1e-6, float(self.sim.fleet_speed))
+                tick_dt = max(0.0, float(self.sim.tick_dt))
+                s_amt = max(1.0, float(ships))
+                arr_eta = t_plan.direct_dist_for_ships(src_id, hop, s_amt) / speed
+                d_via = t_plan.dist_for_ships(src_id, dst_id, s_amt)
+                d_dir = t_plan.direct_dist_for_ships(src_id, dst_id, s_amt)
+                if arr_eta > cap_etas[hop] + tick_dt and d_via < d_dir - 1e-3:
+                    return hop
+        owned_hop = self.tunnels.alias_id(src_id, dst_id)
+        owned_p = self.sim.planets.get(owned_hop)
+        if owned_hop != src_id and owned_hop != dst_id and owned_p is not None and owned_p.owner == self.player:
+            return owned_hop
+        return dst_id
+
     def issue_send(
         self,
         src_id: int,
@@ -362,7 +434,7 @@ class HiveContext:
         respect_reservations: bool = True,
         tap_soft_reserves: bool = False,
     ) -> float:
-        """Queue a ``SendOrder`` (optionally via owned tunnel alias) and update live ship accounting."""
+        """Queue a ``SendOrder`` (optionally via owned/planned-capture tunnel alias) and update accounting."""
         if src_id == dst_id:
             return 0.0
         cur_ships = self.live_ships.get(src_id, 0.0)
@@ -375,11 +447,7 @@ class HiveContext:
         pct, sent = exact_send_percent(cur_ships, desired_ships, res)
         if pct <= 0 or sent < 1.0 - 1e-9:
             return 0.0
-        actual_dst = self.tunnels.alias_id(src_id, dst_id) if use_tunnel else dst_id
-        # Never tunnel through an unowned neutral planet!
-        actual_p = self.sim.planets.get(actual_dst)
-        if actual_dst == src_id or (actual_dst != dst_id and (actual_p is None or actual_p.owner != self.player)):
-            actual_dst = dst_id
+        actual_dst = self.resolve_tunnel_hop(src_id, dst_id, sent) if use_tunnel else dst_id
         self.orders.append(SendOrder(src_id=src_id, dst_id=actual_dst, percent=pct))
         self.live_ships[src_id] = max(0.0, cur_ships - sent)
         self.pending_sends.append((src_id, actual_dst, sent))
@@ -390,7 +458,8 @@ class HiveContext:
         eta_actual = self.tunnels.direct_dist_for_ships(src_id, actual_dst, sent) / speed
         self.extra_defend_waves.setdefault(actual_dst, []).append((eta_actual, sent))
         if actual_dst != dst_id:
-            eta_final = self.tunnels.dist_for_ships(src_id, dst_id, sent) / speed
+            t_plan = self.get_planned_tunnels()
+            eta_final = t_plan.dist_for_ships(src_id, dst_id, sent) / speed
             self.extra_defend_waves.setdefault(dst_id, []).append((eta_final, sent))
         self.full_attack_cache.clear()
         self.expand_state_cache.clear()

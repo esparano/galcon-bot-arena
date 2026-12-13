@@ -2736,6 +2736,158 @@ def test_no_ghost_active_relays_and_no_backwards_corner_feed() -> None:
         sim2.step({1: o1, 2: o2})
 
 
+def test_planned_capture_tunneling_and_tunnel_redirect_mind() -> None:
+    """Verify planned-capture neutral tunneling and standalone TunnelRedirectMind:
+    1. On seed=2002 (P6->P9->P2 saves ~0.97s over direct P6->P2), once P9 is captured in-flight
+       (arriving before P6's sends), Rush sends from P6 automatically route through P9 on T17/19/22
+       and RushMind.grade_action() casts zero penalty on P6->P9.
+    2. Safety guard: a source that would arrive at a planned neutral BEFORE the capture fleet
+       does NOT prematurely tunnel into the uncaptured neutral.
+    3. TunnelRedirectMind redirects an already-in-flight P6->P2 fleet onto P9 (both when P9 is
+       owned and when P9 is a planned capture flipping before arrival) with priority ~ ships * time_saved,
+       and never redirects if the fleet would beat the capture fleet to neutral P9.
+    """
+    from galcon_bot_arena.bots.hivemind import (
+        CenterControlMind,
+        ClusterControlMind,
+        FeedFrontMind,
+        HiveMindBot,
+        HiveMindParams,
+        MinimaxExpandMind,
+        OvercaptureMind,
+        PassMind,
+        PressureMind,
+        RushMind,
+        TunnelRedirectMind,
+    )
+    from galcon_bot_arena.bots.hivemind.core import HiveContext
+    from galcon_bot_arena.bots.hivemind.future import ShipReservations, build_planet_timelines
+    from galcon_bot_arena.bots.hivemind.tunnels import StaticMapGeometry, TunnelCache
+
+    # 1. Live seed=2002 vs Pass: T17, T19, T22 P6 sends route through planned-capture P9!
+    sim = GalconSim(generate_galcon_map(seed=2002, num_planets=16), [], allow_redirect=True, max_ticks=40, use_cpp=True)
+    bot = HiveMindBot(
+        minds=[
+            MinimaxExpandMind(time_budget_ms=100.0),
+            RushMind(),
+            FeedFrontMind(),
+            TunnelRedirectMind(),
+            CenterControlMind(),
+            ClusterControlMind(),
+            PassMind(),
+        ],
+        params=HiveMindParams(),
+        record_trace=True,
+    )
+    bot.reset()
+    p6_routed_via_p9_while_neutral = 0
+    for t in range(24):
+        ords = bot.act(sim, 1)
+        if sim.planets[9].owner == 0 and sim.planets[6].owner == 1:
+            for o in ords:
+                if isinstance(o, SendOrder) and o.src_id == 6:
+                    assert o.dst_id == 9, (
+                        f"T{t}: P6 send to P2 should tunnel through planned-capture P9, got {ords}"
+                    )
+                    p6_routed_via_p9_while_neutral += 1
+            if bot.last_decision_trace and bot.last_decision_trace.rounds:
+                for c in bot.last_decision_trace.rounds[0][0]:
+                    if c.mind_name == "FeedFront" and c.action_type == "send" and c.target_id == 9:
+                        if any(lg.src_id == 6 for lg in c.send_legs):
+                            assert all(op.mind != "Rush" for op in c.opinions), (
+                                f"T{t}: Rush must not penalize on-path planned tunnel P6->P9: {c.opinions}"
+                            )
+        sim.step({1: ords, 2: []})
+    assert p6_routed_via_p9_while_neutral >= 2, (
+        f"Expected multiple P6->P9 sends while P9 was planned-capture neutral, got {p6_routed_via_p9_while_neutral}"
+    )
+
+    # 2 & 3. Direct TunnelRedirectMind + timing safety test on seed=2002 geometry
+    base_planets = generate_galcon_map(seed=2002, num_planets=16)
+    by_id = {p.id: p for p in base_planets}
+    by_id[6].owner, by_id[6].ships = 1, 20.0
+    by_id[10].owner, by_id[10].ships = 1, 30.0
+    by_id[9].owner, by_id[9].ships = 0, 1.0
+    # Fleet fl#501 just launched from P6 heading directly to P2 (~5.0s direct, ~2.8s to P9 + 1.3s to P2)
+    fl_direct = Fleet(
+        id=501,
+        owner=1,
+        ships=12.0,
+        x=by_id[6].x - 10.0,
+        y=by_id[6].y + 12.0,
+        source=6,
+        target=2,
+        radius=5.0,
+        num_units=6,
+    )
+    # Earlier capture fleet fl#502 right next to P9 (captures P9 in ~0.4s << 2.8s)
+    fl_cap_fast = Fleet(
+        id=502,
+        owner=1,
+        ships=3.0,
+        x=by_id[9].x - 32.0,
+        y=by_id[9].y,
+        source=10,
+        target=9,
+        radius=2.0,
+        num_units=3,
+    )
+    sim_fast = GalconSim(base_planets, [fl_direct, fl_cap_fast], allow_redirect=True, use_cpp=True)
+    tc = TunnelCache(StaticMapGeometry(base_planets))
+    ctx_fast = HiveContext(
+        sim=sim_fast,
+        player=1,
+        opp=2,
+        tunnels=tc.get([1, 6, 10]),
+        timelines=build_planet_timelines(sim_fast, 1),
+        reservations=ShipReservations(),
+        live_ships={1: 100.0, 6: 20.0, 10: 30.0},
+        params=HiveMindParams(),
+        tunnel_cache=tc,
+    )
+    tr = TunnelRedirectMind()
+    acts_fast = tr.suggest_actions(ctx_fast)
+    a501 = [a for a in acts_fast if 501 in a.fleet_ids]
+    assert a501 and a501[0].target_id == 9, f"Expected fl#501 redirected onto planned-capture P9, got {acts_fast}"
+    assert a501[0].initial_priority > 2.0, f"Expected ships*time_saved priority > 2, got {a501[0].initial_priority}"
+    assert ctx_fast.resolve_tunnel_hop(6, 2, 10.0) == 9, "P6->P2 send must tunnel via planned-capture P9"
+    # Graders must not penalize valid tunnel_redirect shortcut
+    assert OvercaptureMind().grade_action(a501[0], ctx_fast) is None
+    assert PressureMind().grade_action(a501[0], ctx_fast) is None
+
+    # Slow capture fleet fl#503 far from P9 (arrives AFTER fl#501 would reach P9 -> must NOT redirect or tunnel!)
+    fl_cap_slow = Fleet(
+        id=503,
+        owner=1,
+        ships=3.0,
+        x=by_id[4].x,
+        y=by_id[4].y,
+        source=4,
+        target=9,
+        radius=2.0,
+        num_units=3,
+    )
+    sim_slow = GalconSim(base_planets, [fl_direct, fl_cap_slow], allow_redirect=True, use_cpp=True)
+    ctx_slow = HiveContext(
+        sim=sim_slow,
+        player=1,
+        opp=2,
+        tunnels=tc.get([1, 6, 10]),
+        timelines=build_planet_timelines(sim_slow, 1),
+        reservations=ShipReservations(),
+        live_ships={1: 100.0, 6: 20.0, 10: 30.0},
+        params=HiveMindParams(),
+        tunnel_cache=tc,
+    )
+    acts_slow = tr.suggest_actions(ctx_slow)
+    assert not any(501 in a.fleet_ids and a.target_id == 9 for a in acts_slow), (
+        f"Must NOT redirect fl#501 onto P9 before P9 is captured! got {acts_slow}"
+    )
+    assert ctx_slow.resolve_tunnel_hop(6, 2, 10.0) == 2, (
+        "Must NOT tunnel P6->P2 through P9 when P6 arrives before capture fleet!"
+    )
+
+
 
 
 

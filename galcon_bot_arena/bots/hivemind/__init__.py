@@ -31,6 +31,7 @@ from .minds import (
     RedirectStabilityMind,
     SnipeMind,
     SurrenderMind,
+    TunnelRedirectMind,
     compute_cluster_tie_down,
 )
 from .params import (
@@ -75,6 +76,7 @@ __all__ = [
     "SnipeMind",
     "DefendRushMind",
     "FeedFrontMind",
+    "TunnelRedirectMind",
     "ExpandMind",
     "MinimaxExpandMind",
     "RushMind",

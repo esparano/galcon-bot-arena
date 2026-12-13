@@ -286,12 +286,14 @@ class RushMind(Mind):
         my_prod = max(en_prod, float(ctx.my_total_prod), 1.0)
         swing_mult = 1.0 + (2.0 * en_prod) / my_prod
         speed = max(1e-6, float(sim.fleet_speed))
-        tunnels = ctx.tunnels
+        tick_dt = max(0.0, float(sim.tick_dt))
+        cap_etas = ctx.planned_tunnel_cap_etas()
+        t_plan = ctx.get_planned_tunnels() if ctx.tunnels is not None else None
 
         def _eta_to_rush_from_planet(pid: int, ships: float) -> float:
             if pid == en_pid:
                 return 0.0
-            if tunnels is None:
+            if t_plan is None:
                 p_cur = sim.planets.get(pid)
                 if p_cur is None:
                     return 0.0
@@ -299,11 +301,13 @@ class RushMind(Mind):
                 dy = p_cur.y - en_p.y
                 return (dx * dx + dy * dy) ** 0.5 / speed
             if pid == rush_hop_dst:
-                return tunnels.direct_dist_for_ships(pid, en_pid, max(1.0, ships)) / speed
-            return tunnels.dist_for_ships(pid, en_pid, max(1.0, ships)) / speed
+                return t_plan.direct_dist_for_ships(pid, en_pid, max(1.0, ships)) / speed
+            return t_plan.dist_for_ships(pid, en_pid, max(1.0, ships)) / speed
 
         pulled = 0.0
         if action.action_type == "redirect":
+            if action.has_tag("tunnel_redirect") and action.meta.get("orig_target_id") in rush_dsts:
+                return None
             new_tp = sim.planets.get(action.target_id) if action.target_id is not None else None
             for fid in action.fleet_ids:
                 fl = sim.fleets.get(fid)
@@ -312,24 +316,36 @@ class RushMind(Mind):
                 cur_tp = sim.planets.get(fl.target)
                 if cur_tp is None:
                     continue
-                # Any fleet heading to the rush target/hop OR landing on an owned planet feeds
-                # the Full-Attack tunnel network toward E.
-                if cur_tp.id not in rush_dsts and cur_tp.owner != ctx.player:
+                # Any fleet heading to the rush target/hop OR landing on an owned/planned-tunnel
+                # planet feeds the Full-Attack tunnel network toward E.
+                if cur_tp.id not in rush_dsts and cur_tp.owner != ctx.player and cur_tp.id not in cap_etas:
                     continue
-                # Never penalize a forward-tunnel redirect to an owned planet that reaches E faster!
-                if new_tp is not None and new_tp.owner == ctx.player:
-                    t_before = fleet_calibrated_eta(fl, cur_tp, sim, include_turn=False) + _eta_to_rush_from_planet(
-                        cur_tp.id, float(fl.ships)
+                # Never penalize a forward-tunnel redirect to an owned or soon-captured planet that
+                # reaches E faster!
+                if new_tp is not None:
+                    eta_to_new = fleet_calibrated_eta(fl, new_tp, sim, include_turn=True)
+                    new_is_tunnel_ok = new_tp.owner == ctx.player or (
+                        new_tp.owner == 0
+                        and new_tp.id in cap_etas
+                        and eta_to_new > cap_etas[new_tp.id] + tick_dt
                     )
-                    t_after = fleet_calibrated_eta(fl, new_tp, sim, include_turn=True) + _eta_to_rush_from_planet(
-                        new_tp.id, float(fl.ships)
-                    )
-                    if t_after <= t_before + 0.05:
-                        continue
+                    if new_is_tunnel_ok:
+                        t_before = fleet_calibrated_eta(fl, cur_tp, sim, include_turn=False) + _eta_to_rush_from_planet(
+                            cur_tp.id, float(fl.ships)
+                        )
+                        t_after = eta_to_new + _eta_to_rush_from_planet(
+                            new_tp.id, float(fl.ships)
+                        )
+                        if t_after <= t_before + 0.05:
+                            continue
                 pulled += float(fl.ships)
         elif action.action_type == "send" and action.target_id is not None:
             for lg in action.send_legs:
-                hop = tunnels.alias_id(lg.src_id, rush_hop_dst) if tunnels is not None else rush_hop_dst
+                hop = (
+                    ctx.resolve_tunnel_hop(lg.src_id, rush_hop_dst, lg.desired_ships)
+                    if ctx.tunnels is not None
+                    else rush_hop_dst
+                )
                 if action.target_id == hop:
                     continue
                 live_av = float(ctx.live_ships.get(lg.src_id, lg.desired_ships))

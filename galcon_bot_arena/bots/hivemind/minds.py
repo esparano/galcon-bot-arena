@@ -3531,6 +3531,7 @@ class ExpandMind(Mind):
             action.target_id is not None
             and action.target_id in ctx.planned_captures
             and not action.has_tag("expand")
+            and not action.has_tag("tunnel_redirect")
         ):
             tp = sim.planets.get(action.target_id)
             if tp is not None:
@@ -4731,6 +4732,102 @@ class FeedFrontMind(Mind):
 # ---------------------------------------------------------------------------
 
 
+class TunnelRedirectMind(Mind):
+    """Proposer-only efficiency Mind: redirect in-flight friendly fleets onto faster tunnel hops.
+
+    Checks every friendly fleet ``fl`` and its current target ``T`` against all currently-owned
+    and planned-capture intermediate tunnel planets ``H`` (provided ``fl`` arrives strictly after
+    ``H``'s capture ETA and ``H`` is not projected to fall before arrival). Whenever landing on
+    ``H`` and re-launching via the tunnel network reaches ``T`` strictly faster (after turn-radius
+    and re-launch latency), proposes a redirect with priority proportional to
+    ``ships * time_saved``.
+    """
+
+    name = "TunnelRedirect"
+
+    def suggest_actions(self, ctx: HiveContext) -> List[Action]:
+        sim = ctx.sim
+        par = ctx.params
+        if ctx.surrender_active or not sim.allow_redirect:
+            return []
+
+        cap_etas = ctx.planned_tunnel_cap_etas()
+        if not cap_etas:
+            return []
+
+        t_plan = ctx.get_planned_tunnels()
+        speed = max(1e-6, float(sim.fleet_speed))
+        tick_dt = max(0.0, float(sim.tick_dt))
+        relaunch_sec = max(0.0, float(par.tunnel_redir_relaunch_sec))
+        w_ss = float(par.tunnel_redir_ship_sec_weight)
+        bias = float(par.tunnel_redir_bias)
+
+        tunnel_planets = [sim.planets[pid] for pid in cap_etas if pid in sim.planets]
+        if not tunnel_planets:
+            return []
+
+        actions: List[Action] = []
+        for fl in sim.fleets.values():
+            if fl.owner != ctx.player or fl.ships < 1.0 or fl.id in ctx.redirected_fleets:
+                continue
+            cur_tp = sim.planets.get(fl.target)
+            if cur_tp is None:
+                continue
+
+            eta_direct = fleet_calibrated_eta(fl, cur_tp, sim, include_turn=False)
+            fl_ships = float(fl.ships)
+            best_hop: Optional[Tuple[float, int]] = None  # (time_saved, hop_pid)
+
+            for hp in tunnel_planets:
+                hid = hp.id
+                if hid == cur_tp.id:
+                    continue
+                eta_to_h = fleet_calibrated_eta(fl, hp, sim, include_turn=True)
+                if eta_to_h + relaunch_sec >= eta_direct:
+                    continue
+                if hp.owner == 0:
+                    if eta_to_h <= cap_etas[hid] + tick_dt:
+                        continue
+                elif hp.owner == ctx.player:
+                    tl_h = ctx.timelines.get(hid)
+                    if (
+                        tl_h is not None
+                        and tl_h.will_flip_to_enemy
+                        and tl_h.final_owner != ctx.player
+                        and eta_to_h >= tl_h.first_loss_eta - tick_dt
+                    ):
+                        continue
+                else:
+                    continue
+
+                eta_h_to_dst = t_plan.dist_for_ships(hid, cur_tp.id, fl_ships) / speed
+                time_saved = eta_direct - (eta_to_h + eta_h_to_dst + relaunch_sec)
+                if time_saved > 1e-3 and (best_hop is None or time_saved > best_hop[0]):
+                    best_hop = (time_saved, hid)
+
+            if best_hop is not None:
+                time_saved, hid = best_hop
+                prio = bias + w_ss * fl_ships * time_saved
+                actions.append(
+                    Action.make_redirect(
+                        priority=prio,
+                        mind=self.name,
+                        description=(
+                            f"tunnel-redir fl#{fl.id} ({fl_ships:.0f}s, -{time_saved:.2f}s via P{hid}->P{cur_tp.id})"
+                        ),
+                        target_id=hid,
+                        fleet_ids=[fl.id],
+                        tags=("tunnel_redirect",),
+                        meta={
+                            "orig_target_id": cur_tp.id,
+                            "time_saved_sec": time_saved,
+                        },
+                    )
+                )
+
+        return actions
+
+
 class FloatMind(Mind):
     """Unified offensive fleet steering & floating Mind (Redirects-ON).
 
@@ -5498,6 +5595,7 @@ class OvercaptureMind(Mind):
             or action.has_tag("float_feint")
             or action.has_tag("minimax_expand")
             or action.has_tag("rush_punish")
+            or action.has_tag("tunnel_redirect")
         ):
             return None
 
@@ -5937,6 +6035,7 @@ class PressureMind(Mind):
                 and not action.has_tag("defend")
                 and not action.has_tag("redir_defend")
                 and not action.has_tag("redirect_trick")
+                and not action.has_tag("tunnel_redirect")
             ):
                 cur_tied = sum(ctx.fleet_enemy_tiedown.get(fid, 0.0) for fid in action.fleet_ids)
                 if cur_tied > 1e-4 and tp.owner != ctx.opp:

@@ -49,6 +49,7 @@ from .minds import (
     RedirectStabilityMind,
     SnipeMind,
     SurrenderMind,
+    TunnelRedirectMind,
     _effective_target_state,
 )
 from .params import (
@@ -79,6 +80,7 @@ def default_minds() -> List[Mind]:
         ExploitEmptyMind(),
         AttackMind(),
         # Proposer-only minds
+        TunnelRedirectMind(),
         FloatMind(),
         PassMind(),
         # Grader-only minds

@@ -618,6 +618,7 @@ class MinimaxExpandMind(Mind):
             action.target_id is not None
             and action.target_id in ctx.planned_captures
             and not action.has_tag("expand")
+            and not action.has_tag("tunnel_redirect")
         ):
             tp = sim.planets.get(action.target_id)
             if tp is not None:
@@ -659,6 +660,7 @@ class MinimaxExpandMind(Mind):
             and not action.has_tag("expand_abort")
             and not action.has_tag("anti_snipe")
             and not action.has_tag("evacuate")
+            and not action.has_tag("tunnel_redirect")
         ):
             hijack_pen = 0.0
             for fid in action.fleet_ids:

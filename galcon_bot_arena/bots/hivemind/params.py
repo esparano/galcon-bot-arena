@@ -35,6 +35,7 @@ MIND_NAMES: Tuple[str, ...] = (
     "Snipe",
     "DefendRush",
     "FeedFront",
+    "TunnelRedirect",
     "Expand",
     "Rush",
     "ExploitEmpty",
@@ -232,6 +233,9 @@ class HiveMindParams:
     w_feed_propose: float = _p(1.0, 0.0, 3.0, "mind_weights", "FeedFrontMind proposal multiplier")
     b_feed_propose: float = _p(0.0, -10.0, 10.0, "mind_weights", "FeedFrontMind proposal bias")
     w_feed_grade: float = _p(1.0, 0.0, 3.0, "mind_weights", "FeedFrontMind opinion multiplier")
+
+    w_tunnel_redir_propose: float = _p(1.0, 0.0, 3.0, "mind_weights", "TunnelRedirectMind proposal multiplier")
+    b_tunnel_redir_propose: float = _p(0.0, -10.0, 10.0, "mind_weights", "TunnelRedirectMind proposal bias")
 
     w_float_propose: float = _p(1.0, 0.0, 3.0, "mind_weights", "FloatMind proposal multiplier")
     b_float_propose: float = _p(0.0, -15.0, 15.0, "mind_weights", "FloatMind proposal bias")
@@ -798,6 +802,19 @@ class HiveMindParams:
     )
 
     # ------------------------------------------------------------------
+    # 8b2. TunnelRedirectMind Parameters (In-Flight Tunnel Shortcut Efficiency)
+    # ------------------------------------------------------------------
+    tunnel_redir_bias: float = _p(
+        0.0, -10.0, 20.0, "feed", "Baseline priority offset (ships) for TunnelRedirectMind shortcuts"
+    )
+    tunnel_redir_ship_sec_weight: float = _p(
+        1.0, 0.0, 5.0, "feed", "Priority per ship-second saved by redirecting onto a faster tunnel planet"
+    )
+    tunnel_redir_relaunch_sec: float = _p(
+        0.25, 0.0, 1.0, "feed", "Re-launch tick latency (s) charged when landing on an intermediate tunnel planet"
+    )
+
+    # ------------------------------------------------------------------
     # 8c. FloatMind Parameters (Offensive Fleet Steering, Bouncing, Retreat & Focus-Fire)
     # ------------------------------------------------------------------
     float_redirect_bias: float = _p(
@@ -1096,6 +1113,10 @@ class LinearWeightPolicy:
                 propose_weight=_pos(p.w_feed_propose),
                 propose_bias=p.b_feed_propose,
                 grade_weight=_pos(p.w_feed_grade),
+            ),
+            "TunnelRedirect": MindWeights(
+                propose_weight=_pos(p.w_tunnel_redir_propose),
+                propose_bias=p.b_tunnel_redir_propose,
             ),
             "Float": MindWeights(
                 propose_weight=_pos(p.w_float_propose),

@@ -134,6 +134,9 @@ class PlanetTimeline:
     inc_enemy: float = 0.0
     will_flip_to_enemy: bool = False
     will_flip_to_friendly: bool = False
+    # Earliest time from which `player` owns this planet continuously through the end of the timeline
+    # (0.0 if already owned and never lost; inf if `final_owner != player`).
+    friendly_stable_eta: float = float("inf")
     # Chronological (eta, hold_ships) trace for currently-friendly planets assuming we keep ownership.
     # Enables multi-wave defense and tunable survival-buffer checks without hardcoding a single cutoff.
     hold_trace: List[Tuple[float, float]] = field(default_factory=list)
@@ -184,6 +187,7 @@ def build_planet_timelines(sim: GalconSim, player: int) -> Dict[int, PlanetTimel
         max_deficit = 0.0
         will_flip_enemy = False
         will_flip_friendly = False
+        stable_friendly_eta = 0.0 if owner == player else float("inf")
         hold_trace: List[Tuple[float, float]] = []
 
         # Track deficit assuming we want to hold a friendly planet (staying owned by `player`).
@@ -213,10 +217,12 @@ def build_planet_timelines(sim: GalconSim, player: int) -> Dict[int, PlanetTimel
                     ships = -ships
                     if owner == opp:
                         will_flip_enemy = True
+                        stable_friendly_eta = float("inf")
                         if ev.eta < first_loss_eta:
                             first_loss_eta = ev.eta
                     elif owner == player:
                         will_flip_friendly = True
+                        stable_friendly_eta = ev.eta
 
             if owner == player:
                 if ships < min_friendly:
@@ -241,6 +247,9 @@ def build_planet_timelines(sim: GalconSim, player: int) -> Dict[int, PlanetTimel
                             max_deficit = deficit
                 hold_trace.append((ev.eta, hold_ships))
 
+        if owner != player:
+            stable_friendly_eta = float("inf")
+
         timelines[pid] = PlanetTimeline(
             planet_id=pid,
             start_owner=int(p.owner),
@@ -257,6 +266,7 @@ def build_planet_timelines(sim: GalconSim, player: int) -> Dict[int, PlanetTimel
             inc_enemy=inc_e,
             will_flip_to_enemy=will_flip_enemy,
             will_flip_to_friendly=will_flip_friendly,
+            friendly_stable_eta=stable_friendly_eta,
             hold_trace=hold_trace,
         )
     return timelines
