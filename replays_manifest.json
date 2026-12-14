@@ -3,6 +3,25 @@
   "base_url": "https://esparano.github.io/galcon-bot-arena",
   "replays": [
     {
+      "slug": "gz_0.7.4_sim_mcts50_vs_gen8_7d_soup3_mcts_20replays",
+      "path": "replays/gz_0.7.4_sim_mcts50_vs_gen8_7d_soup3_mcts_20replays.html",
+      "url": "https://esparano.github.io/galcon-bot-arena/replays/gz_0.7.4_sim_mcts50_vs_gen8_7d_soup3_mcts_20replays.html",
+      "title": "GalconZero v0.7.4 (Fixed Simultaneous 50-sim MCTS) vs Hydra 8.7d Soup3 MCTS \u2014 20 Games (GalconSim)",
+      "notes": "20p canonical GalconSim (542x361, redir ON, 0.25s, max_ticks=240) \u2022 Fixed simultaneous 2-half-ply MCTS + pessimistic FPU \u2022 Seeds 200521-200540 (10 P1 / 10 P2) \u2022 GZ v0.7.4 (2371 Elo) vs Hydra 8.7d Soup3 MCTS (2355 Elo)",
+      "published_at": "2026-12-14T14:31:30Z",
+      "games": 20,
+      "p1_name": "GalconZero v0.7.4 (50-sim MCTS)",
+      "p2_name": "Hydra 8.7d Soup3 MCTS",
+      "wins": 12,
+      "draws": 0,
+      "losses": 8,
+      "score": "12W\u20130D\u20138L",
+      "seeds": "200521\u2013200540",
+      "ruleset": "20p 542\u00d7361 (0.25s ticks)",
+      "size_mb": 30.52,
+      "category": "GalconZero v0.7.4 (Fixed Simultaneous MCTS) vs Hydra 8.7d Soup3 MCTS (20p GalconSim)"
+    },
+    {
       "slug": "gz_0.7.4_vs_gen8_7d_soup3_mcts_20replays",
       "path": "replays/gz_0.7.4_vs_gen8_7d_soup3_mcts_20replays.html",
       "url": "https://esparano.github.io/galcon-bot-arena/replays/gz_0.7.4_vs_gen8_7d_soup3_mcts_20replays.html",
@@ -41,5 +60,5 @@
       "category": "GalconZero v0.7.4 vs Austin Gen 8.6 Soup4 MCTS"
     }
   ],
-  "updated_at": "2026-12-14T06:53:07Z"
+  "updated_at": "2026-12-14T14:31:30Z"
 }
