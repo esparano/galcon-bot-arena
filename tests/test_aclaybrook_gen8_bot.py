@@ -13,7 +13,12 @@ from galcon_bot_arena.bots import (
     make_bot,
     make_bot_spec,
 )
-from galcon_bot_arena.bots.aclaybrook import GEN8_5_WEIGHTS_PATH, GEN8_6_WEIGHTS_PATH
+from galcon_bot_arena.bots.aclaybrook import (
+    GEN8_5_WEIGHTS_PATH,
+    GEN8_6_SOUP4_WEIGHTS_PATH,
+    GEN8_6_WEIGHTS_PATH,
+    GEN8_7D_SOUP3_WEIGHTS_PATH,
+)
 from galcon_bot_arena.sim import GalconSim, Planet, generate_galcon_map
 
 
@@ -29,9 +34,23 @@ def test_gen8_5_and_gen8_6_static_checkpoints_and_registry():
     # Static frozen checkpoints must exist inside galcon-bot-arena (never dynamic external repo paths)
     assert GEN8_5_WEIGHTS_PATH.is_file() and "gen8_5" in GEN8_5_WEIGHTS_PATH.name
     assert GEN8_6_WEIGHTS_PATH.is_file() and "gen8_6" in GEN8_6_WEIGHTS_PATH.name
+    assert GEN8_6_SOUP4_WEIGHTS_PATH.is_file() and "gen8_6_soup4" in GEN8_6_SOUP4_WEIGHTS_PATH.name
+    assert GEN8_7D_SOUP3_WEIGHTS_PATH.is_file() and "gen8_7d_soup3" in GEN8_7D_SOUP3_WEIGHTS_PATH.name
 
     bots = list_bots()
-    for name in ("gen8_5_pure", "gen8_5_search", "gen8_6_pure", "gen8_6_search", "gen8_6_mcts"):
+    for name in (
+        "gen8_5_pure",
+        "gen8_5_search",
+        "gen8_6_pure",
+        "gen8_6_search",
+        "gen8_6_mcts",
+        "gen8_6_soup4_pure",
+        "gen8_6_soup4_search",
+        "gen8_6_soup4_mcts",
+        "gen8_7d_soup3_pure",
+        "gen8_7d_soup3_search",
+        "gen8_7d_soup3_mcts",
+    ):
         assert name in bots
     # Bare unversioned names must not be canonical registry entries
     assert "gen8_pure" not in bots
@@ -42,6 +61,10 @@ def test_gen8_5_and_gen8_6_static_checkpoints_and_registry():
     assert "gen8.6" in get_bot_version("gen8_6_pure") and "a93bb71" in get_bot_version("gen8_6_pure")
     assert "gen8.6" in get_bot_version("gen8_6_search") and "a93bb71" in get_bot_version("gen8_6_search")
     assert "gen8.6" in get_bot_version("gen8_6_mcts") and "b08bff6" in get_bot_version("gen8_6_mcts")
+    assert "gen8.6_soup4" in get_bot_version("gen8_6_soup4_pure") and "92bbc26" in get_bot_version("gen8_6_soup4_pure")
+    assert "gen8.7d_soup3" in get_bot_version("gen8_7d_soup3_pure") and "7ceeeb0" in get_bot_version("gen8_7d_soup3_pure")
+    assert "gen8.7d_soup3" in get_bot_version("gen8_7d_soup3_search") and "7ceeeb0" in get_bot_version("gen8_7d_soup3_search")
+    assert "gen8.7d_soup3" in get_bot_version("gen8_7d_soup3_mcts") and "7ceeeb0" in get_bot_version("gen8_7d_soup3_mcts")
 
     # Legacy bare aliases remain strictly pinned to frozen Gen 8.5 (099e192), never a moving target
     assert get_bot_version("gen8_pure") == get_bot_version("gen8_5_pure")
@@ -51,16 +74,30 @@ def test_gen8_5_and_gen8_6_static_checkpoints_and_registry():
     assert get_bot_version("aclaybrook_gen8_6_pure") == get_bot_version("gen8_6_pure")
     assert get_bot_version("aclaybrook_gen8_6_search_v3") == get_bot_version("gen8_6_search")
     assert get_bot_version("aclaybrook_gen8_6_mcts_v4") == get_bot_version("gen8_6_mcts")
+    assert get_bot_version("hydra") == get_bot_version("gen8_7d_soup3_pure")
+    assert get_bot_version("hydra_pure") == get_bot_version("gen8_7d_soup3_pure")
+    assert get_bot_version("hydra_search") == get_bot_version("gen8_7d_soup3_search")
+    assert get_bot_version("hydra_mcts") == get_bot_version("gen8_7d_soup3_mcts")
 
 
 @pytest.mark.skipif(not _has_torch(), reason="PyTorch unavailable")
 def test_gen8_5_and_gen8_6_act_and_planet_cap():
     bots = {
         name: make_bot(name, device="cpu")
-        for name in ("gen8_5_pure", "gen8_5_search", "gen8_6_pure", "gen8_6_search", "gen8_6_mcts")
+        for name in (
+            "gen8_5_pure",
+            "gen8_5_search",
+            "gen8_6_pure",
+            "gen8_6_search",
+            "gen8_6_mcts",
+            "gen8_7d_soup3_pure",
+            "gen8_7d_soup3_search",
+            "gen8_7d_soup3_mcts",
+        )
     }
-    for b in bots.values():
+    for name, b in bots.items():
         assert isinstance(b, AClaybrookGen8Bot)
+        assert b._agent.use_v2_norm == name.startswith("gen8_7d_")
 
     planets = generate_galcon_map(seed=101, num_planets=16, width=480.0, height=320.0, symmetric=True)
     sim = GalconSim(

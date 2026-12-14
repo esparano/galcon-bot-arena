@@ -29,6 +29,7 @@ _WEIGHTS_DIR = Path(__file__).resolve().parent / "weights"
 GEN8_5_WEIGHTS_PATH = _WEIGHTS_DIR / "gen8_5_lean_v3_099e192.pt"
 GEN8_6_WEIGHTS_PATH = _WEIGHTS_DIR / "gen8_6_a93bb71.pt"
 GEN8_6_SOUP4_WEIGHTS_PATH = _WEIGHTS_DIR / "gen8_6_soup4_92bbc26.pt"
+GEN8_7D_SOUP3_WEIGHTS_PATH = _WEIGHTS_DIR / "gen8_7d_soup3_7ceeeb0.pt"
 
 GEN8_5_PURE_VERSION = "aclaybrook_gen8.5_lean_v3_pure (099e192, 409K)"
 GEN8_5_SEARCH_VERSION = "aclaybrook_gen8.5_lean_v3_search_v3_clean (099e192, 409K)"
@@ -38,6 +39,9 @@ GEN8_6_MCTS_VERSION = "aclaybrook_gen8.6_mcts_v4 (b08bff6/a93bb71, 1.08M, 363K)"
 GEN8_6_SOUP4_PURE_VERSION = "aclaybrook_gen8.6_soup4_pure (92bbc26, b47+50+52+54, 476K)"
 GEN8_6_SOUP4_SEARCH_VERSION = "aclaybrook_gen8.6_soup4_search_v3 (92bbc26, b47+50+52+54, 476K)"
 GEN8_6_SOUP4_MCTS_VERSION = "aclaybrook_gen8.6_soup4_mcts_v4 (b08bff6/92bbc26, b47+50+52+54, 476K)"
+GEN8_7D_SOUP3_PURE_VERSION = "aclaybrook_gen8.7d_soup3_pure (Hydra, 7ceeeb0, 6L/128d b5+b6+b7, 163K)"
+GEN8_7D_SOUP3_SEARCH_VERSION = "aclaybrook_gen8.7d_soup3_search_v3 (Hydra, 7ceeeb0, 6L/128d b5+b6+b7, 163K)"
+GEN8_7D_SOUP3_MCTS_VERSION = "aclaybrook_gen8.7d_soup3_mcts_v4 (Hydra, 7ceeeb0, 6L/128d b5+b6+b7, 163K)"
 
 # Backwards-compat aliases strictly pinned to frozen Gen 8.5 (never a moving target)
 GEN8_PURE_VERSION = GEN8_5_PURE_VERSION
@@ -78,21 +82,25 @@ class AClaybrookGen8Bot:
             gen_norm = "8.6"
         elif gen_raw in ("8.6_soup4", "8_6_soup4", "8.6.soup4"):
             gen_norm = "8.6_soup4"
+        elif gen_raw in ("8.7d_soup3", "8_7d_soup3", "8.7d.soup3", "8.7d", "8_7d", "hydra", "8.7d_hydra", "8_7d_hydra"):
+            gen_norm = "8.7d_soup3"
         else:
             raise ValueError(
-                f"Unsupported AClaybrook generation {generation!r}; expected '8.5', '8.6', or '8.6_soup4'."
+                f"Unsupported AClaybrook generation {generation!r}; expected '8.5', '8.6', '8.6_soup4', or '8.7d_soup3'."
             )
         mode_norm = str(mode).strip().lower()
         if mode_norm not in ("pure", "search", "mcts"):
             raise ValueError(f"Unsupported AClaybrook mode {mode!r}; expected 'pure', 'search', or 'mcts'.")
         if gen_norm == "8.5" and mode_norm == "mcts":
-            raise ValueError("Search v4 ('mcts') is only defined for Gen 8.6 (use generation='8.6' or '8.6_soup4').")
+            raise ValueError("Search v4 ('mcts') is only defined for Gen 8.6+ (use generation='8.6', '8.6_soup4', or '8.7d_soup3').")
 
         self.generation = gen_norm
         self.mode = mode_norm
         self.device = str(device)
         if checkpoint_path is not None:
             self.checkpoint_path = Path(checkpoint_path)
+        elif gen_norm == "8.7d_soup3":
+            self.checkpoint_path = GEN8_7D_SOUP3_WEIGHTS_PATH
         elif gen_norm == "8.6_soup4":
             self.checkpoint_path = GEN8_6_SOUP4_WEIGHTS_PATH
         elif gen_norm == "8.6":
@@ -101,6 +109,9 @@ class AClaybrookGen8Bot:
             self.checkpoint_path = GEN8_5_WEIGHTS_PATH
         if not self.checkpoint_path.is_file():
             raise FileNotFoundError(f"Frozen AClaybrook Gen {gen_norm} checkpoint not found: {self.checkpoint_path}")
+
+        if gen_norm == "8.7d_soup3":
+            agent_kwargs.setdefault("use_v2_norm", True)
 
         main_model, opening_model, swap_t = _load_static_bundle_cached(str(self.checkpoint_path), self.device)
         if mode_norm == "mcts":
@@ -111,7 +122,12 @@ class AClaybrookGen8Bot:
                 device=self.device,
                 **agent_kwargs,
             )
-            self.version = GEN8_6_SOUP4_MCTS_VERSION if gen_norm == "8.6_soup4" else GEN8_6_MCTS_VERSION
+            if gen_norm == "8.7d_soup3":
+                self.version = GEN8_7D_SOUP3_MCTS_VERSION
+            elif gen_norm == "8.6_soup4":
+                self.version = GEN8_6_SOUP4_MCTS_VERSION
+            else:
+                self.version = GEN8_6_MCTS_VERSION
         elif mode_norm == "search":
             self._agent = Gen8SearchV3Agent(
                 model=main_model,
@@ -120,7 +136,9 @@ class AClaybrookGen8Bot:
                 device=self.device,
                 **agent_kwargs,
             )
-            if gen_norm == "8.6_soup4":
+            if gen_norm == "8.7d_soup3":
+                self.version = GEN8_7D_SOUP3_SEARCH_VERSION
+            elif gen_norm == "8.6_soup4":
                 self.version = GEN8_6_SOUP4_SEARCH_VERSION
             elif gen_norm == "8.6":
                 self.version = GEN8_6_SEARCH_VERSION
@@ -134,7 +152,9 @@ class AClaybrookGen8Bot:
                 device=self.device,
                 **agent_kwargs,
             )
-            if gen_norm == "8.6_soup4":
+            if gen_norm == "8.7d_soup3":
+                self.version = GEN8_7D_SOUP3_PURE_VERSION
+            elif gen_norm == "8.6_soup4":
                 self.version = GEN8_6_SOUP4_PURE_VERSION
             elif gen_norm == "8.6":
                 self.version = GEN8_6_PURE_VERSION

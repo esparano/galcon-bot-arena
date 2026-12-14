@@ -24,6 +24,7 @@ from galcon_bot_arena.bots.aclaybrook.extract import (
     GEN8_5_PAIR_DIM,
     GEN8_GLOB_DIM,
     GEN8_MAX_FLEETS,
+    GEN8_MAX_PLANETS,
     GEN8_MAX_SUBORDERS,
     GEN8_NUM_PCT_BUCKETS,
     GEN8_OPENING_K_MAX,
@@ -477,6 +478,61 @@ def _decode_suborders_to_orders(
     return orders
 
 
+def _orders_to_suborders(
+    enc: EncodedGen8State,
+    orders: Sequence[Order],
+    *,
+    k_max: int = GEN8_MAX_SUBORDERS,
+) -> List[Tuple[int, int, np.ndarray]]:
+    """Group arbitrary orders by destination into up to ``k_max`` Gen 8 sub-orders (d29f288)."""
+    p_cnt = len(enc.planet_ids)
+    f_cnt = len(enc.fleet_ids)
+    tn = p_cnt + f_cnt
+    pid_to_slot = {int(pid): i for i, pid in enumerate(enc.planet_ids)}
+    fid_to_slot = {int(fid): p_cnt + k for k, fid in enumerate(enc.fleet_ids)}
+
+    grouped: Dict[int, Tuple[List[int], List[int], List[int]]] = {}
+    order_dsts: List[int] = []
+    for o in orders:
+        dst_slot = pid_to_slot.get(int(o.dst_id), -1)
+        if dst_slot < 0:
+            continue
+        if dst_slot not in grouped:
+            if len(order_dsts) >= k_max:
+                continue
+            grouped[dst_slot] = ([], [], [])
+            order_dsts.append(dst_slot)
+        src_l, pct_l, fl_l = grouped[dst_slot]
+        if isinstance(o, SendOrder):
+            s_slot = pid_to_slot.get(int(o.src_id), -1)
+            if 0 <= s_slot < p_cnt and s_slot != dst_slot:
+                src_l.append(s_slot)
+                pct_l.append(int(o.percent))
+        elif isinstance(o, RedirOrder):
+            f_slot = fid_to_slot.get(int(o.fleet_id), -1)
+            if p_cnt <= f_slot < tn:
+                fl_l.append(f_slot)
+
+    out: List[Tuple[int, int, np.ndarray]] = []
+    for dst_slot in order_dsts:
+        src_l, pct_l, fl_l = grouped[dst_slot]
+        sel = np.zeros(tn, dtype=np.bool_)
+        for s in src_l:
+            sel[s] = True
+        for f in fl_l:
+            sel[f] = True
+        if not np.any(sel):
+            continue
+        if pct_l:
+            w_sum = sum(max(1.0, float(enc.raw_ships[s])) for s in src_l)
+            avg_pct = sum(max(1.0, float(enc.raw_ships[s])) * p for s, p in zip(src_l, pct_l)) / max(1.0, w_sum)
+            pb = max(0, min(GEN8_NUM_PCT_BUCKETS - 1, int(round(avg_pct / 5.0)) - 1))
+        else:
+            pb = 9
+        out.append((dst_slot, pb, sel))
+    return out
+
+
 def _orders_canonical_key(orders: Sequence[Order]) -> Tuple[Tuple[int, int, int, int], ...]:
     items: List[Tuple[int, int, int, int]] = []
     for o in orders:
@@ -662,6 +718,7 @@ class Gen8PureAgent:
         redir_threshold: float = 0.50,
         opening_k_max: int = GEN8_OPENING_K_MAX,
         midgame_k_max: Optional[int] = None,
+        use_v2_norm: bool = False,
         device: str | torch.device = "cpu",
     ) -> None:
         self.main_model = model
@@ -674,8 +731,12 @@ class Gen8PureAgent:
         self.opening_k_max = max(1, min(GEN8_MAX_SUBORDERS, int(opening_k_max)))
         eff_mid = int(model.config.get("midgame_k_max", 2)) if midgame_k_max is None else int(midgame_k_max)
         self.midgame_k_max = max(1, min(GEN8_MAX_SUBORDERS, eff_mid))
+        self.use_v2_norm = bool(use_v2_norm)
         self.device = torch.device(device)
         self._mirror_cache: Dict[Tuple[object, ...], Tuple[bool, bool]] = {}
+
+    def _glob11_max_fleets(self) -> Optional[int]:
+        return GEN8_MAX_FLEETS if self.use_v2_norm else None
 
     def reset(self) -> None:
         self._mirror_cache.clear()
@@ -748,11 +809,12 @@ class Gen8PureAgent:
             if not bool(lt_k.any().item()):
                 break
             rem_my = (rem_ships[:, :max_p] * (batch["raw_p_own_sign"] > 0.5).float()).sum(dim=1)
+            lt_denom = float(GEN8_MAX_PLANETS) if self.use_v2_norm else float(max(1, max_p))
             step_sum = torch.stack(
                 [
                     (rem_my / init_my_ships).clamp(0.0, 1.0),
                     (committed.sum(dim=1) / 100.0).clamp(0.0, 5.0),
-                    lt_k.float().sum(dim=1) / float(max(1, max_p)),
+                    lt_k.float().sum(dim=1) / lt_denom,
                     open_smooth,
                 ],
                 dim=-1,
@@ -832,7 +894,9 @@ class Gen8PureAgent:
         ):
             return []
         mx, my = self._get_mirror(sim, player)
-        enc = extract_gen8_state(sim, player, mirror_x=mx, mirror_y=my)
+        enc = extract_gen8_state(
+            sim, player, mirror_x=mx, mirror_y=my, glob11_max_fleets=self._glob11_max_fleets()
+        )
         if not enc.planet_ids or not np.any(enc.legal_targets):
             return []
         batch = stack_gen8_encoded([enc], self.device)
@@ -842,6 +906,7 @@ class Gen8PureAgent:
             batch["raw_x"], batch["raw_y"], batch["raw_p_rad"],
             batch["raw_p_ships"], batch["raw_p_own_sign"],
             batch["map_diag"], batch["fleet_speed"],
+            fp16_surplus_cmp=self.use_v2_norm,
         )
         net = self.active_model(sim)
         h_cls, h_ent = net.encode(tok8, pair, glob8, batch["tok_mask"])
@@ -942,6 +1007,7 @@ class Gen8SearchV3Agent(Gen8PureAgent):
                 lb["raw_x"], lb["raw_y"], lb["raw_p_rad"],
                 lb["raw_p_ships"], lb["raw_p_own_sign"],
                 lb["map_diag"], lb["fleet_speed"],
+                fp16_surplus_cmp=self.use_v2_norm,
             )
             lh_cls, lh_ent = self.main_model.encode(ltok8, lpair, lglob8, lb["tok_mask"])
             v_np = self.main_model.decode_value_only(
@@ -961,7 +1027,9 @@ class Gen8SearchV3Agent(Gen8PureAgent):
             return [], None
 
         mx, my = self._get_mirror(sim, player)
-        enc = extract_gen8_state(sim, player, mirror_x=mx, mirror_y=my)
+        enc = extract_gen8_state(
+            sim, player, mirror_x=mx, mirror_y=my, glob11_max_fleets=self._glob11_max_fleets()
+        )
         p_cnt = len(enc.planet_ids)
         if p_cnt == 0 or not np.any(enc.legal_targets):
             return [], None
@@ -977,7 +1045,9 @@ class Gen8SearchV3Agent(Gen8PureAgent):
             or any(fl.owner == opp_player for fl in sim.fleets.values())
         ):
             omx, omy = self._get_mirror(sim, opp_player)
-            cand_opp = extract_gen8_state(sim, opp_player, mirror_x=omx, mirror_y=omy)
+            cand_opp = extract_gen8_state(
+                sim, opp_player, mirror_x=omx, mirror_y=omy, glob11_max_fleets=self._glob11_max_fleets()
+            )
             if len(cand_opp.planet_ids) > 0 and np.any(cand_opp.legal_targets):
                 opp_enc = cand_opp
                 use_opp = True
@@ -990,6 +1060,7 @@ class Gen8SearchV3Agent(Gen8PureAgent):
             root_batch["raw_x"], root_batch["raw_y"], root_batch["raw_p_rad"],
             root_batch["raw_p_ships"], root_batch["raw_p_own_sign"],
             root_batch["map_diag"], root_batch["fleet_speed"],
+            fp16_surplus_cmp=self.use_v2_norm,
         )
         h_cls_all, h_ent_all = net.encode(tok8_all, pair_all, glob8_all, root_batch["tok_mask"])
 
@@ -1027,6 +1098,13 @@ class Gen8SearchV3Agent(Gen8PureAgent):
             if prev is None or rc > prev[1]:
                 cands_by_key[key] = (ords, rc)
 
+        def _add_synthetic(ords: List[Order], rel_lp: float) -> None:
+            if self.use_v2_norm:
+                subs = _orders_to_suborders(enc, ords)
+                if _decode_suborders_to_orders(sim, enc, subs) != ords:
+                    return
+            _add(ords, rel_lp)
+
         ar_key = _orders_canonical_key(ar_orders)
         _add(ar_orders, 0.0)
         _add([], 0.0 if not ar_orders else min(0.0, hold_lp - act0_lp))
@@ -1053,18 +1131,18 @@ class Gen8SearchV3Agent(Gen8PureAgent):
         if len(alt_list) >= 2:
             comp = _combine_disjoint_orders(alt_list[0][0], alt_list[1][0])
             if len(comp) > len(alt_list[0][0]):
-                _add(comp, max(alt_list[0][1], alt_list[1][1]) - 0.12)
+                _add_synthetic(comp, max(alt_list[0][1], alt_list[1][1]) - 0.12)
 
         t0_split = _make_tick0_split_candidate(sim, player)
         if t0_split:
-            _add(t0_split, -0.20)
+            _add_synthetic(t0_split, -0.20)
 
         if self.enable_v3_redirect_cands:
             if any(isinstance(o, RedirOrder) for o in ar_orders):
                 _add([o for o in ar_orders if not isinstance(o, RedirOrder)], -0.08)
             c_tact = _make_tactical_redirect_candidate(sim, player, ar_orders, enc, tok8, int(batch["max_p"]))
             if c_tact:
-                _add(c_tact, -0.10)
+                _add_synthetic(c_tact, -0.10)
 
         pinned_keys = [ar_key]
         hold_key = _orders_canonical_key([])
@@ -1144,7 +1222,9 @@ class Gen8SearchV3Agent(Gen8PureAgent):
                     v2_by_ci[ci] = 2.0 if w == player else (0.0 if w == 0 else -2.0)
                     continue
                 live_wsims[ci] = wsim
-                enc_s = extract_gen8_state(wsim, player, mirror_x=mx, mirror_y=my)
+                enc_s = extract_gen8_state(
+                    wsim, player, mirror_x=mx, mirror_y=my, glob11_max_fleets=self._glob11_max_fleets()
+                )
                 if len(enc_s.planet_ids) > 0 and np.any(enc_s.legal_targets) and (
                     any(p.owner == player for p in wsim.planets.values())
                     or any(fl.owner == player for fl in wsim.fleets.values())
@@ -1156,7 +1236,9 @@ class Gen8SearchV3Agent(Gen8PureAgent):
                     or any(fl.owner == opp_player for fl in wsim.fleets.values())
                 ):
                     omx2, omy2 = self._get_mirror(wsim, opp_player)
-                    enc_o = extract_gen8_state(wsim, opp_player, mirror_x=omx2, mirror_y=omy2)
+                    enc_o = extract_gen8_state(
+                        wsim, opp_player, mirror_x=omx2, mirror_y=omy2, glob11_max_fleets=self._glob11_max_fleets()
+                    )
                     if len(enc_o.planet_ids) > 0 and np.any(enc_o.legal_targets):
                         ply2_encs.append(enc_o)
                         ply2_meta.append((ci, opp_player, wsim, enc_o))
@@ -1171,6 +1253,7 @@ class Gen8SearchV3Agent(Gen8PureAgent):
                     p2b["raw_x"], p2b["raw_y"], p2b["raw_p_rad"],
                     p2b["raw_p_ships"], p2b["raw_p_own_sign"],
                     p2b["map_diag"], p2b["fleet_speed"],
+                    fp16_surplus_cmp=self.use_v2_norm,
                 )
                 hc2, he2 = net2.encode(t8_2, pr_2, g8_2, p2b["tok_mask"])
                 for idx_m, (ci, pl, ws, e2) in enumerate(ply2_meta):
@@ -1330,6 +1413,7 @@ class Gen8MCTSV4Agent(Gen8SearchV3Agent):
             b["raw_x"], b["raw_y"], b["raw_p_rad"],
             b["raw_p_ships"], b["raw_p_own_sign"],
             b["map_diag"], b["fleet_speed"],
+            fp16_surplus_cmp=self.use_v2_norm,
         )
         hc_all, he_all = net.encode(t8, pr, g8, b["tok_mask"])
         if net is self.main_model:

@@ -16,6 +16,9 @@ from galcon_bot_arena.bots.aclaybrook import (
     GEN8_6_SOUP4_MCTS_VERSION,
     GEN8_6_SOUP4_PURE_VERSION,
     GEN8_6_SOUP4_SEARCH_VERSION,
+    GEN8_7D_SOUP3_MCTS_VERSION,
+    GEN8_7D_SOUP3_PURE_VERSION,
+    GEN8_7D_SOUP3_SEARCH_VERSION,
 )
 from galcon_bot_arena.bots.base import PassBot, RandomSimBot
 from galcon_bot_arena.bots.cpp import CPP_BOT_KINDS, CPP_BOT_TYPES, GalconSimCppBot
@@ -66,6 +69,9 @@ BOT_VERSIONS: Dict[str, str] = {
     "gen8_6_soup4_pure": GEN8_6_SOUP4_PURE_VERSION,
     "gen8_6_soup4_search": GEN8_6_SOUP4_SEARCH_VERSION,
     "gen8_6_soup4_mcts": GEN8_6_SOUP4_MCTS_VERSION,
+    "gen8_7d_soup3_pure": GEN8_7D_SOUP3_PURE_VERSION,
+    "gen8_7d_soup3_search": GEN8_7D_SOUP3_SEARCH_VERSION,
+    "gen8_7d_soup3_mcts": GEN8_7D_SOUP3_MCTS_VERSION,
     "gz_0.7.4_pure": GZ_0_7_4_PURE_VERSION,
     "gz_0.7.4_50ms": GZ_0_7_4_50MS_VERSION,
     "gz_0.7.4_mcts50": GZ_0_7_4_MCTS50_VERSION,
@@ -191,6 +197,51 @@ def get_bot_version(name: str) -> str:
     ):
         return GEN8_6_SOUP4_MCTS_VERSION
     if key in (
+        "gen8_7d_soup3_pure",
+        "gen8.7d_soup3_pure",
+        "gen8-7d-soup3-pure",
+        "gen8_7d_pure",
+        "gen8.7d_pure",
+        "gen8_7d_hydra_pure",
+        "aclaybrook_gen8_7d_soup3_pure",
+        "aclaybrook_hydra_pure",
+        "hydra",
+        "hydra_pure",
+        "hydra-pure",
+    ):
+        return GEN8_7D_SOUP3_PURE_VERSION
+    if key in (
+        "gen8_7d_soup3_search",
+        "gen8.7d_soup3_search",
+        "gen8-7d-soup3-search",
+        "gen8_7d_soup3_search_v3",
+        "gen8_7d_search",
+        "gen8.7d_search",
+        "gen8_7d_hydra_search",
+        "aclaybrook_gen8_7d_soup3_search",
+        "aclaybrook_gen8_7d_soup3_search_v3",
+        "aclaybrook_hydra_search",
+        "hydra_search",
+        "hydra-search",
+    ):
+        return GEN8_7D_SOUP3_SEARCH_VERSION
+    if key in (
+        "gen8_7d_soup3_mcts",
+        "gen8.7d_soup3_mcts",
+        "gen8-7d-soup3-mcts",
+        "gen8_7d_soup3_mcts_v4",
+        "gen8_7d_soup3_search_v4",
+        "gen8_7d_mcts",
+        "gen8.7d_mcts",
+        "gen8_7d_hydra_mcts",
+        "aclaybrook_gen8_7d_soup3_mcts",
+        "aclaybrook_gen8_7d_soup3_mcts_v4",
+        "aclaybrook_hydra_mcts",
+        "hydra_mcts",
+        "hydra-mcts",
+    ):
+        return GEN8_7D_SOUP3_MCTS_VERSION
+    if key in (
         "gz_0.7.4_pure",
         "gz_v0.7.4_pure",
         "gz-0.7.4-pure",
@@ -248,6 +299,9 @@ def list_bots() -> List[str]:
         "gen8_6_soup4_pure",
         "gen8_6_soup4_search",
         "gen8_6_soup4_mcts",
+        "gen8_7d_soup3_pure",
+        "gen8_7d_soup3_search",
+        "gen8_7d_soup3_mcts",
         "gz_0.7.4_pure",
         "gz_0.7.4_50ms",
         "gz_0.7.4_mcts50",
@@ -409,6 +463,60 @@ def make_bot(name: str, **kwargs: Any) -> Any:
     ):
         kw = dict(kwargs)
         kw.setdefault("generation", "8.6_soup4")
+        kw.setdefault("mode", "mcts")
+        return AClaybrookGen8Bot(**kw)
+    if key in (
+        "gen8_7d_soup3_pure",
+        "gen8.7d_soup3_pure",
+        "gen8-7d-soup3-pure",
+        "gen8_7d_pure",
+        "gen8.7d_pure",
+        "gen8_7d_hydra_pure",
+        "aclaybrook_gen8_7d_soup3_pure",
+        "aclaybrook_hydra_pure",
+        "hydra",
+        "hydra_pure",
+        "hydra-pure",
+    ):
+        kw = dict(kwargs)
+        kw.setdefault("generation", "8.7d_soup3")
+        kw.setdefault("mode", "pure")
+        return AClaybrookGen8Bot(**kw)
+    if key in (
+        "gen8_7d_soup3_search",
+        "gen8.7d_soup3_search",
+        "gen8-7d-soup3-search",
+        "gen8_7d_soup3_search_v3",
+        "gen8_7d_search",
+        "gen8.7d_search",
+        "gen8_7d_hydra_search",
+        "aclaybrook_gen8_7d_soup3_search",
+        "aclaybrook_gen8_7d_soup3_search_v3",
+        "aclaybrook_hydra_search",
+        "hydra_search",
+        "hydra-search",
+    ):
+        kw = dict(kwargs)
+        kw.setdefault("generation", "8.7d_soup3")
+        kw.setdefault("mode", "search")
+        return AClaybrookGen8Bot(**kw)
+    if key in (
+        "gen8_7d_soup3_mcts",
+        "gen8.7d_soup3_mcts",
+        "gen8-7d-soup3-mcts",
+        "gen8_7d_soup3_mcts_v4",
+        "gen8_7d_soup3_search_v4",
+        "gen8_7d_mcts",
+        "gen8.7d_mcts",
+        "gen8_7d_hydra_mcts",
+        "aclaybrook_gen8_7d_soup3_mcts",
+        "aclaybrook_gen8_7d_soup3_mcts_v4",
+        "aclaybrook_hydra_mcts",
+        "hydra_mcts",
+        "hydra-mcts",
+    ):
+        kw = dict(kwargs)
+        kw.setdefault("generation", "8.7d_soup3")
         kw.setdefault("mode", "mcts")
         return AClaybrookGen8Bot(**kw)
     if key in (

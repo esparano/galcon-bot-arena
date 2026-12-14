@@ -101,7 +101,7 @@ def _bot_backend_label(name: str) -> str:
     key = name.strip().lower()
     if key in ("wafflenn", "wafflenn_main", "wafflenn-main", "wafflenn_im5", "wafflenn-im5", "im5_ctl", "wafflenn_im7", "wafflenn-im7", "im7_ctl", "wafflenn_av1_s5", "wafflenn-av1-s5", "av1_s5", "wafflenn_expand1", "wafflenn-expand1", "expand1", "wafflenn_tun2", "wafflenn_ns1", "waffle_nn", "waffle-nn") or key.startswith("wafflenn:"):
         return "Python + NumPy (NN)"
-    if key.startswith("gen8") or key.startswith("aclaybrook_gen8") or key.startswith("aclaybrook-gen8"):
+    if key.startswith("gen8") or key.startswith("aclaybrook_gen8") or key.startswith("aclaybrook-gen8") or key.startswith("hydra") or key.startswith("aclaybrook_hydra"):
         return "PyTorch + C++17 (static NN)"
     if key in CPP_BOT_KINDS:
         return "C++17"

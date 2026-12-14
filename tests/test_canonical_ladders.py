@@ -162,8 +162,8 @@ def test_curate_benchmark_rungs_deduplicates_all_canonical_ladders():
             if "bot:wafflenn_av1_s5" in raw_ids:
                 assert "bot:wafflenn_av1_s5" in ids
             if int(canon.sim_config.get("num_planets", 0)) <= 32:
-                # All 5 static Gen 8.5 & Gen 8.6 bots must be calibrated on <=32p redirect ladders,
-                # with no legacy unversioned bot:gen8_pure / bot:gen8_search entries.
+                # All 11 static Gen 8.5, Gen 8.6, Gen 8.6 Soup4, and Gen 8.7d Soup3 (Hydra) bots must be
+                # calibrated on <=32p redirect ladders, with no legacy unversioned bot:gen8_pure / bot:gen8_search entries.
                 assert "bot:gen8_pure" not in raw_ids
                 assert "bot:gen8_search" not in raw_ids
                 for expected_id in (
@@ -175,16 +175,22 @@ def test_curate_benchmark_rungs_deduplicates_all_canonical_ladders():
                     "bot:gen8_6_soup4_pure",
                     "bot:gen8_6_soup4_search",
                     "bot:gen8_6_soup4_mcts",
+                    "bot:gen8_7d_soup3_pure",
+                    "bot:gen8_7d_soup3_search",
+                    "bot:gen8_7d_soup3_mcts",
                 ):
                     assert expected_id in raw_ids, f"{expected_id} missing from {lpath.name}"
                 assert "bot:gen8_5_search" in ids
-                assert "bot:gen8_6_mcts" in ids
                 assert "bot:gen8_6_soup4_mcts" in ids
+                assert "bot:gen8_7d_soup3_mcts" in ids
                 assert "bot:gen8_5_pure" not in ids
                 assert "bot:gen8_6_pure" not in ids
                 assert "bot:gen8_6_search" not in ids
+                assert "bot:gen8_6_mcts" not in ids
                 assert "bot:gen8_6_soup4_pure" not in ids
                 assert "bot:gen8_6_soup4_search" not in ids
+                assert "bot:gen8_7d_soup3_pure" not in ids
+                assert "bot:gen8_7d_soup3_search" not in ids
         assert "bot:wafflenn_main" not in ids
         assert "bot:wafflenn_tun2" not in ids
         assert "bot:wafflenn_ns1" not in ids

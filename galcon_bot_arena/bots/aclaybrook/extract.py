@@ -561,6 +561,8 @@ def augment_gen8_batch(
     raw_p_own_sign: torch.Tensor,
     map_diag: torch.Tensor,
     fleet_speed: torch.Tensor,
+    *,
+    fp16_surplus_cmp: bool = False,
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Build ``(tok8 (B,T,48), glob8 (B,16), pair_feat (B,T,T,10))`` (Gen 8.5 slices ``pair_feat[...,:8]``)."""
     B, T, _ = tok.shape
@@ -655,7 +657,8 @@ def augment_gen8_batch(
         bal_without_me = f_sign * (tgt_bal - f_sign * f_sh)
 
         tok8[:, P:, 40] = (margin_without_me / 100.0).clamp(-5.0, 5.0) * f_ht_f
-        tok8[:, P:, 41] = (margin_without_me > 5.0).float() * f_ht_f
+        surplus_cmp = (margin_without_me.half() > 5.0) if fp16_surplus_cmp else (margin_without_me > 5.0)
+        tok8[:, P:, 41] = surplus_cmp.float() * f_ht_f
         tok8[:, P:, 42] = (f_sh / my_tot_ships).clamp(0.0, 2.0) * f_mask
         tok8[:, P:, 43] = (f_sh / (tgt_sh + 5.0)).clamp(0.0, 4.0) * f_ht_f
         tok8[:, P:, 44] = (bal_without_me / 100.0).clamp(-5.0, 5.0) * f_ht_f
