@@ -28,12 +28,12 @@ package nn
 // data/bots/rl/export_vex_ns.py), so it needs no code of its own: it plays
 // through the default path, Forward / Begin, on the ordinary observation.
 //
-// A fourth player (nnwex.vex, EXNET != ""): the expansion-first net, of the
-// same architecture (ExpandNet is its index once unpacked). It was trained
-// under a lock: while its side leads in total ships and a neutral planet
-// remains (global 18, set by nnbot.vex Observe with LeadLock), enemy planets
-// are not legal targets. It plays through the default path with that mask in
-// the head stage (BeginLocked / ForwardLocked, fLocked).
+// A fourth player (nnwnr.vex, NRNET != ""): the no-reinforce net, of the same
+// architecture (NoReinforceNet is its index once unpacked). It was trained
+// under one rule: a planet it owns is never a legal target, for a launch and
+// for a fleet turned in flight alike (data/bots/rl/model.py noown: token
+// column 2 masks the target logits). It plays through the default path with
+// that mask in the head stage (BeginNoOwn / ForwardNoOwn, fNoOwn).
 //
 // Loading: Init unpacks the first NETS nets (the default player) and then
 // reports Ready. The second and third players' nets are unpacked only once
@@ -57,7 +57,7 @@ var initBlock int
 // layernorm, slope and edge weights, and the floats unpacked so far. Kept
 // apart from the active net's (WF, BF, WLN, ...).
 var uOn bool
-var uPlayer int // whose net: PlayerFull (one of the first NETS), PlayerLimited, PlayerNoCounts, PlayerExpand
+var uPlayer int // whose net: PlayerFull (one of the first NETS), PlayerLimited, PlayerNoCounts, PlayerNoReinforce
 var uWF []float
 var uWP []float
 var uWSC []float
@@ -69,10 +69,10 @@ var uRel []float
 // the second and third players' nets: asked for, and their index once unpacked
 var wantLimited bool
 var wantNoCounts bool
-var wantExpand bool
+var wantNoReinforce bool
 var limIdx = -1
 var ncIdx = -1
-var exIdx = -1
+var nrIdx = -1
 
 // every net's unpacked weights, [0] = main, [1] = opening (if any)
 var netWF [][]float
@@ -144,20 +144,20 @@ func NoCountsNet() int {
 	return ncIdx
 }
 
-// HasExpand reports whether this build carries the expansion-first net.
-func HasExpand() bool {
-	return EXNET != ""
+// HasNoReinforce reports whether this build carries the no-reinforce net.
+func HasNoReinforce() bool {
+	return NRNET != ""
 }
 
-// ExpandNet is the expansion-first net's index for Use, -1 if there is none
+// NoReinforceNet is the no-reinforce net's index for Use, -1 if there is none
 // or it is not unpacked yet (Want asks for it).
-func ExpandNet() int {
-	return exIdx
+func NoReinforceNet() int {
+	return nrIdx
 }
 
-// ExpandName is the expansion-first net's name ("" if there is none).
-func ExpandName() string {
-	return EXNET
+// NoReinforceName is the no-reinforce net's name ("" if there is none).
+func NoReinforceName() string {
+	return NRNET
 }
 
 // Want asks for a player's net (PlayerLimited or PlayerNoCounts; the default
@@ -170,8 +170,8 @@ func Want(player int) {
 	if player == PlayerNoCounts && NSNET != "" {
 		wantNoCounts = true
 	}
-	if player == PlayerExpand && EXNET != "" {
-		wantExpand = true
+	if player == PlayerNoReinforce && NRNET != "" {
+		wantNoReinforce = true
 	}
 }
 
@@ -183,8 +183,8 @@ func Loaded(player int) bool {
 	if player == PlayerNoCounts {
 		return ncIdx >= 0
 	}
-	if player == PlayerExpand {
-		return exIdx >= 0
+	if player == PlayerNoReinforce {
+		return nrIdx >= 0
 	}
 	return ready
 }
@@ -298,10 +298,10 @@ func nextNet() bool {
 		// the no-ship-counts net (nnwns.vex, the same layer table)
 		uPlayer = PlayerNoCounts
 		uWP, uWSC, uWB, uLN, uSlope, uRel = WPN, WSCN, WBN, WLNN, WSLOPEN, WRELN
-	} else if wantExpand && exIdx < 0 {
-		// the expansion-first net (nnwex.vex, the same layer table)
-		uPlayer = PlayerExpand
-		uWP, uWSC, uWB, uLN, uSlope, uRel = WPX, WSCX, WBX, WLNX, WSLOPEX, WRELX
+	} else if wantNoReinforce && nrIdx < 0 {
+		// the no-reinforce net (nnwnr.vex, the same layer table)
+		uPlayer = PlayerNoReinforce
+		uWP, uWSC, uWB, uLN, uSlope, uRel = WPR, WSCR, WBR, WLNR, WSLOPER, WRELR
 	} else {
 		return false
 	}
@@ -380,10 +380,10 @@ func Unload() {
 	gridOne = []float{}
 	wantLimited = false
 	wantNoCounts = false
-	wantExpand = false
+	wantNoReinforce = false
 	limIdx = -1
 	ncIdx = -1
-	exIdx = -1
+	nrIdx = -1
 	Active = 0
 	initLayer = 0
 	initBlock = 0
@@ -404,8 +404,8 @@ func finishNet() {
 		limIdx = k
 	} else if uPlayer == PlayerNoCounts {
 		ncIdx = k
-	} else if uPlayer == PlayerExpand {
-		exIdx = k
+	} else if uPlayer == PlayerNoReinforce {
+		nrIdx = k
 	} else {
 		if len(netWF) == NETS {
 			Use(0)
@@ -511,7 +511,8 @@ func layernormInto(l int, y, x []float, T int) {
 
 // ------------------------------------------------------------------ forward
 // Input: P planets and F fleets as token features (TF each, planets first),
-// fleet target planet slots (-1 none), selectable flags, 10 global features.
+// fleet target planet slots (-1 none), selectable flags, the global features
+// (GF of them; a shorter list is padded with zeros).
 // MarginHold picks the target as: hold only when the hold probability is at
 // least 1/2, else the most likely planet. Plain argmax over planets + hold
 // held forever when the net's wish to act was split over many planets (hold
@@ -568,14 +569,14 @@ var EX []float
 // Forward runs a whole pass at once (the parity test); the game runs it in
 // stages (Begin / Step): fwdPrep, one fwdLayer per layer, then fwdHeads.
 func Forward(P, F int, tok []float, ftgt []float, selok []float, glob []float) Result {
-	fLocked = false
+	fNoOwn = false
 	return forward(P, F, tok, ftgt, selok, glob)
 }
 
-// ForwardLocked is Forward for the expansion-first player: enemy planets are
-// not targets while global 18 (its lock) is on.
-func ForwardLocked(P, F int, tok []float, ftgt []float, selok []float, glob []float) Result {
-	fLocked = true
+// ForwardNoOwn is Forward for the no-reinforce player: its own planets are
+// never targets.
+func ForwardNoOwn(P, F int, tok []float, ftgt []float, selok []float, glob []float) Result {
+	fNoOwn = true
 	fTok, fGlob = tok, glob
 	return forward(P, F, tok, ftgt, selok, glob)
 }
@@ -729,10 +730,11 @@ func fwdHeads(P, F int, ftgt []float, selok []float) Result {
 	gelu(hh)
 	ho := scratch(5, 4)
 	linear(kh+3, ho, hh, 1)
-	if fLocked && len(fGlob) > 18 && fGlob[18] > 0.5 {
-		// the expansion-first player under its lock: no enemy planet is a target
+	if fNoOwn {
+		// the no-reinforce player: no planet of its own is a target (model.py
+		// noown: token column 2 > 0.5, masked before the choice and the hold rule)
 		for p := 0; p < P; p++ {
-			if fTok[p*TF+3] > 0.5 {
+			if fTok[p*TF+2] > 0.5 {
 				to[p*4] = TunMasked
 			}
 		}
@@ -824,7 +826,8 @@ func fwdHeads(P, F int, ftgt []float, selok []float) Result {
 // after the target, ONE choice among the sources that are legal for it and
 // "none" (logit 0), and "none" is no command; then the percent as usual.
 
-// TunMasked is the logit Result.Tl shows for a target nobody may send to.
+// TunMasked is the logit Result.Tl shows for a target nobody may send to (the
+// limited net) and for a planet of its own (the no-reinforce net).
 const TunMasked = -1e9
 
 var LEG []float  // P x P: LEG[s*P+t] = 1, planet s may send straight to planet t
@@ -1056,18 +1059,18 @@ func Begin(P, F int, tok []float, ftgt []float, selok []float, glob []float) {
 	fP, fF, fTok, fFtgt, fSelok, fGlob = P, F, tok, ftgt, selok, glob
 	fStage = 0
 	fLimited = false
-	fLocked = false
+	fNoOwn = false
 }
 
-// BeginLocked is Begin for the expansion-first player (see ForwardLocked). The
-// caller points the pass at its net first (Use(ExpandNet())).
-func BeginLocked(P, F int, tok []float, ftgt []float, selok []float, glob []float) {
+// BeginNoOwn is Begin for the no-reinforce player (see ForwardNoOwn). The
+// caller points the pass at its net first (Use(NoReinforceNet())).
+func BeginNoOwn(P, F int, tok []float, ftgt []float, selok []float, glob []float) {
 	Begin(P, F, tok, ftgt, selok, glob)
-	fLocked = true
+	fNoOwn = true
 }
 
-// fLocked: the pass in progress is the expansion-first player's.
-var fLocked bool
+// fNoOwn: the pass in progress is the no-reinforce player's.
+var fNoOwn bool
 
 // BeginLimited is Begin for the restricted-hands player: the same stages, with
 // fwdHeadsLimited as the last. The caller points the pass at its net first

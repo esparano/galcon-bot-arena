@@ -113,8 +113,8 @@ const (
 	EnableBridgeUI = true
 )
 
-const NetTip = "WaffleNN av1_s5 (5-copy model soup, TF=73/GF=21, D=96, 2L, 329K): standalone pure-VEX neural net (~2125 Elo on 20p, +101 Elo over im7_ctl)."
-const MzText = "PURE VEX (NO BRIDGE): WAFFLENN AV1, GALCONZERO PURE / K4 / 50MS, GEN 8.6 S4 PURE, & HYDRA 8.7D PURE"
+const NetTip = "WaffleNN ce1b (expert iteration, TF=73/GF=33, D=96, 2L, 322K): standalone pure-VEX neural net (~2233 Elo on 20p, +109 Elo over av1_s5; #1 on 48p at 3012 Elo)."
+const MzText = "PURE VEX (NO BRIDGE): WAFFLENN CE1B, GALCONZERO PURE / K4 / 50MS, GEN 8.6 S4 PURE, & HYDRA 8.7D PURE"
 const MzPureTip = "GalconZero v0.7.4 Pure (0-sim raw policy): fastest standalone pure-VEX v6 Entity Transformer (~2-4 ms/move, no bridge)."
 const MzVexTip = "GalconZero v0.7.4 K4: standalone pure-VEX v6 Entity Transformer + 1-tick K=4 value-head reranker + opponent reply (~7-14 ms/move, no bridge)."
 const Mz50msTip = "GalconZero v0.7.4 50ms (S=14 MCTS): standalone pure-VEX simultaneous 14-sim Sampled Gumbel MCTS (K=4, m=4, c_scale=0.5, ~35-49 ms/move staged across frames, ~2308 Elo on 20p, no bridge)."
@@ -205,7 +205,7 @@ func menuSides(blue bool) []int {
 func SideName(side int) string {
 	switch side {
 	case SideNet:
-		return "wafflenn av1"
+		return "wafflenn ce1b"
 	case SideWaffle:
 		return "waffle"
 	case SideSparky:
@@ -243,7 +243,7 @@ func SideName(side int) string {
 func SideLabel(side int) string {
 	switch side {
 	case SideNet:
-		return "WAFFLENN AV1"
+		return "WAFFLENN CE1B"
 	case SideWaffle:
 		return "WAFFLE"
 	case SideSparky:
@@ -405,6 +405,22 @@ func sideAPM(red bool) int {
 	return R.BlueAPM
 }
 
+// blueNetAPM and redNetAPM are a side's move rate as the other side's net is
+// told it (nn.SetRates; 0 = not rate-limited: you or a classic bot).
+func blueNetAPM() int {
+	if isRateLimitedSide(R.Blue) || R.TakeOver > 0 {
+		return R.BlueAPM
+	}
+	return 0
+}
+
+func redNetAPM() int {
+	if isRateLimitedSide(R.Red) {
+		return R.RedAPM
+	}
+	return 0
+}
+
 // classicKind is the classic package's bot kind for a side, 0 for none.
 func classicKind(side int) int {
 	if side == SideWaffle {
@@ -564,8 +580,11 @@ func Tick(dt float) {
 		nn.Init(800)
 		if !NNReady && nn.Ready() {
 			NNReady = true
-			println("nnarcade: wafflenn av1_s5 ready")
+			println("nnarcade: wafflenn ce1b ready")
 		}
+	}
+	if R.State == StateGalcon && !R.Paused {
+		nn.TrackOwners()
 	}
 	if !MZReady && MZWanted {
 		MZReady = mznet.Init(2000)
@@ -874,7 +893,7 @@ func playersTab(m *grid.Grid, bestTime float) {
 		notes = append(notes, menuNote(bridgeStatus))
 	}
 	if bestTime > 0 {
-		notes = append(notes, menuNote("BEST WIN AGAINST WAFFLENN AV1: "+FormatSeconds(bestTime)))
+		notes = append(notes, menuNote("BEST WIN AGAINST WAFFLENN CE1B: "+FormatSeconds(bestTime)))
 	}
 	if len(notes) > 0 {
 		for i := range notes {
@@ -1515,6 +1534,7 @@ func startGalcon() {
 	R.TakeOver = 0
 	nn.Cancel()
 	nn.NewMatch()
+	nn.SetClock(LimitSecs())
 	mznet.Cancel()
 	gen86soup4.Reset()
 	gen87dsoup3.Reset()
@@ -2050,12 +2070,14 @@ func tickGalcon() {
 			if !nn.Busy() && R.WantBot {
 				R.WantBot = false
 				nn.Mirror = MirrorBot
+				nn.SetRates(R.RedAPM, blueNetAPM())
 				nn.StartAs(int(Bot), R.T-R.Start, redPlayer())
 				netForBot = true
 			}
 			if !nn.Busy() && R.WantPlayer {
 				R.WantPlayer = false
 				nn.Mirror = MirrorPlayer
+				nn.SetRates(R.BlueAPM, redNetAPM())
 				nn.StartAs(int(Player), R.T-R.Start, bluePlayer())
 				netForBot = false
 			}

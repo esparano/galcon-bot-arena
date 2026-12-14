@@ -42,6 +42,105 @@ func SetMap(w, h float) {
 var ScaleX = 1.0
 var ScaleY = 1.0
 
+// MapRescale: Observe applies that rescaling. It is for the nets trained on
+// fixed-size maps only (the limited and the no-counts net; StartAs turns it
+// on for their moves). The default net and the no-reinforce net (ce1b,
+// nore1b: the dv1 lineage, galcon_env_c37.dll) trained on maps scaled 0.5 to
+// 2 times with the inputs as they are, so they read every map unscaled, as
+// their simulator showed it.
+var MapRescale = false
+
+// FleetRel: with more than MAXF fleets on the board the fleet slots go to the
+// MAXF most relevant fleets of either side (fleetsByRelevance; GALCON_FSEL=rel
+// of galcon_env_c36.dll on, which the default and the no-reinforce net trained
+// with) instead of the first MAXF in slot order (own first, so enemy fleets
+// are the first to go: the limited and the no-counts net). StartAs sets it
+// per player; nothing differs while the fleets fit.
+var FleetRel = true
+
+// The move rates and the clock (globals 28..32, galcon_env_c34.dll and
+// galcon_env_c37.dll on; read by nets with GF >= 33).
+// RateMe / RateOther: the move interval of the seat that observes and of the
+// other seat in 0.25 s ticks (1 = full speed, 8 = one move in 2 s): globals
+// 28 / 29 are log2(ticks) / 3. Set them before a move (SetRates).
+// ClockLimit: the match's time limit in seconds when the players are shown a
+// clock, 0 = none: global 30 = 1, 31 = time left / 180 s, 32 = time left /
+// 30 s (each at most 1). In the simulator the game is decided on production
+// at the limit, as the room does.
+var RateMe = 1.0
+var RateOther = 1.0
+var ClockLimit = 0.0
+
+// rateTicks: the move interval in ticks of a seat held to apm moves a minute
+// (the room's APM handicap): 240 / apm, and 1 for 240 or more (or 0 = not
+// limited: a human or a classic bot).
+func rateTicks(apm int) float {
+	if apm <= 0 || apm >= 240 {
+		return 1
+	}
+	return 240 / float(apm)
+}
+
+// SetRates sets the move rates of the seat about to move (myAPM) and of the
+// other seat (otherAPM), in moves a minute; 0 or 240 and above = full speed.
+func SetRates(myAPM, otherAPM int) {
+	RateMe = rateTicks(myAPM)
+	RateOther = rateTicks(otherAPM)
+}
+
+// SetClock sets the match's time limit in seconds, 0 = no limit (no clock).
+func SetClock(limit float) {
+	ClockLimit = max(0, limit)
+}
+
+// log2 of x >= 1, exact for powers of two.
+func log2(x float) float {
+	k := 0.0
+	for x >= 2 {
+		x = x / 2
+		k++
+	}
+	return k + log(x)/log(2)
+}
+
+// fleetsByRelevance marks the MAXF fleets that keep a slot when there are
+// more (fleet_slots in data/bots/rl/galcon_env.cpp with GALCON_FSEL=rel): the
+// highest ships / (40 + distance from the fleet to the edge of the nearest
+// planet of the other player), the lower fleet first among equals. keep[q] =
+// 1 for those. Positions are sim coordinates (planets pX + OX).
+func fleetsByRelevance(P, nf int, pX, pY, pRad, pMine, pNeut, fX, fY, fShips, fMine []float, keep []float) {
+	sc := make([]float, nf)
+	for q := 0; q < nf; q++ {
+		best := 1e9
+		for i := 0; i < P; i++ {
+			if pNeut[i] != 0 || (pMine[i] != 0) == (fMine[q] != 0) {
+				continue
+			}
+			dx := (pX[i] + OX) - fX[q]
+			dy := (pY[i] + OY) - fY[q]
+			best = min(best, max(0, sqrt(dx*dx+dy*dy)-pRad[i]))
+		}
+		if best > 1e8 {
+			best = 0
+		}
+		sc[q] = fShips[q] / (40 + best)
+		keep[q] = 0
+	}
+	// the MAXF best, one at a time: the highest score, the lowest index among equals
+	for k := 0; k < MAXF; k++ {
+		b := -1
+		for q := 0; q < nf; q++ {
+			if keep[q] == 0 && (b < 0 || sc[q] > sc[b]) {
+				b = q
+			}
+		}
+		if b < 0 {
+			break
+		}
+		keep[b] = 1
+	}
+}
+
 func SetMapScale(sx, sy float) {
 	ScaleX = 1.0
 	ScaleY = 1.0
@@ -54,7 +153,7 @@ func SetMapScale(sx, sy float) {
 }
 
 func rescaleMap() {
-	if ScaleX == 1 && ScaleY == 1 {
+	if !MapRescale || (ScaleX == 1 && ScaleY == 1) {
 		return
 	}
 	n := obsP + obsF
@@ -407,9 +506,6 @@ const NGRID = 81   // the 0.25 s time grid, 0..20 s
 // gapsDone: this Observe has filled the gap-time matrices (rbuf 0: planet to planet, rbuf 1:
 // fleet to planet).
 var gapsDone bool
-
-// LeadLock: glob 18 is the expansion-first net's lock (see Observe). Set by StartAs.
-var LeadLock bool
 
 // Lost-planet bookkeeping for glob 18: trackLost[user] = that user has had a planet change
 // owner this match. Track reads the owners; Observe calls it, and a host that calls it every
@@ -953,13 +1049,24 @@ func Observe(me int, t float) {
 		}
 	}
 
-	// fleet slots: own first, then enemy, each by item number
+	// fleet slots: own first, then enemy, each by item number; when there are
+	// more fleets than slots, the first MAXF of that order, or (FleetRel) the
+	// MAXF most relevant in that order
 	F := 0
 	pick := make([]float, 0, MAXF)
+	byRel := FleetRel && nf > MAXF
+	var keepF []float
+	if byRel {
+		keepF = make([]float, nf)
+		fleetsByRelevance(P, nf, pX, pY, pRad, pMine, pNeut, fX, fY, fShips, fMine, keepF)
+	}
 	for pass := 0; pass < 2; pass++ {
 		for k := 0; k < nf; k++ {
 			mine := fMine[k] != 0
 			if (pass == 0) != mine {
+				continue
+			}
+			if byRel && keepF[k] == 0 {
 				continue
 			}
 			if len(pick) < MAXF {
@@ -969,16 +1076,21 @@ func Observe(me int, t float) {
 	}
 	F = len(pick)
 
-	// nearest own and nearest enemy planet: each pair's distance once
+	// nearest own and nearest enemy planet: each pair's distance once (and the
+	// largest of them all, global 27)
 	dmy := make([]float, P)
 	den := make([]float, P)
 	for i := 0; i < P; i++ {
 		dmy[i] = 1e9
 		den[i] = 1e9
 	}
+	dmaxP := 0.0
 	for i := 0; i < P; i++ {
 		for j := i + 1; j < P; j++ {
 			d := sqrt((pX[j]-pX[i])*(pX[j]-pX[i]) + (pY[j]-pY[i])*(pY[j]-pY[i]))
+			if d > dmaxP {
+				dmaxP = d
+			}
 			if pMine[j] != 0 {
 				dmy[i] = min(dmy[i], d)
 			} else if pNeut[j] == 0 {
@@ -1435,7 +1547,51 @@ func Observe(me int, t float) {
 			gapTimes(P, nf, pX, pY, pRad, fX, fY)
 		}
 		growCols(P, nf, rbuf(0, P*P), rbuf(1, nf*P), rel, pShips, pProd, inc0, inc1, eta0, eta1, fShips, fMine, fTgt)
-		obsGlob = make([]float, 21)
+		ng := 21
+		if GF > ng {
+			ng = GF
+		}
+		obsGlob = make([]float, ng)
+		if ng >= 33 {
+			// globals 21..32 (observe_one in data/bots/rl/galcon_env.cpp: the c33, c34 and c37
+			// globals; read by the nets with GF 33, zero weights in the others):
+			// 21 / 22 my / enemy ships on planets / 500, 23 / 24 the share of my / enemy ships in
+			// flight, 25 / 26 width / height of the planets' bounding box / the training field,
+			// 27 the largest planet distance / the training width; 28 / 29 my / the other seat's
+			// move interval; 30..32 the clock, when the match has one.
+			gnd0, gnd1 := 0.0, 0.0
+			x0, y0, x1, y1 := 1e9, 1e9, -1e9, -1e9
+			for i := 0; i < P; i++ {
+				if pMine[i] != 0 {
+					gnd0 += pShips[i]
+				} else if pNeut[i] == 0 {
+					gnd1 += pShips[i]
+				}
+				x := pX[i] + OX
+				y := pY[i] + OY
+				x0 = min(x0, x)
+				x1 = max(x1, x)
+				y0 = min(y0, y)
+				y1 = max(y1, y)
+			}
+			obsGlob[21] = gnd0 / 500
+			obsGlob[22] = gnd1 / 500
+			obsGlob[23] = (myShips - gnd0) / (myShips + 1)
+			obsGlob[24] = (enShips - gnd1) / (enShips + 1)
+			if P > 0 {
+				obsGlob[25] = (x1 - x0) / MAPW
+				obsGlob[26] = (y1 - y0) / MAPH
+				obsGlob[27] = dmaxP / MAPW
+			}
+			obsGlob[28] = log2(max(1, RateMe)) / 3
+			obsGlob[29] = log2(max(1, RateOther)) / 3
+			if ClockLimit > 0 {
+				rem := max(0, ClockLimit-t)
+				obsGlob[30] = 1
+				obsGlob[31] = min(rem, 180) / 180
+				obsGlob[32] = min(rem, 30) / 30
+			}
+		}
 		obsGlob[13] = growG[0]
 		obsGlob[14] = growG[1]
 		obsGlob[15] = growG[2]
@@ -1443,17 +1599,10 @@ func Observe(me int, t float) {
 		obsGlob[17] = growG[4]
 		obsGlob[19] = growG[5]
 		obsGlob[20] = growG[6]
-		// the attack lock (glob 18). The nets were trained with it on while the seat has lost no
-		// planet and a neutral remains; the expansion-first net (LeadLock) with it on while the seat
-		// leads in total ships and a neutral remains, and under it that net may not target enemy planets.
-		if anyn {
-			if LeadLock {
-				if myShips > enShips {
-					obsGlob[18] = 1
-				}
-			} else if !trackLost[me] {
-				obsGlob[18] = 1
-			}
+		// the attack lock (glob 18): on, as the nets were trained with it, while the seat has lost
+		// no planet and a neutral remains. (No net in this build is held to it: it is an input.)
+		if anyn && !trackLost[me] {
+			obsGlob[18] = 1
 		}
 	} else {
 		obsGlob = make([]float, 10)
@@ -1484,15 +1633,23 @@ func Observe(me int, t float) {
 // command, no redirects, tunnel only. PlayerNoCounts is the no-ship-counts net
 // (nnwns.vex): the default player's path, observation and apply, on that net's
 // weights, whose first layer ignores every ship-count column. A room can so
-// seat any of them on each side. PlayerExpand is the expansion-first net
-// (nnwex.vex): the default path on its weights, with its lock in global 18
-// and enemy planets masked as targets while it is on.
+// seat any of them on each side. PlayerNoReinforce is the no-reinforce net
+// (nnwnr.vex): the default path on its weights, with its own planets masked
+// as targets (it never sends ships to a planet it owns, and never turns a
+// fleet towards one).
 const (
-	PlayerFull     = 0
-	PlayerLimited  = 1
-	PlayerNoCounts = 2
-	PlayerExpand   = 3
+	PlayerFull        = 0
+	PlayerLimited     = 1
+	PlayerNoCounts    = 2
+	PlayerNoReinforce = 3
 )
+
+// wideTrained: the player's net is of the dv1 lineage (galcon_env_c37.dll:
+// maps of many sizes read unscaled, fleet slots by relevance): the default
+// net and the no-reinforce net. The limited and the no-counts net are not.
+func wideTrained(player int) bool {
+	return player == PlayerFull || player == PlayerNoReinforce
+}
 
 var moveMe int
 var moving bool
@@ -1511,8 +1668,8 @@ func Start(me int, t float) bool {
 	return StartAs(me, t, PlayerFull)
 }
 
-// StartAs is Start for the given player (PlayerFull, PlayerLimited or
-// PlayerNoCounts); false also when the build has no such player, or its net
+// StartAs is Start for the given player (PlayerFull, PlayerLimited,
+// PlayerNoCounts or PlayerNoReinforce); false also when the build has no such player, or its net
 // is not unpacked yet: it is then asked for (Want), and the caller's next
 // Init calls unpack it.
 func StartAs(me int, t float, player int) bool {
@@ -1527,8 +1684,8 @@ func StartAs(me int, t float, player int) bool {
 		Want(PlayerNoCounts)
 		return false
 	}
-	if player == PlayerExpand && ExpandNet() < 0 {
-		Want(PlayerExpand)
+	if player == PlayerNoReinforce && NoReinforceNet() < 0 {
+		Want(PlayerNoReinforce)
 		return false
 	}
 	// with no planets left the game is lost: let the last fleets land rather
@@ -1543,18 +1700,20 @@ func StartAs(me int, t float, player int) bool {
 	if !owns {
 		return false
 	}
-	LeadLock = player == PlayerExpand // its lock: glob 18 = leads in ships and a neutral remains
+	// the observation as the player's net trained with it: see MapRescale, FleetRel
+	wide := wideTrained(player)
+	MapRescale, FleetRel = !wide, wide
 	Observe(me, t)
-	LeadLock = false
+	MapRescale, FleetRel = false, true
 	if obsP == 0 {
 		return false
 	}
-	if player == PlayerExpand {
-		// the default pass and apply on the expansion-first net's weights, enemy
-		// planets masked as targets while its lock is on
-		Use(ExpandNet())
-		BeginLocked(obsP, obsF, obsTok, obsFtgt, obsSelok, obsGlob)
-		moveMe, moving, movePlayer = me, true, PlayerExpand
+	if player == PlayerNoReinforce {
+		// the default pass and apply on the no-reinforce net's weights, its own
+		// planets masked as targets
+		Use(NoReinforceNet())
+		BeginNoOwn(obsP, obsF, obsTok, obsFtgt, obsSelok, obsGlob)
+		moveMe, moving, movePlayer = me, true, PlayerNoReinforce
 		return true
 	}
 	if player == PlayerLimited {
@@ -1601,6 +1760,10 @@ func Advance(budget int) bool {
 			moving = false
 			if movePlayer == PlayerLimited {
 				Applied = applyLimited(moveMe, Res)
+			} else if movePlayer == PlayerNoReinforce && Res.Tgt >= 0 && galcon.Items[galcon.ID(slotN[int(Res.Tgt)])].Owner == galcon.ID(moveMe) {
+				// the no-reinforce player: the target was not its own when it looked,
+				// but is by now (a fleet of its own landed while the pass ran): no command
+				Applied = 0
 			} else {
 				Applied = apply(moveMe, Res)
 			}

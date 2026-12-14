@@ -1,6 +1,6 @@
 package nn
 
-// Standalone single-net stubs for wafflenn_av1_s5 (main net only).
+// Standalone single-net stubs for wafflenn_ce1b (main net only).
 const NETS = 1
 const SWAPT = 0.0
 var WSC2 = []float{}
@@ -27,10 +27,10 @@ var WSLOPEN = []float{}
 var WRELN = []float{}
 var WPN = []float{}
 
-const EXNET = ""
-var WSCX = []float{}
-var WBX = []float{}
-var WLNX = []float{}
-var WSLOPEX = []float{}
-var WRELX = []float{}
-var WPX = []float{}
+const NRNET = ""
+var WSCR = []float{}
+var WBR = []float{}
+var WLNR = []float{}
+var WSLOPER = []float{}
+var WRELR = []float{}
+var WPR = []float{}

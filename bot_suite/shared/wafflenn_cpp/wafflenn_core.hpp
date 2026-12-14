@@ -4,6 +4,8 @@
 //   - wafflenn_im7_ctl (TF=38, GF=10, D=96, HEADS=4, LAYERS=2)
 //   - wafflenn_av1_s5  (TF=73, GF=21, D=96, HEADS=4, LAYERS=2)
 //   - wafflenn_expand1 (TF=73, GF=21, D=96, HEADS=4, LAYERS=2, locked=true)
+//   - wafflenn_ce1b    (TF=73, GF=33, D=96, HEADS=4, LAYERS=2, fleet_rel=true)
+//   - wafflenn_nore1b  (TF=73, GF=33, D=96, HEADS=4, LAYERS=2, fleet_rel=true, no_own=true)
 //
 // Zero external dependencies. Directly loads Waffle's int8-packed `nnw.vex`
 // weights (and optional variant file like `nnwex.vex`) and executes the exact
@@ -308,7 +310,8 @@ public:
         const uint8_t* selok,// [P + F]
         const float* glob,  // [GF]
         bool margin_hold = true,
-        bool locked = false
+        bool locked = false,
+        bool no_own = false
     ) const {
         const int tn = P + F;
         const int T = 1 + tn;
@@ -452,6 +455,9 @@ public:
         for (int p = 0; p < P; ++p) {
             float v = to[static_cast<size_t>(p) * tgt1.nout];
             if (apply_lock && tok[static_cast<size_t>(p) * tf + 3] > 0.5f) {
+                v = -1e9f;
+            }
+            if (no_own && tok[static_cast<size_t>(p) * tf + 2] > 0.5f) {
                 v = -1e9f;
             }
             res.target_logits[p] = v;

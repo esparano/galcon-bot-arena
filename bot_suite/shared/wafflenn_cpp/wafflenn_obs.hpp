@@ -2,6 +2,7 @@
 // Standalone C++17 observation builder for Waffle's Galcon Transformer bots:
 //   - TF=38, GF=10 (im5_ctl, im7_ctl): arrival horizons + Dijkstra fleet reach
 //   - TF=73, GF=21 (av1_s5, expand1): + growCols 81-point grid + Track() lost-planet
+//   - TF=73, GF=33 (ce1b, nore1b): + 12 globals (ground/inflight, bbox, dmaxP, rates, clock) + fleetsByRelevance
 //
 // Exact port of `galcon_nn_mod/nn/nnbot.vex` and `galcon_bot_arena/bots/wafflenn/bot.py`.
 // Zero external dependencies.
@@ -132,6 +133,38 @@ public:
         return track_lost_;
     }
 
+    static std::vector<uint8_t> fleets_by_relevance(
+        int P, int nf,
+        const std::vector<double>& px, const std::vector<double>& py,
+        const std::vector<double>& p_rad, const std::vector<int>& p_rel,
+        const std::vector<double>& f_x, const std::vector<double>& f_y,
+        const std::vector<double>& f_ships, const std::vector<int>& f_mine
+    ) {
+        std::vector<double> sc(static_cast<size_t>(nf), 0.0);
+        for (int q = 0; q < nf; ++q) {
+            double best = 1e9;
+            int opp_rel = f_mine[q] ? 1 : 0;
+            for (int i = 0; i < P; ++i) {
+                if (p_rel[i] != opp_rel) continue;
+                double d = std::hypot(px[i] - f_x[q], py[i] - f_y[q]) - p_rad[i];
+                if (d < 0.0) d = 0.0;
+                if (d < best) best = d;
+            }
+            if (best > 1e8) best = 0.0;
+            sc[q] = f_ships[q] / (40.0 + best);
+        }
+        std::vector<uint8_t> keep(static_cast<size_t>(nf), 0);
+        for (int k = 0; k < kMaxF; ++k) {
+            int b = -1;
+            for (int q = 0; q < nf; ++q) {
+                if (!keep[q] && (b < 0 || sc[q] > sc[b])) b = q;
+            }
+            if (b < 0) break;
+            keep[b] = 1;
+        }
+        return keep;
+    }
+
     Observation observe(
         const Model& model,
         const PlanetInput* planets_in, int n_planets,
@@ -139,7 +172,11 @@ public:
         double width, double height, double speed, double match_t,
         int32_t player, bool allow_redirect,
         int mirror_override = -1, // -1 = auto, 0 = false, 1 = true
-        bool locked = false
+        bool locked = false,
+        int fleet_rel_override = -1, // -1 = auto (gf >= 33), 0 = false, 1 = true
+        double rate_me = 1.0,
+        double rate_other = 1.0,
+        double clock_limit = 0.0
     ) {
         Observation obs;
         (void)height;
@@ -239,13 +276,16 @@ public:
             }
         }
         bool any_neut = false;
+        double gnd0 = 0.0, gnd1 = 0.0;
         for (int i = 0; i < P; ++i) {
             if (p_rel[i] == 0) {
                 my_ships += p_ships[i];
+                gnd0 += p_ships[i];
                 my_prod += p_prod[i];
                 my_n += 1.0;
             } else if (p_rel[i] == 1) {
                 en_ships += p_ships[i];
+                gnd1 += p_ships[i];
                 en_prod += p_prod[i];
                 en_n += 1.0;
             } else {
@@ -253,12 +293,19 @@ public:
             }
         }
 
-        // Fleet slots: own first, then enemy, each by item id
+        // Fleet slots: own first, then enemy, each by item id (or top kMaxF by relevance)
+        bool use_rel = (fleet_rel_override < 0) ? (model.gf >= 33) : (fleet_rel_override != 0);
+        bool by_rel = use_rel && nf > kMaxF;
+        std::vector<uint8_t> keep_f;
+        if (by_rel) {
+            keep_f = fleets_by_relevance(P, nf, px, py, p_rad, p_rel, f_x, f_y, f_ships, f_mine);
+        }
         std::vector<int> pick;
         pick.reserve(kMaxF);
         for (int pass = 0; pass < 2; ++pass) {
             for (int k = 0; k < nf; ++k) {
                 if ((pass == 0) != (f_mine[k] != 0)) continue;
+                if (by_rel && !keep_f[k]) continue;
                 if (static_cast<int>(pick.size()) < kMaxF) pick.push_back(k);
             }
         }
@@ -266,12 +313,14 @@ public:
         obs.F = F;
         obs.fleet_ids.resize(F);
 
-        // Pairwise planet distances + nearest own/enemy
+        // Pairwise planet distances + nearest own/enemy + max pairwise distance
         std::vector<double> p_dist(static_cast<size_t>(P) * P, 0.0);
         std::vector<double> dmy(P, 1e9), den(P, 1e9);
+        double dmax_p = 0.0;
         for (int i = 0; i < P; ++i) {
             for (int j = i + 1; j < P; ++j) {
                 double d = std::hypot(px[j] - px[i], py[j] - py[i]);
+                if (d > dmax_p) dmax_p = d;
                 p_dist[static_cast<size_t>(i) * P + j] = d;
                 p_dist[static_cast<size_t>(j) * P + i] = d;
                 if (p_rel[j] == 0 && d < dmy[i]) dmy[i] = d;
@@ -465,10 +514,37 @@ public:
             }
         }
 
-        // Growth / capture grid columns 47..72 + 21 globals (TF >= 73, av1_s5 / expand1)
+        // Growth / capture grid columns 47..72 + 21/33 globals (TF >= 73, av1_s5 / expand1 / ce1b / nore1b)
         if (TF >= 73) {
             bool lost_planet = track_lost_planet(pl, player, match_t);
-            obs.glob.assign(21, 0.0f);
+            int ng = std::max(21, model.gf);
+            obs.glob.assign(static_cast<size_t>(ng), 0.0f);
+            if (ng >= 33) {
+                double x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+                for (int i = 0; i < P; ++i) {
+                    if (px[i] < x0) x0 = px[i];
+                    if (px[i] > x1) x1 = px[i];
+                    if (py[i] < y0) y0 = py[i];
+                    if (py[i] > y1) y1 = py[i];
+                }
+                obs.glob[21] = static_cast<float>(gnd0 / 500.0);
+                obs.glob[22] = static_cast<float>(gnd1 / 500.0);
+                obs.glob[23] = static_cast<float>((my_ships - gnd0) / (my_ships + 1.0));
+                obs.glob[24] = static_cast<float>((en_ships - gnd1) / (en_ships + 1.0));
+                if (P > 0) {
+                    obs.glob[25] = static_cast<float>((x1 - x0) / kMapW);
+                    obs.glob[26] = static_cast<float>((y1 - y0) / kMapH);
+                    obs.glob[27] = static_cast<float>(dmax_p / kMapW);
+                }
+                obs.glob[28] = static_cast<float>(std::log2(std::max(1.0, rate_me)) / 3.0);
+                obs.glob[29] = static_cast<float>(std::log2(std::max(1.0, rate_other)) / 3.0);
+                if (clock_limit > 0.0) {
+                    double rem = std::max(0.0, clock_limit - match_t);
+                    obs.glob[30] = 1.0f;
+                    obs.glob[31] = static_cast<float>(std::min(rem, 180.0) / 180.0);
+                    obs.glob[32] = static_cast<float>(std::min(rem, 30.0) / 30.0);
+                }
+            }
             compute_grow_cols(
                 P, nf, TF, G, FG, p_rel, p_ships, p_prod,
                 inc0, inc1, eta0, eta1, f_ships, f_mine, f_tgt,
@@ -507,7 +583,8 @@ public:
         double width, double height, double speed, double match_t,
         int32_t player, bool allow_redirect,
         bool margin_hold = true,
-        bool locked = false
+        bool locked = false,
+        bool no_own = false
     ) {
         bool has_own = false;
         for (int i = 0; i < n_planets; ++i) {
@@ -523,7 +600,7 @@ public:
 
         ForwardResult res = model.forward(
             obs.P, obs.F, obs.tok.data(), obs.ftgt.data(), obs.selok.data(), obs.glob.data(),
-            margin_hold, locked
+            margin_hold, locked, no_own
         );
         if (res.target_slot < 0) return {};
 
@@ -535,6 +612,10 @@ public:
         for (int i = 0; i < n_fleets; ++i) fmap[fleets_in[i].id] = &fleets_in[i];
 
         int32_t tn = obs.planet_ids[res.target_slot];
+        if (no_own) {
+            auto it_t = pmap.find(tn);
+            if (it_t != pmap.end() && it_t->second->owner == player) return {};
+        }
         int32_t pct = res.percent;
         std::vector<OrderOut> orders;
 

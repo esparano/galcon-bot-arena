@@ -37,6 +37,7 @@ WAFFLE_BOTS = [
     "wafflenn_im5_ctl",
     "wafflenn_im7_ctl",
     "wafflenn_av1_s5",
+    "wafflenn_ce1b",
 ]
 
 ALL_BOTS = [
@@ -45,6 +46,7 @@ ALL_BOTS = [
     "wafflenn_im5_ctl",
     "wafflenn_im7_ctl",
     "wafflenn_av1_s5",
+    "wafflenn_ce1b",
     "aclaybrook_gen8_5_lean_v3_pure",
     "aclaybrook_gen8_5_lean_v3_search_v3_clean",
     "aclaybrook_gen8_6_pure",

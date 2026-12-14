@@ -8,6 +8,7 @@ Unified repository of the top 10 Galcon bots, organized under one root with **co
 |---|---|---|---|---|---|
 | `minizero_exp_20p_v6_pcr_deep_boot_wafflenn_iter78400` | Our #1 Best MiniZero Checkpoint (`GalconZero v0.7.4`, **2371.4 ± 21.3 Elo** on `standard20` 50-sim MCTS, `85.0%` vs `wafflenn_av1_s5` across 40 games) | 4L × 80d Fast Bipartite Entity Transformer (`v6` 76ch schema: `v2_core` + `PlanetTimeline` + safe surplus), multi-select + 20-bucket pct + value | Official LibTorch C++ (`minizero_galcon` + `.cfg`, default `<=50ms`: `S=14, K=4, m=4, c_scale=0.5`) | `MiniZeroEntityMCTSPlayer` (simultaneous 2-half-ply + pessimistic FPU, `sims=14, K=4, c_scale=0.5` default `<=50ms` / `sims=50, K=8, c_scale=1.0` / `sims=0` raw) | Pure-VEX `mznet` (`mznet.vex`, `mzbot.vex`, `mzw.vex`, `mznet_test.vex`, `7/7 PASS`, supports `ModePure` ~2–4 ms, `ModeRerank` K=4 ~10–15 ms, and simultaneous `ModeMcts50ms` S=14 ~48 ms) |
 | `minizero_exp_20p_ms_explore_v2_pct_iter346500` | Historical MiniZero v0.5.3 Reference (`2038.22 Elo` on `standard20` MCTS) | 4L × 80d Entity Transformer (`v1` 38ch schema, ~240K params), multi-select + 20-bucket pct + value | Official LibTorch C++ (`minizero_galcon` + `.cfg`) | `MiniZeroEntityMCTSPlayer` (`sims=0` raw / `sims=50` MCTS) | Pure-VEX `mznet` (`mznet.vex`, `mzbot.vex`, `mzw.vex`, `mznet_test.vex`) |
+| `wafflenn_ce1b` | Waffle (`ce1b`, mod `v0.0.54`, expert iteration + wide/multi-size/clock-aware) | 2L × 96d Transformer (`TF=73, GF=33, H=4`), `growCols` 81-pt grid + `Track()` + 12 wide/clock/rate globals + `fleetsByRelevance` | Standalone C++17 (`wafflenn_core.hpp` + `wafflenn_obs.hpp`, 1.01 ms/tick) | `WaffleNNBot` (`weights_ce1b.npz`) | Official VEX (`nn.vex`, `nnbot.vex`, `nnw.vex`, live in `g3_mod/nnarcade`) |
 | `wafflenn_av1_s5` | Waffle (`av1_s5`, mod `v0.0.53-126`, 5-copy model soup) | 2L × 96d Transformer (`TF=73, GF=21, H=4`), `growCols` 81-pt grid + `Track()` | Standalone C++17 (`wafflenn_core.hpp` + `wafflenn_obs.hpp`, 0.95 ms/tick) | `WaffleNNBot` (`weights_av1_s5.npz`) | Official VEX (`nn.vex`, `nnbot.vex`, `nnw.vex`) |
 | `wafflenn_im7_ctl` | Waffle (`im7_ctl`, mod `v0.0.53-126`) | 2L × 96d Transformer (`TF=38, GF=10, H=4`) | Standalone C++17 (`wafflenn_core.hpp` + `wafflenn_obs.hpp`, 0.83 ms/tick) | `WaffleNNBot` (`weights_im7_ctl.npz`) | Official VEX (`nn.vex`, `nnbot.vex`, `nnw.vex`) |
 | `wafflenn_im5_ctl` | Waffle (`im5_ctl`, mod `v0.0.53`) | 2L × 96d Transformer (`TF=38, GF=10, H=4`) | Standalone C++17 (`wafflenn_core.hpp` + `wafflenn_obs.hpp`, 0.88 ms/tick) | `WaffleNNBot` (`weights_im5_ctl.npz`) | Official VEX (`nn.vex`, `nnbot.vex`, `nnw.vex`) |
@@ -29,7 +30,7 @@ All builds and benchmarks run CPU-only (`CUDA_VISIBLE_DEVICES=""`) so they never
 
 ```bash
 # Build all standalone C++17 bot binaries & shared libraries (WaffleNN + Gen 8.5 + Gen 8.6)
-for d in wafflenn_im5_ctl wafflenn_im7_ctl wafflenn_av1_s5 \
+for d in wafflenn_im5_ctl wafflenn_im7_ctl wafflenn_av1_s5 wafflenn_ce1b \
          aclaybrook_gen8_5_lean_v3_pure aclaybrook_gen8_5_lean_v3_search_v3_clean \
          aclaybrook_gen8_6_pure aclaybrook_gen8_6_search_v3 aclaybrook_gen8_6_mcts_v4; do
   make -C bot_suite/$d/cpp all
@@ -50,6 +51,7 @@ Modes:
 | Full Bot ID | C++17 ↔ Python Parity | VEX ↔ Python Parity | Python 1T CPU | C++17 1T CPU | Speedup | Paired Game Parity (vs `waffle`) |
 |---|---|---|---:|---:|---:|---|
 | `minizero_exp_20p_v6_pcr_deep_boot_wafflenn_iter78400` | `minizero_galcon` (`S=14, K=4, c=0.5`) | `mznet_test.vex`: `6/6 PASS` | — | ~45 ms (14-sim) | — | Verified exact in C++ & VEX |
+| `wafflenn_ce1b` | `max_logit_diff = 1.05e-5`, `0` mismatches | `max_logit_diff = 9.54e-6` | 4.56 ms | **1.01 ms** | **4.51×** | **0/358** diverged (`wins py=5/5, cpp=5/5`) |
 | `wafflenn_av1_s5` | `max_logit_diff = 1.62e-5`, `0` mismatches | `max_logit_diff = 5.48e-6` | 4.03 ms | **0.95 ms** | **4.22×** | **0/155** diverged (`wins py=3/3, cpp=3/3`) |
 | `wafflenn_im7_ctl` | `max_logit_diff = 6.68e-6`, `0` mismatches | `max_logit_diff = 6.68e-6` | 2.71 ms | **0.83 ms** | **3.27×** | **0/203** diverged (`wins py=3/3, cpp=3/3`) |
 | `wafflenn_im5_ctl` | `max_logit_diff = 1.14e-5`, `0` mismatches | `max_logit_diff = 5.48e-6` | 3.09 ms | **0.88 ms** | **3.49×** | **0/184** diverged (`wins py=3/3, cpp=3/3`) |
@@ -71,11 +73,12 @@ Modes:
 
 | Full Bot ID | Canonical Ladder ID | `6p` Elo | `16p` Elo | `20p` Elo | `26p` Elo | `48p` Elo |
 |---|---|---:|---:|---:|---:|---:|
-| `minizero_exp_20p_v6_pcr_deep_boot_wafflenn_iter78400` (50-sim MCTS) | `bot:gz_0.7.4_mcts50` | **1459.0 ± 24.8** | 1993.8 ± 31.0 | **2371.4 ± 21.3** | 2649.2 ± 32.4 | **2927.4 ± 47.5** |
+| `minizero_exp_20p_v6_pcr_deep_boot_wafflenn_iter78400` (50-sim MCTS) | `bot:gz_0.7.4_mcts50` | **1459.0 ± 24.8** | 1993.8 ± 31.0 | **2371.4 ± 21.3** | 2649.2 ± 32.4 | 2927.4 ± 47.5 |
 | `aclaybrook_gen8_7d_soup3_mcts_v4` (`7ceeeb0`, `b5+b6+b7` Hydra) | `bot:gen8_7d_soup3_mcts` | 1318.8 ± 22.5 | **2080.3 ± 32.5** | 2355.1 ± 21.0 | **2673.6 ± 32.9** | — |
 | `aclaybrook_gen8_7d_soup3_search_v3` (`7ceeeb0`, `b5+b6+b7` Hydra) | `bot:gen8_7d_soup3_search` | 1281.5 ± 22.5 | 2056.1 ± 31.9 | 2335.2 ± 20.7 | **2673.6 ± 32.9** | — |
 | `minizero_exp_20p_v6_pcr_deep_boot_wafflenn_iter78400` (`<=50ms` MCTS) | `bot:gz_0.7.4_50ms` | 1351.6 ± 22.7 | 1946.2 ± 30.9 | 2308.1 ± 20.4 | 2630.0 ± 32.0 | 2823.5 ± 42.4 |
 | `aclaybrook_gen8_7d_soup3_pure` (`7ceeeb0`, `b5+b6+b7` Hydra) | `bot:gen8_7d_soup3_pure` | 1230.3 ± 22.8 | 2053.8 ± 31.8 | 2259.0 ± 20.0 | 2606.5 ± 31.8 | — |
+| `wafflenn_ce1b` (`v0.0.54`, expert iteration) | `bot:wafflenn_ce1b` | 1358.5 ± 23.4 | 1982.0 ± 23.6 | 2233.2 ± 23.9 | 2623.3 ± 24.0 | **3012.1 ± 38.5** |
 | `minizero_exp_20p_v6_pcr_deep_boot_wafflenn_iter78400` (0-sim pure) | `bot:gz_0.7.4_pure` | 1275.9 ± 25.3 | 1991.5 ± 29.9 | 2214.1 ± 30.4 | 2557.5 ± 31.1 | 2492.1 ± 42.0 |
 | `aclaybrook_gen8_6_soup4_mcts_v4` (`92bbc26`, `b47+50+52+54`) | `bot:gen8_6_soup4_mcts` | 1290.0 ± 21.5 | 1983.7 ± 21.8 | 2238.1 ± 22.1 | 2516.5 ± 22.0 | — |
 | `aclaybrook_gen8_6_soup4_search_v3` (`92bbc26`, `b47+50+52+54`) | `bot:gen8_6_soup4_search` | 1308.9 ± 21.7 | 1952.2 ± 21.6 | 2233.5 ± 22.1 | 2516.5 ± 22.0 | — |
