@@ -55,9 +55,10 @@ void gen8_eval_state(
     auto enc = gen8::extract_gen7_state(
         pl.data(), n_planets, fl.data(), n_fleets,
         width, height, speed, tick, tick_dt, max_ticks,
-        player, allow_redirect != 0, mx != 0, my != 0
+        player, allow_redirect != 0, mx != 0, my != 0,
+        h->model.use_v2_norm ? gen8::kMaxFleets : 0
     );
-    auto aug = gen8::augment_gen8(enc, h->model.pair_dim);
+    auto aug = gen8::augment_gen8(enc, h->model.pair_dim, h->model.use_v2_norm);
     std::vector<float> h_cls, h_ent;
     h->model.encode(aug, h_cls, h_ent);
     if (out_value) *out_value = h->model.decode_value_only(h_cls.data(), h_ent.data(), enc.T, 1.0f);

@@ -2258,6 +2258,47 @@ func Busy() bool       { return moving }
 func ActiveMode() int  { return moveMode }
 func Cancel()          { moving = false; rrPhase = 0 }
 
+func unloadBot() {
+	mctsRootBoard = mctsBoard{}
+	mctsNodes = []mctsNode{}
+	mctsActive = []int{}
+	mctsCurPath = []int{}
+	rrCands = []Result{}
+	rrCandVal = []float{}
+	rrOppRes = Result{}
+	rootOwnFleetN = []int{}
+	rootMyFleetIdx = []int{}
+	rootOppFleetIdx = []int{}
+	snapSlotN = []int{}
+	snapSlotOf = map[int]int{}
+	snapPRawX, snapPRawY, snapPRawR, snapPProd, snapPShips = []float{}, []float{}, []float{}, []float{}, []float{}
+	snapPOwn = []int{}
+	snapFID, snapFOwn, snapFTgt = []int{}, []int{}, []int{}
+	snapFX, snapFY, snapFR, snapFShips = []float{}, []float{}, []float{}, []float{}
+	simPOwn = []int{}
+	simPShips = []float{}
+	simFID, simFOwn, simFTgt = []int{}, []int{}, []int{}
+	simFX, simFY, simFR, simFShips = []float{}, []float{}, []float{}, []float{}
+	obsSlotN = []int{}
+	obsOwnFleetN = []int{}
+	obsOwnFleetIdx = []int{}
+	obsPx, obsPy, obsPr, obsPMine, obsPShips, obsPFeat = []float{}, []float{}, []float{}, []float{}, []float{}, []float{}
+	obsFx, obsFy, obsFvx, obsFvy, obsFtgt, obsFFeat = []float{}, []float{}, []float{}, []float{}, []float{}, []float{}
+	obsPOwn = []int{}
+	obsIncFr, obsIncEn = []float{}, []float{}
+	cgP = 0
+	cgX, cgY, cgR = []float{}, []float{}, []float{}
+	cgRawDV2, cgRawDCalib, cgDNom, cgDSmall = []float{}, []float{}, []float{}, []float{}
+	cgObsOff, cgObsCnt = []int{}, []int{}
+	cgObsRPhys, cgObsPerp, cgObsTMult = []float{}, []float{}, []float{}
+	v2IncFr, v2IncEn, v2NearFFr, v2NearFEn, v2NearPFr, v2NearPEn, v2En2s = []float{}, []float{}, []float{}, []float{}, []float{}, []float{}, []float{}
+	faDistMy, faDistEn = []float{}, []float{}
+	faNhMy, faNhEn = []int{}, []int{}
+	faArrP, faArrTMy, faArrTEn = []float{}, []float{}, []float{}
+	faPShips, faPProdTick, faPSmallTicks = []float{}, []float{}, []float{}
+	faPOwn, faPDst, faSenders = []int{}, []int{}, []int{}
+}
+
 func copyIntSlice(src []int, n int) []int {
 	dst := make([]int, n)
 	for i := 0; i < n; i++ {

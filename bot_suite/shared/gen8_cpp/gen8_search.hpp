@@ -35,6 +35,90 @@ static inline OrderKey orders_canonical_key(const std::vector<OrderOut>& orders)
     return key;
 }
 
+static inline bool orders_exact_equal(const std::vector<OrderOut>& a, const std::vector<OrderOut>& b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (a[i].kind != b[i].kind || a[i].src_id != b[i].src_id ||
+            a[i].dst_id != b[i].dst_id || a[i].percent != b[i].percent) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static inline std::vector<Suborder> orders_to_suborders(
+    const EncodedState& enc,
+    const std::vector<OrderOut>& orders,
+    int k_max = kMaxSuborders
+) {
+    const int P = enc.P;
+    const int F = enc.F;
+    const int T = P + F;
+    std::unordered_map<int32_t, int> pid_to_slot, fid_to_slot;
+    pid_to_slot.reserve(static_cast<size_t>(P) * 2 + 1);
+    fid_to_slot.reserve(static_cast<size_t>(F) * 2 + 1);
+    for (int i = 0; i < P; ++i) pid_to_slot[enc.planet_ids[i]] = i;
+    for (int k = 0; k < F; ++k) fid_to_slot[enc.fleet_ids[k]] = P + k;
+
+    struct Grp {
+        std::vector<int> src_l;
+        std::vector<int> pct_l;
+        std::vector<int> fl_l;
+    };
+    std::unordered_map<int, Grp> grouped;
+    std::vector<int> order_dsts;
+    for (const auto& o : orders) {
+        auto dit = pid_to_slot.find(o.dst_id);
+        if (dit == pid_to_slot.end()) continue;
+        int dst_slot = dit->second;
+        if (grouped.find(dst_slot) == grouped.end()) {
+            if (static_cast<int>(order_dsts.size()) >= k_max) continue;
+            grouped[dst_slot] = Grp{};
+            order_dsts.push_back(dst_slot);
+        }
+        Grp& g = grouped[dst_slot];
+        if (o.kind == 1) {
+            auto sit = pid_to_slot.find(o.src_id);
+            if (sit != pid_to_slot.end() && sit->second != dst_slot) {
+                g.src_l.push_back(sit->second);
+                g.pct_l.push_back(o.percent);
+            }
+        } else if (o.kind == 2) {
+            auto fit = fid_to_slot.find(o.src_id);
+            if (fit != fid_to_slot.end()) {
+                g.fl_l.push_back(fit->second);
+            }
+        }
+    }
+
+    std::vector<Suborder> out;
+    for (int dst_slot : order_dsts) {
+        const Grp& g = grouped[dst_slot];
+        std::vector<uint8_t> sel(T, 0);
+        bool any_sel = false;
+        for (int s : g.src_l) { sel[s] = 1; any_sel = true; }
+        for (int f : g.fl_l) { sel[f] = 1; any_sel = true; }
+        if (!any_sel) continue;
+        int pb = 9;
+        if (!g.pct_l.empty()) {
+            double w_sum = 0.0, wp_sum = 0.0;
+            for (size_t i = 0; i < g.src_l.size(); ++i) {
+                double w = std::max(1.0, static_cast<double>(enc.raw_ships[g.src_l[i]]));
+                w_sum += w;
+                wp_sum += w * static_cast<double>(g.pct_l[i]);
+            }
+            double avg_pct = wp_sum / std::max(1.0, w_sum);
+            pb = std::max(0, std::min(kNumPctBuckets - 1, static_cast<int>(std::nearbyint(avg_pct / 5.0)) - 1));
+        }
+        Suborder sub;
+        sub.tgt_slot = dst_slot;
+        sub.pct_bucket = pb;
+        sub.sel_bits = std::move(sel);
+        out.push_back(std::move(sub));
+    }
+    return out;
+}
+
 static inline std::vector<OrderOut> combine_disjoint_orders(
     const std::vector<OrderOut>& primary,
     const std::vector<OrderOut>& secondary
@@ -319,7 +403,7 @@ public:
             player, sim.allow_redirect, mx, my,
             kMaxFleets
         );
-        AugmentedState aug = augment_gen8(enc, model.pair_dim);
+        AugmentedState aug = augment_gen8(enc, model.pair_dim, model.use_v2_norm);
         std::vector<float> h_cls, h_ent;
         model.encode(aug, h_cls, h_ent);
         float v = model.decode_value_only(h_cls.data(), h_ent.data(), enc.T, wdl_temp);
@@ -360,7 +444,8 @@ public:
         ctx.enc = extract_gen7_state(
             planets, n_planets, fleets, n_fleets,
             width, height, speed, tick, tick_dt, max_ticks,
-            player, allow_redirect, ctx.mx, ctx.my
+            player, allow_redirect, ctx.mx, ctx.my,
+            model.use_v2_norm ? kMaxFleets : 0
         );
         const int P = ctx.enc.P;
         bool any_lt = false;
@@ -373,7 +458,7 @@ public:
         ctx.opp_player = (player == 1) ? 2 : 1;
         ctx.k_max = effective_k_max(model, ctx.match_t);
 
-        ctx.aug = augment_gen8(ctx.enc, model.pair_dim);
+        ctx.aug = augment_gen8(ctx.enc, model.pair_dim, model.use_v2_norm);
         std::vector<float> h_cls, h_ent;
         model.encode(ctx.aug, h_cls, h_ent);
 
@@ -429,6 +514,14 @@ public:
                 cands_by_key[key] = {ords, rc};
             }
         };
+        auto add_synthetic = [&](const std::vector<OrderOut>& ords, double rel_lp) {
+            if (model.use_v2_norm) {
+                auto subs = orders_to_suborders(ctx.enc, ords);
+                auto rt = decode_suborders_to_orders(ctx.enc, subs, fleets, n_fleets);
+                if (!orders_exact_equal(rt, ords)) return;
+            }
+            add_cand(ords, rel_lp);
+        };
 
         OrderKey ar_key = orders_canonical_key(ctx.ar_orders);
         OrderKey hold_key = orders_canonical_key({});
@@ -463,11 +556,11 @@ public:
         if (alt_list.size() >= 2) {
             auto comp = combine_disjoint_orders(alt_list[0].orders, alt_list[1].orders);
             if (comp.size() > alt_list[0].orders.size()) {
-                add_cand(comp, std::max(alt_list[0].rel_lp, alt_list[1].rel_lp) - 0.12);
+                add_synthetic(comp, std::max(alt_list[0].rel_lp, alt_list[1].rel_lp) - 0.12);
             }
         }
         auto t0_split = make_tick0_split_candidate(planets, n_planets, fleets, n_fleets, speed, ctx.match_t, player);
-        if (!t0_split.empty()) add_cand(t0_split, -0.20);
+        if (!t0_split.empty()) add_synthetic(t0_split, -0.20);
 
         if (enable_v3_redirect_cands) {
             bool has_redir = false;
@@ -485,7 +578,7 @@ public:
                 planets, n_planets, fleets, n_fleets, speed, allow_redirect, player,
                 ctx.ar_orders, ctx.enc, ctx.aug
             );
-            if (!c_tact.empty()) add_cand(c_tact, -0.10);
+            if (!c_tact.empty()) add_synthetic(c_tact, -0.10);
         }
 
         // Pin ar_orders (slot 0) and HOLD, then top remaining up to max_candidates
@@ -521,12 +614,13 @@ public:
                 EncodedState opp_enc = extract_gen7_state(
                     planets, n_planets, fleets, n_fleets,
                     width, height, speed, tick, tick_dt, max_ticks,
-                    ctx.opp_player, allow_redirect, ctx.omx, ctx.omy
+                    ctx.opp_player, allow_redirect, ctx.omx, ctx.omy,
+                    model.use_v2_norm ? kMaxFleets : 0
                 );
                 bool o_lt = false;
                 for (int i = 0; i < opp_enc.P; ++i) if (opp_enc.legal_targets[i]) { o_lt = true; break; }
                 if (opp_enc.P > 0 && o_lt) {
-                    AugmentedState opp_aug = augment_gen8(opp_enc, model.pair_dim);
+                    AugmentedState opp_aug = augment_gen8(opp_enc, model.pair_dim, model.use_v2_norm);
                     std::vector<float> ohc, ohe;
                     model.encode(opp_aug, ohc, ohe);
                     DecodeARResult opp_dec = decode_ar_suborders(model, opp_enc, opp_aug, ohc, ohe, ctx.k_max);
@@ -640,12 +734,13 @@ public:
                         fl2.data(), static_cast<int>(fl2.size()),
                         wsim.width, wsim.height, wsim.fleet_speed,
                         wsim.tick, wsim.tick_dt, wsim.max_ticks,
-                        pl, wsim.allow_redirect, rmx, rmy
+                        pl, wsim.allow_redirect, rmx, rmy,
+                        model.use_v2_norm ? kMaxFleets : 0
                     );
                     bool any_l = false;
                     for (int i = 0; i < e2.P; ++i) if (e2.legal_targets[i]) { any_l = true; break; }
                     if (e2.P == 0 || !any_l) return {};
-                    AugmentedState a2 = augment_gen8(e2, model.pair_dim);
+                    AugmentedState a2 = augment_gen8(e2, model.pair_dim, model.use_v2_norm);
                     std::vector<float> hc2, he2;
                     model.encode(a2, hc2, he2);
                     DecodeARResult d2 = decode_ar_suborders(model, e2, a2, hc2, he2, k2);

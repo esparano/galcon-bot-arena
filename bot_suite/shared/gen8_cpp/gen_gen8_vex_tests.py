@@ -5,6 +5,7 @@ Zero dependency on external AClaybrook/galcon checkouts — uses static frozen g
 """
 from __future__ import annotations
 
+import argparse
 import copy
 from pathlib import Path
 from typing import List
@@ -26,13 +27,16 @@ def _fmt_i(arr) -> str:
 
 def _capture_pure_snapshot(sim: GalconSim, py_bot, player: int, label: str, mid_k: int) -> str:
     mx, my = py_bot._agent._get_mirror(sim, player)
-    enc = extract_gen8_state(sim, player, mirror_x=mx, mirror_y=my)
+    use_v2 = bool(getattr(py_bot._agent, "use_v2_norm", False))
+    glob11_mf = py_bot._agent._glob11_max_fleets() if hasattr(py_bot._agent, "_glob11_max_fleets") else None
+    enc = extract_gen8_state(sim, player, mirror_x=mx, mirror_y=my, glob11_max_fleets=glob11_mf)
     batch = stack_gen8_encoded([enc], py_bot._agent.device)
     t8, g8, pf = augment_gen8_batch(
         batch["tok"], batch["coords"], batch["ftgt"], batch["glob"],
         batch["tok_mask"], batch["planet_mask"], batch["raw_ships"],
         batch["raw_x"], batch["raw_y"], batch["raw_p_rad"], batch["raw_p_ships"],
         batch["raw_p_own_sign"], batch["map_diag"], batch["fleet_speed"],
+        fp16_surplus_cmp=use_v2,
     )
     with torch.inference_mode():
         hc, he = py_bot._agent.main_model.encode(t8, pf, g8, batch["tok_mask"])
@@ -278,49 +282,75 @@ def _gen_family(
 
 
 def main() -> None:
+    ap = argparse.ArgumentParser(description="Generate PyTorch -> pure-VEX parity tests for AClaybrook Gen 8 families")
+    ap.add_argument(
+        "--only",
+        type=str,
+        default="",
+        help="Comma-separated pure_pkg filter (e.g. gen87dsoup3). Empty generates all.",
+    )
+    args = ap.parse_args()
+    only = {s.strip() for s in args.only.split(",") if s.strip()} if args.only else set()
+
     repo = Path(__file__).resolve().parents[3]
-    _gen_family(
-        repo,
-        gen_label="Gen 8.5 Lean v3",
-        pure_bot_name="gen8_5_pure",
-        search_bot_name="gen8_5_search",
-        mcts_bot_name=None,
-        pure_pkg="gen8",
-        search_pkg="gen8search",
-        mcts_pkg=None,
-        pure_out=repo / "bot_suite" / "aclaybrook_gen8_5_lean_v3_pure" / "vex" / "gen8_test.vex",
-        search_out=repo / "bot_suite" / "aclaybrook_gen8_5_lean_v3_search_v3_clean" / "vex" / "gen8search_test.vex",
-        mcts_out=None,
-        mid_k=2,
-    )
-    _gen_family(
-        repo,
-        gen_label="Gen 8.6",
-        pure_bot_name="gen8_6_pure",
-        search_bot_name="gen8_6_search",
-        mcts_bot_name="gen8_6_mcts",
-        pure_pkg="gen86",
-        search_pkg="gen86search",
-        mcts_pkg="gen86mcts",
-        pure_out=repo / "bot_suite" / "aclaybrook_gen8_6_pure" / "vex" / "gen86_test.vex",
-        search_out=repo / "bot_suite" / "aclaybrook_gen8_6_search_v3" / "vex" / "gen86search_test.vex",
-        mcts_out=repo / "bot_suite" / "aclaybrook_gen8_6_mcts_v4" / "vex" / "gen86mcts_test.vex",
-        mid_k=3,
-    )
-    _gen_family(
-        repo,
-        gen_label="Gen 8.6 Soup4",
-        pure_bot_name="gen8_6_soup4_pure",
-        search_bot_name="gen8_6_soup4_search",
-        mcts_bot_name="gen8_6_soup4_mcts",
-        pure_pkg="gen86soup4",
-        search_pkg="gen86soup4search",
-        mcts_pkg="gen86soup4mcts",
-        pure_out=repo / "bot_suite" / "aclaybrook_gen8_6_soup4_pure" / "vex" / "gen86soup4_test.vex",
-        search_out=repo / "bot_suite" / "aclaybrook_gen8_6_soup4_search_v3" / "vex" / "gen86soup4search_test.vex",
-        mcts_out=repo / "bot_suite" / "aclaybrook_gen8_6_soup4_mcts_v4" / "vex" / "gen86soup4mcts_test.vex",
-        mid_k=3,
-    )
+    families = [
+        dict(
+            gen_label="Gen 8.5 Lean v3",
+            pure_bot_name="gen8_5_pure",
+            search_bot_name="gen8_5_search",
+            mcts_bot_name=None,
+            pure_pkg="gen8",
+            search_pkg="gen8search",
+            mcts_pkg=None,
+            pure_out=repo / "bot_suite" / "aclaybrook_gen8_5_lean_v3_pure" / "vex" / "gen8_test.vex",
+            search_out=repo / "bot_suite" / "aclaybrook_gen8_5_lean_v3_search_v3_clean" / "vex" / "gen8search_test.vex",
+            mcts_out=None,
+            mid_k=2,
+        ),
+        dict(
+            gen_label="Gen 8.6",
+            pure_bot_name="gen8_6_pure",
+            search_bot_name="gen8_6_search",
+            mcts_bot_name="gen8_6_mcts",
+            pure_pkg="gen86",
+            search_pkg="gen86search",
+            mcts_pkg="gen86mcts",
+            pure_out=repo / "bot_suite" / "aclaybrook_gen8_6_pure" / "vex" / "gen86_test.vex",
+            search_out=repo / "bot_suite" / "aclaybrook_gen8_6_search_v3" / "vex" / "gen86search_test.vex",
+            mcts_out=repo / "bot_suite" / "aclaybrook_gen8_6_mcts_v4" / "vex" / "gen86mcts_test.vex",
+            mid_k=3,
+        ),
+        dict(
+            gen_label="Gen 8.6 Soup4",
+            pure_bot_name="gen8_6_soup4_pure",
+            search_bot_name="gen8_6_soup4_search",
+            mcts_bot_name="gen8_6_soup4_mcts",
+            pure_pkg="gen86soup4",
+            search_pkg="gen86soup4search",
+            mcts_pkg="gen86soup4mcts",
+            pure_out=repo / "bot_suite" / "aclaybrook_gen8_6_soup4_pure" / "vex" / "gen86soup4_test.vex",
+            search_out=repo / "bot_suite" / "aclaybrook_gen8_6_soup4_search_v3" / "vex" / "gen86soup4search_test.vex",
+            mcts_out=repo / "bot_suite" / "aclaybrook_gen8_6_soup4_mcts_v4" / "vex" / "gen86soup4mcts_test.vex",
+            mid_k=3,
+        ),
+        dict(
+            gen_label="Gen 8.7d Soup3 (Hydra)",
+            pure_bot_name="gen8_7d_soup3_pure",
+            search_bot_name="gen8_7d_soup3_search",
+            mcts_bot_name="gen8_7d_soup3_mcts",
+            pure_pkg="gen87dsoup3",
+            search_pkg="gen87dsoup3search",
+            mcts_pkg="gen87dsoup3mcts",
+            pure_out=repo / "bot_suite" / "aclaybrook_gen8_7d_soup3_pure" / "vex" / "gen87dsoup3_test.vex",
+            search_out=repo / "bot_suite" / "aclaybrook_gen8_7d_soup3_search_v3" / "vex" / "gen87dsoup3search_test.vex",
+            mcts_out=repo / "bot_suite" / "aclaybrook_gen8_7d_soup3_mcts_v4" / "vex" / "gen87dsoup3mcts_test.vex",
+            mid_k=3,
+        ),
+    ]
+    for fam in families:
+        if only and fam["pure_pkg"] not in only:
+            continue
+        _gen_family(repo, **fam)
 
 
 if __name__ == "__main__":

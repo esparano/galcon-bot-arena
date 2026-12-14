@@ -131,6 +131,11 @@ func Unload() {
 	OBS_CACHE_PX = []float{}
 	OBS_CACHE_PY = []float{}
 	OBS_CACHE_PR = []float{}
+	TopKRes = []Result{}
+	Res = Result{}
+	fPx, fPy, fPr, fPMine, fPShips, fPFeat = []float{}, []float{}, []float{}, []float{}, []float{}, []float{}
+	fFx, fFy, fFvx, fFvy, fFtgt, fFFeat = []float{}, []float{}, []float{}, []float{}, []float{}, []float{}
+	unloadBot()
 	ready = false
 	initStarted = false
 	initLin = 0

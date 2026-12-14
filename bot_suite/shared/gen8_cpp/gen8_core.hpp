@@ -312,6 +312,7 @@ public:
     int max_sub = 3;
     bool per_layer_pair_bias = false;
     int midgame_k_max = 2;
+    bool use_v2_norm = false;
     float opening_swap_t = 10.0f;
 
     // Dynamic linear / LayerNorm indices (depend on n_layers)
@@ -371,13 +372,33 @@ public:
         if (!f) throw std::runtime_error("Failed to open Gen 8 weights: " + path);
         char magic[4];
         f.read(magic, 4);
+        bool is_v3 = (std::memcmp(magic, "G8W3", 4) == 0);
         bool is_v2 = (std::memcmp(magic, "G8W2", 4) == 0);
         bool is_v1 = (std::memcmp(magic, "G8W1", 4) == 0);
-        if (!is_v1 && !is_v2) {
+        if (!is_v1 && !is_v2 && !is_v3) {
             throw std::runtime_error("Invalid Gen 8 weight magic in " + path);
         }
         int n_lin = 0;
-        if (is_v2) {
+        if (is_v3) {
+            int32_t hdr[15];
+            f.read(reinterpret_cast<char*>(hdr), sizeof(hdr));
+            f.read(reinterpret_cast<char*>(&opening_swap_t), sizeof(float));
+            d_model = hdr[0];
+            n_heads = hdr[1];
+            n_layers = hdr[2];
+            dim_ff = hdr[3];
+            token_dim = hdr[4];
+            glob_dim = hdr[5];
+            pair_dim = hdr[6];
+            sel_extra_dim = hdr[7];
+            num_pct = hdr[8];
+            num_vq = hdr[9];
+            max_sub = hdr[10];
+            n_lin = hdr[11];
+            per_layer_pair_bias = (hdr[12] != 0);
+            midgame_k_max = hdr[13];
+            use_v2_norm = ((hdr[14] & 1) != 0);
+        } else if (is_v2) {
             int32_t hdr[14];
             f.read(reinterpret_cast<char*>(hdr), sizeof(hdr));
             f.read(reinterpret_cast<char*>(&opening_swap_t), sizeof(float));
@@ -395,6 +416,7 @@ public:
             n_lin = hdr[11];
             per_layer_pair_bias = (hdr[12] != 0);
             midgame_k_max = hdr[13];
+            use_v2_norm = false;
         } else {
             int32_t hdr[12];
             f.read(reinterpret_cast<char*>(hdr), sizeof(hdr));
@@ -413,6 +435,7 @@ public:
             n_lin = hdr[11];
             per_layer_pair_bias = false;
             midgame_k_max = 2;
+            use_v2_norm = false;
         }
 
         int32_t sz[4];
@@ -1241,7 +1264,11 @@ static inline EncodedState extract_gen7_state(
     return enc;
 }
 
-static inline AugmentedState augment_gen8(const EncodedState& enc, int pair_dim_out = kPairDim) {
+static inline AugmentedState augment_gen8(
+    const EncodedState& enc,
+    int pair_dim_out = kPairDim,
+    bool fp16_surplus_cmp = false
+) {
     AugmentedState aug;
     const int P = enc.P;
     const int T = enc.T;
@@ -1348,7 +1375,8 @@ static inline AugmentedState augment_gen8(const EncodedState& enc, int pair_dim_
             float m_wo = f_sign * (tgt_proj8 - f_sign * f_sh);
             float b_wo = f_sign * (tgt_bal - f_sign * f_sh);
             r8[40] = clamp_f(m_wo / 100.0f, -5.0f, 5.0f);
-            r8[41] = (m_wo > 5.0f) ? 1.0f : 0.0f;
+            // In IEEE-754 float32, (float32_to_fp16(x) > 5.0) is bit-exact with (x > 5.001953125f)
+            r8[41] = (m_wo > (fp16_surplus_cmp ? 5.001953125f : 5.0f)) ? 1.0f : 0.0f;
             r8[43] = clamp_f(f_sh / (tgt_sh + 5.0f), 0.0f, 4.0f);
             r8[44] = clamp_f(b_wo / 100.0f, -5.0f, 5.0f);
             r8[45] = (m_wo < 0.0f && (f_sign * tgt_proj8) > 0.0f) ? 1.0f : 0.0f;
@@ -1690,7 +1718,7 @@ public:
             float step_sum[4] = {
                 clamp_f(rem_my / init_my_ships, 0.0f, 1.0f),
                 clamp_f(comm_sum / 100.0f, 0.0f, 5.0f),
-                static_cast<float>(n_lt) / static_cast<float>(P),
+                static_cast<float>(n_lt) / static_cast<float>(model.use_v2_norm ? kMaxPlanets : P),
                 open_smooth,
             };
             model.make_step_cls(h_cls.data(), k, step_sum, h_cls_k);
@@ -1801,14 +1829,15 @@ public:
         EncodedState enc = extract_gen7_state(
             planets, n_planets, fleets, n_fleets,
             width, height, speed, tick, tick_dt, max_ticks,
-            player, allow_redirect, mx, my
+            player, allow_redirect, mx, my,
+            model.use_v2_norm ? kMaxFleets : 0
         );
         if (enc.P == 0) return {};
         bool any_lt = false;
         for (int i = 0; i < enc.P; ++i) if (enc.legal_targets[i]) { any_lt = true; break; }
         if (!any_lt) return {};
 
-        AugmentedState aug = augment_gen8(enc, model.pair_dim);
+        AugmentedState aug = augment_gen8(enc, model.pair_dim, model.use_v2_norm);
         std::vector<float> h_cls, h_ent;
         model.encode(aug, h_cls, h_ent);
 

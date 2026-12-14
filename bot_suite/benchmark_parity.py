@@ -53,6 +53,9 @@ ALL_BOTS = [
     "aclaybrook_gen8_6_soup4_pure",
     "aclaybrook_gen8_6_soup4_search_v3",
     "aclaybrook_gen8_6_soup4_mcts_v4",
+    "aclaybrook_gen8_7d_soup3_pure",
+    "aclaybrook_gen8_7d_soup3_search_v3",
+    "aclaybrook_gen8_7d_soup3_mcts_v4",
 ]
 
 ACLAYBROOK_SPECS = [
@@ -64,6 +67,9 @@ ACLAYBROOK_SPECS = [
     ("aclaybrook_gen8_6_soup4_pure", "8.6_soup4", "pure", "gen86soup4"),
     ("aclaybrook_gen8_6_soup4_search_v3", "8.6_soup4", "search", "gen86soup4search"),
     ("aclaybrook_gen8_6_soup4_mcts_v4", "8.6_soup4", "mcts", "gen86soup4mcts"),
+    ("aclaybrook_gen8_7d_soup3_pure", "8.7d_soup3", "pure", "gen87dsoup3"),
+    ("aclaybrook_gen8_7d_soup3_search_v3", "8.7d_soup3", "search", "gen87dsoup3search"),
+    ("aclaybrook_gen8_7d_soup3_mcts_v4", "8.7d_soup3", "mcts", "gen87dsoup3mcts"),
 ]
 
 
@@ -283,6 +289,9 @@ class Gen8CppAdapter:
             ("8.6_soup4", "pure"): "aclaybrook_gen8_6_soup4_pure",
             ("8.6_soup4", "search"): "aclaybrook_gen8_6_soup4_search_v3",
             ("8.6_soup4", "mcts"): "aclaybrook_gen8_6_soup4_mcts_v4",
+            ("8.7d_soup3", "pure"): "aclaybrook_gen8_7d_soup3_pure",
+            ("8.7d_soup3", "search"): "aclaybrook_gen8_7d_soup3_search_v3",
+            ("8.7d_soup3", "mcts"): "aclaybrook_gen8_7d_soup3_mcts_v4",
         }
         bot_dir = bot_dir_map[(self.generation, mode)]
         cpp_dir = SUITE_DIR / bot_dir / "cpp"
@@ -334,6 +343,7 @@ class Gen8CppAdapter:
             "8.5": "gen8_weights.bin",
             "8.6": "gen8_6_weights.bin",
             "8.6_soup4": "gen8_6_soup4_weights.bin",
+            "8.7d_soup3": "gen8_7d_soup3_weights.bin",
         }
         weights_file = weights_map[self.generation]
         bin_path = SUITE_DIR / "shared" / "gen8_cpp" / weights_file
@@ -447,6 +457,12 @@ def _run_gen8_vex_tests(vexigo: Path, pkg: str = "gen8") -> Tuple[bool, str]:
                 shutil.copytree(SUITE_DIR / "aclaybrook_gen8_6_soup4_search_v3" / "vex", tmp_dir / "gen86soup4search")
             if pkg == "gen86soup4mcts":
                 shutil.copytree(SUITE_DIR / "aclaybrook_gen8_6_soup4_mcts_v4" / "vex", tmp_dir / "gen86soup4mcts")
+        elif pkg in ("gen87dsoup3", "gen87dsoup3search", "gen87dsoup3mcts"):
+            shutil.copytree(SUITE_DIR / "aclaybrook_gen8_7d_soup3_pure" / "vex", tmp_dir / "gen87dsoup3")
+            if pkg in ("gen87dsoup3search", "gen87dsoup3mcts"):
+                shutil.copytree(SUITE_DIR / "aclaybrook_gen8_7d_soup3_search_v3" / "vex", tmp_dir / "gen87dsoup3search")
+            if pkg == "gen87dsoup3mcts":
+                shutil.copytree(SUITE_DIR / "aclaybrook_gen8_7d_soup3_mcts_v4" / "vex", tmp_dir / "gen87dsoup3mcts")
         else:
             shutil.copytree(SUITE_DIR / "aclaybrook_gen8_6_pure" / "vex", tmp_dir / "gen86")
             if pkg in ("gen86search", "gen86mcts"):
@@ -587,13 +603,15 @@ def _run_wafflenn_vex_parity(name: str, states: List[GalconSim], vexigo: Path) -
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
-def run_parity(states: List[GalconSim]) -> bool:
+def run_parity(states: List[GalconSim], only_bots: Optional[set[str]] = None) -> bool:
     print("\n================ CROSS-LANGUAGE PARITY CHECK ================")
     all_ok = True
     vexigo = _find_vexigo()
 
     # 1. WaffleNN C++ vs Python AND VEX vs Python exact parity (im5_ctl, im7_ctl, av1_s5)
     for name in WAFFLE_BOTS:
+        if only_bots and name not in only_bots:
+            continue
         py_bot = make_bot(name)
         cpp_bot = WaffleNNCppAdapter(name)
         py_bot.reset()
@@ -639,7 +657,7 @@ def run_parity(states: List[GalconSim]) -> bool:
     mz_cfg = SUITE_DIR / mz_bot_id / "cpp" / "exp_20p_v6_pcr_deep_boot_wafflenn.cfg"
     mz_tools = Path("/home/evan/MiniZero/tools")
     mz_build = Path("/home/evan/MiniZero/build/galcon")
-    if mz_pt.is_file() and mz_cfg.is_file() and (mz_build / "minizero_galcon").is_file() and mz_tools.is_dir():
+    if (not only_bots or mz_bot_id in only_bots) and mz_pt.is_file() and mz_cfg.is_file() and (mz_build / "minizero_galcon").is_file() and mz_tools.is_dir():
         try:
             for p_add in (str(mz_tools), str(mz_build)):
                 if p_add not in sys.path:
@@ -687,7 +705,7 @@ def run_parity(states: List[GalconSim]) -> bool:
             )
         except Exception as exc:
             print(f"  [SKIP] {mz_bot_id:46s} C++ vs Python ({exc})")
-    if vexigo is not None:
+    if (not only_bots or mz_bot_id in only_bots) and vexigo is not None:
         # Run mznet_test.vex inside g3_mod/mznet (where vex.mod lives)
         mz_vex_dir = REPO_ROOT / "g3_mod" / "mznet"
         cmd = [str(vexigo), "test", str(mz_vex_dir)]
@@ -701,11 +719,13 @@ def run_parity(states: List[GalconSim]) -> bool:
         summary_line = [ln for ln in (proc.stdout + "\n" + proc.stderr).splitlines() if "PASS:" in ln or "parity" in ln]
         tail = summary_line[-1] if summary_line else f"rc={proc.returncode}"
         print(f"  [{status}] {mz_bot_id:46s} PyTorch vs VEX (mznet_test.vex): {tail}")
-    else:
+    elif (not only_bots or mz_bot_id in only_bots) and vexigo is None:
         print("  [SKIP] vexigo not found; skipping VEX test execution.")
 
-    # 3. Austin Claybrook Gen 8.5 & Gen 8.6 (Pure, Search v3, MCTS v4): C++17 vs Python AND VEX vs Python
+    # 3. Austin Claybrook Gen 8.5, Gen 8.6, & Gen 8.7d (Pure, Search v3, MCTS v4): C++17 vs Python AND VEX vs Python
     for gname, ggen, gmode, vex_pkg in ACLAYBROOK_SPECS:
+        if only_bots and gname not in only_bots:
+            continue
         try:
             py_g = make_bot(gname, device="cpu")
             cpp_g = Gen8CppAdapter(mode=gmode, generation=ggen)
@@ -740,9 +760,11 @@ def run_parity(states: List[GalconSim]) -> bool:
     return all_ok
 
 
-def run_latency(states: List[GalconSim]) -> None:
+def run_latency(states: List[GalconSim], only_bots: Optional[set[str]] = None) -> None:
     print("\n================ PER-TICK LATENCY (CPU, 1 THREAD, FULL ACT) ================")
     for name in WAFFLE_BOTS:
+        if only_bots and name not in only_bots:
+            continue
         py_bot = make_bot(name)
         cpp_bot = WaffleNNCppAdapter(name)
         py_bot.reset()
@@ -763,6 +785,8 @@ def run_latency(states: List[GalconSim]) -> None:
             f"({np.mean(t_py)/max(1e-6, np.mean(t_cpp)):.2f}x speedup)"
         )
     for gname, ggen, gmode, _ in ACLAYBROOK_SPECS:
+        if only_bots and gname not in only_bots:
+            continue
         py_g = make_bot(gname, device="cpu")
         cpp_g = Gen8CppAdapter(mode=gmode, generation=ggen)
         py_g.reset()
@@ -785,7 +809,7 @@ def run_latency(states: List[GalconSim]) -> None:
         )
 
 
-def run_strength_parity(n_seeds: int = 5) -> bool:
+def run_strength_parity(n_seeds: int = 5, only_bots: Optional[set[str]] = None) -> bool:
     print(f"\n================ C++ vs PYTHON GAME-LEVEL BEHAVIOR & STRENGTH PARITY ({n_seeds} seeds) ================")
     all_ok = True
 
@@ -800,6 +824,7 @@ def run_strength_parity(n_seeds: int = 5) -> bool:
     specs = [
         (name, lambda n=name: make_bot(n), lambda n=name: WaffleNNCppAdapter(n), True, n_seeds)
         for name in WAFFLE_BOTS
+        if not only_bots or name in only_bots
     ] + [
         (
             gname,
@@ -809,6 +834,7 @@ def run_strength_parity(n_seeds: int = 5) -> bool:
             n_seeds if gmode == "pure" else min(2, n_seeds),
         )
         for gname, ggen, gmode, _ in ACLAYBROOK_SPECS
+        if not only_bots or gname in only_bots
     ]
 
     for name, mk_py, mk_cpp, require_zero_div, seeds_n in specs:
@@ -863,16 +889,18 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="bot_suite cross-language parity & benchmark runner")
     ap.add_argument("--mode", choices=("parity", "latency", "strength", "all"), default="all")
     ap.add_argument("--seeds", type=int, default=5)
+    ap.add_argument("--bots", type=str, default="", help="Optional comma-separated subset of bot_suite folder names")
     args = ap.parse_args()
+    only_bots = {b.strip() for b in args.bots.split(",") if b.strip()} if args.bots else None
 
     states = _sample_game_states(seed=42, n_ticks=45)
     ok = True
     if args.mode in ("parity", "all"):
-        ok = run_parity(states) and ok
+        ok = run_parity(states, only_bots=only_bots) and ok
     if args.mode in ("latency", "all"):
-        run_latency(states)
+        run_latency(states, only_bots=only_bots)
     if args.mode in ("strength", "all"):
-        ok = run_strength_parity(n_seeds=args.seeds) and ok
+        ok = run_strength_parity(n_seeds=args.seeds, only_bots=only_bots) and ok
 
     if not ok:
         sys.exit(1)

@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Export AClaybrook Gen 8.5 / Gen 8.6 (`.pt`) weights to:
-  1. Exact float32 binary (`G8W2`) for standalone C++17 (`bot_suite/shared/gen8_cpp/`)
-  2. Int8 16-group packed pure-VEX weights (`gen8w.vex` / `gen86w.vex`)
+"""Export AClaybrook Gen 8.5 / 8.6 / 8.7d (`.pt`) weights to:
+  1. Exact float32 binary (`G8W2` or `G8W3` with `--v2-norm`) for standalone C++17 (`bot_suite/shared/gen8_cpp/`)
+  2. Int8 16-group packed pure-VEX weights (`gen8w.vex` / `gen86w.vex` / compact string-packed `const WP` via `--compact-wp`)
 """
 from __future__ import annotations
 
 import argparse
+import math
 import struct
 from pathlib import Path
 from typing import List, Tuple
@@ -77,12 +78,58 @@ def _fmt_float_list(arr: np.ndarray) -> str:
     return ",".join(_fmt_float(float(x)) for x in arr.ravel())
 
 
+def _pack_wp_ascii(q_bytes: np.ndarray) -> str:
+    """Pack uint8 array into Base-85 printable ASCII (5 chars per 4 bytes, 1.25 B/byte)."""
+    pad = (4 - (q_bytes.size % 4)) % 4
+    qp = np.concatenate([q_bytes, np.zeros(pad, dtype=np.uint8)]) if pad else q_bytes
+    quad = qp.reshape(-1, 4).astype(np.uint64)
+    v = quad[:, 0] | (quad[:, 1] << 8) | (quad[:, 2] << 16) | (quad[:, 3] << 24)
+    c4 = v % 85
+    v //= 85
+    c3 = v % 85
+    v //= 85
+    c2 = v % 85
+    v //= 85
+    c1 = v % 85
+    c0 = v // 85
+    vals = np.stack([c0, c1, c2, c3, c4], axis=1).astype(np.int32).ravel()
+    codes = vals + 35
+    codes = np.where(codes >= 92, codes + 1, codes).astype(np.uint8)
+    return codes.tobytes().decode("ascii")
+
+
+def _pack_wsc_ascii(wsc: List[float]) -> str:
+    """Pack positive float scales into 2 bytes each (10-bit mantissa + 6-bit exp) in Base-85 (2.5 chars/scale)."""
+    raw = bytearray(len(wsc) * 2)
+    for i, sc in enumerate(wsc):
+        if sc <= 0.0:
+            mant, exp_idx = 0, 0
+        else:
+            m, e = math.frexp(float(sc))
+            mant = int(round(m * 1024.0))
+            if mant >= 1024:
+                mant = 512
+                e += 1
+            exp_idx = e + 38  # decodes as mant * 2^(exp_idx - 48)
+            if exp_idx < 0:
+                mant, exp_idx = 0, 0
+            elif exp_idx > 63:
+                exp_idx = 63
+        u16 = (mant & 1023) | ((exp_idx & 63) << 10)
+        raw[i * 2 + 0] = u16 & 255
+        raw[i * 2 + 1] = (u16 >> 8) & 255
+    return _pack_wp_ascii(np.frombuffer(raw, dtype=np.uint8))
+
+
 def export_all(
     ckpt_path: Path,
     bin_out: Path,
     vex_out: Path,
     vex_pkg: str = "gen8",
     model_label: str = "",
+    *,
+    v2_norm: bool = False,
+    compact_wp: bool = False,
 ) -> None:
     ck = torch.load(str(ckpt_path), map_location="cpu", weights_only=False)
     cfg = dict(ck["model_config"])
@@ -144,30 +191,55 @@ def export_all(
     assert w_cls_to_ent.size == exp_bias_len, f"w_cls_to_ent={w_cls_to_ent.size} != {exp_bias_len}"
     assert w_ent_to_cls.size == exp_bias_len, f"w_ent_to_cls={w_ent_to_cls.size} != {exp_bias_len}"
 
-    # 1. Write exact float32 binary for C++17 (G8W2 supports Gen 8.5 & Gen 8.6)
+    # 1. Write exact float32 binary for C++17 (G8W2 for Gen 8.5/8.6; G8W3 adds feature_flags for v2_norm/Hydra)
     bin_out.parent.mkdir(parents=True, exist_ok=True)
     with open(bin_out, "wb") as f:
-        f.write(b"G8W2")
-        f.write(
-            struct.pack(
-                "<14if",
-                d_model,
-                n_heads,
-                n_layers,
-                dim_ff,
-                token_dim,
-                glob_dim,
-                pair_dim,
-                sel_extra_dim,
-                num_pct,
-                num_vq,
-                max_sub,
-                len(linear_specs),
-                per_layer_pair_bias,
-                midgame_k_max,
-                opening_swap_t,
+        if v2_norm:
+            feature_flags = 1
+            f.write(b"G8W3")
+            f.write(
+                struct.pack(
+                    "<15if",
+                    d_model,
+                    n_heads,
+                    n_layers,
+                    dim_ff,
+                    token_dim,
+                    glob_dim,
+                    pair_dim,
+                    sel_extra_dim,
+                    num_pct,
+                    num_vq,
+                    max_sub,
+                    len(linear_specs),
+                    per_layer_pair_bias,
+                    midgame_k_max,
+                    feature_flags,
+                    opening_swap_t,
+                )
             )
-        )
+        else:
+            f.write(b"G8W2")
+            f.write(
+                struct.pack(
+                    "<14if",
+                    d_model,
+                    n_heads,
+                    n_layers,
+                    dim_ff,
+                    token_dim,
+                    glob_dim,
+                    pair_dim,
+                    sel_extra_dim,
+                    num_pct,
+                    num_vq,
+                    max_sub,
+                    len(linear_specs),
+                    per_layer_pair_bias,
+                    midgame_k_max,
+                    opening_swap_t,
+                )
+            )
         f.write(struct.pack("<4i", len(ln_specs), int(all_w.size), int(all_b.size), int(step_emb.size // d_model)))
         f.write(np.asarray(wlt, dtype=np.int32).tobytes())
         f.write(all_w.tobytes())
@@ -217,10 +289,21 @@ def export_all(
             model_label = f"aclaybrook_gen8.5_lean_v3 (099e192, {total_params // 1000}K)"
 
     vex_out.parent.mkdir(parents=True, exist_ok=True)
+    wp_line = (
+        f'const WP = "{_pack_wp_ascii(q_bytes)}"'
+        if compact_wp
+        else ("var WP = []float{" + ",".join(str(int(x)) for x in wp_ints) + "}")
+    )
+    wsc_line = (
+        f'const WSC_P = "{_pack_wsc_ascii(wsc)}"'
+        if compact_wp
+        else ("var WSC = []float{" + _fmt_float_list(np.asarray(wsc, dtype=np.float32)) + "}")
+    )
+    hdr_desc = "compact string-packed weights+scales" if compact_wp else "weights"
     lines = [
         f"package {vex_pkg}",
         "",
-        f"// Auto-generated by export_gen8_weights.py from {ckpt_path.name} ({total_params:,} params).",
+        f"// Auto-generated by export_gen8_weights.py ({hdr_desc}) from {ckpt_path.name} ({total_params:,} params).",
         "// Do not edit by hand.",
         f'const MODEL_LABEL = "{model_label}"',
         f"const D = {d_model}",
@@ -233,6 +316,7 @@ def export_all(
         f"const PAIR_MLP_H = {pair_mlp_h}",
         f"const PER_LAYER_PAIR_BIAS = {'true' if per_layer_pair_bias else 'false'}",
         f"const MIDGAME_K_MAX = {midgame_k_max}",
+        f"const USE_V2_NORM = {'true' if v2_norm else 'false'}",
         f"const SEL_EX_DIM = {sel_extra_dim}",
         f"const NPCT = {num_pct}",
         f"const NVALQ = {num_vq}",
@@ -243,7 +327,7 @@ def export_all(
         f"const SEC_FLEET_BIAS = {_fmt_float(sec_fleet_bias)}",
         "",
         "var WLT = []float{" + ",".join(str(x) for x in wlt) + "}",
-        "var WSC = []float{" + _fmt_float_list(np.asarray(wsc, dtype=np.float32)) + "}",
+        wsc_line,
         "var WB = []float{" + _fmt_float_list(all_b) + "}",
         "var LNG = []float{" + _fmt_float_list(ln_g) + "}",
         "var LNB = []float{" + _fmt_float_list(ln_b) + "}",
@@ -253,7 +337,7 @@ def export_all(
         "var STEP_GATE_B = []float{" + _fmt_float_list(step_gate_bias) + "}",
         "var STEP_EMB = []float{" + _fmt_float_list(step_emb) + "}",
         "var VAL_Q = []float{" + _fmt_float_list(val_queries) + "}",
-        "var WP = []float{" + ",".join(str(int(x)) for x in wp_ints) + "}",
+        wp_line,
         "",
     ]
     vex_out.write_text("\n".join(lines), encoding="utf-8")
@@ -277,8 +361,18 @@ def main() -> None:
     )
     p.add_argument("--vex-pkg", type=str, default="gen8")
     p.add_argument("--label", type=str, default="")
+    p.add_argument("--v2-norm", action="store_true", help="Emit G8W3 + USE_V2_NORM=true (AClaybrook d29f288+ / Hydra)")
+    p.add_argument("--compact-wp", action="store_true", help="Emit 4-char ASCII string-packed const WP (zero VEX heap)")
     args = p.parse_args()
-    export_all(args.ckpt, args.bin_out, args.vex_out, args.vex_pkg, args.label)
+    export_all(
+        args.ckpt,
+        args.bin_out,
+        args.vex_out,
+        args.vex_pkg,
+        args.label,
+        v2_norm=bool(args.v2_norm),
+        compact_wp=bool(args.compact_wp),
+    )
 
 
 if __name__ == "__main__":

@@ -18,6 +18,12 @@ EXPECTED_BOTS = [
     "aclaybrook_gen8_6_pure",
     "aclaybrook_gen8_6_search_v3",
     "aclaybrook_gen8_6_mcts_v4",
+    "aclaybrook_gen8_6_soup4_pure",
+    "aclaybrook_gen8_6_soup4_search_v3",
+    "aclaybrook_gen8_6_soup4_mcts_v4",
+    "aclaybrook_gen8_7d_soup3_pure",
+    "aclaybrook_gen8_7d_soup3_search_v3",
+    "aclaybrook_gen8_7d_soup3_mcts_v4",
 ]
 
 
@@ -34,6 +40,8 @@ def test_bot_suite_directory_layout() -> None:
     assert (SUITE_DIR / "shared" / "gen8_cpp" / "gen8_capi.cpp").is_file()
     assert (SUITE_DIR / "shared" / "gen8_cpp" / "gen8_weights.bin").is_file()
     assert (SUITE_DIR / "shared" / "gen8_cpp" / "gen8_6_weights.bin").is_file()
+    assert (SUITE_DIR / "shared" / "gen8_cpp" / "gen8_6_soup4_weights.bin").is_file()
+    assert (SUITE_DIR / "shared" / "gen8_cpp" / "gen8_7d_soup3_weights.bin").is_file()
 
     for bot in EXPECTED_BOTS:
         bdir = SUITE_DIR / bot
@@ -89,6 +97,12 @@ def test_bot_suite_aclaybrook_gen8_all_languages() -> None:
         ("aclaybrook_gen8_6_pure", ("gen86.vex", "gen86bot.vex", "gen86w.vex", "gen86_test.vex")),
         ("aclaybrook_gen8_6_search_v3", ("gen86search.vex", "gen86search_test.vex")),
         ("aclaybrook_gen8_6_mcts_v4", ("gen86mcts.vex", "gen86mcts_test.vex")),
+        ("aclaybrook_gen8_6_soup4_pure", ("gen86soup4.vex", "gen86soup4bot.vex", "gen86soup4w.vex", "gen86soup4_test.vex")),
+        ("aclaybrook_gen8_6_soup4_search_v3", ("gen86soup4search.vex", "gen86soup4search_test.vex")),
+        ("aclaybrook_gen8_6_soup4_mcts_v4", ("gen86soup4mcts.vex", "gen86soup4mcts_test.vex")),
+        ("aclaybrook_gen8_7d_soup3_pure", ("gen87dsoup3.vex", "gen87dsoup3bot.vex", "gen87dsoup3w.vex", "gen87dsoup3_test.vex")),
+        ("aclaybrook_gen8_7d_soup3_search_v3", ("gen87dsoup3search.vex", "gen87dsoup3search_test.vex")),
+        ("aclaybrook_gen8_7d_soup3_mcts_v4", ("gen87dsoup3mcts.vex", "gen87dsoup3mcts_test.vex")),
     ]
     for bot, vex_files in specs:
         bdir = SUITE_DIR / bot

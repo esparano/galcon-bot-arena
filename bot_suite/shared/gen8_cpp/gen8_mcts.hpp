@@ -197,7 +197,7 @@ private:
             nd->sim.tick, nd->sim.tick_dt, nd->sim.max_ticks,
             player, nd->sim.allow_redirect, mx, my, kMaxFleets
         );
-        AugmentedState my_aug = augment_gen8(my_enc, model.pair_dim);
+        AugmentedState my_aug = augment_gen8(my_enc, model.pair_dim, model.use_v2_norm);
         std::vector<float> my_hcls, my_hent;
         model.encode(my_aug, my_hcls, my_hent);
         float v_my = model.decode_value_only(my_hcls.data(), my_hent.data(), my_enc.T, wdl_temp);
@@ -247,7 +247,7 @@ private:
         bool op_lt = false;
         for (int i = 0; i < op_enc.P; ++i) if (op_enc.legal_targets[i]) { op_lt = true; break; }
         if (op_enc.P > 0 && op_lt) {
-            AugmentedState op_aug = augment_gen8(op_enc, model.pair_dim);
+            AugmentedState op_aug = augment_gen8(op_enc, model.pair_dim, model.use_v2_norm);
             std::vector<float> op_hcls, op_hent;
             model.encode(op_aug, op_hcls, op_hent);
             DecodeARResult dec = decode_ar_suborders(model, op_enc, op_aug, op_hcls, op_hent, k_max);

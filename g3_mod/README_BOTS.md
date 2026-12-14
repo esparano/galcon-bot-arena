@@ -9,13 +9,14 @@ Based on Waffle's `galcon_nn_mod` (`im7_ctl`, `tun2` Limited Net, `ns1` No-Count
      - **`GALCONZERO PURE`** (`ModePure`): 0-sim raw policy (~2–4 ms/move, `< 2.1e-6` parity with PyTorch).
      - **`GALCONZERO K4`** (`ModeRerank`): 1-tick `K=4` value-head reranker + opponent greedy reply (~7–14 ms/move).
      - **`GALCONZERO 50MS`** (`ModeMcts50ms`): Full 14-sim Sampled Gumbel MCTS (`S=14, K=4, m=4, c_scale=0.5, gamma=0.995`, ~25–43 ms/move staged across ~6 frames).
-2. **Standalone Pure-VEX `AClaybrook Gen 8.6 Soup4` (`GEN 8.6 SOUP4`) — Directly Inside `g3_mod/nnarcade/`**
-   - Package: `gen86soup4/` (`gen86soup4.vex`, `gen86soup4bot.vex`, `gen86soup4w.vex`), frozen `AClaybrook/galcon@92bbc26` (`b47+50+52+54` 4-checkpoint soup, 4L × 128d 1.08M SwiGLU Relational Transformer).
-   - Runs directly in `g3_mod/nnarcade` alongside WaffleNN and all three GalconZero modes (~17–50 ms/move on `<=32` planets, zero external daemon). Compact ASCII-packed weight constants (`const WP`) + on-demand load/unload keep every 1v1 pairing (including Watch matches like `GALCONZERO 50MS vs GEN 8.6 SOUP4` and `NEURAL NET vs GEN 8.6 SOUP4`) under VEX's 16 MB live-heap limit.
+2. **Standalone Pure-VEX `AClaybrook Gen 8.6 Soup4` (`GEN 8.6 S4 PURE`) & `AClaybrook Gen 8.7d Soup3 / Hydra` (`HYDRA 8.7D PURE`) — Directly Inside `g3_mod/nnarcade/`**
+   - **`GEN 8.6 S4 PURE`** (`gen86soup4/`): frozen `AClaybrook/galcon@92bbc26` (`b47+50+52+54` 4-checkpoint soup, 4L × 128d 1.05M SwiGLU Relational Transformer, ~20–40 ms/move on `<=32` planets, **2158 Elo** on 20p).
+   - **`HYDRA 8.7D PURE`** (`gen87dsoup3/`): frozen `AClaybrook/galcon@7ceeeb0` (`g87d_b5+b6+b7` 3-checkpoint soup, 6L × 128d 1.38M SwiGLU Relational Transformer with v2 fixed-denominator normalization, ~25–54 ms/move on `<=32` planets, **2278 Elo** on 20p / **2615 Elo** on 26p).
+   - Both use Base-85 compact string-packed weights+scales (`const WP` + `const WSC_P`, zero permanent `[]float` heap tax) + automatic `SetLowMem` Watch-mode transformer-layer streaming + on-demand load/unload so every 1v1 pairing (including Watch matches like `GALCONZERO 50MS vs HYDRA 8.7D PURE`, `GEN 8.6 S4 PURE vs HYDRA 8.7D PURE`, and `WAFFLENN AV1 vs HYDRA 8.7D PURE`) fits cleanly under VEX's 16 MB live-heap limit while 1v1 vs Human runs full-speed unpacked.
 3. **External SQLite IPC Bridge (`bridge/` + `galcon_bot_arena.g3_bridge`)**
    - **`GZ BRIDGE`**: `GalconZero v0.7.4` with calibrated **`<= 50 ms` Sampled Gumbel MCTS defaults (`S=14, K=4, m=4, c_scale=0.5`, ~45.5 ms/move on 1 CPU thread)**; hot-swappable checkpoints & sim budgets via `--mz-model`, `--mz-sims`, `--mz-sample-k`, and `--mz-c-scale`.
    - **`HIVEMIND`**: `galcon-bot-arena` HiveMind bot.
-   - **`ARENA BOT`**: Type **any** `galcon-bot-arena` bot name right in the menu (`waffleopt`, `counter`, `pressure`, `expand`, `greedy`, `arcade`, `wafflenn_im5`, `wafflenn`, `wafflenn_main`, `waffle`, `sparky`, `sparkyn`, `mcts`, `random`, `pass`, `gen8_6_soup4_search`, `gen8_6_soup4_mcts`, or `mz_raw`, `mz_mcts:100`).
+   - **`ARENA BOT`**: Type **any** `galcon-bot-arena` bot name right in the menu (`waffleopt`, `counter`, `pressure`, `expand`, `greedy`, `arcade`, `wafflenn_im5`, `wafflenn`, `wafflenn_main`, `waffle`, `sparky`, `sparkyn`, `mcts`, `random`, `pass`, `hydra`, `hydra_search`, `hydra_mcts`, `gen8_6_soup4_search`, `gen8_6_soup4_mcts`, or `mz_raw`, `mz_mcts:100`).
 3. **Custom Arena UX Enhancements**
    - **Map Seed Picker** on both the `PLAYERS` and `MAP` tabs (accepts integer or text seeds; blank = fresh random map).
    - **Pause Freeze + Seed Retry/New-Seed Menu**: Opening the pause menu (`Esc`) pauses the clock, simulation, fleets, production, and bots, and lets you edit/retry the current seed or launch a new seed immediately.
@@ -30,7 +31,7 @@ Based on Waffle's `galcon_nn_mod` (`im7_ctl`, `tun2` Limited Net, `ns1` No-Count
      ```powershell
      Start-Process "C:\Program Files (x86)\Steam\steam.exe" -ArgumentList @("-applaunch", "5155210", "-mod", "C:\Users\Evan\Documents\GitHub\galcon-bot-arena\g3_mod\nnarcade")
      ```
-2. **Play standalone right away (no bridge required):** `NEURAL NET`, `LIMITED NET`, `NO-COUNTS NET`, `GALCONZERO PURE`, `GALCONZERO K4`, `GALCONZERO 50MS`, `GEN 8.6 SOUP4`, `WAFFLE`, `SPARKY`, and `SPARKY+` all work out of the box with no background process.
+2. **Play standalone right away (no bridge required):** `WAFFLENN AV1`, `LIMITED NET`, `NO-COUNTS NET`, `GALCONZERO PURE`, `GALCONZERO K4`, `GALCONZERO 50MS`, `GEN 8.6 S4 PURE`, `HYDRA 8.7D PURE`, `WAFFLE`, `SPARKY`, and `SPARKY+` all work out of the box with no background process.
 3. **Enable bridge bots (`GZ BRIDGE`, `HIVEMIND`, `ARENA BOT`):**
    Run the one-command launcher in PowerShell:
    ```powershell

@@ -43,6 +43,9 @@ try {
         "gen86soup4/gen86soup4.vex",
         "gen86soup4/gen86soup4bot.vex",
         "gen86soup4/gen86soup4w.vex",
+        "gen87dsoup3/gen87dsoup3.vex",
+        "gen87dsoup3/gen87dsoup3bot.vex",
+        "gen87dsoup3/gen87dsoup3w.vex",
         "nnarcade/nnarcade.vex",
         "nnarcade/record.vex",
         "nnarcade/README.txt"
@@ -79,6 +82,7 @@ package nnarcade
 import (
 	"galcon"
 	"gen86soup4"
+	"gen87dsoup3"
 	"mznet"
 	"nn"
 )
@@ -106,8 +110,8 @@ func testStandalonePackageMenuAndBots() {
 	R.Tab = TabMap
 	showMenu()
 
-	// Smoke-test all 5 standalone pure-VEX bots
-	for _, side := range []int{SideNet, SideMzPure, SideMzVex, SideMz50ms, SideSoup4} {
+	// Smoke-test all 6 standalone pure-VEX bots
+	for _, side := range []int{SideNet, SideMzPure, SideMzVex, SideMz50ms, SideSoup4, SideHydra} {
 		R.Blue = SideYou
 		R.Red = side
 		R.Countdown = 0
@@ -124,6 +128,10 @@ func testStandalonePackageMenuAndBots() {
 		if side == SideSoup4 {
 			for !gen86soup4.Ready() { gen86soup4.Init(50000) }
 			Soup4Ready = true
+		}
+		if side == SideHydra {
+			for !gen87dsoup3.Ready() { gen87dsoup3.Init(50000) }
+			HydraReady = true
 		}
 		for i := 0; i < 60; i++ {
 			R.T += 0.05
