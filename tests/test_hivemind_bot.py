@@ -2784,3 +2784,135 @@ def test_one_move_per_tick_galcon_legality_and_snap_regrade() -> None:
         sim_g.step({1: ords, 2: opp.act(sim_g, 2)})
         if sim_g.done:
             break
+
+
+def test_quantize_before_grade_and_feedfront_detour_calibration() -> None:
+    """Verify:
+    1. All three ``SendLeg.rounding`` modes (``at_least``, ``nearest``, ``at_most``) and
+       ``at_least`` + ``at_most`` consolidation floor protection.
+    2. Pre-grade quantization: consolidation sums ideal ships BEFORE rounding (1s + 2s on 100s
+       planet -> 5% = 5s, NOT double-rounded 10% = 10s), and graders see exact quantized
+       ``actual_ships`` / ``percent`` (zero regrading, real 5% Galcon guardrail on output).
+    3. ``FeedFront`` closest-front depth anchor (cannot game base priority by picking a farther
+       front) + Tab 5 detour calibration (exact Tab 5 detours to P3; +70px wider or weaker P4
+       keeps P2 on its own closer front P4).
+    """
+    from galcon_bot_arena.bots.hivemind import FeedFrontMind, HiveMindBot, HiveMindParams, PassMind
+    from galcon_bot_arena.bots.hivemind.core import Action, Mind, Plan, SendLeg, quantize_send_percent
+
+    # 1. All 3 rounding modes + at_least+at_most floor protection
+    assert quantize_send_percent(100.0, 94.5, 0.0, rounding="at_most") == (90, 90.0)
+    assert quantize_send_percent(100.0, 94.5, 0.0, rounding="at_least") == (95, 95.0)
+    assert quantize_send_percent(70.0, 35.3, 0.0, rounding="nearest") == (50, 35.0)
+    assert quantize_send_percent(100.0, 3.0, 0.0, rounding="at_most", min_ships=2.0) == (5, 5.0)
+
+    # 2. Consolidate ideal ships BEFORE quantizing, and confirm graders see quantized actual_ships!
+    seen_in_grader: List[Tuple[str, int, float, float]] = []
+
+    class _TwoTinyTunnelMind(Mind):
+        name = "TinyTunnel"
+
+        def suggest_actions(self, ctx):
+            return [
+                Action.make_send(
+                    priority=10.0,
+                    mind=self.name,
+                    description="hop_a",
+                    target_id=2,
+                    legs=[SendLeg(1, 1.0, use_tunnel=False, rounding="at_least")],
+                    plans=[Plan(self.name, "expand_capture", 2)],
+                    ship_merge="sum",
+                    prio_merge="sum",
+                ),
+                Action.make_send(
+                    priority=8.0,
+                    mind=self.name,
+                    description="hop_b",
+                    target_id=2,
+                    legs=[SendLeg(1, 2.0, use_tunnel=False, rounding="at_least")],
+                    plans=[Plan(self.name, "expand_relay", 3)],
+                    ship_merge="sum",
+                    prio_merge="sum",
+                ),
+            ]
+
+    class _InspectGraderMind(Mind):
+        name = "InspectGrader"
+
+        def grade_action(self, action, ctx):
+            if action.action_type == "send" and action.send_legs:
+                lg = action.send_legs[0]
+                seen_in_grader.append(
+                    (
+                        action.description,
+                        int(lg.percent),
+                        float(lg.desired_ships),
+                        float(lg.ideal_ships if lg.ideal_ships is not None else -1.0),
+                    )
+                )
+            return None
+
+    sim_q = GalconSim(
+        [
+            Planet(1, 1, 100.0, 80.0, 160.0, 100.0, 24.0),
+            Planet(2, 0, 1.0, 180.0, 160.0, 60.0, 18.0),
+            Planet(3, 0, 1.0, 280.0, 160.0, 60.0, 18.0),
+            Planet(4, 2, 100.0, 420.0, 160.0, 100.0, 24.0),
+        ],
+        [],
+        allow_redirect=True,
+        use_cpp=True,
+    )
+    bot_q = HiveMindBot(minds=[_TwoTinyTunnelMind(), _InspectGraderMind(), PassMind()])
+    ords_q = bot_q.act(sim_q, 1)
+    # Consolidated 1.0 + 2.0 = 3.0 ideal ships -> quantized ONCE to 5% (5.0 ships), NOT 10% (10.0)!
+    assert len(ords_q) == 1 and isinstance(ords_q[0], SendOrder) and ords_q[0].percent == 5, (
+        f"Expected 1s + 2s consolidated before rounding to 5% (5s), got {ords_q}"
+    )
+    assert any(pct == 5 and abs(sh - 5.0) < 1e-6 and abs(ideal - 3.0) < 1e-6 for _, pct, sh, ideal in seen_in_grader), (
+        f"Grader must see quantized 5% / 5.0 actual_ships (ideal=3.0), saw {seen_in_grader}"
+    )
+
+    # 3. FeedFront closest-front depth anchor + Tab 5 detour calibration
+    base_tab5 = [
+        Planet(1, 1, 12.0, 85.0, 60.0, 60.0, 18.0),
+        Planet(2, 1, 25.0, 95.0, 260.0, 65.0, 18.0),
+        Planet(3, 1, 18.0, 205.0, 60.0, 90.0, 22.0),
+        Planet(4, 1, 72.0, 205.0, 260.0, 85.0, 21.0),
+        Planet(5, 2, 52.0, 345.0, 60.0, 90.0, 22.0),
+        Planet(6, 2, 28.0, 345.0, 260.0, 75.0, 20.0),
+        Planet(7, 2, 15.0, 435.0, 60.0, 60.0, 18.0),
+        Planet(8, 2, 10.0, 435.0, 260.0, 55.0, 17.0),
+    ]
+
+    def _p2_best_dst(planets_in):
+        s_t = GalconSim(planets_in, [], width=480.0, height=380.0, allow_redirect=True, use_cpp=True)
+        b_t = HiveMindBot(minds=[FeedFrontMind(), PassMind()], params=HiveMindParams(), record_trace=True)
+        b_t.reset()
+        b_t.act(s_t, 1)
+        p2_cands = [
+            c for c in b_t.last_decision_trace.rounds[0][0]
+            if c.mind_name == "FeedFront" and c.send_legs and c.send_legs[0].src_id == 2
+        ]
+        p2_cands.sort(key=lambda a: a.overall_priority(), reverse=True)
+        return p2_cands[0].target_id, p2_cands
+
+    # 3a. Exact Tab 5 (~75% of cutoff): P2 detours to rescue weak North P3
+    dst_exact, _ = _p2_best_dst([Planet(**vars(p)) for p in base_tab5])
+    assert dst_exact == 3, f"Tab 5 exact: expected P2->P3 rescue, got P2->P{dst_exact}"
+
+    # 3b. Wider separation (+70px): detour exceeds cutoff -> P2 stays on own closer front P4!
+    far_tab5 = [Planet(**vars(p)) for p in base_tab5]
+    for p in far_tab5:
+        if p.id in (2, 4, 6, 8):
+            p.y += 70.0
+    dst_far, _ = _p2_best_dst(far_tab5)
+    assert dst_far == 4, f"Tab 5 +70px wider: expected P2 to feed own closer front P4, got P2->P{dst_far}"
+
+    # 3c. Moderately weaker South front P4 (45s vs 38s): P2 feeds own closer front P4!
+    mod_tab5 = [Planet(**vars(p)) for p in base_tab5]
+    for p in mod_tab5:
+        if p.id == 4:
+            p.ships = 45.0
+    dst_mod, _ = _p2_best_dst(mod_tab5)
+    assert dst_mod == 4, f"Tab 5 weaker P4(45s): expected P2->P4, got P2->P{dst_mod}"

@@ -38,6 +38,8 @@ from .core import (
     SendLeg,
     consolidate_actions,
     exact_send_percent,
+    quantize_action,
+    quantize_send_percent,
     ships_for_send_percent,
 )
 from .expand import MinimaxExpandMind, RushMind
@@ -346,17 +348,27 @@ class HiveMindBot:
                             action.initial_priority = mw.propose_weight * action.initial_priority + mw.propose_bias
                     candidates.extend(aug)
 
-            # Universal consolidation (same-tunnel & cross-mind compatible sends), dropping uncombined combine_only
+            # Universal consolidation (combines ideal desired_ships BEFORE quantization)
             candidates = consolidate_actions(candidates, ctx)
             if not candidates:
                 break
 
             # Under 1-move-per-tick (Round 1+), filter & snap candidates to Round 0's locked
-            # actual first-hop destination & send percentage before grading against Pass.
+            # actual first-hop destination & send percentage before quantization & grading.
             if self.one_move_per_tick and move_lock.dst_id is not None:
                 candidates = self._filter_and_snap_for_move_lock(candidates, ctx, move_lock)
                 if not any(a.action_type != "pass" for a in candidates):
                     break
+
+            # Quantize ONCE right before grading so every grader evaluates exact 5% actual_ships
+            q_candidates: List[Action] = []
+            for cand in candidates:
+                qa = quantize_action(cand, ctx)
+                if qa is not None:
+                    q_candidates.append(qa)
+            candidates = q_candidates
+            if not candidates:
+                break
 
             for action in candidates:
                 contrib = set(action.contributing_minds())
@@ -482,18 +494,30 @@ class HiveMindBot:
 
     @classmethod
     def _resolve_leg_spec(
-        cls, leg: SendLeg, target_id: int, ctx: HiveContext
+        cls,
+        leg: SendLeg,
+        target_id: int,
+        ctx: HiveContext,
+        *,
+        min_ships: float = 0.0,
     ) -> Optional[Tuple[int, int, float]]:
         """Resolve ``(actual_hop_dst, pct, sent_ships)`` for ``leg`` on live ``ctx`` without mutating state."""
         if leg.src_id == target_id:
             return None
         cur, res, avail = cls._leg_reservation_and_avail(leg, ctx)
-        want = min(avail, float(leg.desired_ships))
-        if want < 1.0 - 1e-9:
-            return None
-        pct, sent = exact_send_percent(cur, want, res)
-        if pct <= 0 or sent < 1.0 - 1e-9:
-            return None
+        if leg.percent >= 5 and leg.actual_ships is not None:
+            pct = max(5, min(100, (int(round(leg.percent)) // 5) * 5))
+            sent = ships_for_send_percent(cur, pct)
+            if sent < 1.0 - 1e-9 or sent > avail + 1e-6:
+                return None
+        else:
+            ideal = float(leg.ideal_ships if leg.ideal_ships is not None else leg.desired_ships)
+            want = min(avail, ideal)
+            if want < 1.0 - 1e-9:
+                return None
+            pct, sent = quantize_send_percent(cur, want, res, rounding=leg.rounding, min_ships=min_ships)
+            if pct <= 0 or sent < 1.0 - 1e-9:
+                return None
         actual_dst = ctx.resolve_tunnel_hop(leg.src_id, target_id, sent) if leg.use_tunnel else int(target_id)
         if actual_dst == leg.src_id:
             return None
@@ -616,8 +640,10 @@ class HiveMindBot:
                 snapped_sent = ships_for_send_percent(cur, locked_pct)
                 if snapped_sent < 1.0 - 1e-9 or snapped_sent > avail + 1e-6:
                     continue
-                # Snap-down + 1-ship rounding tolerance: never blindly dump 50s on a 2s defend/expand/split leg
-                if snapped_sent > float(lg.desired_ships) + 1.0 + 1e-6:
+                ideal = float(lg.ideal_ships if lg.ideal_ships is not None else lg.desired_ships)
+                # Respect `at_most` strictly; otherwise snap-down + 1-ship rounding tolerance
+                upper_ok = ideal + (1e-6 if lg.rounding == "at_most" else (1.0 + 1e-6))
+                if snapped_sent > upper_ok:
                     continue
                 hop = (
                     ctx.resolve_tunnel_hop(lg.src_id, action.target_id, snapped_sent)
@@ -626,7 +652,7 @@ class HiveMindBot:
                 )
                 if hop != locked_dst:
                     continue
-                if abs(snapped_sent - float(lg.desired_ships)) > 0.5:
+                if abs(snapped_sent - ideal) > 0.5:
                     changed_any = True
                 snapped_legs.append(
                     SendLeg(
@@ -635,6 +661,10 @@ class HiveMindBot:
                         use_tunnel=lg.use_tunnel,
                         respect_reservations=lg.respect_reservations,
                         tap_soft_reserves=lg.tap_soft_reserves,
+                        rounding=lg.rounding,
+                        percent=int(locked_pct),
+                        actual_ships=snapped_sent,
+                        ideal_ships=ideal,
                     )
                 )
 
@@ -732,6 +762,7 @@ class HiveMindBot:
         all_legs_executed = True
 
         if move_lock is None:
+            min_src = action.meta.get("min_src_send") if isinstance(action.meta.get("min_src_send"), dict) else None
             for leg in action.send_legs:
                 if not leg.respect_reservations:
                     avail = ctx.live_ships.get(leg.src_id, 0.0)
@@ -739,8 +770,8 @@ class HiveMindBot:
                     avail = ctx.available_ships_for_defense(leg.src_id)
                 else:
                     avail = ctx.available_ships(leg.src_id)
-                want = min(avail, leg.desired_ships)
-                if want >= 1.0:
+                want = min(avail, leg.effective_ships)
+                if want >= 1.0 - 1e-9:
                     sent = ctx.issue_send(
                         leg.src_id,
                         target_id,
@@ -748,6 +779,9 @@ class HiveMindBot:
                         use_tunnel=leg.use_tunnel,
                         respect_reservations=leg.respect_reservations,
                         tap_soft_reserves=leg.tap_soft_reserves,
+                        fixed_percent=leg.percent if leg.percent >= 5 else None,
+                        rounding=leg.rounding,
+                        min_ships=float(min_src.get(leg.src_id, 0.0)) if min_src else 0.0,
                     )
                     launched += sent
                     if sent > 0.0 and is_evac:

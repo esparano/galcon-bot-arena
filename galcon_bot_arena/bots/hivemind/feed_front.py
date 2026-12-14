@@ -38,7 +38,7 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from galcon_bot_arena.sim import PRODUCTION_DIVISOR, Planet
 
-from .core import Action, HiveContext, Mind, Opinion, SendLeg, exact_send_percent, ships_for_send_percent
+from .core import Action, HiveContext, Mind, Opinion, SendLeg, quantize_send_percent
 from .future import FullAttackResult, ShipReservations, simulate_full_attack
 from .tunnels import MapTunnels, fleet_calibrated_eta
 
@@ -688,6 +688,8 @@ class FeedFrontMind(Mind):
         w_off = float(par.feed_tactical_off_weight)
         w_weak_tb = float(par.feed_weak_tiebreak_weight)
         w_detour = float(par.feed_detour_penalty)
+        det_tau = max(0.25, float(par.feed_detour_tau_sec))
+        w_detour_ship = float(par.feed_detour_ship_penalty)
 
         weak_front_ids = [fp.id for fp in net.front_planets if net.def_margin.get(fp.id, 0.0) < -0.5]
         actions: List[Action] = []
@@ -709,16 +711,22 @@ class FeedFrontMind(Mind):
             live_s = float(ctx.live_ships.get(p.id, 0.0))
             keep = float(ctx.soft_reserved(p.id))
             if keep > 1e-6:
-                _pct, safe_sent = exact_send_percent(live_s, avail, keep)
-                if safe_sent < 1.0 - 1e-6:
+                _pct, safe_sent = quantize_send_percent(live_s, avail, keep, rounding="at_most")
+                if _pct < 5 or safe_sent < 1.0 - 1e-6:
                     continue
-                full_spare = max(1.0, safe_sent - 1e-4) if safe_sent < live_s - 1e-6 else safe_sent
+                full_spare = avail
+                base_rounding = "at_most"
             else:
                 full_spare = avail
+                base_rounding = "nearest"
 
-            # Tunnel ETA from S to enemy CoP: deeper backline planets get higher baseline urgency!
-            eta_cop = self._enemy_cop_tunnel_eta(p.id, t_view, enemy_planets, speed)
-            dist_factor = (max(0.25, eta_cop) / cop_ref) ** cop_exp
+            # Anchor baseline depth urgency strictly on S's CLOSEST front only (never the chosen
+            # target front!) so a planet can never game distance priority by picking a farther front.
+            eta_closest_front = min(
+                (t_view.dist(p.id, fp_all.id) / speed for fp_all in net.front_planets),
+                default=0.0,
+            )
+            dist_factor = (max(0.25, eta_closest_front) / cop_ref) ** cop_exp
 
             def _is_doomed_before_arrival(src_id: int, fp_obj: Planet, sh_amt: float) -> bool:
                 if fp_obj.owner != ctx.player or fp_obj.id not in ctx.defended_need_remaining:
@@ -744,9 +752,9 @@ class FeedFrontMind(Mind):
                     Action.make_send(
                         priority=prio,
                         mind=self.name,
-                        description=f"feed P{p.id}->P{hop_id} (for P{fp.id}, {full_spare:.0f}s | base={prio-tact_boost:.1f} weak={tact_boost:+.1f} cop={eta_cop:.1f}s)",
+                        description=f"feed P{p.id}->P{hop_id} (for P{fp.id}, {full_spare:.0f}s | base={prio-tact_boost:.1f} weak={tact_boost:+.1f} depth={eta_closest_front:.1f}s)",
                         target_id=hop_id,
-                        legs=[SendLeg(src_id=p.id, desired_ships=full_spare, use_tunnel=False)],
+                        legs=[SendLeg(src_id=p.id, desired_ships=full_spare, use_tunnel=False, rounding=base_rounding)],
                         tags=("feed",),
                         ship_merge="sum",
                         prio_merge="sum",
@@ -773,9 +781,8 @@ class FeedFrontMind(Mind):
             if not cand_fronts:
                 continue
 
-            # Relative detour anchor: S's closest candidate front gets detour=0 (no penalty on deep rear!)
+            # Relative detour is measured strictly against S's closest front (`eta_closest_front`).
             etas_to_f = {fp.id: t_view.dist(p.id, fp.id) / speed for fp in cand_fronts}
-            min_eta_s = min(etas_to_f.values(), default=0.0)
 
             # First evaluate full-spare marginal tactical value on every candidate front F
             # using symmetric `def_m_wo` (margin WITHOUT S's spare ships!)
@@ -805,7 +812,6 @@ class FeedFrontMind(Mind):
             # Deduplicate identical first-hop sends (S -> hop_M) by keeping highest-priority front F
             best_by_hop: Dict[int, Tuple[float, int, float, str, bool]] = {}
             best_overall: Optional[Tuple[float, int, int]] = None
-            cur_live_p = float(ctx.live_ships.get(p.id, 0.0))
 
             for fp, def_m, dv_def, dv_off in raw_evals:
                 fid = fp.id
@@ -814,30 +820,20 @@ class FeedFrontMind(Mind):
                 if len(distinct_weak_hops) >= 2 and fid in saveable_weak_hops and tot_saveable_dv > 1e-6:
                     prop_share = full_spare * (saveable_weak_hops[fid][1] / tot_saveable_dv)
                     if prop_share >= 1.0 and prop_share < full_spare - 1.0:
-                        # Snap proportional split to nearest 5% Galcon send increment so an exact
-                        # 50/50 split (e.g. 35.001 / 70) lands cleanly on 50% (35s) instead of
-                        # ceiling-jumping to 55% (39s).
-                        if cur_live_p >= 2.0:
-                            near_pct = max(5, min(95, int(round((prop_share / cur_live_p) * 20.0)) * 5))
-                            snapped_amt = ships_for_send_percent(cur_live_p, near_pct)
-                            if 1.0 - 1e-6 <= snapped_amt < full_spare - 1.0 + 1e-6:
-                                send_amt = snapped_amt
-                            else:
-                                send_amt = prop_share
-                        else:
-                            send_amt = prop_share
+                        send_amt = prop_share
                         is_split_send = True
                         dv_def, dv_off, _ = self._marginal_tactical_value(
                             ctx, net, p.id, fid, send_amt, base_def_no_src, base_off_no_src
                         )
 
                 base_shuttle = par.feed_base_bias + w_shuttle * send_amt * dist_factor
-                def_term = w_def * dv_def
-                off_term = w_off * dv_off
-                # Minor smooth tiebreaker: favor weaker front and avoid unnecessary detour relative to S's nearest front
+                detour_sec = max(0.0, etas_to_f[fid] - eta_closest_front)
+                det_disc = math.exp(-detour_sec / det_tau) if detour_sec > 1e-6 else 1.0
+                def_term = w_def * dv_def * det_disc
+                off_term = w_off * dv_off * det_disc
+                # Minor smooth tiebreaker: favor weaker front; detour penalty balances farther weakness
                 weak_tb = w_weak_tb * (-math.tanh(def_m / 25.0))
-                detour_sec = max(0.0, etas_to_f[fid] - min_eta_s)
-                detour_pen = w_detour * detour_sec
+                detour_pen = (w_detour + w_detour_ship * send_amt) * detour_sec
                 prio = base_shuttle + def_term + off_term + weak_tb - detour_pen
 
                 hop_id = self._resolve_hop(ctx, t_view, net, p.id, fid, send_amt)
@@ -857,13 +853,14 @@ class FeedFrontMind(Mind):
                 self._rear_dest_front[p.id] = best_overall[2]
 
             for hop_id, (prio, fid, send_amt, desc, is_split_send) in best_by_hop.items():
+                leg_rounding = "at_most" if keep > 1e-6 else "nearest"
                 actions.append(
                     Action.make_send(
                         priority=prio,
                         mind=self.name,
                         description=desc,
                         target_id=hop_id,
-                        legs=[SendLeg(src_id=p.id, desired_ships=send_amt, use_tunnel=False)],
+                        legs=[SendLeg(src_id=p.id, desired_ships=send_amt, use_tunnel=False, rounding=leg_rounding)],
                         tags=("feed",),
                         meta={"dest_front_id": fid, "split_rescue": is_split_send},
                         ship_merge="cap" if is_split_send else "sum",
@@ -1122,25 +1119,28 @@ class FeedFrontMind(Mind):
                 next_tick_prod = (float(sp.production) / float(PRODUCTION_DIVISOR)) * float(sim.tick_dt)
                 def_keep_net = max(0.0, def_keep - next_tick_prod) if def_keep > 1e-6 else 0.0
                 keep_total = max(float(ctx.soft_reserved(sid)), def_keep_net)
+                safe_total = max(0.0, live_s - keep_total)
                 if keep_total > 1e-6:
-                    _pct_cap, safe_total = exact_send_percent(live_s, max(0.0, live_s - keep_total), keep_total)
-                    if safe_total < live_s - 1e-6 and safe_total > 1.0:
-                        safe_total = max(0.0, safe_total - 1e-4)
-                else:
-                    safe_total = live_s
+                    _pct_cap, safe_q = quantize_send_percent(live_s, safe_total, keep_total, rounding="at_most")
+                    if _pct_cap < 5 or safe_q < 1.0 - 1e-6:
+                        continue
                 extra_send = max(0.0, safe_total - exp_amt)
                 if extra_send < 1.0:
                     continue
-                eta_cop = self._enemy_cop_tunnel_eta(sid, t_view, enemy_planets, speed)
-                dist_factor = (max(0.25, eta_cop) / cop_ref) ** cop_exp
+                eta_closest_front = min(
+                    (t_view.dist(sid, fid_n) / speed for fid_n in new_front_ids),
+                    default=0.0,
+                )
+                dist_factor = (max(0.25, eta_closest_front) / cop_ref) ** cop_exp
                 prio = par.feed_base_bias + float(par.feed_shuttle_ship_weight) * extra_send * dist_factor
+                leg_r = "at_most" if keep_total > 1e-6 else "nearest"
                 out.append(
                     Action.make_send(
                         priority=prio,
                         mind=self.name,
                         description=f"feed-front P{sid}->P{tid} (+{extra_send:.0f}s)",
                         target_id=tid,
-                        legs=[SendLeg(src_id=sid, desired_ships=extra_send, use_tunnel=False)],
+                        legs=[SendLeg(src_id=sid, desired_ships=extra_send, use_tunnel=False, rounding=leg_r)],
                         tags=("feed", "feed_expand_companion"),
                         meta={"max_src_send": {sid: safe_total}} if keep_total > 1e-6 else None,
                         ship_merge="sum",

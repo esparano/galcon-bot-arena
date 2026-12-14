@@ -824,6 +824,12 @@ class HiveMindParams:
     feed_detour_penalty: float = _p(
         0.45, 0.0, 3.0, "feed", "Relative detour penalty (per extra sec vs S's nearest front) for front tiebreaking"
     )
+    feed_detour_tau_sec: float = _p(
+        3.0, 0.5, 12.0, "feed", "Exponential tactical-value decay constant (s) per second of detour to a farther front"
+    )
+    feed_detour_ship_penalty: float = _p(
+        0.05, 0.0, 0.5, "feed", "Ship-second detour opportunity cost (per ship per extra sec vs S's nearest front)"
+    )
 
     # ------------------------------------------------------------------
     # 8b2. TunnelRedirectMind Parameters (In-Flight Tunnel Shortcut Efficiency)

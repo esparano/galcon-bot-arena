@@ -27,6 +27,7 @@ from .tunnels import MapTunnels, TunnelCache, fleet_calibrated_eta
 
 ActionType = Literal["send", "redirect", "pass"]
 MergeMode = Literal["none", "cap", "max", "sum"]
+RoundingMode = Literal["at_least", "nearest", "at_most"]
 
 
 def resolve_merge_mode(m1: MergeMode, m2: MergeMode) -> MergeMode:
@@ -40,6 +41,21 @@ def resolve_merge_mode(m1: MergeMode, m2: MergeMode) -> MergeMode:
     return "sum"
 
 
+def resolve_rounding_mode(r1: RoundingMode, r2: RoundingMode) -> RoundingMode:
+    """Resolve two rounding policies during consolidation (at_most > at_least > nearest).
+
+    ``at_most`` preserves soft-reserve ceilings (e.g. FeedFront keeping a defensible or
+    deferred-expand garrison); ``at_least`` ensures captures/defenses never fall short.
+    When ``at_most`` merges with ``at_least``, ``merge_two_actions`` also propagates
+    ``min_src_send`` so the ``at_least`` anchor's minimum need is still protected.
+    """
+    if r1 == "at_most" or r2 == "at_most":
+        return "at_most"
+    if r1 == "at_least" or r2 == "at_least":
+        return "at_least"
+    return "nearest"
+
+
 def ships_for_send_percent(planet_ships: float, pct: int) -> float:
     """Exact Galcon round-half-up ship count launched from ``planet_ships`` at ``pct`` (5..100)."""
     if planet_ships < 1.0 - 1e-9 or pct < 5:
@@ -48,12 +64,23 @@ def ships_for_send_percent(planet_ships: float, pct: int) -> float:
     return min(float(planet_ships), float(int(math.floor(float(planet_ships) * (p_clamped / 100.0) + 0.5))))
 
 
-def exact_send_percent(
+def quantize_send_percent(
     planet_ships: float,
     desired_ships: float,
     reserved_ships: float = 0.0,
+    *,
+    rounding: RoundingMode = "at_least",
+    min_ships: float = 0.0,
 ) -> Tuple[int, float]:
-    """Return ``(percent, actual_ships_sent)`` in 5% increments (5..100) matching Galcon 2's round-half-up send rule."""
+    """Quantize ``desired_ships`` to a valid Galcon 5% increment ``(percent, actual_ships)``.
+
+    Modes:
+    - ``"at_least"``: smallest 5% step sending ``>= min(avail, desired)`` (within ``avail``).
+    - ``"nearest"``: 5% step closest to ``min(avail, desired)`` (ties favor lower ``pct``).
+    - ``"at_most"``: largest 5% step sending ``<= min(avail, desired)`` (never exceeding soft/hard
+      reserves; if ``min_ships > 0`` from a merged ``at_least`` contributor, still guarantees
+      ``>= min(avail, min_ships)`` when feasible).
+    """
     avail = max(0.0, float(planet_ships) - max(0.0, float(reserved_ships)))
     if planet_ships < 1.0 - 1e-9 or avail < 1.0 - 1e-9 or desired_ships < 1.0 - 1e-9:
         return 0, 0.0
@@ -61,12 +88,58 @@ def exact_send_percent(
     if target < 1.0 - 1e-9:
         return 0, 0.0
 
-    raw_pct = int(math.ceil((target / float(planet_ships)) * 100.0))
-    pct = max(5, min(100, ((raw_pct + 4) // 5) * 5))
-
     def _sent(p_val: int) -> float:
         return ships_for_send_percent(planet_ships, p_val)
 
+    if rounding == "at_most":
+        raw_pct = int(math.floor((target / float(planet_ships)) * 100.0 + 1e-9))
+        pct = max(5, min(100, (raw_pct // 5) * 5))
+        sent = _sent(pct)
+        while pct < 100 and _sent(pct + 5) <= target + 1e-6 and _sent(pct + 5) <= avail + 1e-6:
+            pct += 5
+            sent = _sent(pct)
+        while pct >= 5 and (sent > target + 1e-6 or sent > avail + 1e-6):
+            pct -= 5
+            sent = _sent(pct) if pct >= 5 else 0.0
+        floor_need = min(avail, max(0.0, float(min_ships)))
+        if floor_need >= 1.0 - 1e-9 and (pct < 5 or sent < floor_need - 1e-6):
+            return quantize_send_percent(
+                planet_ships, floor_need, reserved_ships, rounding="at_least"
+            )
+        if pct < 5 or sent < 1.0 - 1e-9 or sent > avail + 1e-6:
+            return 0, 0.0
+        return pct, sent
+
+    if rounding == "nearest":
+        raw_pct = int(round((target / float(planet_ships)) * 20.0)) * 5
+        best_pct = 0
+        best_sent = 0.0
+        best_err = float("inf")
+        floor_need = min(avail, max(0.0, float(min_ships)))
+        for cand_p in (max(5, raw_pct - 5), max(5, min(100, raw_pct)), min(100, raw_pct + 5)):
+            s_val = _sent(cand_p)
+            if s_val < 1.0 - 1e-9 or s_val > avail + 1e-6:
+                continue
+            if floor_need >= 1.0 - 1e-9 and s_val < floor_need - 1e-6:
+                continue
+            err = abs(s_val - target)
+            if err < best_err - 1e-6 or (abs(err - best_err) <= 1e-6 and (best_pct == 0 or cand_p < best_pct)):
+                best_err = err
+                best_pct = cand_p
+                best_sent = s_val
+        if best_pct >= 5:
+            return best_pct, best_sent
+        # Fallback if neighborhood couldn't meet availability/floor_need
+        return quantize_send_percent(
+            planet_ships,
+            max(target, floor_need),
+            reserved_ships,
+            rounding="at_most" if floor_need < 1.0 else "at_least",
+        )
+
+    # Default: "at_least"
+    raw_pct = int(math.ceil((target / float(planet_ships)) * 100.0))
+    pct = max(5, min(100, ((raw_pct + 4) // 5) * 5))
     sent = _sent(pct)
     while pct > 5 and _sent(pct - 5) >= target - 1e-6:
         pct -= 5
@@ -80,6 +153,15 @@ def exact_send_percent(
     if pct < 5 or sent < 1.0 - 1e-9 or sent > avail + 1e-6:
         return 0, 0.0
     return pct, sent
+
+
+def exact_send_percent(
+    planet_ships: float,
+    desired_ships: float,
+    reserved_ships: float = 0.0,
+) -> Tuple[int, float]:
+    """Return ``(percent, actual_ships_sent)`` in 5% increments (5..100) matching Galcon 2's round-half-up send rule."""
+    return quantize_send_percent(planet_ships, desired_ships, reserved_ships, rounding="at_least")
 
 
 @dataclass(frozen=True)
@@ -103,13 +185,28 @@ class Plan:
 
 @dataclass(frozen=True)
 class SendLeg:
-    """One source planet's contribution inside a ``send`` Action."""
+    """One source planet's contribution inside a ``send`` Action.
+
+    Before quantization: ``desired_ships`` holds the mind's mathematical intent and ``rounding``
+    controls how it snaps to Galcon's 5% grid (``at_least``, ``nearest``, or ``at_most``).
+    After ``quantize_action()`` (before grading): ``percent`` and ``actual_ships`` hold the exact
+    Galcon launch values, ``ideal_ships`` retains the pre-quantize intent, and ``desired_ships``
+    is synchronized to ``actual_ships`` so every grader scores the exact fleet that will launch.
+    """
 
     src_id: int
     desired_ships: float
     use_tunnel: bool = True
     respect_reservations: bool = True
     tap_soft_reserves: bool = False
+    rounding: RoundingMode = "at_least"
+    percent: int = 0
+    actual_ships: Optional[float] = None
+    ideal_ships: Optional[float] = None
+
+    @property
+    def effective_ships(self) -> float:
+        return float(self.actual_ships) if self.actual_ships is not None else float(self.desired_ships)
 
 
 @dataclass
@@ -233,7 +330,7 @@ class Action:
 
     def planned_ships(self, sim: GalconSim) -> float:
         if self.action_type == "send":
-            return sum(leg.desired_ships for leg in self.send_legs)
+            return sum(leg.effective_ships for leg in self.send_legs)
         if self.action_type == "redirect":
             total = 0.0
             for fid in self.fleet_ids:
@@ -480,8 +577,14 @@ class HiveContext:
         tap_soft_reserves: bool = False,
         fixed_percent: Optional[int] = None,
         forced_dst: Optional[int] = None,
+        rounding: RoundingMode = "at_least",
+        min_ships: float = 0.0,
     ) -> float:
-        """Queue a ``SendOrder`` (optionally via owned/planned-capture tunnel alias) and update accounting."""
+        """Queue a ``SendOrder`` (optionally via owned/planned-capture tunnel alias) and update accounting.
+
+        Always guards output to a legal Galcon 5% increment (5..100) within available ships, even
+        when ``fixed_percent`` is supplied from pre-grade quantization.
+        """
         if src_id == dst_id:
             return 0.0
         cur_ships = self.live_ships.get(src_id, 0.0)
@@ -493,12 +596,15 @@ class HiveContext:
             res = self.reservations.get(src_id)
         avail = max(0.0, float(cur_ships) - max(0.0, float(res)))
         if fixed_percent is not None:
-            pct = max(5, min(100, int(fixed_percent)))
+            # Explicit Galcon legality guard: snap to a valid multiple of 5 in [5, 100] and re-verify avail
+            pct = max(5, min(100, (int(round(fixed_percent)) // 5) * 5))
             sent = ships_for_send_percent(cur_ships, pct)
             if sent < 1.0 - 1e-9 or sent > avail + 1e-6:
                 return 0.0
         else:
-            pct, sent = exact_send_percent(cur_ships, desired_ships, res)
+            pct, sent = quantize_send_percent(
+                cur_ships, desired_ships, res, rounding=rounding, min_ships=min_ships
+            )
             if pct <= 0 or sent < 1.0 - 1e-9:
                 return 0.0
         if forced_dst is not None:
@@ -593,21 +699,34 @@ def merge_two_actions(a: Action, b: Action, ctx: HiveContext) -> Optional[Action
         if not plans_a or not plans_b or (plans_a & plans_b):
             return None
 
-    # Merge legs by src_id
+    # Merge legs by src_id using pre-quantize ideal ships (no double-rounding!)
     legs_a = {lg.src_id: lg for lg in a.send_legs}
     legs_b = {lg.src_id: lg for lg in b.send_legs}
     cap_a = a.meta.get("max_src_send") if isinstance(a.meta.get("max_src_send"), dict) else None
     cap_b = b.meta.get("max_src_send") if isinstance(b.meta.get("max_src_send"), dict) else None
+    min_a = a.meta.get("min_src_send") if isinstance(a.meta.get("min_src_send"), dict) else None
+    min_b = b.meta.get("min_src_send") if isinstance(b.meta.get("min_src_send"), dict) else None
     all_srcs = list(dict.fromkeys([lg.src_id for lg in a.send_legs] + [lg.src_id for lg in b.send_legs]))
     merged_legs: List[SendLeg] = []
+    merged_min_src: Dict[int, float] = {}
     for sid in all_srcs:
         la = legs_a.get(sid)
         lb = legs_b.get(sid)
         if la is not None and lb is None:
             merged_legs.append(la)
+            if min_a and sid in min_a:
+                merged_min_src[sid] = float(min_a[sid])
+            elif la.rounding == "at_least":
+                merged_min_src[sid] = float(la.ideal_ships if la.ideal_ships is not None else la.desired_ships)
         elif lb is not None and la is None:
             merged_legs.append(lb)
+            if min_b and sid in min_b:
+                merged_min_src[sid] = float(min_b[sid])
+            elif lb.rounding == "at_least":
+                merged_min_src[sid] = float(lb.ideal_ships if lb.ideal_ships is not None else lb.desired_ships)
         elif la is not None and lb is not None:
+            da = float(la.ideal_ships if la.ideal_ships is not None else la.desired_ships)
+            db = float(lb.ideal_ships if lb.ideal_ships is not None else lb.desired_ships)
             respect_res = la.respect_reservations and lb.respect_reservations
             tap_soft = la.tap_soft_reserves and lb.tap_soft_reserves
             use_tun = la.use_tunnel and lb.use_tunnel
@@ -618,22 +737,36 @@ def merge_two_actions(a: Action, b: Action, ctx: HiveContext) -> Optional[Action
             else:
                 max_av = float(ctx.available_ships(sid))
             if s_mode == "sum":
-                desired = min(max_av, la.desired_ships + lb.desired_ships)
+                desired = min(max_av, da + db)
                 # Respect optional source total-send cap (e.g. FeedFront deferred-expand reserve
                 # ceiling) without ever shrinking the non-capped anchor leg below its own need.
                 if cap_a is not None and sid in cap_a:
-                    desired = min(desired, max(lb.desired_ships, float(cap_a[sid])))
+                    desired = min(desired, max(db, float(cap_a[sid])))
                 if cap_b is not None and sid in cap_b:
-                    desired = min(desired, max(la.desired_ships, float(cap_b[sid])))
+                    desired = min(desired, max(da, float(cap_b[sid])))
             elif s_mode == "max":
-                desired = min(max_av, max(la.desired_ships, lb.desired_ships))
+                desired = min(max_av, max(da, db))
             else:  # "cap"
                 if a.ship_merge == "cap" and b.ship_merge != "cap":
-                    desired = min(max_av, la.desired_ships)
+                    desired = min(max_av, da)
                 elif b.ship_merge == "cap" and a.ship_merge != "cap":
-                    desired = min(max_av, lb.desired_ships)
+                    desired = min(max_av, db)
                 else:
-                    desired = min(max_av, min(la.desired_ships, lb.desired_ships))
+                    desired = min(max_av, min(da, db))
+            r_mode = resolve_rounding_mode(la.rounding, lb.rounding)
+            # Propagate minimum floor from any at_least contributor so combining at_least + at_most
+            # preserves the soft-reserve ceiling without under-sending a capture/defense need.
+            floor_s = 0.0
+            if min_a and sid in min_a:
+                floor_s = max(floor_s, float(min_a[sid]))
+            elif la.rounding == "at_least":
+                floor_s = max(floor_s, da)
+            if min_b and sid in min_b:
+                floor_s = max(floor_s, float(min_b[sid]))
+            elif lb.rounding == "at_least":
+                floor_s = max(floor_s, db)
+            if floor_s > 1e-6:
+                merged_min_src[sid] = min(max_av, floor_s)
             if desired >= 1.0 - 1e-6:
                 merged_legs.append(
                     SendLeg(
@@ -642,6 +775,7 @@ def merge_two_actions(a: Action, b: Action, ctx: HiveContext) -> Optional[Action
                         use_tunnel=use_tun,
                         respect_reservations=respect_res,
                         tap_soft_reserves=tap_soft,
+                        rounding=r_mode,
                     )
                 )
     if not merged_legs:
@@ -680,6 +814,8 @@ def merge_two_actions(a: Action, b: Action, ctx: HiveContext) -> Optional[Action
                 merged_meta[k] = f"{merged_meta[k]}+{v}"
         elif k not in merged_meta:
             merged_meta[k] = v
+    if merged_min_src:
+        merged_meta["min_src_send"] = merged_min_src
 
     prbt = merged_meta.get("planned_reqs_by_target")
     if isinstance(prbt, dict) and prbt:
@@ -839,6 +975,72 @@ def consolidate_actions(candidates: List[Action], ctx: HiveContext) -> List[Acti
                     out.append(cur)
 
     return [a for a in out if not a.combine_only]
+
+
+def quantize_action(action: Action, ctx: HiveContext) -> Optional[Action]:
+    """Quantize a ``send`` Action's legs ONCE to exact Galcon 5% increments BEFORE grading.
+
+    Preserves each leg's pre-quantize intent in ``ideal_ships`` and writes exact ``percent``,
+    ``actual_ships``, and ``desired_ships = actual_ships`` so every grader votes on the exact
+    fleet that will launch (eliminating double-rounding and post-grade surprises). Non-send
+    actions and already-quantized send actions pass through unchanged.
+    """
+    if action.action_type != "send" or action.target_id is None or not action.send_legs:
+        return action
+    if all(lg.percent > 0 and lg.actual_ships is not None for lg in action.send_legs):
+        return action
+
+    min_src = action.meta.get("min_src_send") if isinstance(action.meta.get("min_src_send"), dict) else None
+    q_legs: List[SendLeg] = []
+    for lg in action.send_legs:
+        if lg.percent > 0 and lg.actual_ships is not None:
+            q_legs.append(lg)
+            continue
+        cur = float(ctx.live_ships.get(lg.src_id, 0.0))
+        if not lg.respect_reservations:
+            res = 0.0
+        elif lg.tap_soft_reserves:
+            res = max(0.0, float(ctx.reservations.get(lg.src_id)) - float(ctx.redir_def_reserved.get(lg.src_id, 0.0)))
+        else:
+            res = float(ctx.reservations.get(lg.src_id))
+        ideal = float(lg.ideal_ships if lg.ideal_ships is not None else lg.desired_ships)
+        min_req = float(min_src.get(lg.src_id, 0.0)) if min_src else 0.0
+        pct, sent = quantize_send_percent(
+            cur, ideal, res, rounding=lg.rounding, min_ships=min_req
+        )
+        if pct < 5 or sent < 1.0 - 1e-9:
+            continue
+        q_legs.append(
+            SendLeg(
+                src_id=lg.src_id,
+                desired_ships=sent,
+                use_tunnel=lg.use_tunnel,
+                respect_reservations=lg.respect_reservations,
+                tap_soft_reserves=lg.tap_soft_reserves,
+                rounding=lg.rounding,
+                percent=pct,
+                actual_ships=sent,
+                ideal_ships=ideal,
+            )
+        )
+    if not q_legs:
+        return None
+
+    return Action.make_send(
+        priority=action.initial_priority,
+        mind=action.mind_name,
+        description=action.description,
+        target_id=int(action.target_id),
+        legs=q_legs,
+        plans=action.plans,
+        tags=action.tags,
+        meta=dict(action.meta),
+        on_executed=action.on_executed,
+        ship_merge=action.ship_merge,
+        prio_merge=action.prio_merge,
+        combine_only=action.combine_only,
+        source_minds=action.contributing_minds(),
+    )
 
 
 class Mind:
