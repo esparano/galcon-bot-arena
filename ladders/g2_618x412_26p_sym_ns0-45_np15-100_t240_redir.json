@@ -52,7 +52,9 @@
       "gen8_6_soup4_mcts",
       "gen8_7d_soup3_pure",
       "gen8_7d_soup3_search",
-      "gen8_7d_soup3_mcts"
+      "gen8_7d_soup3_mcts",
+      "wafflenn_ce1b",
+      "wafflenn_nore1b"
     ],
     "anchor_id": "bot:random",
     "anchor_elo": 0.0,
@@ -497,6 +499,32 @@
         "active": true,
         "created_at": 1797254672.32724,
         "version": "aclaybrook_gen8.7d_soup3_mcts_v4 (Hydra, 7ceeeb0, 6L/128d b5+b6+b7, 163K)"
+      },
+      "bot:wafflenn_ce1b": {
+        "player_id": "bot:wafflenn_ce1b",
+        "kind": "bot",
+        "ckpt_path": null,
+        "config_path": null,
+        "bot_type": "wafflenn_ce1b",
+        "train_iter": null,
+        "envstep": null,
+        "is_anchor": false,
+        "active": true,
+        "created_at": 1797277632.0733953,
+        "version": "ce1b (mod v0.0.54)"
+      },
+      "bot:wafflenn_nore1b": {
+        "player_id": "bot:wafflenn_nore1b",
+        "kind": "bot",
+        "ckpt_path": null,
+        "config_path": null,
+        "bot_type": "wafflenn_nore1b",
+        "train_iter": null,
+        "envstep": null,
+        "is_anchor": false,
+        "active": true,
+        "created_at": 1797277632.0733953,
+        "version": "nore1b (mod v0.0.54)"
       }
     },
     "matches": [
@@ -3379,6 +3407,182 @@
           "n_seeds": 8,
           "kind": "calibrate_fixed_anchor"
         }
+      },
+      {
+        "player_a": "bot:wafflenn_ce1b",
+        "player_b": "bot:gen8_7d_soup3_search",
+        "wins_a": 21,
+        "draws": 0,
+        "losses_a": 19,
+        "timestamp": 1797277632.0733953,
+        "metadata": {
+          "seeds": [
+            8000,
+            8019
+          ],
+          "n_seeds": 20,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:wafflenn_ce1b",
+        "player_b": "bot:gen8_7d_soup3_pure",
+        "wins_a": 23,
+        "draws": 0,
+        "losses_a": 17,
+        "timestamp": 1797277632.0733953,
+        "metadata": {
+          "seeds": [
+            8000,
+            8019
+          ],
+          "n_seeds": 20,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:wafflenn_ce1b",
+        "player_b": "bot:gen8_6_search",
+        "wins_a": 26,
+        "draws": 0,
+        "losses_a": 14,
+        "timestamp": 1797277632.0733953,
+        "metadata": {
+          "seeds": [
+            8000,
+            8019
+          ],
+          "n_seeds": 20,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:wafflenn_ce1b",
+        "player_b": "bot:gz_0.7.4_pure",
+        "wins_a": 16,
+        "draws": 0,
+        "losses_a": 24,
+        "timestamp": 1797277632.0733953,
+        "metadata": {
+          "seeds": [
+            8000,
+            8019
+          ],
+          "n_seeds": 20,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:wafflenn_ce1b",
+        "player_b": "bot:gen8_6_soup4_search",
+        "wins_a": 23,
+        "draws": 0,
+        "losses_a": 17,
+        "timestamp": 1797277632.0733953,
+        "metadata": {
+          "seeds": [
+            8000,
+            8019
+          ],
+          "n_seeds": 20,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:wafflenn_nore1b",
+        "player_b": "bot:gen8_7d_soup3_search",
+        "wins_a": 8,
+        "draws": 0,
+        "losses_a": 32,
+        "timestamp": 1797277632.0733953,
+        "metadata": {
+          "seeds": [
+            8000,
+            8019
+          ],
+          "n_seeds": 20,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:wafflenn_nore1b",
+        "player_b": "bot:gen8_7d_soup3_pure",
+        "wins_a": 11,
+        "draws": 0,
+        "losses_a": 29,
+        "timestamp": 1797277632.0733953,
+        "metadata": {
+          "seeds": [
+            8000,
+            8019
+          ],
+          "n_seeds": 20,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:wafflenn_nore1b",
+        "player_b": "bot:gen8_6_search",
+        "wins_a": 10,
+        "draws": 0,
+        "losses_a": 30,
+        "timestamp": 1797277632.0733953,
+        "metadata": {
+          "seeds": [
+            8000,
+            8019
+          ],
+          "n_seeds": 20,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:wafflenn_nore1b",
+        "player_b": "bot:gz_0.7.4_pure",
+        "wins_a": 1,
+        "draws": 0,
+        "losses_a": 39,
+        "timestamp": 1797277632.0733953,
+        "metadata": {
+          "seeds": [
+            8000,
+            8019
+          ],
+          "n_seeds": 20,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:wafflenn_nore1b",
+        "player_b": "bot:gen8_6_soup4_search",
+        "wins_a": 5,
+        "draws": 0,
+        "losses_a": 35,
+        "timestamp": 1797277632.0733953,
+        "metadata": {
+          "seeds": [
+            8000,
+            8019
+          ],
+          "n_seeds": 20,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:wafflenn_ce1b",
+        "player_b": "bot:wafflenn_nore1b",
+        "wins_a": 37,
+        "draws": 0,
+        "losses_a": 3,
+        "timestamp": 1797277632.0733953,
+        "metadata": {
+          "seeds": [
+            8000,
+            8019
+          ],
+          "n_seeds": 20,
+          "kind": "calibrate_fixed_anchor"
+        }
       }
     ],
     "estimates": {
@@ -3678,6 +3882,24 @@
         "wins": 94,
         "draws": 0,
         "losses": 50
+      },
+      "bot:wafflenn_ce1b": {
+        "player_id": "bot:wafflenn_ce1b",
+        "elo": 2623.302047531212,
+        "elo_std": 24.023319734565877,
+        "games": 240,
+        "wins": 146,
+        "draws": 0,
+        "losses": 94
+      },
+      "bot:wafflenn_nore1b": {
+        "player_id": "bot:wafflenn_nore1b",
+        "elo": 2295.994280597794,
+        "elo_std": 30.97354780626029,
+        "games": 240,
+        "wins": 38,
+        "draws": 0,
+        "losses": 202
       }
     },
     "eval_history": []

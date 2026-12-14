@@ -15,13 +15,15 @@ from galcon_bot_arena.bots import (
 )
 from galcon_bot_arena.bots.wafflenn import (
     AV1_S5_WEIGHTS_PATH,
+    CE1B_WEIGHTS_PATH,
     EXPAND1_WEIGHTS_PATH,
     IM5_CTL_WEIGHTS_PATH,
     IM7_CTL_WEIGHTS_PATH,
+    NORE1B_WEIGHTS_PATH,
     NS1_WEIGHTS_PATH,
     TUN2_WEIGHTS_PATH,
 )
-from galcon_bot_arena.sim import GalconSim, RedirOrder, SendOrder, generate_galcon_map
+from galcon_bot_arena.sim import Fleet, GalconSim, RedirOrder, SendOrder, generate_galcon_map
 
 
 def test_wafflenn_weights_metadata_and_net_selection() -> None:
@@ -236,4 +238,89 @@ def test_wafflenn_av1_s5_and_expand1_metadata_and_behavior() -> None:
     for idx, pid in enumerate(pids_e):
         if sim_lead.planets[pid].owner == 2:
             assert res_e.target_logits[idx] <= -1e8
+
+
+def test_wafflenn_ce1b_and_nore1b_metadata_and_behavior() -> None:
+    bots = list_bots()
+    assert "wafflenn_ce1b" in bots
+    assert "wafflenn_nore1b" in bots
+
+    m_ce = WaffleNNModel(CE1B_WEIGHTS_PATH)
+    assert m_ce.d_model == 96
+    assert m_ce.heads == 4
+    assert m_ce.n_layers == 2
+    assert m_ce.tf == 73
+    assert m_ce.gf == 33
+    assert m_ce.num_nets == 1
+
+    m_nr = WaffleNNModel(NORE1B_WEIGHTS_PATH)
+    assert m_nr.tf == 73
+    assert m_nr.gf == 33
+
+    b_ce = make_bot("wafflenn_ce1b")
+    b_ce_alias = make_bot("ce1b")
+    b_nr = make_bot("wafflenn_nore1b")
+    assert b_ce.fleet_rel is True
+    assert b_ce.no_own is False
+    assert b_ce_alias.weights_path.resolve() == CE1B_WEIGHTS_PATH.resolve()
+    assert b_nr.fleet_rel is True
+    assert b_nr.no_own is True
+    assert "ce1b" in get_bot_version("wafflenn_ce1b")
+    assert "ce1b" in get_bot_version("ce1b")
+    assert "nore1b" in get_bot_version("wafflenn_nore1b")
+
+    planets = generate_galcon_map(seed=42, num_planets=20, width=542.0, height=361.0, symmetric=True)
+    sim = GalconSim(planets, [], width=542.0, height=361.0, max_ticks=60, allow_redirect=True)
+    b_ce.reset()
+    b_nr.reset()
+    pids, fids, tok, ftgt, selok, glob = b_ce.observe(sim, 1)
+    assert tok.shape == (20, 73)
+    assert glob.shape == (33,)
+    assert glob[18] == 1.0
+    assert glob[21] > 0.0 and glob[22] > 0.0  # ground ships on planets
+    assert glob[23] == 0.0 and glob[24] == 0.0  # no fleets in flight yet
+    assert glob[25] > 0.0 and glob[26] > 0.0 and glob[27] > 0.0  # bbox + dmaxP
+    assert glob[28] == 0.0 and glob[29] == 0.0  # default full speed
+    assert glob[30] == 0.0 and glob[31] == 0.0 and glob[32] == 0.0  # no clock by default
+
+    # Verify nore1b masks own planets and never sends/redirects to own planet over a short match
+    opp = make_bot("waffle")
+    sim_nr = sim.clone()
+    for _ in range(35):
+        orders = b_nr.act(sim_nr, 1)
+        for o in orders:
+            assert sim_nr.planets[o.dst_id].owner != 1
+        sim_nr.step({1: orders, 2: opp.act(sim_nr, 2)})
+        if sim_nr.done:
+            break
+
+    # Verify fleetsByRelevance kicks in cleanly when nf > 64
+    sim_many = sim.clone()
+    p_ids_all = sorted(sim_many.planets.keys())
+    p_mine = [pid for pid in p_ids_all if sim_many.planets[pid].owner == 1][0]
+    p_en = [pid for pid in p_ids_all if sim_many.planets[pid].owner == 2][0]
+    for k in range(80):
+        fid = 1000 + k
+        owner = 1 if (k % 2 == 0) else 2
+        src = p_mine if owner == 1 else p_en
+        tgt = p_en if owner == 1 else p_mine
+        # Make later fleets much larger so relevance selection picks them over early small fleets
+        ships = 1.0 if k < 20 else 50.0
+        sim_many.fleets[fid] = Fleet(
+            id=fid,
+            owner=owner,
+            x=200.0 + (k % 10) * 10.0,
+            y=150.0 + (k // 10) * 10.0,
+            ships=ships,
+            source=src,
+            target=tgt,
+            radius=6.0,
+        )
+    _, fids_rel, tok_rel, _, _, glob_rel = b_ce.observe(sim_many, 1)
+    assert len(fids_rel) == 64
+    assert tok_rel.shape == (20 + 64, 73)
+    assert glob_rel[9] == 1.0
+    # All 60 large fleets (k >= 20, id >= 1020) must be retained over the 20 tiny fleets
+    assert all((1020 + j) in fids_rel for j in range(60))
+
 

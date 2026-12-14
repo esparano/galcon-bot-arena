@@ -15,17 +15,21 @@ from galcon_bot_arena.sim import GalconSim, Order, RedirOrder, SendOrder
 
 from .model import (
     AV1_S5_WEIGHTS_PATH,
+    CE1B_WEIGHTS_PATH,
     DEFAULT_WEIGHTS_PATH,
     EXPAND1_WEIGHTS_PATH,
     IM5_CTL_WEIGHTS_PATH,
     IM7_CTL_WEIGHTS_PATH,
+    NORE1B_WEIGHTS_PATH,
     NS1_WEIGHTS_PATH,
     TUN2_WEIGHTS_PATH,
     WAFFLENN_AV1_S5_VERSION,
+    WAFFLENN_CE1B_VERSION,
     WAFFLENN_EXPAND1_VERSION,
     WAFFLENN_IM5_VERSION,
     WAFFLENN_IM7_VERSION,
     WAFFLENN_MAIN_ONLY_VERSION,
+    WAFFLENN_NORE1B_VERSION,
     WAFFLENN_NS1_VERSION,
     WAFFLENN_TUN2_VERSION,
     WAFFLENN_VERSION,
@@ -346,8 +350,41 @@ def _grow_cols(
     )
 
 
+def _fleets_by_relevance(
+    p_cnt: int,
+    nf: int,
+    px: np.ndarray,
+    py: np.ndarray,
+    p_rad: np.ndarray,
+    p_rel: np.ndarray,
+    f_x: np.ndarray,
+    f_y: np.ndarray,
+    f_ships: np.ndarray,
+    f_mine: np.ndarray,
+) -> np.ndarray:
+    """Mark the ``_MAXF`` most relevant fleets matching ``nnbot.vex:fleetsByRelevance``."""
+    del p_cnt
+    sc = np.empty(nf, dtype=np.float64)
+    mine_idx = np.flatnonzero(p_rel == 0)
+    enemy_idx = np.flatnonzero(p_rel == 1)
+    for q in range(nf):
+        opp = enemy_idx if f_mine[q] else mine_idx
+        if len(opp) > 0:
+            dx = px[opp] - f_x[q]
+            dy = py[opp] - f_y[q]
+            best = float(np.maximum(0.0, np.sqrt(dx * dx + dy * dy) - p_rad[opp]).min())
+        else:
+            best = 0.0
+        sc[q] = float(f_ships[q]) / (40.0 + best)
+    # Highest score first, lowest index among equals (stable sort on -sc)
+    order = np.argsort(-sc, kind="mergesort")[:_MAXF]
+    keep = np.zeros(nf, dtype=bool)
+    keep[order] = True
+    return keep
+
+
 class WaffleNNBot:
-    """Waffle's Transformer RL bot (``reach6`` main net + ``opl1`` 10s opening net).
+    """Waffle's Transformer RL bot (``reach6+opl1``, ``im5_ctl``, ``im7_ctl``, ``av1_s5``, ``ce1b``, etc.).
 
     Implements the ``GalconBot`` protocol (``reset()`` / ``act(sim, player)``).
     """
@@ -360,6 +397,11 @@ class WaffleNNBot:
         margin_hold: bool = True,
         limited: bool = False,
         locked: bool = False,
+        no_own: bool = False,
+        fleet_rel: Optional[bool] = None,
+        rate_me: float = 1.0,
+        rate_other: float = 1.0,
+        clock_limit: float = 0.0,
         swap_t: Optional[float] = None,
         version: Optional[str] = None,
     ) -> None:
@@ -368,10 +410,18 @@ class WaffleNNBot:
         self.margin_hold = bool(margin_hold)
         self.limited = bool(limited)
         self.locked = bool(locked)
+        self.no_own = bool(no_own)
+        self.rate_me = float(rate_me)
+        self.rate_other = float(rate_other)
+        self.clock_limit = max(0.0, float(clock_limit))
         self.swap_t = None if swap_t is None else float(swap_t)
         resolved = self.weights_path.resolve()
         if version is not None:
             self.version = str(version)
+        elif resolved == CE1B_WEIGHTS_PATH.resolve():
+            self.version = WAFFLENN_CE1B_VERSION
+        elif resolved == NORE1B_WEIGHTS_PATH.resolve():
+            self.version = WAFFLENN_NORE1B_VERSION
         elif resolved == AV1_S5_WEIGHTS_PATH.resolve():
             self.version = WAFFLENN_AV1_S5_VERSION
         elif resolved == EXPAND1_WEIGHTS_PATH.resolve():
@@ -387,6 +437,7 @@ class WaffleNNBot:
         else:
             self.version = WAFFLENN_VERSION if self.use_opening_net else WAFFLENN_MAIN_ONLY_VERSION
         self._model: WaffleNNModel = load_waffle_nn_model(self.weights_path)
+        self.fleet_rel = (self._model.gf >= 33) if fleet_rel is None else bool(fleet_rel)
         self._mirror_cache: Dict[Tuple[object, ...], bool] = {}
         self._track_state: Dict[Tuple[object, ...], Tuple[float, Dict[int, int], bool]] = {}
 
@@ -602,9 +653,15 @@ class WaffleNNBot:
         my_n = float(mine_p.sum())
         en_n = float(enemy_p.sum())
 
-        # Fleet token slots: own fleets first, then enemy fleets, each in ascending ID order
-        own_indices = [k for k in range(nf) if f_mine[k]]
-        en_indices = [k for k in range(nf) if not f_mine[k]]
+        # Fleet token slots: own fleets first, then enemy fleets, each in ascending ID order;
+        # when fleet_rel is on and nf > _MAXF, keep the _MAXF most relevant fleets first.
+        if self.fleet_rel and nf > _MAXF:
+            keep_f = _fleets_by_relevance(p_cnt, nf, px, py, p_rad, p_rel, f_x, f_y, f_ships, f_mine)
+            own_indices = [k for k in range(nf) if f_mine[k] and keep_f[k]]
+            en_indices = [k for k in range(nf) if (not f_mine[k]) and keep_f[k]]
+        else:
+            own_indices = [k for k in range(nf) if f_mine[k]]
+            en_indices = [k for k in range(nf) if not f_mine[k]]
         pick = (own_indices + en_indices)[:_MAXF]
         f_cnt = len(pick)
         fleet_ids = [fl_id[k] for k in pick]
@@ -800,7 +857,27 @@ class WaffleNNBot:
                         lock_val = 1.0
                 elif not lost_planet:
                     lock_val = 1.0
-            glob = np.zeros(21, dtype=np.float32)
+            ng = max(21, self._model.gf)
+            glob = np.zeros(ng, dtype=np.float32)
+            if ng >= 33:
+                gnd0 = float(p_ships[mine_p].sum())
+                gnd1 = float(p_ships[enemy_p].sum())
+                glob[21] = gnd0 / 500.0
+                glob[22] = gnd1 / 500.0
+                glob[23] = (my_ships - gnd0) / (my_ships + 1.0)
+                glob[24] = (en_ships - gnd1) / (en_ships + 1.0)
+                if p_cnt > 0:
+                    dmax_p = float(p_dist.max()) if p_cnt > 1 else 0.0
+                    glob[25] = (float(px.max()) - float(px.min())) / _MAPW
+                    glob[26] = (float(py.max()) - float(py.min())) / _MAPH
+                    glob[27] = dmax_p / _MAPW
+                glob[28] = math.log2(max(1.0, self.rate_me)) / 3.0
+                glob[29] = math.log2(max(1.0, self.rate_other)) / 3.0
+                if self.clock_limit > 0.0:
+                    rem = max(0.0, self.clock_limit - match_t)
+                    glob[30] = 1.0
+                    glob[31] = min(rem, 180.0) / 180.0
+                    glob[32] = min(rem, 30.0) / 30.0
             glob[13] = g13
             glob[14] = g14
             glob[15] = g15
@@ -848,6 +925,7 @@ class WaffleNNBot:
             margin_hold=self.margin_hold,
             limited=self.limited,
             locked=self.locked,
+            no_own=self.no_own,
         )
         return planet_ids, fleet_ids, res
 
@@ -857,6 +935,8 @@ class WaffleNNBot:
             return []
 
         tn = planet_ids[res.target_slot]
+        if self.no_own and sim.planets[tn].owner == player:
+            return []
         pct = res.percent
         p_cnt = len(planet_ids)
         orders: List[Order] = []

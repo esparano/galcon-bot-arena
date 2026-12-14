@@ -32,16 +32,20 @@ from galcon_bot_arena.bots.hivemind import HIVEMIND_VERSION_OFF, HIVEMIND_VERSIO
 from galcon_bot_arena.bots.mcts import GalconSimMCTSBot
 from galcon_bot_arena.bots.wafflenn import (
     AV1_S5_WEIGHTS_PATH,
+    CE1B_WEIGHTS_PATH,
     EXPAND1_WEIGHTS_PATH,
     IM5_CTL_WEIGHTS_PATH,
     IM7_CTL_WEIGHTS_PATH,
+    NORE1B_WEIGHTS_PATH,
     NS1_WEIGHTS_PATH,
     TUN2_WEIGHTS_PATH,
     WAFFLENN_AV1_S5_VERSION,
+    WAFFLENN_CE1B_VERSION,
     WAFFLENN_EXPAND1_VERSION,
     WAFFLENN_IM5_VERSION,
     WAFFLENN_IM7_VERSION,
     WAFFLENN_MAIN_ONLY_VERSION,
+    WAFFLENN_NORE1B_VERSION,
     WAFFLENN_NS1_VERSION,
     WAFFLENN_TUN2_VERSION,
     WAFFLENN_VERSION,
@@ -59,6 +63,8 @@ BOT_VERSIONS: Dict[str, str] = {
     "wafflenn_im7": WAFFLENN_IM7_VERSION,
     "wafflenn_av1_s5": WAFFLENN_AV1_S5_VERSION,
     "wafflenn_expand1": WAFFLENN_EXPAND1_VERSION,
+    "wafflenn_ce1b": WAFFLENN_CE1B_VERSION,
+    "wafflenn_nore1b": WAFFLENN_NORE1B_VERSION,
     "wafflenn_tun2": WAFFLENN_TUN2_VERSION,
     "wafflenn_ns1": WAFFLENN_NS1_VERSION,
     "gen8_5_pure": GEN8_5_PURE_VERSION,
@@ -104,6 +110,10 @@ def get_bot_version(name: str) -> str:
         return WAFFLENN_AV1_S5_VERSION
     if key in ("wafflenn-expand1", "wafflenn:expand1", "expand1", "expanding_net"):
         return WAFFLENN_EXPAND1_VERSION
+    if key in ("wafflenn-ce1b", "wafflenn:ce1b", "ce1b"):
+        return WAFFLENN_CE1B_VERSION
+    if key in ("wafflenn-nore1b", "wafflenn:nore1b", "nore1b", "noreinforce_net", "no_reinforce_net"):
+        return WAFFLENN_NORE1B_VERSION
     if key in ("wafflenn-tun2", "wafflenn:tun2", "tun2", "limited_net"):
         return WAFFLENN_TUN2_VERSION
     if key in ("wafflenn-ns1", "wafflenn:ns1", "ns1", "nocounts_net"):
@@ -289,6 +299,8 @@ def list_bots() -> List[str]:
         "wafflenn_im7",
         "wafflenn_av1_s5",
         "wafflenn_expand1",
+        "wafflenn_ce1b",
+        "wafflenn_nore1b",
         "wafflenn_tun2",
         "wafflenn_ns1",
         "gen8_5_pure",
@@ -344,6 +356,17 @@ def make_bot(name: str, **kwargs: Any) -> Any:
         kw.setdefault("weights_path", EXPAND1_WEIGHTS_PATH)
         kw.setdefault("use_opening_net", False)
         kw.setdefault("locked", True)
+        return WaffleNNBot(**kw)
+    if key in ("wafflenn_ce1b", "wafflenn-ce1b", "wafflenn:ce1b", "ce1b"):
+        kw = dict(kwargs)
+        kw.setdefault("weights_path", CE1B_WEIGHTS_PATH)
+        kw.setdefault("use_opening_net", False)
+        return WaffleNNBot(**kw)
+    if key in ("wafflenn_nore1b", "wafflenn-nore1b", "wafflenn:nore1b", "nore1b", "noreinforce_net", "no_reinforce_net"):
+        kw = dict(kwargs)
+        kw.setdefault("weights_path", NORE1B_WEIGHTS_PATH)
+        kw.setdefault("use_opening_net", False)
+        kw.setdefault("no_own", True)
         return WaffleNNBot(**kw)
     if key in ("wafflenn_tun2", "wafflenn-tun2", "wafflenn:tun2", "tun2", "limited_net"):
         kw = dict(kwargs)

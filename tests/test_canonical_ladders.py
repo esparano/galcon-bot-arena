@@ -154,7 +154,12 @@ def test_curate_benchmark_rungs_deduplicates_all_canonical_ladders():
                 assert gz_id in raw_ckpt_ids, f"checkpoint {gz_id} missing from {lpath.name}"
             assert "gz_0.7.4_mcts50" in ids
             assert "bot:gz_0.7.4_mcts50" not in ids
-            if "bot:wafflenn_im7" in raw_ids:
+            if "bot:wafflenn_ce1b" in raw_ids:
+                assert "bot:wafflenn_ce1b" in ids
+                assert "bot:wafflenn_im7" not in ids
+                assert "bot:wafflenn_im5" not in ids
+                assert "bot:wafflenn_nore1b" not in ids
+            elif "bot:wafflenn_im7" in raw_ids:
                 assert "bot:wafflenn_im7" in ids
                 assert "bot:wafflenn_im5" not in ids
             else:

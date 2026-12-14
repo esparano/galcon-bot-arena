@@ -99,7 +99,7 @@ def parse_match_spec(spec: str, default_seed: int = 100) -> Tuple[str, str, int]
 
 def _bot_backend_label(name: str) -> str:
     key = name.strip().lower()
-    if key in ("wafflenn", "wafflenn_main", "wafflenn-main", "wafflenn_im5", "wafflenn-im5", "im5_ctl", "wafflenn_im7", "wafflenn-im7", "im7_ctl", "wafflenn_av1_s5", "wafflenn-av1-s5", "av1_s5", "wafflenn_expand1", "wafflenn-expand1", "expand1", "wafflenn_tun2", "wafflenn_ns1", "waffle_nn", "waffle-nn") or key.startswith("wafflenn:"):
+    if key in ("wafflenn", "wafflenn_main", "wafflenn-main", "wafflenn_im5", "wafflenn-im5", "im5_ctl", "wafflenn_im7", "wafflenn-im7", "im7_ctl", "wafflenn_av1_s5", "wafflenn-av1-s5", "av1_s5", "wafflenn_expand1", "wafflenn-expand1", "expand1", "wafflenn_ce1b", "wafflenn-ce1b", "ce1b", "wafflenn_nore1b", "wafflenn-nore1b", "nore1b", "wafflenn_tun2", "wafflenn_ns1", "waffle_nn", "waffle-nn") or key.startswith("wafflenn:"):
         return "Python + NumPy (NN)"
     if key.startswith("gen8") or key.startswith("aclaybrook_gen8") or key.startswith("aclaybrook-gen8") or key.startswith("hydra") or key.startswith("aclaybrook_hydra"):
         return "PyTorch + C++17 (static NN)"

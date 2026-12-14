@@ -24,6 +24,8 @@ IM5_CTL_WEIGHTS_PATH = Path(__file__).with_name("weights_im5_ctl.npz")
 IM7_CTL_WEIGHTS_PATH = Path(__file__).with_name("weights_im7_ctl.npz")
 AV1_S5_WEIGHTS_PATH = Path(__file__).with_name("weights_av1_s5.npz")
 EXPAND1_WEIGHTS_PATH = Path(__file__).with_name("weights_expand1.npz")
+CE1B_WEIGHTS_PATH = Path(__file__).with_name("weights_ce1b.npz")
+NORE1B_WEIGHTS_PATH = Path(__file__).with_name("weights_nore1b.npz")
 TUN2_WEIGHTS_PATH = Path(__file__).with_name("weights_tun2.npz")
 NS1_WEIGHTS_PATH = Path(__file__).with_name("weights_ns1.npz")
 WAFFLENN_MAIN_VERSION = "reach6"
@@ -41,6 +43,10 @@ WAFFLENN_AV1_S5_MODEL_VERSION = "av1_s5"
 WAFFLENN_AV1_S5_MOD_BUILD = "v0.0.53-126"
 WAFFLENN_AV1_S5_VERSION = f"{WAFFLENN_AV1_S5_MODEL_VERSION} (mod {WAFFLENN_AV1_S5_MOD_BUILD})"
 WAFFLENN_EXPAND1_VERSION = f"expand1 (mod {WAFFLENN_AV1_S5_MOD_BUILD})"
+WAFFLENN_CE1B_MODEL_VERSION = "ce1b"
+WAFFLENN_CE1B_MOD_BUILD = "v0.0.54"
+WAFFLENN_CE1B_VERSION = f"{WAFFLENN_CE1B_MODEL_VERSION} (mod {WAFFLENN_CE1B_MOD_BUILD})"
+WAFFLENN_NORE1B_VERSION = f"nore1b (mod {WAFFLENN_CE1B_MOD_BUILD})"
 WAFFLENN_TUN2_VERSION = f"tun2 (mod {WAFFLENN_IM7_MOD_BUILD})"
 WAFFLENN_NS1_VERSION = f"ns1 (mod {WAFFLENN_IM7_MOD_BUILD})"
 _INV_SQRT2 = np.float32(0.7071067811865475)
@@ -347,6 +353,7 @@ class WaffleNNModel:
         margin_hold: bool = True,
         limited: bool = False,
         locked: bool = False,
+        no_own: bool = False,
     ) -> ForwardResult:
         """Run one complete forward pass matching ``nn.vex:Forward``."""
         net = self.nets[net_index if 0 <= net_index < self.num_nets else 0]
@@ -442,6 +449,9 @@ class WaffleNNModel:
             if locked and len(glob) > 18 and float(glob[18]) > 0.5:
                 enemy_mask = tok[:p_cnt, 3] > np.float32(0.5)
                 tl[:p_cnt] = np.where(enemy_mask, np.float32(-1e9), tl[:p_cnt])
+            if no_own:
+                own_mask = tok[:p_cnt, 2] > np.float32(0.5)
+                tl[:p_cnt] = np.where(own_mask, np.float32(-1e9), tl[:p_cnt])
         tl[p_cnt] = ho[0, 0]
 
         if margin_hold:
