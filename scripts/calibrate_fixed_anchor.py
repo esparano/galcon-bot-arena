@@ -19,6 +19,7 @@ Usage (CPU-only, safe alongside active GPU training):
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ProcessPoolExecutor, as_completed
 import itertools
 import json
 import math
@@ -36,7 +37,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from galcon_bot_arena.arena import BotSpec, SimArena
+from galcon_bot_arena.arena import BotSpec, MatchOutcome, SimArena
+from galcon_bot_arena.arena.sim_arena import _worker_play
 from galcon_bot_arena.bots import get_bot_version, make_bot_spec
 from galcon_bot_arena.cli import (
     _format_sim_config,
@@ -106,6 +108,105 @@ def select_fast_top_anchors_from_json(
     return [(pid, bt, elo_val) for elo_val, pid, bt in ranked[:num_opponents]]
 
 
+def _pair_weight(name_a: str, name_b: str) -> int:
+    def _w(s: str) -> int:
+        sl = s.lower()
+        if sl.endswith("_mcts50"):
+            return 3
+        if sl.endswith("_mcts") or sl == "bot:mcts":
+            return 2
+        if sl.endswith("_50ms"):
+            return 1
+        return 0
+
+    return _w(name_a) + _w(name_b)
+
+
+def _run_pairs_balanced(
+    arena: SimArena,
+    pairs: Sequence[Tuple[BotSpec, BotSpec]],
+    seeds: Sequence[int],
+    workers: int,
+) -> List[MatchOutcome]:
+    """LPT-scheduled, seed-sharded parallel runner with live per-pair progress."""
+    seed_list = [int(s) for s in seeds]
+    if not pairs or not seed_list:
+        return []
+
+    # Build chunked jobs ordered heaviest-first to avoid single-worker tail stragglers.
+    indexed = list(enumerate(pairs))
+    indexed.sort(key=lambda item: (-_pair_weight(item[1][0].name, item[1][1].name), item[0]))
+
+    jobs: List[Tuple[int, BotSpec, BotSpec, Dict[str, Any]]] = []
+    expected_chunks: Dict[int, int] = {}
+    for pair_idx, (a, b) in indexed:
+        w = _pair_weight(a.name, b.name)
+        chunk_sz = 2 if (workers > 1 and w >= 2 and len(seed_list) > 2) else (4 if (workers > 1 and w == 1 and len(seed_list) > 4) else len(seed_list))
+        n_chunks = 0
+        for start in range(0, len(seed_list), chunk_sz):
+            sub = seed_list[start : start + chunk_sz]
+            if sub:
+                jobs.append((pair_idx, a, b, dict(arena.sim_kwargs, seeds=sub)))
+                n_chunks += 1
+        expected_chunks[pair_idx] = n_chunks
+
+    grouped: Dict[int, List[MatchOutcome]] = {i: [] for i in range(len(pairs))}
+    completed_pairs = 0
+    t0 = time.perf_counter()
+
+    def _on_chunk(pair_idx: int, out: MatchOutcome) -> None:
+        nonlocal completed_pairs
+        grouped[pair_idx].append(out)
+        if len(grouped[pair_idx]) == expected_chunks[pair_idx]:
+            completed_pairs += 1
+            wa = sum(p.wins_a for p in grouped[pair_idx])
+            dr = sum(p.draws for p in grouped[pair_idx])
+            la = sum(p.losses_a for p in grouped[pair_idx])
+            a_name, b_name = pairs[pair_idx][0].name, pairs[pair_idx][1].name
+            dt = time.perf_counter() - t0
+            print(
+                f"    [{completed_pairs:2d}/{len(pairs):2d} | {dt:6.1f}s] {a_name:28s} vs {b_name:24s}: {wa:2d}-{dr:2d}-{la:2d}",
+                flush=True,
+            )
+
+    n_workers = max(1, min(int(workers), len(jobs)))
+    if n_workers <= 1:
+        for pair_idx, a, b, kw in jobs:
+            _on_chunk(pair_idx, _worker_play((a, b, kw)))
+    else:
+        with ProcessPoolExecutor(max_workers=n_workers) as pool:
+            fut_to_idx = {pool.submit(_worker_play, (a, b, kw)): pair_idx for pair_idx, a, b, kw in jobs}
+            for fut in as_completed(fut_to_idx):
+                _on_chunk(fut_to_idx[fut], fut.result())
+
+    merged: List[MatchOutcome] = []
+    for i in range(len(pairs)):
+        parts = grouped[i]
+        wa = sum(p.wins_a for p in parts)
+        dr = sum(p.draws for p in parts)
+        la = sum(p.losses_a for p in parts)
+        tot = max(1, wa + dr + la)
+        avg_ticks = sum(p.avg_ticks * (p.wins_a + p.draws + p.losses_a) for p in parts) / tot
+        ta: List[float] = []
+        tb: List[float] = []
+        for p in parts:
+            ta.extend(p.times_a_ms)
+            tb.extend(p.times_b_ms)
+        merged.append(
+            MatchOutcome(
+                player_a=pairs[i][0].name,
+                player_b=pairs[i][1].name,
+                wins_a=wa,
+                draws=dr,
+                losses_a=la,
+                avg_ticks=avg_ticks,
+                times_a_ms=ta,
+                times_b_ms=tb,
+            )
+        )
+    return merged
+
+
 def atomic_write_json(path: Path, payload: Dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(f".json.tmp.{os.getpid()}")
@@ -123,6 +224,7 @@ def calibrate_one_ladder(
     workers: int,
     mcts_mirrors_search_above: int,
     replace_existing: bool,
+    append_existing: bool = False,
     dry_run: bool,
 ) -> Dict[str, Tuple[float, float, int, int, int]]:
     data = json.loads(ladder_path.read_text(encoding="utf-8"))
@@ -134,6 +236,10 @@ def calibrate_one_ladder(
     cand_pids = [f"bot:{b}" for b in bot_names]
     cand_set = set(cand_pids)
 
+    if replace_existing and append_existing:
+        raise ValueError("Cannot pass both --replace and --append")
+
+    prior_cand_records: List[MatchRecord] = []
     if replace_existing:
         lad["matches"] = [
             m for m in lad.get("matches", [])
@@ -141,11 +247,17 @@ def calibrate_one_ladder(
         ]
         for pid in cand_pids:
             lad.get("estimates", {}).pop(pid, None)
+    elif append_existing:
+        prior_cand_records = [
+            MatchRecord.from_dict(m)
+            for m in lad.get("matches", [])
+            if m.get("player_a") in cand_set or m.get("player_b") in cand_set
+        ]
     else:
         already = [pid for pid in cand_pids if pid in lad.get("estimates", {})]
         if already:
             raise ValueError(
-                f"{ladder_path.name} already has estimates for {already}. Pass --replace to recalibrate them."
+                f"{ladder_path.name} already has estimates for {already}. Pass --replace or --append."
             )
 
     # Strictly freeze EVERY existing player's canonical Elo from JSON estimates (zero drift).
@@ -200,7 +312,7 @@ def calibrate_one_ladder(
 
     t0 = time.perf_counter()
     arena = SimArena(**sim_kw, max_workers=workers)
-    outcomes = arena.run_pairs(pairs, seeds=list(seeds))
+    outcomes = _run_pairs_balanced(arena, pairs, seeds=list(seeds), workers=workers)
     elapsed = time.perf_counter() - t0
 
     now_ts = time.time()
@@ -280,9 +392,10 @@ def calibrate_one_ladder(
 
     # Fit ONLY the new candidates jointly against strictly locked canonical fixed_elos.
     all_pids = list(lad["players"].keys()) + [pid for pid in cand_pids if pid not in lad["players"]]
+    fit_records = prior_cand_records + new_records
     fitted = fit_bradley_terry_elo_fixed_anchors(
         player_ids=all_pids,
-        matches=new_records,
+        matches=fit_records,
         fixed_elos=fixed_elos,
         anchor_id=str(lad.get("anchor_id", "bot:random")),
         anchor_elo=float(lad.get("anchor_elo", 0.0)),
@@ -319,10 +432,30 @@ def calibrate_one_ladder(
         est = fitted[pid]
         lad["estimates"][pid] = est.to_dict()
         summary[pid] = (float(est.elo), float(est.elo_std), int(est.wins), int(est.draws), int(est.losses))
-        cur_best = lad.get("best_elo")
-        if cur_best is None or float(est.elo) > float(cur_best):
-            lad["best_elo"] = float(est.elo)
-            lad["best_player_id"] = pid
+
+    # Recompute best_elo / best_player_id cleanly across all active estimates
+    best_pid = None
+    best_val = -math.inf
+    for pid, est_dict in lad.get("estimates", {}).items():
+        if isinstance(est_dict, dict) and est_dict.get("elo") is not None:
+            v = float(est_dict["elo"])
+            if math.isfinite(v) and v > best_val:
+                best_val = v
+                best_pid = pid
+    if best_pid is not None:
+        lad["best_elo"] = best_val
+        lad["best_player_id"] = best_pid
+
+    # Keep external checkpoint records (used by MiniZero TensorBoard elo_ladder_galcon.py) in sync
+    for cp in data.get("checkpoints", []):
+        if not isinstance(cp, dict):
+            continue
+        cp_pid = str(cp.get("player_id", ""))
+        bot_pid = cp_pid if cp_pid.startswith("bot:") else f"bot:{cp_pid}"
+        if bot_pid in summary:
+            elo, std, _w, _d, _l = summary[bot_pid]
+            cp["elo"] = round(elo, 2)
+            cp["elo_std"] = round(std, 2)
 
     # Strict zero-drift invariant check
     for pid, old_est in orig_estimates.items():
@@ -355,6 +488,7 @@ def main() -> int:
         help="Mirror *_mcts outcomes from *_search on ladders with >N planets (default: 20; 0 to disable).",
     )
     p.add_argument("--replace", action="store_true", help="Replace existing matches/estimates for --bots if already present.")
+    p.add_argument("--append", action="store_true", help="Append new seed matches to existing --bots matches and refit jointly.")
     p.add_argument("--dry-run", action="store_true", help="Run calibration without saving ladder JSONs.")
     args = p.parse_args()
 
@@ -386,6 +520,7 @@ def main() -> int:
             workers=int(args.workers),
             mcts_mirrors_search_above=int(args.mcts_mirrors_search_above),
             replace_existing=bool(args.replace),
+            append_existing=bool(args.append),
             dry_run=bool(args.dry_run),
         )
 

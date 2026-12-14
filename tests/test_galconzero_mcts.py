@@ -1,0 +1,123 @@
+"""Unit tests for simultaneous 2-half-ply MCTS in MiniZeroEntityMCTSPlayer."""
+
+from __future__ import annotations
+
+from typing import List, Optional, Tuple
+from unittest.mock import patch
+
+import pytest
+
+from galcon_bot_arena.bots import make_bot
+from galcon_bot_arena.g3_bridge.mcts_player import MiniZeroEntityMCTSPlayer, _Node
+from galcon_bot_arena.sim import GalconSim, Order, generate_galcon_map
+
+
+def _make_20p_sim(seed: int = 101) -> GalconSim:
+    planets = generate_galcon_map(
+        seed=seed,
+        num_planets=20,
+        width=542.0,
+        height=361.0,
+        symmetric=True,
+        neutral_ships_max=35,
+    )
+    return GalconSim(planets, [], width=542.0, height=361.0, max_ticks=240, allow_redirect=True)
+
+
+def test_simultaneous_mcts_steps_both_players_and_caches_opp() -> None:
+    """Every sim.step() inside MCTS must commit both players simultaneously and cache opp policy once per full-ply node."""
+    sim = _make_20p_sim(seed=101)
+    player = MiniZeroEntityMCTSPlayer.__new__(MiniZeroEntityMCTSPlayer)
+    player.simulations = 4
+    player.sample_k = 4
+    player.gamma = 0.998
+    player.c_visit = 50.0
+    player.c_scale = 0.5
+
+    eval_calls: List[Tuple[int, int]] = []  # (tick, player)
+    step_calls: List[Tuple[int, Tuple[int, ...]]] = []
+
+    def fake_eval(s: GalconSim, pl: int, horizon_s: Optional[float]):
+        eval_calls.append((int(s.tick), int(pl)))
+        # Return 4 distinct legal actions (PASS + 3 dummy distinct pass-like tuples)
+        cands = [
+            ((0, 0, -1, 50, i), 1.0 - 0.1 * i)
+            for i in range(4)
+        ]
+        val = 0.25 if pl == 1 else -0.25
+        return cands, val, sorted(s.planets.keys()), []
+
+    orig_step = GalconSim.step
+
+    def spy_step(self_sim: GalconSim, actions):
+        step_calls.append((int(self_sim.tick), tuple(sorted(actions.keys()))))
+        return orig_step(self_sim, actions)
+
+    player._evaluate = fake_eval  # type: ignore[method-assign]
+    with patch.object(GalconSim, "step", spy_step):
+        orders = player.act(sim, 1)
+
+    assert isinstance(orders, list)
+    # All 4 simulations must execute simultaneous {1, 2} ticks — NEVER single-player {1} or {2} ticks
+    assert len(step_calls) == 4
+    for tick_before, actors in step_calls:
+        assert tick_before == 0
+        assert actors == (1, 2), f"Expected simultaneous (1, 2) step, got {actors}"
+
+    # Root P1 evaluated once at t=0, Root P2 opp cache evaluated ONCE at t=0 (shared across all 4 half-ply children),
+    # and each of the 4 post-simultaneous-tick leaves evaluated once at t=1 for P1.
+    assert eval_calls[0] == (0, 1)
+    assert eval_calls[1] == (0, 2)
+    assert eval_calls[2:] == [(1, 1)] * 4
+
+
+def test_simultaneous_mcts_half_ply_discount_is_exact() -> None:
+    """Half-ply edges apply discount 1.0 (0 ticks); full-ply edges apply gamma (1 tick)."""
+    sim = _make_20p_sim(seed=202)
+    player = MiniZeroEntityMCTSPlayer.__new__(MiniZeroEntityMCTSPlayer)
+    player.simulations = 2
+    player.sample_k = 2
+    player.gamma = 0.998
+    player.c_visit = 50.0
+    player.c_scale = 1.0
+
+    # Two distinct actions at root; action A leads to leaf value +0.8, action B to +0.2.
+    def fake_eval(s: GalconSim, pl: int, horizon_s: Optional[float]):
+        if s.tick == 0:
+            cands = [((0, 0, -1, 50, 0), 0.5), ((0, 0, -1, 50, 1), 0.4)]
+            return cands, 0.0, sorted(s.planets.keys()), []
+        # Distinct leaf value based on which branch we entered (tracked via counter)
+        val = 0.8 if fake_eval.leaf_idx == 0 else 0.2  # type: ignore[attr-defined]
+        fake_eval.leaf_idx += 1  # type: ignore[attr-defined]
+        return [((0, 0, -1, 50, 0), 0.0)], val, sorted(s.planets.keys()), []
+
+    fake_eval.leaf_idx = 0  # type: ignore[attr-defined]
+    player._evaluate = fake_eval  # type: ignore[method-assign]
+
+    root = _Node(player=1, is_half_ply=False)
+    _, rp, rf = player._expand(root, sim, None, children_are_half_ply=True)
+    player._ensure_opp_cache(root, sim, None)
+    p_cache = {id(root): (rp, rf)}
+    a0, a1 = list(root.children.keys())
+
+    player._run_one_sim(sim, root, a0, p_cache, None)
+    player._run_one_sim(sim, root, a1, p_cache, None)
+
+    ch0 = root.children[a0]
+    ch1 = root.children[a1]
+    assert ch0.is_half_ply and ch1.is_half_ply
+    # Half-ply child stores opponent POV = -gamma * leaf_val, so root Q = -ch.q_value = +gamma * leaf_val
+    assert -ch0.q_value(0.0) == pytest.approx(0.998 * 0.8, rel=1e-6)
+    assert -ch1.q_value(0.0) == pytest.approx(0.998 * 0.2, rel=1e-6)
+    # Root stores mean of the two discounted values: 0.998 * (0.8 + 0.2) / 2 = 0.499
+    assert root.q_value(0.0) == pytest.approx(0.998 * 0.5, rel=1e-6)
+
+
+def test_galconzero_0_7_4_50ms_and_mcts50_smoke() -> None:
+    """Real GalconZero v0.7.4 simultaneous MCTS bots produce valid orders and use gamma=0.998."""
+    sim = _make_20p_sim(seed=42)
+    b50 = make_bot("gz_0.7.4_50ms", device="cpu")
+    assert b50._player.gamma == pytest.approx(0.998)
+    o50 = b50.act(sim, 1)
+    assert isinstance(o50, list)
+    assert all(isinstance(o, Order) for o in o50)

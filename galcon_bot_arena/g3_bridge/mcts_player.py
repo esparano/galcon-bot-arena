@@ -25,6 +25,10 @@ BKT_LO_10 = (0.0, 0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 11.0, 15.0)
 BKT_HI_10 = (0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 11.0, 15.0, float("inf"))
 _V2_SLICE_OFF = (-0.75, -0.25, 0.25, 0.85)
 _V2_SLICE_WT = (0.20, 0.30, 0.30, 0.20)
+_V2_SLICE_OFF_NP = np.array(_V2_SLICE_OFF, dtype=np.float64)
+_V2_SLICE_WT_NP = np.array(_V2_SLICE_WT, dtype=np.float64)
+_FB7_EDGES_NP = np.array((0.25, 0.75, 1.50, 3.00, 5.00, 8.00), dtype=np.float64)
+_PB6_EDGES_NP = np.array((1.0, 2.0, 3.5, 5.5, 8.0), dtype=np.float64)
 _TL_TRAJ_T = (0.5, 1.0, 2.0, 3.5, 6.0, 10.0)
 
 
@@ -230,83 +234,113 @@ def encode_entity_features(
         near_p_en = np.zeros((np_cnt, 6), dtype=np.float64)
         en_2s_threat = np.zeros(np_cnt, dtype=np.float64)
 
-        for i in range(np_cnt):
-            own = int(pown[i])
-            if own != cur_player and own != opp_player:
-                continue
-            sh = float(pships[i])
-            if sh <= 0.0:
-                continue
-            dst_arr = near_p_fr if own == cur_player else near_p_en
-            for j in range(np_cnt):
-                if i == j:
-                    continue
-                raw_d = max(0.0, math.hypot(px[j] - px[i], py[j] - py[i]) - pr[i] - pr[j])
-                dst_arr[j, _find_pb6(raw_d * inv_speed)] += sh
+        p_idx_arr = np.arange(np_cnt, dtype=np.int32)
+        if np_cnt > 1:
+            dx_pp = px[None, :] - px[:, None]
+            dy_pp = py[None, :] - py[:, None]
+            raw_dp = np.maximum(0.0, np.hypot(dx_pp, dy_pp) - pr[:, None] - pr[None, :])
+            pb6_mat = np.searchsorted(_PB6_EDGES_NP, raw_dp * inv_speed, side="right")
+            for own_val, dst_arr in ((cur_player, near_p_fr), (opp_player, near_p_en)):
+                src_mask = (pown == own_val) & (pships > 0.0)
+                if np.any(src_mask):
+                    src_ids = np.nonzero(src_mask)[0]
+                    for b in range(6):
+                        m_b = (pb6_mat[src_ids] == b)
+                        m_b[np.arange(len(src_ids)), src_ids] = False
+                        dst_arr[:, b] = pships[src_ids] @ m_b
 
         inv_turn_rate = 1.0 / SHIP_TURN_RATE
         for fls, is_fr in ((fr_list, True), (en_list, False)):
+            if not fls:
+                continue
+            f_sh = np.array([f[1] for f in fls], dtype=np.float64)
+            pos_m = f_sh > 0.0
+            if not np.any(pos_m):
+                continue
+            f_cx = np.array([f[2] for f in fls], dtype=np.float64)[pos_m]
+            f_cy = np.array([f[3] for f in fls], dtype=np.float64)[pos_m]
+            f_rad = np.array([f[4] for f in fls], dtype=np.float64)[pos_m]
+            f_ti = np.array([f[5] for f in fls], dtype=np.int32)[pos_m]
+            f_sh = f_sh[pos_m]
+            n_fl = len(f_sh)
+
+            valid_ti = (f_ti >= 0) & (f_ti < np_cnt)
+            safe_ti = np.where(valid_ti, f_ti, 0)
+            tdx = px[safe_ti] - f_cx
+            tdy = py[safe_ti] - f_cy
+            td2 = tdx * tdx + tdy * tdy
+            has_h = valid_ti & (td2 > 1e-12)
+            inv_td = np.where(has_h, 1.0 / np.sqrt(np.where(has_h, td2, 1.0)), 0.0)
+            hx = tdx * inv_td
+            hy = tdy * inv_td
+
+            dx = px[None, :] - f_cx[:, None]
+            dy = py[None, :] - f_cy[:, None]
+            d = np.hypot(dx, dy)
+            not_tgt = p_idx_arr[None, :] != f_ti[:, None]
+            cos_a = np.clip((hx[:, None] * dx + hy[:, None] * dy) / np.where(d > 1e-6, d, 1.0), -1.0, 1.0)
+            need_turn = has_h[:, None] & not_tgt & (d > 1e-6) & (cos_a < 0.999999)
+            theta = np.arccos(np.where(need_turn, cos_a, 1.0))
+            sin_a = np.sqrt(np.maximum(0.0, 1.0 - cos_a * cos_a))
+            turn_dt = np.where(need_turn, np.maximum(0.0, theta - sin_a) * inv_turn_rate, 0.0)
+
+            raw_eta_mid = np.maximum(0.0, d - pr[None, :] - SHIP_RADIUS) * inv_speed
+            eff_mid_eta = raw_eta_mid + turn_dt * np.minimum(1.0, raw_eta_mid * 2.0)
+
+            if not is_fr:
+                th_mask = eff_mid_eta < 2.0
+                if is_v6:
+                    th_mask &= not_tgt
+                en_2s_threat += f_sh @ th_mask
+
             near_arr = near_f_fr if is_fr else near_f_en
             inc_arr = inc4_fr if is_fr else inc4_en
-            for _fid, sh, cx, cy, rad, ti, _eta in fls:
-                if sh <= 0.0:
-                    continue
-                hx = hy = 0.0
-                has_heading = False
-                if 0 <= ti < np_cnt:
-                    tdx = px[ti] - cx
-                    tdy = py[ti] - cy
-                    td2 = tdx * tdx + tdy * tdy
-                    if td2 > 1e-12:
-                        inv_td = 1.0 / math.sqrt(td2)
-                        hx = tdx * inv_td
-                        hy = tdy * inv_td
-                        has_heading = True
-                r_t = max(0.0, rad) * inv_speed
-                multi = (sh >= 3.0) and (rad > 1.5)
-                for j in range(np_cnt):
-                    dx = px[j] - cx
-                    dy = py[j] - cy
-                    d = math.hypot(dx, dy)
-                    turn_dt = 0.0
-                    if has_heading and j != ti and d > 1e-6:
-                        cos_a = max(-1.0, min(1.0, (hx * dx + hy * dy) / d))
-                        if cos_a < 0.999999:
-                            theta = math.acos(cos_a)
-                            sin_a = math.sqrt(max(0.0, 1.0 - cos_a * cos_a))
-                            turn_dt = max(0.0, theta - sin_a) * inv_turn_rate
-                    raw_eta_mid = max(0.0, d - pr[j] - SHIP_RADIUS) * inv_speed
-                    eff_mid_eta = raw_eta_mid + turn_dt * min(1.0, raw_eta_mid * 2.0)
-                    if (not is_fr) and eff_mid_eta < 2.0 and ((not is_v6) or ti != j):
-                        en_2s_threat[j] += sh
-                    if multi:
-                        for s_i in range(4):
-                            raw_e = max(0.0, raw_eta_mid + _V2_SLICE_OFF[s_i] * r_t)
-                            e_near = raw_e + turn_dt * min(1.0, raw_e * 2.0)
-                            w = sh * _V2_SLICE_WT[s_i]
-                            near_arr[j, _find_fb7(e_near)] += w
-                            if j == ti:
-                                inc_arr[j, _find_fb7(raw_e)] += w
-                    else:
-                        near_arr[j, _find_fb7(eff_mid_eta)] += sh
-                        if j == ti:
-                            inc_arr[j, _find_fb7(raw_eta_mid)] += sh
+            multi_m = (f_sh >= 3.0) & (f_rad > 1.5)
+            r_t = np.maximum(0.0, f_rad) * inv_speed
 
-        for i in range(np_cnt):
-            for b in range(7):
-                if inc4_fr[i, b] > 0.0:
-                    feat[23 + b, i] = math.log1p(inc4_fr[i, b] * 0.04) / 3.0
-                if inc4_en[i, b] > 0.0:
-                    feat[30 + b, i] = math.log1p(inc4_en[i, b] * 0.04) / 3.0
-                if near_f_fr[i, b] > 0.0:
-                    feat[37 + b, i] = math.log1p(near_f_fr[i, b] * 0.04) / 3.0
-                if near_f_en[i, b] > 0.0:
-                    feat[44 + b, i] = math.log1p(near_f_en[i, b] * 0.04) / 3.0
-            for b in range(6):
-                if near_p_fr[i, b] > 0.0:
-                    feat[51 + b, i] = math.log1p(near_p_fr[i, b] * 0.04) / 3.0
-                if near_p_en[i, b] > 0.0:
-                    feat[57 + b, i] = math.log1p(near_p_en[i, b] * 0.04) / 3.0
+            if np.any(multi_m):
+                m_sh = f_sh[multi_m]
+                m_rt = r_t[multi_m]
+                m_ti = f_ti[multi_m]
+                m_raw = raw_eta_mid[multi_m]
+                m_tdt = turn_dt[multi_m]
+                for s_i in range(4):
+                    w_vec = m_sh * _V2_SLICE_WT[s_i]
+                    raw_e = np.maximum(0.0, m_raw + _V2_SLICE_OFF[s_i] * m_rt[:, None])
+                    e_near = raw_e + m_tdt * np.minimum(1.0, raw_e * 2.0)
+                    bins_n = np.searchsorted(_FB7_EDGES_NP, e_near, side="right")
+                    for b in range(7):
+                        near_arr[:, b] += w_vec @ (bins_n == b)
+                    # Incoming to target planet only
+                    v_m = (m_ti >= 0) & (m_ti < np_cnt)
+                    if np.any(v_m):
+                        rows_v = np.nonzero(v_m)[0]
+                        t_v = m_ti[rows_v]
+                        bins_i = np.searchsorted(_FB7_EDGES_NP, raw_e[rows_v, t_v], side="right")
+                        np.add.at(inc_arr, (t_v, bins_i), w_vec[rows_v])
+
+            single_m = ~multi_m
+            if np.any(single_m):
+                s_sh = f_sh[single_m]
+                s_ti = f_ti[single_m]
+                s_eff = eff_mid_eta[single_m]
+                s_raw = raw_eta_mid[single_m]
+                bins_n = np.searchsorted(_FB7_EDGES_NP, s_eff, side="right")
+                for b in range(7):
+                    near_arr[:, b] += s_sh @ (bins_n == b)
+                v_s = (s_ti >= 0) & (s_ti < np_cnt)
+                if np.any(v_s):
+                    rows_v = np.nonzero(v_s)[0]
+                    t_v = s_ti[rows_v]
+                    bins_i = np.searchsorted(_FB7_EDGES_NP, s_raw[rows_v, t_v], side="right")
+                    np.add.at(inc_arr, (t_v, bins_i), s_sh[rows_v])
+
+        feat[23:30, :np_cnt] = np.where(inc4_fr > 0.0, np.log1p(inc4_fr * 0.04) / 3.0, 0.0).T
+        feat[30:37, :np_cnt] = np.where(inc4_en > 0.0, np.log1p(inc4_en * 0.04) / 3.0, 0.0).T
+        feat[37:44, :np_cnt] = np.where(near_f_fr > 0.0, np.log1p(near_f_fr * 0.04) / 3.0, 0.0).T
+        feat[44:51, :np_cnt] = np.where(near_f_en > 0.0, np.log1p(near_f_en * 0.04) / 3.0, 0.0).T
+        feat[51:57, :np_cnt] = np.where(near_p_fr > 0.0, np.log1p(near_p_fr * 0.04) / 3.0, 0.0).T
+        feat[57:63, :np_cnt] = np.where(near_p_en > 0.0, np.log1p(near_p_en * 0.04) / 3.0, 0.0).T
 
         if is_v6:
             tl_by_planet: List[List[Tuple[float, float, int]]] = [[] for _ in range(np_cnt)]
@@ -446,6 +480,7 @@ def encode_entity_features(
 @dataclass
 class _Node:
     player: int  # player to act at this node (1 or 2)
+    is_half_ply: bool = False  # True = opponent simultaneous reply on pre-tick board (0 ticks elapsed)
     prior_logit: float = 0.0
     prior: float = 0.0
     visit_count: int = 0
@@ -453,6 +488,9 @@ class _Node:
     value_eval: float = 0.0  # in self.player perspective
     children: Dict[Tuple[int, ...], "_Node"] = field(default_factory=dict)
     expanded: bool = False
+    opp_candidates: Optional[List[Tuple[Tuple[int, ...], float]]] = None
+    opp_pids: Optional[List[int]] = None
+    opp_fids: Optional[List[int]] = None
 
     def q_value(self, fallback: float) -> float:
         if self.visit_count == 0:
@@ -464,8 +502,9 @@ class MiniZeroEntityMCTSPlayer:
     """Plays any MiniZero Entity Transformer TorchScript checkpoint (.pt) on a live GalconSim.
 
     Supports both ``simulations=0`` (raw policy + conditional pct head) and ``simulations>0``
-    (Sampled Gumbel AlphaZero MCTS defaulting to the calibrated ``<= 50 ms`` 1-thread CPU sweet
-    spot: ``simulations=14``, ``sample_k=4``, ``c_scale=0.5``, ``gamma=0.995``).
+    (simultaneous-move 2-half-ply Sampled Gumbel AlphaZero MCTS with lazy opponent-policy caching,
+    matching C++ ``minizero_galcon``; defaults to the calibrated ``<= 50 ms`` 1-thread CPU sweet
+    spot: ``simulations=14``, ``sample_k=4``, ``c_scale=0.5``, ``gamma=0.998``).
     """
 
     def __init__(
@@ -474,9 +513,12 @@ class MiniZeroEntityMCTSPlayer:
         *,
         simulations: int = 14,
         sample_k: int = 4,
-        gamma: float = 0.995,
+        gamma: float = 0.998,
         c_visit: float = 50.0,
         c_scale: float = 0.5,
+        sampled_with_replacement: bool = True,
+        mask_prior_weight: float = 0.35,
+        pct_prior_weight: float = 0.35,
         device: str = "cpu",
     ) -> None:
         self.model_path = Path(model_path)
@@ -485,6 +527,9 @@ class MiniZeroEntityMCTSPlayer:
         self.gamma = float(gamma)
         self.c_visit = float(c_visit)
         self.c_scale = float(c_scale)
+        self.sampled_with_replacement = bool(sampled_with_replacement)
+        self.mask_prior_weight = float(mask_prior_weight)
+        self.pct_prior_weight = float(pct_prior_weight)
         self.device = torch.device(device)
 
         self.model = torch.jit.load(str(self.model_path), map_location=self.device)
@@ -549,11 +594,198 @@ class MiniZeroEntityMCTSPlayer:
                 has_f = bool(sim.allow_redirect and any(ft != j for ft in fleet_tgts))
                 if has_p or has_f:
                     tgt_cands.append((float(logits[1 + j]), j + 1))
+
+            # Exact C++ MiniZero Hubert et al. i.i.d. sampling with replacement + IS-corrected prior
+            # (matches zero_actor.cpp: greedy first draw per target, stochastic mask/pct on repeat draws,
+            # w_mask=0.35, w_pct=0.35, policy_logit=log(prior)).
+            if self.simulations > 0 and self.sampled_with_replacement:
+                raw_lg = np.array([c[0] for c in tgt_cands], dtype=np.float64)
+                raw_lg -= float(raw_lg.max())
+                pi_tgt = np.exp(raw_lg)
+                pi_tgt /= float(pi_tgt.sum())
+
+                # Deterministic per-state seed so replays and arena matches stay 100% reproducible
+                ship_hash = int(round(sum(float(sim.planets[pid].ships) for pid in pids) * 100.0)) & 0xFFFFFFFF
+                seed_val = (
+                    (int(sim.tick) * 2654435761)
+                    ^ (int(player) * 2246822519)
+                    ^ (len(sim.fleets) * 3266489917)
+                    ^ ship_hash
+                ) & 0xFFFFFFFF
+                rng = np.random.default_rng(seed_val)
+                K = self.sample_k
+                drawn_tpos = rng.choice(len(tgt_cands), size=K, replace=True, p=pi_tgt).tolist()
+
+                uniq_nonpass_tpos: List[int] = []
+                tpos_to_sel_idx: Dict[int, int] = {}
+                for tp in drawn_tpos:
+                    if tgt_cands[tp][1] > 0 and tp not in tpos_to_sel_idx:
+                        tpos_to_sel_idx[tp] = len(uniq_nonpass_tpos)
+                        uniq_nonpass_tpos.append(tp)
+
+                sel_all = None
+                if uniq_nonpass_tpos:
+                    tgt_ids = [tgt_cands[tp][1] - 1 for tp in uniq_nonpass_tpos]
+                    tgt_t = torch.tensor([tgt_ids], dtype=torch.long, device=self.device)
+                    with torch.no_grad():
+                        sel_all = self.model.score_multiselect_sel(ms_feat, tgt_t, P, F_own)[0].detach().cpu().numpy()
+
+                def _log_sigmoid(x: float) -> float:
+                    return -math.log1p(math.exp(-x)) if x >= 0.0 else x - math.log1p(math.exp(x))
+
+                draw_cnt_by_tpos: Dict[int, int] = {}
+                # Each draw record: [tpos, dst_idx, pmask, fmask, mean_bern_lp, greedy_pct]
+                draw_recs: List[List[Any]] = []
+                pct_draw_indices: List[int] = []
+                pct_tgts: List[int] = []
+                pct_bits: List[List[float]] = []
+
+                for tp in drawn_tpos:
+                    tid = tgt_cands[tp][1]
+                    if tid == 0:
+                        draw_recs.append([tp, -1, 0, 0, 0.0, True])
+                        continue
+                    t = tid - 1
+                    dc = draw_cnt_by_tpos.get(tp, 0)
+                    draw_cnt_by_tpos[tp] = dc + 1
+                    greedy_draw = (dc == 0)
+                    sl = sel_all[tpos_to_sel_idx[tp]]  # type: ignore[index]
+
+                    legal_p = [i for i in own_planets if i != t]
+                    legal_f = [s for s in range(F_own) if fleet_tgts[s] != t] if sim.allow_redirect else []
+                    n_legal = max(1, len(legal_p) + len(legal_f))
+
+                    pmask = 0
+                    fmask = 0
+                    best_l = -1e30
+                    best_is_f = False
+                    best_idx = -1
+                    for i in legal_p:
+                        v = float(sl[i])
+                        if greedy_draw:
+                            if v > 0.0:
+                                pmask |= 1 << i
+                        else:
+                            prob = 1.0 / (1.0 + math.exp(-max(-40.0, min(40.0, v))))
+                            if float(rng.random()) < prob:
+                                pmask |= 1 << i
+                        if v > best_l:
+                            best_l, best_is_f, best_idx = v, False, i
+                    for s in legal_f:
+                        v = float(sl[P + s])
+                        if greedy_draw:
+                            if v > 0.0:
+                                fmask |= 1 << s
+                        else:
+                            prob = 1.0 / (1.0 + math.exp(-max(-40.0, min(40.0, v))))
+                            if float(rng.random()) < prob:
+                                fmask |= 1 << s
+                        if v > best_l:
+                            best_l, best_is_f, best_idx = v, True, s
+                    if pmask == 0 and fmask == 0 and best_idx >= 0:
+                        if best_is_f:
+                            fmask |= 1 << best_idx
+                        else:
+                            pmask |= 1 << best_idx
+
+                    sum_lp = 0.0
+                    for i in legal_p:
+                        v = float(sl[i])
+                        sum_lp += _log_sigmoid(v) if (pmask & (1 << i)) else _log_sigmoid(-v)
+                    for s in legal_f:
+                        v = float(sl[P + s])
+                        sum_lp += _log_sigmoid(v) if (fmask & (1 << s)) else _log_sigmoid(-v)
+                    mean_bern_lp = sum_lp / float(n_legal)
+
+                    rec_i = len(draw_recs)
+                    draw_recs.append([tp, t, pmask, fmask, mean_bern_lp, greedy_draw])
+                    if pmask != 0 and self.num_send_pcts > 1:
+                        pct_draw_indices.append(rec_i)
+                        pct_tgts.append(t)
+                        pct_bits.append([1.0 if (pmask & (1 << i)) else 0.0 for i in range(P)])
+
+                pct_for_draw: Dict[int, Tuple[int, float]] = {}  # rec_i -> (pct_val, log_pi_pct)
+                if pct_draw_indices:
+                    ptgt_t = torch.tensor([pct_tgts], dtype=torch.long, device=self.device)
+                    pm_t = torch.tensor([pct_bits], dtype=torch.float32, device=self.device)
+                    with torch.no_grad():
+                        plogits = self.model.score_multiselect_pct(ms_feat, ptgt_t, pm_t)[0].detach().cpu().numpy()
+                    for loc_i, rec_i in enumerate(pct_draw_indices):
+                        pmask = int(draw_recs[rec_i][2])
+                        greedy_pct = bool(draw_recs[rec_i][5])
+                        min_pct = self.num_send_pcts
+                        for i in own_planets:
+                            if (pmask & (1 << i)) == 0:
+                                continue
+                            sh = float(sim.planets[pids[i]].ships)
+                            for k_i in range(self.num_send_pcts):
+                                if math.floor(sh * (k_i + 1) / float(self.num_send_pcts)) >= 1.0:
+                                    if k_i < min_pct:
+                                        min_pct = k_i
+                                    break
+                        if min_pct >= self.num_send_pcts:
+                            min_pct = 0
+                        legal_pl = plogits[loc_i, min_pct : self.num_send_pcts].astype(np.float64)
+                        max_pl = float(legal_pl.max())
+                        ex_pl = np.exp(legal_pl - max_pl)
+                        sum_ex = float(ex_pl.sum())
+                        log_z_pl = max_pl + math.log(sum_ex)
+                        if greedy_pct:
+                            rel_k = int(np.argmax(legal_pl))
+                        else:
+                            probs_pl = ex_pl / sum_ex
+                            rel_k = int(rng.choice(len(legal_pl), p=probs_pl))
+                        best_k = min_pct + rel_k
+                        log_pi_pct = float(legal_pl[rel_k]) - log_z_pl
+                        pct_val = int(round((best_k + 1) * 100.0 / float(self.num_send_pcts)))
+                        pct_for_draw[rec_i] = (pct_val, log_pi_pct)
+
+                # Group draws by target, deduplicate (pct, pmask, fmask), compute exact IS empirical prior
+                by_tpos: Dict[int, List[Tuple[Tuple[int, ...], float]]] = {}
+                for rec_i, (tp, dst_i, pmask, fmask, mean_bern_lp, _gp) in enumerate(draw_recs):
+                    if dst_i < 0:
+                        act_t = (0, 0, -1, 50, 0)
+                        ws = 0.0
+                    else:
+                        pct_val, log_pi_pct = pct_for_draw.get(rec_i, (50, 0.0))
+                        act_t = (3, pmask, dst_i, pct_val, fmask)
+                        ws = self.mask_prior_weight * mean_bern_lp + self.pct_prior_weight * log_pi_pct
+                    by_tpos.setdefault(tp, []).append((act_t, ws))
+
+                uniques: List[Tuple[Tuple[int, ...], float]] = []
+                max_lw = -1e30
+                for tp, items in by_tpos.items():
+                    log_W_t = math.log(float(len(items)) / float(K))
+                    sub_cnt: Dict[Tuple[int, ...], int] = {}
+                    sub_ws: Dict[Tuple[int, ...], float] = {}
+                    for act_t, ws in items:
+                        sub_cnt[act_t] = sub_cnt.get(act_t, 0) + 1
+                        if act_t not in sub_ws:
+                            sub_ws[act_t] = ws
+                    s_vals = [(act_t, math.log(float(cnt)) + sub_ws[act_t]) for act_t, cnt in sub_cnt.items()]
+                    max_s = max(sv for _, sv in s_vals)
+                    log_z_s = max_s + math.log(sum(math.exp(sv - max_s) for _, sv in s_vals))
+                    for act_t, sv in s_vals:
+                        lw = log_W_t + (sv - log_z_s)
+                        uniques.append((act_t, lw))
+                        if lw > max_lw:
+                            max_lw = lw
+
+                w_exps = [math.exp(lw - max_lw) for _, lw in uniques]
+                sum_w = sum(w_exps) or 1.0
+                actions_ms: List[Tuple[Tuple[int, ...], float]] = []
+                for (act_t, _), we in zip(uniques, w_exps):
+                    prior = we / sum_w
+                    logit = math.log(max(prior, 1e-12))
+                    actions_ms.append((act_t, logit))
+                actions_ms.sort(key=lambda x: x[1], reverse=True)
+                return actions_ms, val_cur, pids, own_fids
+
             tgt_cands.sort(key=lambda x: x[0], reverse=True)
             top_tgts = tgt_cands[: self.sample_k] if self.simulations > 0 else tgt_cands[:1]
 
             non_pass_pos = [idx for idx, (_, tid) in enumerate(top_tgts) if tid > 0]
-            actions_ms: List[Tuple[Tuple[int, ...], float]] = []
+            actions_ms = []
             sel_results: Dict[int, Tuple[int, int, int]] = {}  # pos -> (pmask, fmask, dst)
             if non_pass_pos:
                 tgt_ids = [top_tgts[pos][1] - 1 for pos in non_pass_pos]
@@ -724,17 +956,49 @@ class MiniZeroEntityMCTSPlayer:
             w = 1 if p1 > p2 else 2
         return 1.0 if w == player else -1.0
 
-    def _expand(self, node: _Node, sim: GalconSim, horizon_s: Optional[float]) -> Tuple[float, List[int], List[int]]:
-        actions, val_cur, pids, own_fids = self._evaluate(sim, node.player, horizon_s)
+    @staticmethod
+    def _expand_with_candidates(
+        node: _Node,
+        actions: List[Tuple[Tuple[int, ...], float]],
+        val_cur: float,
+        *,
+        children_are_half_ply: bool,
+    ) -> None:
         max_l = max(l for _, l in actions) if actions else 0.0
         exps = [math.exp(l - max_l) for _, l in actions]
         z = sum(exps) or 1.0
         next_player = 3 - node.player
         for (act, logit), e in zip(actions, exps):
-            node.children[act] = _Node(player=next_player, prior_logit=logit, prior=e / z)
+            node.children[act] = _Node(
+                player=next_player,
+                is_half_ply=children_are_half_ply,
+                prior_logit=logit,
+                prior=e / z,
+            )
         node.value_eval = val_cur
         node.expanded = True
+
+    def _expand(
+        self,
+        node: _Node,
+        sim: GalconSim,
+        horizon_s: Optional[float],
+        *,
+        children_are_half_ply: bool = True,
+    ) -> Tuple[float, List[int], List[int]]:
+        actions, val_cur, pids, own_fids = self._evaluate(sim, node.player, horizon_s)
+        self._expand_with_candidates(node, actions, val_cur, children_are_half_ply=children_are_half_ply)
         return val_cur, pids, own_fids
+
+    def _ensure_opp_cache(self, node: _Node, sim: GalconSim, horizon_s: Optional[float]) -> None:
+        """Compute and cache the opponent's policy ONCE on a full-ply board (matching C++ needsOppPolicy)."""
+        if node.opp_candidates is not None:
+            return
+        opp_player = 3 - node.player
+        opp_actions, _opp_val, opp_pids, opp_fids = self._evaluate(sim, opp_player, horizon_s)
+        node.opp_candidates = opp_actions
+        node.opp_pids = opp_pids
+        node.opp_fids = opp_fids
 
     def _sigma(self, q: float, max_visit: int) -> float:
         return (self.c_visit + float(max_visit)) * self.c_scale * q
@@ -748,15 +1012,18 @@ class MiniZeroEntityMCTSPlayer:
                 return []
             return self._action_to_order(actions[0][0], pids, own_fids)
 
-        root = _Node(player=player)
-        _, root_pids, root_fids = self._expand(root, sim, horizon_s)
+        root = _Node(player=player, is_half_ply=False)
+        _, root_pids, root_fids = self._expand(root, sim, horizon_s, children_are_half_ply=True)
         if not root.children:
             return []
         if len(root.children) == 1:
             only_act = next(iter(root.children.keys()))
             return self._action_to_order(only_act, root_pids, root_fids)
 
-        # Deterministic Gumbel-style sequential halving at root + completed-Q PUCT in tree
+        # Cache opponent policy ONCE on the exact pre-tick root board (shared across all K half-ply children)
+        self._ensure_opp_cache(root, sim, horizon_s)
+
+        # Deterministic Gumbel-style sequential halving at root + simultaneous 2-half-ply PUCT in tree
         active_acts = list(root.children.keys())
         m = len(active_acts)
         num_phases = max(1, int(math.ceil(math.log2(max(2, m)))))
@@ -784,7 +1051,7 @@ class MiniZeroEntityMCTSPlayer:
             scored = []
             for a in active_acts:
                 ch = root.children[a]
-                # ch.value_sum is in ch.player's perspective (opponent), so root Q = -ch.q_value
+                # ch is a half-ply node (0 ticks elapsed, opponent POV), so root Q = -ch.q_value
                 q_root = -ch.q_value(-root.value_eval)
                 score = ch.prior_logit + self._sigma(q_root, max_n)
                 scored.append((score, a))
@@ -792,19 +1059,50 @@ class MiniZeroEntityMCTSPlayer:
             keep = max(1, (len(scored) + 1) // 2) if phase < num_phases - 1 else 1
             active_acts = [a for _, a in scored[:keep]]
 
-        # Final selection by completed-Q score (prior_logit + sigma(Q))
-        max_n = max(ch.visit_count for ch in root.children.values())
-        best_act = active_acts[0]
-        best_score = -1e30
-        for a, ch in root.children.items():
-            if ch.visit_count == 0:
-                continue
-            q_root = -ch.q_value(-root.value_eval)
-            sc = ch.prior_logit + self._sigma(q_root, max_n)
-            if sc > best_score:
-                best_score = sc
-                best_act = a
+        # Final selection among surviving Sequential Halving finalists (matching C++ GumbelZero::decideActionNode)
+        if len(active_acts) == 1:
+            best_act = active_acts[0]
+        else:
+            max_n = max(root.children[a].visit_count for a in active_acts)
+            best_act = active_acts[0]
+            best_score = -1e30
+            for a in active_acts:
+                ch = root.children[a]
+                if ch.visit_count == 0:
+                    continue
+                q_root = -ch.q_value(-root.value_eval)
+                sc = ch.prior_logit + self._sigma(q_root, max_n)
+                if sc > best_score:
+                    best_score = sc
+                    best_act = a
         return self._action_to_order(best_act, root_pids, root_fids)
+
+    @staticmethod
+    def _select_puct_child(node: _Node, child_discount: float) -> Tuple[int, ...]:
+        """Select interior child via exact C++ MiniZero PUCT + pessimistic FPU ((sum_q - 1) / (n_vis + 1))."""
+        sum_q = 0.0
+        n_vis = 0
+        for cnode in node.children.values():
+            if cnode.visit_count > 0:
+                sum_q += -child_discount * (cnode.value_sum / float(cnode.visit_count))
+                n_vis += 1
+        init_q = (sum_q - 1.0) / float(n_vis + 1)
+        total_sim = max(0, node.visit_count - 1)
+        sqrt_n = math.sqrt(float(total_sim))
+        best_u = -1e30
+        best_p = -1e30
+        best_a = next(iter(node.children.keys()))
+        for ca, cnode in node.children.items():
+            if cnode.visit_count > 0:
+                q_parent = -child_discount * (cnode.value_sum / float(cnode.visit_count))
+            else:
+                q_parent = init_q
+            u = q_parent + 1.25 * cnode.prior * sqrt_n / (1.0 + float(cnode.visit_count))
+            if u > best_u or (u == best_u and cnode.prior > best_p):
+                best_u = u
+                best_p = cnode.prior
+                best_a = ca
+        return best_a
 
     def _run_one_sim(
         self,
@@ -815,40 +1113,70 @@ class MiniZeroEntityMCTSPlayer:
         horizon_s: Optional[float],
     ) -> None:
         sim = root_sim.clone()
-        path: List[_Node] = [root]
-        node = root
-        act = first_act
+        root_pids, root_fids = p_cache[id(root)]
+        parent = root
+        node = root.children[first_act]  # half-ply node (opponent reply on same pre-tick board)
+        path: List[_Node] = [root, node]
+        pending_player = root.player
+        pending_orders = self._action_to_order(first_act, root_pids, root_fids)
 
-        # Step through tree
+        # Simultaneous 2-half-ply tree descent matching C++ GalconEnv::act() + MCTS::selectFromNode():
+        # - Full-ply -> Half-ply: buffer player's action WITHOUT stepping physics (0 ticks elapsed).
+        # - Half-ply -> Full-ply: expand opponent lazily from parent's cached opp_candidates (0 NN calls),
+        #   pick opponent reply via PUCT (exact C++ pessimistic FPU), then commit BOTH players' actions
+        #   simultaneously in 1 tick (0.25s).
         while True:
-            pids, fids = p_cache[id(node)]
-            orders = self._action_to_order(act, pids, fids)
-            sim.step({node.player: orders})
-            child = node.children[act]
-            path.append(child)
-            if sim.done or sim.tick >= sim.max_ticks:
-                leaf_val = self._terminal_value(sim, child.player)
-                break
-            if not child.expanded:
-                leaf_val, c_pids, c_fids = self._expand(child, sim, horizon_s)
-                p_cache[id(child)] = (c_pids, c_fids)
-                break
-            # Select interior child via improved-policy / PUCT
-            node = child
-            sqrt_n = math.sqrt(float(node.visit_count) + 1.0)
-            best_u = -1e30
-            best_a = next(iter(node.children.keys()))
-            for ca, cnode in node.children.items():
-                q_parent = -cnode.q_value(-node.value_eval)
-                u = q_parent + 1.25 * cnode.prior * sqrt_n / (1.0 + float(cnode.visit_count))
-                if u > best_u:
-                    best_u = u
-                    best_a = ca
-            act = best_a
+            if node.is_half_ply:
+                if not node.expanded:
+                    if parent.opp_candidates is None:
+                        self._ensure_opp_cache(parent, sim, horizon_s)
+                    assert parent.opp_candidates is not None and parent.opp_pids is not None and parent.opp_fids is not None
+                    self._expand_with_candidates(
+                        node,
+                        parent.opp_candidates,
+                        -parent.value_eval,
+                        children_are_half_ply=False,
+                    )
+                    p_cache[id(node)] = (parent.opp_pids, parent.opp_fids)
+                if not node.children:
+                    leaf_val = node.value_eval
+                    break
+                # Full-ply child edge advances 1 tick -> discount by gamma (matching C++ getEdgeDiscount)
+                best_a = self._select_puct_child(node, self.gamma)
+                opp_pids, opp_fids = p_cache[id(node)]
+                opp_orders = self._action_to_order(best_a, opp_pids, opp_fids)
+                sim.step({pending_player: pending_orders, node.player: opp_orders})
+                parent = node
+                node = node.children[best_a]  # full-ply node (next tick)
+                path.append(node)
+                if sim.done or sim.tick >= sim.max_ticks:
+                    leaf_val = self._terminal_value(sim, node.player)
+                    break
+                if not node.expanded:
+                    leaf_val, c_pids, c_fids = self._expand(node, sim, horizon_s, children_are_half_ply=True)
+                    p_cache[id(node)] = (c_pids, c_fids)
+                    break
+            else:
+                # Interior expanded full-ply node: ensure opp policy is cached once, then buffer half-ply action
+                if node.opp_candidates is None:
+                    self._ensure_opp_cache(node, sim, horizon_s)
+                if not node.children:
+                    leaf_val = node.value_eval
+                    break
+                # Half-ply child edge advances 0 ticks -> discount 1.0 (matching C++ getEdgeDiscount)
+                best_a = self._select_puct_child(node, 1.0)
+                pids, fids = p_cache[id(node)]
+                pending_player = node.player
+                pending_orders = self._action_to_order(best_a, pids, fids)
+                parent = node
+                node = node.children[best_a]  # half-ply node
+                path.append(node)
 
-        # Backpropagate with gamma discount (alternating player sign)
+        # Backpropagate with exact C++ half-ply edge discount:
+        # 1.0 across half-ply edges (0 ticks), gamma across full-ply edges (1 tick), flipping POV sign each edge.
         v = leaf_val
         for nd in reversed(path):
             nd.visit_count += 1
             nd.value_sum += v
-            v = -self.gamma * v
+            edge_disc = 1.0 if nd.is_half_ply else self.gamma
+            v = -edge_disc * v

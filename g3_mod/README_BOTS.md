@@ -8,10 +8,10 @@ Based on Waffle's `galcon_nn_mod` (`im7_ctl`, `tun2` Limited Net, `ns1` No-Count
    - Three standalone modes right in the menu (**zero external daemon**):
      - **`GALCONZERO PURE`** (`ModePure`): 0-sim raw policy (~2–4 ms/move, `< 2.1e-6` parity with PyTorch).
      - **`GALCONZERO K4`** (`ModeRerank`): 1-tick `K=4` value-head reranker + opponent greedy reply (~7–14 ms/move).
-     - **`GALCONZERO 50MS`** (`ModeMcts50ms`): Full 14-sim Sampled Gumbel MCTS (`S=14, K=4, m=4, c_scale=0.5, gamma=0.995`, ~25–43 ms/move staged across ~6 frames).
+     - **`GALCONZERO 50MS`** (`ModeMcts50ms`): Full simultaneous 2-half-ply 14-sim Sampled Gumbel MCTS with C++ pessimistic FPU (`S=14, K=4, m=4, c_scale=0.5, gamma=0.998`, ~35–49 ms/move staged across ~3–6 frames, **2308 Elo** on 20p).
 2. **Standalone Pure-VEX `AClaybrook Gen 8.6 Soup4` (`GEN 8.6 S4 PURE`) & `AClaybrook Gen 8.7d Soup3 / Hydra` (`HYDRA 8.7D PURE`) — Directly Inside `g3_mod/nnarcade/`**
    - **`GEN 8.6 S4 PURE`** (`gen86soup4/`): frozen `AClaybrook/galcon@92bbc26` (`b47+50+52+54` 4-checkpoint soup, 4L × 128d 1.05M SwiGLU Relational Transformer, ~20–40 ms/move on `<=32` planets, **2158 Elo** on 20p).
-   - **`HYDRA 8.7D PURE`** (`gen87dsoup3/`): frozen `AClaybrook/galcon@7ceeeb0` (`g87d_b5+b6+b7` 3-checkpoint soup, 6L × 128d 1.38M SwiGLU Relational Transformer with v2 fixed-denominator normalization, ~25–54 ms/move on `<=32` planets, **2278 Elo** on 20p / **2615 Elo** on 26p).
+   - **`HYDRA 8.7D PURE`** (`gen87dsoup3/`): frozen `AClaybrook/galcon@7ceeeb0` (`g87d_b5+b6+b7` 3-checkpoint soup, 6L × 128d 1.38M SwiGLU Relational Transformer with v2 fixed-denominator normalization, ~25–54 ms/move on `<=32` planets, **2259 Elo** on 20p / **2607 Elo** on 26p).
    - Both use Base-85 compact string-packed weights+scales (`const WP` + `const WSC_P`, zero permanent `[]float` heap tax) + automatic `SetLowMem` Watch-mode transformer-layer streaming + on-demand load/unload so every 1v1 pairing (including Watch matches like `GALCONZERO 50MS vs HYDRA 8.7D PURE`, `GEN 8.6 S4 PURE vs HYDRA 8.7D PURE`, and `WAFFLENN AV1 vs HYDRA 8.7D PURE`) fits cleanly under VEX's 16 MB live-heap limit while 1v1 vs Human runs full-speed unpacked.
 3. **External SQLite IPC Bridge (`bridge/` + `galcon_bot_arena.g3_bridge`)**
    - **`GZ BRIDGE`**: `GalconZero v0.7.4` with calibrated **`<= 50 ms` Sampled Gumbel MCTS defaults (`S=14, K=4, m=4, c_scale=0.5`, ~45.5 ms/move on 1 CPU thread)**; hot-swappable checkpoints & sim budgets via `--mz-model`, `--mz-sims`, `--mz-sample-k`, and `--mz-c-scale`.

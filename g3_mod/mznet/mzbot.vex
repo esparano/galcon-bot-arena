@@ -58,7 +58,7 @@ var MctsSims = 14
 var MctsK = 4
 var MctsCVisit = 50.0
 var MctsCScale = 0.5
-var MctsGamma = 0.995
+var MctsGamma = 0.998
 var MctsCPuct = 1.25
 
 // Map extents (half-width / half-height in world units) and time horizon, set by SetMap.
@@ -1521,7 +1521,7 @@ func encodeV2Plus(
 
 // ------------------------------------------------------------------ 1-tick preview sim
 
-func applySimAction(side int, r Result, ownFleetIdx []int, curF int, nextFID int) (int, int) {
+func applySimAction(side int, r Result, ownFleetIdx []int, prevF int, curF int, nextFID int) (int, int) {
 	if r.Kind == 0 || r.Dst < 0 || r.Dst >= snapP {
 		return curF, nextFID
 	}
@@ -1569,7 +1569,7 @@ func applySimAction(side int, r Result, ownFleetIdx []int, curF int, nextFID int
 				continue
 			}
 			fi := ownFleetIdx[s]
-			if fi >= 0 && fi < snapF && simFOwn[fi] == side && simFTgt[fi] != dst {
+			if fi >= 0 && fi < prevF && simFOwn[fi] == side && simFTgt[fi] != dst {
 				simFTgt[fi] = dst
 			}
 		}
@@ -1607,16 +1607,15 @@ func applySimAction(side int, r Result, ownFleetIdx []int, curF int, nextFID int
 		}
 	} else if r.Kind == 2 && r.Src >= 0 && r.Src < len(ownFleetIdx) {
 		fi := ownFleetIdx[r.Src]
-		if fi >= 0 && fi < snapF && simFOwn[fi] == side && simFTgt[fi] != dst {
+		if fi >= 0 && fi < prevF && simFOwn[fi] == side && simFTgt[fi] != dst {
 			simFTgt[fi] = dst
 		}
 	}
 	return curF, nextFID
 }
 
-// stepPreview simulates 1 full simultaneous tick (0.25s = 5 x 0.05s substeps) from the root snapshot.
-// Returns +1 if me wins, -1 if opp wins, 0 if game is still ongoing.
-func stepPreview(myRes Result, hasOpp bool, oppRes Result) int {
+// resetSimFromSnap copies the root snapshot into the reusable sim* buffers (0 per-tick heap allocations).
+func resetSimFromSnap(t float) {
 	P := snapP
 	simPOwn = growInt(simPOwn, P)
 	simPShips = grow(simPShips, P)
@@ -1624,7 +1623,6 @@ func stepPreview(myRes Result, hasOpp bool, oppRes Result) int {
 		simPOwn[i] = snapPOwn[i]
 		simPShips[i] = snapPShips[i]
 	}
-
 	initCap := snapF + P + 8
 	simFID = growInt(simFID, initCap)
 	simFOwn = growInt(simFOwn, initCap)
@@ -1642,13 +1640,27 @@ func stepPreview(myRes Result, hasOpp bool, oppRes Result) int {
 		simFR[f] = snapFR[f]
 		simFShips[f] = snapFShips[f]
 	}
+	simLiveF = snapF
+	simT = t
+	simNextFID = snapMaxFID + 1
+}
 
-	curF := snapF
-	nextFID := snapMaxFID + 1
-	curF, nextFID = applySimAction(1, myRes, rootMyFleetIdx, curF, nextFID)
-	if hasOpp {
-		curF, nextFID = applySimAction(2, oppRes, rootOppFleetIdx, curF, nextFID)
+// stepSimSimultaneous applies BOTH players' actions simultaneously in-place to sim* and advances 1 tick (0.25s).
+// Returns term: 0=ongoing, 1=side1(me) wins, 2=side2(opp) wins, 3=draw.
+func stepSimSimultaneous(
+	side1 int, act1 Result, fleetIdx1 []int,
+	hasSide2 bool, side2 int, act2 Result, fleetIdx2 []int,
+	checkTimeout bool,
+) int {
+	P := snapP
+	prevF := simLiveF
+	curF := prevF
+	nextFID := simNextFID
+	curF, nextFID = applySimAction(side1, act1, fleetIdx1, prevF, curF, nextFID)
+	if hasSide2 {
+		curF, nextFID = applySimAction(side2, act2, fleetIdx2, prevF, curF, nextFID)
 	}
+	simNextFID = nextFID
 
 	subDt := SIM_TICK_DT / float(SIM_SUBSTEPS)
 	stepDist := SPEED * subDt
@@ -1687,7 +1699,6 @@ func stepPreview(myRes Result, hasOpp bool, oppRes Result) int {
 		}
 	}
 
-	// Compact surviving fleets and check terminal state
 	live := 0
 	meAlive := false
 	oppAlive := false
@@ -1718,10 +1729,57 @@ func stepPreview(myRes Result, hasOpp bool, oppRes Result) int {
 		}
 	}
 	simLiveF = live
+	simT += SIM_TICK_DT
 	if meAlive && !oppAlive {
 		return 1
 	}
 	if !meAlive && oppAlive {
+		return 2
+	}
+	if checkTimeout && simT >= MaxTimeS {
+		p1Prod, p2Prod, p1Sh, p2Sh := 0.0, 0.0, 0.0, 0.0
+		for i := 0; i < P; i++ {
+			if simPOwn[i] == 1 {
+				p1Prod += snapPProd[i]
+				p1Sh += simPShips[i]
+			} else if simPOwn[i] == 2 {
+				p2Prod += snapPProd[i]
+				p2Sh += simPShips[i]
+			}
+		}
+		for f := 0; f < live; f++ {
+			if simFOwn[f] == 1 {
+				p1Sh += simFShips[f]
+			} else if simFOwn[f] == 2 {
+				p2Sh += simFShips[f]
+			}
+		}
+		if p1Prod > p2Prod {
+			return 1
+		}
+		if p2Prod > p1Prod {
+			return 2
+		}
+		if p1Sh > p2Sh {
+			return 1
+		}
+		if p2Sh > p1Sh {
+			return 2
+		}
+		return 3
+	}
+	return 0
+}
+
+// stepPreview simulates 1 full simultaneous tick (0.25s = 5 x 0.05s substeps) from the root snapshot.
+// Returns +1 if me wins, -1 if opp wins, 0 if game is still ongoing.
+func stepPreview(myRes Result, hasOpp bool, oppRes Result) int {
+	resetSimFromSnap(moveT)
+	term := stepSimSimultaneous(1, myRes, rootMyFleetIdx, hasOpp, 2, oppRes, rootOppFleetIdx, false)
+	if term == 1 {
+		return 1
+	}
+	if term == 2 {
 		return -1
 	}
 	return 0
@@ -1729,22 +1787,9 @@ func stepPreview(myRes Result, hasOpp bool, oppRes Result) int {
 
 // ------------------------------------------------------------------ pure-VEX Sampled Gumbel MCTS (50ms mode)
 
-type mctsBoard struct {
-	T      float
-	POwn   []int
-	PShips []float
-	FID    []int
-	FOwn   []int
-	FTgt   []int
-	FX     []float
-	FY     []float
-	FR     []float
-	FShips []float
-	NextID int
-}
-
 type mctsNode struct {
 	Player      int
+	IsHalfPly   bool
 	Expanded    bool
 	Visits      int
 	ValSum      float
@@ -1754,9 +1799,13 @@ type mctsNode struct {
 	Act         Result
 	ChildIdx    []int
 	OwnFleetIdx []int
+	OppCached   bool
+	OppCands    []Result
+	OppFleetIdx []int
 }
 
-var mctsRootBoard mctsBoard
+var simT float
+var simNextFID int
 var mctsNodes []mctsNode
 var mctsActive []int
 var mctsNumPhases int
@@ -1767,15 +1816,9 @@ var mctsCandPos int
 var mctsSimsLeft int
 var mctsCurPath []int
 var mctsCurLeaf int
+var mctsCurOppNode int
+var mctsRetrySim bool
 var mctsSimsDone int
-
-func copyFloatSlice(src []float, n int) []float {
-	dst := make([]float, n)
-	for i := 0; i < n; i++ {
-		dst[i] = src[i]
-	}
-	return dst
-}
 
 func mctsSigma(q float, maxN int) float {
 	return (MctsCVisit + float(maxN)) * MctsCScale * q
@@ -1789,219 +1832,7 @@ func mctsQVal(idx int, fallback float) float {
 	return mctsNodes[idx].ValSum / float(n)
 }
 
-func mctsCaptureRootBoard(t float) mctsBoard {
-	return mctsBoard{
-		T:      t,
-		POwn:   copyIntSlice(snapPOwn, snapP),
-		PShips: copyFloatSlice(snapPShips, snapP),
-		FID:    copyIntSlice(snapFID, snapF),
-		FOwn:   copyIntSlice(snapFOwn, snapF),
-		FTgt:   copyIntSlice(snapFTgt, snapF),
-		FX:     copyFloatSlice(snapFX, snapF),
-		FY:     copyFloatSlice(snapFY, snapF),
-		FR:     copyFloatSlice(snapFR, snapF),
-		FShips: copyFloatSlice(snapFShips, snapF),
-		NextID: snapMaxFID + 1,
-	}
-}
-
-// mctsStepBoard advances a board by 1 simultaneous tick (0.25s = 5 substeps) applying `side`'s action.
-// Returns (nextBoard, term) where term: 0=ongoing, 1=side1 wins, 2=side2 wins, 3=draw.
-func mctsStepBoard(b mctsBoard, side int, act Result, ownFleetIdx []int) (mctsBoard, int) {
-	P := snapP
-	pOwn := copyIntSlice(b.POwn, P)
-	pShips := copyFloatSlice(b.PShips, P)
-
-	nF := len(b.FID)
-	fID := copyIntSlice(b.FID, nF)
-	fOwn := copyIntSlice(b.FOwn, nF)
-	fTgt := copyIntSlice(b.FTgt, nF)
-	fX := copyFloatSlice(b.FX, nF)
-	fY := copyFloatSlice(b.FY, nF)
-	fR := copyFloatSlice(b.FR, nF)
-	fShips := copyFloatSlice(b.FShips, nF)
-	nextID := b.NextID
-
-	if act.Kind != 0 && act.Dst >= 0 && act.Dst < P {
-		dst := act.Dst
-		if act.Kind == 3 {
-			for i := 0; i < len(act.SrcPlanets); i++ {
-				si := act.SrcPlanets[i]
-				if si < 0 || si >= P || si == dst || pOwn[si] != side {
-					continue
-				}
-				sh := floor(pShips[si] * float(act.Pct) / 100.0)
-				if sh < 1.0 {
-					continue
-				}
-				pShips[si] -= sh
-				sx, sy := snapPRawX[si], snapPRawY[si]
-				dx := snapPRawX[dst] - sx
-				dy := snapPRawY[dst] - sy
-				dist := sqrt(dx*dx + dy*dy)
-				spawnOff := snapPRawR[si] + SHIP_RADIUS
-				if dist > spawnOff {
-					sx += dx * (spawnOff / dist)
-					sy += dy * (spawnOff / dist)
-				}
-				fID = append(fID, nextID)
-				fOwn = append(fOwn, side)
-				fTgt = append(fTgt, dst)
-				fX = append(fX, sx)
-				fY = append(fY, sy)
-				fR = append(fR, SHIP_RADIUS)
-				fShips = append(fShips, sh)
-				nextID++
-			}
-			for i := 0; i < len(act.SrcFleets); i++ {
-				s := act.SrcFleets[i]
-				if s < 0 || s >= len(ownFleetIdx) {
-					continue
-				}
-				fi := ownFleetIdx[s]
-				if fi >= 0 && fi < nF && fOwn[fi] == side && fTgt[fi] != dst {
-					fTgt[fi] = dst
-				}
-			}
-		} else if act.Kind == 1 && act.Src >= 0 && act.Src < P && act.Src != dst && pOwn[act.Src] == side {
-			sh := floor(pShips[act.Src]*float(act.Pct)/100.0 + 0.5)
-			if sh >= 1.0 {
-				pShips[act.Src] -= sh
-				sx, sy := snapPRawX[act.Src], snapPRawY[act.Src]
-				dx := snapPRawX[dst] - sx
-				dy := snapPRawY[dst] - sy
-				dist := sqrt(dx*dx + dy*dy)
-				spawnOff := snapPRawR[act.Src] + SHIP_RADIUS
-				if dist > spawnOff {
-					sx += dx * (spawnOff / dist)
-					sy += dy * (spawnOff / dist)
-				}
-				fID = append(fID, nextID)
-				fOwn = append(fOwn, side)
-				fTgt = append(fTgt, dst)
-				fX = append(fX, sx)
-				fY = append(fY, sy)
-				fR = append(fR, SHIP_RADIUS)
-				fShips = append(fShips, sh)
-				nextID++
-			}
-		} else if act.Kind == 2 && act.Src >= 0 && act.Src < len(ownFleetIdx) {
-			fi := ownFleetIdx[act.Src]
-			if fi >= 0 && fi < nF && fOwn[fi] == side && fTgt[fi] != dst {
-				fTgt[fi] = dst
-			}
-		}
-	}
-
-	curF := len(fID)
-	subDt := SIM_TICK_DT / float(SIM_SUBSTEPS)
-	stepDist := SPEED * subDt
-	for sub := 0; sub < SIM_SUBSTEPS; sub++ {
-		for i := 0; i < P; i++ {
-			if pOwn[i] != 0 {
-				pShips[i] += snapPProd[i] * subDt / PROD_DIVISOR
-			}
-		}
-		for f := 0; f < curF; f++ {
-			sh := fShips[f]
-			if sh <= 0 {
-				continue
-			}
-			ti := fTgt[f]
-			dx := snapPRawX[ti] - fX[f]
-			dy := snapPRawY[ti] - fY[f]
-			dist := sqrt(dx*dx + dy*dy)
-			landR := snapPRawR[ti] + SHIP_RADIUS
-			if dist <= landR+stepDist {
-				if fOwn[f] == pOwn[ti] {
-					pShips[ti] += sh
-				} else {
-					pShips[ti] -= sh
-					if pShips[ti] < 0 {
-						pShips[ti] = -pShips[ti]
-						pOwn[ti] = fOwn[f]
-					}
-				}
-				fShips[f] = 0
-			} else if dist > 1e-9 {
-				s := stepDist / dist
-				fX[f] += dx * s
-				fY[f] += dy * s
-			}
-		}
-	}
-
-	live := 0
-	meAlive := false
-	oppAlive := false
-	for i := 0; i < P; i++ {
-		if pOwn[i] == 1 {
-			meAlive = true
-		} else if pOwn[i] == 2 {
-			oppAlive = true
-		}
-	}
-	for f := 0; f < curF; f++ {
-		if fShips[f] > 0 {
-			if fOwn[f] == 1 {
-				meAlive = true
-			} else if fOwn[f] == 2 {
-				oppAlive = true
-			}
-			if live != f {
-				fID[live] = fID[f]
-				fOwn[live] = fOwn[f]
-				fTgt[live] = fTgt[f]
-				fX[live] = fX[f]
-				fY[live] = fY[f]
-				fR[live] = fR[f]
-				fShips[live] = fShips[f]
-			}
-			live++
-		}
-	}
-
-	nb := mctsBoard{
-		T:      b.T + SIM_TICK_DT,
-		POwn:   pOwn,
-		PShips: pShips,
-		FID:    fID[0:live],
-		FOwn:   fOwn[0:live],
-		FTgt:   fTgt[0:live],
-		FX:     fX[0:live],
-		FY:     fY[0:live],
-		FR:     fR[0:live],
-		FShips: fShips[0:live],
-		NextID: nextID,
-	}
-
-	term := 0
-	if meAlive && !oppAlive {
-		term = 1
-	} else if !meAlive && oppAlive {
-		term = 2
-	} else if nb.T >= MaxTimeS {
-		p1Prod := 0.0
-		p2Prod := 0.0
-		for i := 0; i < P; i++ {
-			if pOwn[i] == 1 {
-				p1Prod += snapPProd[i]
-			} else if pOwn[i] == 2 {
-				p2Prod += snapPProd[i]
-			}
-		}
-		if p1Prod > p2Prod {
-			term = 1
-		} else if p2Prod > p1Prod {
-			term = 2
-		} else {
-			term = 3
-		}
-	}
-	return nb, term
-}
-
-func mctsExpandNode(idx int, cands []Result, valCur float, ownFleetIdx []int) {
+func mctsExpandNode(idx int, cands []Result, valCur float, ownFleetIdx []int, childrenAreHalfPly bool) {
 	n := len(cands)
 	maxL := -1e30
 	for i := 0; i < n; i++ {
@@ -2024,6 +1855,7 @@ func mctsExpandNode(idx int, cands []Result, valCur float, ownFleetIdx []int) {
 		ci := len(mctsNodes)
 		mctsNodes = append(mctsNodes, mctsNode{
 			Player:     nextPlayer,
+			IsHalfPly:  childrenAreHalfPly,
 			PriorLogit: cands[i].BestLogit,
 			Prior:      exps[i] / z,
 			Act:        cands[i],
@@ -2042,7 +1874,11 @@ func mctsBackprop(path []int, leafVal float) {
 		idx := path[i]
 		mctsNodes[idx].Visits++
 		mctsNodes[idx].ValSum += v
-		v = -MctsGamma * v
+		if mctsNodes[idx].IsHalfPly {
+			v = -v
+		} else {
+			v = -MctsGamma * v
+		}
 	}
 }
 
@@ -2111,28 +1947,30 @@ func mctsHalveActive() {
 
 func mctsFinish() bool {
 	children := mctsNodes[0].ChildIdx
-	maxN := 0
-	for i := 0; i < len(children); i++ {
-		if mctsNodes[children[i]].Visits > maxN {
-			maxN = mctsNodes[children[i]].Visits
-		}
-	}
 	rootVal := mctsNodes[0].ValEval
 	bestIdx := children[0]
-	if len(mctsActive) > 0 {
+	if len(mctsActive) == 1 {
 		bestIdx = mctsActive[0]
-	}
-	bestScore := -1e30
-	for i := 0; i < len(children); i++ {
-		ci := children[i]
-		if mctsNodes[ci].Visits == 0 {
-			continue
+	} else if len(mctsActive) > 1 {
+		maxN := 0
+		for i := 0; i < len(mctsActive); i++ {
+			if mctsNodes[mctsActive[i]].Visits > maxN {
+				maxN = mctsNodes[mctsActive[i]].Visits
+			}
 		}
-		qRoot := -mctsQVal(ci, -rootVal)
-		sc := mctsNodes[ci].PriorLogit + mctsSigma(qRoot, maxN)
-		if sc > bestScore {
-			bestScore = sc
-			bestIdx = ci
+		bestIdx = mctsActive[0]
+		bestScore := -1e30
+		for i := 0; i < len(mctsActive); i++ {
+			ci := mctsActive[i]
+			if mctsNodes[ci].Visits == 0 {
+				continue
+			}
+			qRoot := -mctsQVal(ci, -rootVal)
+			sc := mctsNodes[ci].PriorLogit + mctsSigma(qRoot, maxN)
+			if sc > bestScore {
+				bestScore = sc
+				bestIdx = ci
+			}
 		}
 	}
 	obsP = snapP
@@ -2144,6 +1982,42 @@ func mctsFinish() bool {
 	rrPhase = 0
 	Applied = apply(moveMe, Res)
 	return true
+}
+
+func mctsSelectPUCT(cur int, disc float) int {
+	cList := mctsNodes[cur].ChildIdx
+	sumQ := 0.0
+	nVis := 0
+	for i := 0; i < len(cList); i++ {
+		ci := cList[i]
+		if mctsNodes[ci].Visits > 0 {
+			sumQ += -disc * (mctsNodes[ci].ValSum / float(mctsNodes[ci].Visits))
+			nVis++
+		}
+	}
+	initQ := (sumQ - 1.0) / float(nVis+1)
+	totSim := mctsNodes[cur].Visits - 1
+	if totSim < 0 {
+		totSim = 0
+	}
+	sqrtN := sqrt(float(totSim))
+	bestU := -1e30
+	bestP := -1e30
+	bestC := cList[0]
+	for i := 0; i < len(cList); i++ {
+		ci := cList[i]
+		qParent := initQ
+		if mctsNodes[ci].Visits > 0 {
+			qParent = -disc * (mctsNodes[ci].ValSum / float(mctsNodes[ci].Visits))
+		}
+		u := qParent + MctsCPuct*mctsNodes[ci].Prior*sqrtN/(1.0+float(mctsNodes[ci].Visits))
+		if u > bestU || (u == bestU && mctsNodes[ci].Prior > bestP) {
+			bestU = u
+			bestP = mctsNodes[ci].Prior
+			bestC = ci
+		}
+	}
+	return bestC
 }
 
 func mctsStartNextSim() bool {
@@ -2170,59 +2044,80 @@ func mctsStartNextSim() bool {
 		mctsSimsLeft--
 		mctsSimsDone++
 
-		cur := 0
-		child := firstChild
-		b := mctsRootBoard
-		path := []int{0}
+		parent := 0
+		cur := firstChild
+		resetSimFromSnap(moveT)
+		mctsCurPath = mctsCurPath[0:0]
+		mctsCurPath = append(mctsCurPath, 0, firstChild)
+		pendSide := mctsNodes[0].Player
+		pendAct := mctsNodes[firstChild].Act
+		pendFleetIdx := mctsNodes[0].OwnFleetIdx
 
 		for {
-			var term int
-			b, term = mctsStepBoard(b, mctsNodes[cur].Player, mctsNodes[child].Act, mctsNodes[cur].OwnFleetIdx)
-			path = append(path, child)
-			if term != 0 {
-				leafVal := 0.0
-				if term != 3 {
-					if term == mctsNodes[child].Player {
-						leafVal = 1.0
-					} else {
-						leafVal = -1.0
+			if mctsNodes[cur].IsHalfPly {
+				if !mctsNodes[cur].Expanded {
+					mctsExpandNode(cur, mctsNodes[parent].OppCands, -mctsNodes[parent].ValEval, mctsNodes[parent].OppFleetIdx, false)
+				}
+				if len(mctsNodes[cur].ChildIdx) == 0 {
+					mctsBackprop(mctsCurPath, mctsNodes[cur].ValEval)
+					break
+				}
+				bestC := mctsSelectPUCT(cur, MctsGamma)
+				term := stepSimSimultaneous(
+					pendSide, pendAct, pendFleetIdx,
+					true, mctsNodes[cur].Player, mctsNodes[bestC].Act, mctsNodes[cur].OwnFleetIdx,
+					true,
+				)
+				parent = cur
+				cur = bestC
+				mctsCurPath = append(mctsCurPath, cur)
+				if term != 0 {
+					leafVal := 0.0
+					if term != 3 {
+						if term == mctsNodes[cur].Player {
+							leafVal = 1.0
+						} else {
+							leafVal = -1.0
+						}
 					}
+					mctsBackprop(mctsCurPath, leafVal)
+					break
 				}
-				mctsBackprop(path, leafVal)
-				break
-			}
-			if !mctsNodes[child].Expanded {
-				encodeBoard(mctsNodes[child].Player, b.T, snapP, b.POwn, b.PShips, len(b.FID),
-					b.FID, b.FOwn, b.FTgt, b.FX, b.FY, b.FR, b.FShips)
-				mctsNodes[child].OwnFleetIdx = copyIntSlice(obsOwnFleetIdx, obsFown)
-				mctsCurPath = path
-				mctsCurLeaf = child
-				rrPhase = 5
-				BeginTopK(MctsK, obsP, obsFown, obsFene, obsPx, obsPy, obsPr, obsPMine, obsPShips, obsPFeat,
-					obsFx, obsFy, obsFvx, obsFvy, obsFtgt, obsFFeat)
-				return false
-			}
-			// Interior PUCT selection
-			cur = child
-			cList := mctsNodes[cur].ChildIdx
-			if len(cList) == 0 {
-				mctsBackprop(path, mctsNodes[cur].ValEval)
-				break
-			}
-			sqrtN := sqrt(float(mctsNodes[cur].Visits) + 1.0)
-			bestU := -1e30
-			bestC := cList[0]
-			parentVal := mctsNodes[cur].ValEval
-			for i := 0; i < len(cList); i++ {
-				ci := cList[i]
-				qParent := -mctsQVal(ci, -parentVal)
-				u := qParent + MctsCPuct*mctsNodes[ci].Prior*sqrtN/(1.0+float(mctsNodes[ci].Visits))
-				if u > bestU {
-					bestU = u
-					bestC = ci
+				if !mctsNodes[cur].Expanded {
+					encodeBoard(mctsNodes[cur].Player, simT, snapP, simPOwn, simPShips, simLiveF,
+						simFID, simFOwn, simFTgt, simFX, simFY, simFR, simFShips)
+					mctsNodes[cur].OwnFleetIdx = copyIntSlice(obsOwnFleetIdx, obsFown)
+					mctsCurLeaf = cur
+					rrPhase = 5
+					BeginTopK(MctsK, obsP, obsFown, obsFene, obsPx, obsPy, obsPr, obsPMine, obsPShips, obsPFeat,
+						obsFx, obsFy, obsFvx, obsFvy, obsFtgt, obsFFeat)
+					return false
 				}
+			} else {
+				// Interior expanded full-ply node: lazily cache opponent policy once, then buffer half-ply move
+				if !mctsNodes[cur].OppCached {
+					oppPlayer := 3 - mctsNodes[cur].Player
+					encodeBoard(oppPlayer, simT, snapP, simPOwn, simPShips, simLiveF,
+						simFID, simFOwn, simFTgt, simFX, simFY, simFR, simFShips)
+					mctsCurOppNode = cur
+					mctsRetrySim = true
+					rrPhase = 6
+					BeginTopK(MctsK, obsP, obsFown, obsFene, obsPx, obsPy, obsPr, obsPMine, obsPShips, obsPFeat,
+						obsFx, obsFy, obsFvx, obsFvy, obsFtgt, obsFFeat)
+					return false
+				}
+				if len(mctsNodes[cur].ChildIdx) == 0 {
+					mctsBackprop(mctsCurPath, mctsNodes[cur].ValEval)
+					break
+				}
+				bestC := mctsSelectPUCT(cur, 1.0)
+				pendSide = mctsNodes[cur].Player
+				pendAct = mctsNodes[bestC].Act
+				pendFleetIdx = mctsNodes[cur].OwnFleetIdx
+				parent = cur
+				cur = bestC
+				mctsCurPath = append(mctsCurPath, cur)
 			}
-			child = bestC
 		}
 	}
 	return mctsFinish()
@@ -2243,7 +2138,8 @@ var Applied int
 //   2 = rerank opp greedy pass
 //   3 = rerank child value pass
 //   4 = MCTS root top-K expand pass
-//   5 = MCTS leaf top-K expand pass
+//   5 = MCTS full-ply leaf top-K expand pass
+//   6 = MCTS lazy opponent policy cache pass (0-sim overhead)
 var rrPhase int
 var rrCands []Result
 var rrCandVal []float
@@ -2259,10 +2155,11 @@ func ActiveMode() int  { return moveMode }
 func Cancel()          { moving = false; rrPhase = 0 }
 
 func unloadBot() {
-	mctsRootBoard = mctsBoard{}
 	mctsNodes = []mctsNode{}
 	mctsActive = []int{}
 	mctsCurPath = []int{}
+	mctsCurOppNode = 0
+	mctsRetrySim = false
 	rrCands = []Result{}
 	rrCandVal = []float{}
 	rrOppRes = Result{}
@@ -2335,9 +2232,9 @@ func StartMode(me int, t float, mode int) bool {
 	rrHasOpp = false
 
 	if mode == ModeMcts50ms && MctsSims > 0 && VALH > 0 && MS == 1 {
-		mctsRootBoard = mctsCaptureRootBoard(t)
-		mctsNodes = []mctsNode{{Player: 1}}
+		mctsNodes = []mctsNode{{Player: 1, IsHalfPly: false}}
 		mctsSimsDone = 0
+		mctsRetrySim = false
 		rrPhase = 4
 		BeginTopK(MctsK, obsP, obsFown, obsFene, obsPx, obsPy, obsPr, obsPMine, obsPShips, obsPFeat,
 			obsFx, obsFy, obsFvx, obsFvy, obsFtgt, obsFFeat)
@@ -2395,8 +2292,8 @@ func finishPhase() bool {
 		return true
 	}
 	if rrPhase == 4 {
-		// MCTS root expansion finished
-		mctsExpandNode(0, TopKRes, ResValue, rootMyFleetIdx)
+		// MCTS root P1 expansion finished -> cache opponent policy ONCE on pre-tick root board
+		mctsExpandNode(0, TopKRes, ResValue, rootMyFleetIdx, true)
 		children := mctsNodes[0].ChildIdx
 		if len(children) <= 1 {
 			obsP = snapP
@@ -2422,11 +2319,31 @@ func finishPhase() bool {
 		mctsPhase = 0
 		mctsSimsLeft = MctsSims
 		mctsSetupPhase()
+		encodeBoard(2, moveT, snapP, snapPOwn, snapPShips, snapF,
+			snapFID, snapFOwn, snapFTgt, snapFX, snapFY, snapFR, snapFShips)
+		mctsCurOppNode = 0
+		mctsRetrySim = false
+		rrPhase = 6
+		BeginTopK(MctsK, obsP, obsFown, obsFene, obsPx, obsPy, obsPr, obsPMine, obsPShips, obsPFeat,
+			obsFx, obsFy, obsFvx, obsFvy, obsFtgt, obsFFeat)
+		return false
+	}
+	if rrPhase == 6 {
+		// Opponent policy cache finished for full-ply node mctsCurOppNode (0-sim overhead)
+		mctsNodes[mctsCurOppNode].OppCached = true
+		mctsNodes[mctsCurOppNode].OppCands = TopKRes
+		mctsNodes[mctsCurOppNode].OppFleetIdx = copyIntSlice(obsOwnFleetIdx, obsFown)
+		if mctsRetrySim {
+			mctsCandPos--
+			mctsSimsLeft++
+			mctsSimsDone--
+			mctsRetrySim = false
+		}
 		return mctsStartNextSim()
 	}
 	if rrPhase == 5 {
-		// MCTS leaf expansion finished
-		mctsExpandNode(mctsCurLeaf, TopKRes, ResValue, mctsNodes[mctsCurLeaf].OwnFleetIdx)
+		// MCTS full-ply leaf expansion finished
+		mctsExpandNode(mctsCurLeaf, TopKRes, ResValue, mctsNodes[mctsCurLeaf].OwnFleetIdx, true)
 		mctsBackprop(mctsCurPath, ResValue)
 		return mctsStartNextSim()
 	}
