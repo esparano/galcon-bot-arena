@@ -3,6 +3,25 @@
   "base_url": "https://esparano.github.io/galcon-bot-arena",
   "replays": [
     {
+      "slug": "gz_0.7.4h_vs_gz_0.7.4_mcts50_20replays",
+      "path": "replays/gz_0.7.4h_vs_gz_0.7.4_mcts50_20replays.html",
+      "url": "https://esparano.github.io/galcon-bot-arena/replays/gz_0.7.4h_vs_gz_0.7.4_mcts50_20replays.html",
+      "title": "GalconZero v0.7.4h (WaffleNN Boot KataGo RR, iter 99.5k) vs v0.7.4 (Prev Best) \u2014 20 Games",
+      "notes": "20p canonical GalconSim (542x361, redir ON, 0.25s, max_ticks=240) \u2022 50-sim simultaneous MCTS \u2022 Seeds 200521-200540 (10 P1 / 10 P2)",
+      "published_at": "2026-12-14T18:39:26Z",
+      "games": 20,
+      "p1_name": "GalconZero v0.7.4h (iter 99.5k, 50-sim MCTS)",
+      "p2_name": "GalconZero v0.7.4 (prev best, 50-sim MCTS)",
+      "wins": 10,
+      "draws": 0,
+      "losses": 10,
+      "score": "10W\u20130D\u201310L",
+      "seeds": "200521\u2013200540",
+      "ruleset": "20p 542\u00d7361 (0.25s ticks)",
+      "size_mb": 30.12,
+      "category": "GalconZero v0.7.4h (WaffleNN boot KataGo RR) vs v0.7.4 (prev best) \u2014 20p GalconSim"
+    },
+    {
       "slug": "gz_0.7.3c_vs_gz_0.7.4_mcts50_20replays",
       "path": "replays/gz_0.7.3c_vs_gz_0.7.4_mcts50_20replays.html",
       "url": "https://esparano.github.io/galcon-bot-arena/replays/gz_0.7.3c_vs_gz_0.7.4_mcts50_20replays.html",
@@ -79,5 +98,5 @@
       "category": "GalconZero v0.7.4 vs Austin Gen 8.6 Soup4 MCTS"
     }
   ],
-  "updated_at": "2026-12-14T18:38:22Z"
+  "updated_at": "2026-12-14T18:39:26Z"
 }
