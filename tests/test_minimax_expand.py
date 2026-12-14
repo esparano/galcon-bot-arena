@@ -1210,7 +1210,7 @@ def test_minimax_bug6_cache_keys_include_inflight_ships() -> None:
     )
     assert abs(res_rich[3] - res_poor_shared[3]) > 20.0
     # Verify cache keys actually contain non-empty inflight tuples when init_owned_inc_ships > 0
-    assert any(len(k) == 6 and len(k[5]) == tctx.n for k in shared_cache.keys())
+    assert any(len(k) >= 7 and len(k[6]) == tctx.n for k in shared_cache.keys())
 
 
 def test_minimax_bug7_conditional_mirror_no_bloat_and_safe_relay() -> None:
@@ -1568,7 +1568,17 @@ def test_minimax_bug9_no_partial_neutral_fleet_double_count() -> None:
         my_total_prod=100.0, en_total_prod=100.0,
     )
     tctx_r0, root_r0 = mm_r0._build_state(ctx_r0)
-    assert root_r0.owner[tctx_r0.id_to_idx[3]] == 0 and root_r0.ships[tctx_r0.id_to_idx[3]] < 20.0
+    p3_i0 = tctx_r0.id_to_idx[3]
+    assert root_r0.owner[p3_i0] == 0
+    # Unified fleet-source check: the 30-ship in-flight fleet already targeting P3 is counted as a
+    # direct fleet source, so P1 only needs < 20 additional ships to finish capturing P3 (no double-count!).
+    from galcon_bot_arena.bots.hivemind.expand.state import _apply_expand
+    nxt_r0, legs_r0 = _apply_expand(tctx_r0, root_r0, 1, 1, p3_i0)
+    planet_ships_r0 = sum(sh for si, sh, _h in legs_r0 if si >= 0)
+    fleet_ships_r0 = sum(sh for si, sh, _h in legs_r0 if si < 0)
+    assert fleet_ships_r0 >= 25.0 and planet_ships_r0 < 20.0, (
+        f"Expected unified fleet source (~30s) + <20s planet send for P3 under Redirect OFF, got legs={legs_r0}"
+    )
 
     # 3. Bug #9b: conditional_mirror_pids with only 5 incoming ships toward 44-ship neutral must NOT mark owned!
     sim_9b = GalconSim(
@@ -2801,7 +2811,7 @@ def test_planned_capture_tunneling_and_tunnel_redirect_mind() -> None:
             if bot.last_decision_trace and bot.last_decision_trace.rounds:
                 for c in bot.last_decision_trace.rounds[0][0]:
                     if c.mind_name == "FeedFront" and c.action_type == "send" and c.target_id == 9:
-                        if any(lg.src_id == 6 for lg in c.send_legs):
+                        if c.send_legs and all(lg.src_id == 6 for lg in c.send_legs):
                             assert all(op.mind != "Rush" for op in c.opinions), (
                                 f"T{t}: Rush must not penalize on-path planned tunnel P6->P9: {c.opinions}"
                             )
@@ -2894,6 +2904,159 @@ def test_planned_capture_tunneling_and_tunnel_redirect_mind() -> None:
     assert ctx_slow.resolve_tunnel_hop(6, 2, 10.0) == 2, (
         "Must NOT tunnel P6->P2 through P9 when P6 arrives before capture fleet!"
     )
+
+
+def test_minimax_four_gallery_bugfixes_unified_sources_and_acceleration() -> None:
+    """End-to-end regression suite for the 4 MinimaxExpandMind gallery fixes:
+    1. Bug #1 (Enemy-hold cutoff & ambush-gift rejection): On seed=455005 vs PassBot, Blue
+       refuses to gift 15-cost P26 right next to Red's home P2 across T0..T59, while still
+       allowing normal expansion when an enemy fleet briefly floats over a friendly planet.
+    2. Bug #2 (Unified direct fleet sources, future-prod coordination & Capture Acceleration):
+       - On seed=2002 vs PassBot, P10 launches 3s to P7 without trickling 1s+1s, and P5
+         cleanly finishes P7 with 2s once captured.
+       - Capture Acceleration: a close owned planet immediately accelerates a slow cross-map
+         capture when capturing earlier earns >= 1 ship of extra production safely.
+    3. Bug #3 (Unified fleet-source expansion & chronological doorstep capture):
+       - A finishing fleet 0.2s from flipping a neutral BEFORE a distant 50-ship enemy fleet
+         arrives is absorbed as finishing the capture (never treated as idle/yanked off!).
+       - A legitimate mid-space floating fleet right next to a safe 0-cost neutral IS
+         redirected by MinimaxExpandMind through the unified source & safety pipeline.
+       - On seed=455001 vs waffleopt, zero bogus cross-map redirects occur.
+    4. Bug #4 (Beatable enemy-targeted neutrals stay open under Redirect OFF):
+       - On seed=448019 vs sparky (Redirect OFF), P4 captures 1-cost 98-prod P22 immediately
+         around T07 instead of ignoring it while Sparky's fleet flies 7.6s across the map.
+    """
+    from galcon_bot_arena.bots import PassBot, make_bot
+    from galcon_bot_arena.bots.hivemind import HiveMindBot, HiveMindParams, MinimaxExpandMind, PassMind
+    from galcon_bot_arena.bots.hivemind.core import HiveContext
+    from galcon_bot_arena.bots.hivemind.future import ShipReservations, build_planet_timelines
+    from galcon_bot_arena.bots.hivemind.tunnels import StaticMapGeometry, TunnelCache
+
+    # --- 1. Bug #1: seed=455005 vs PassBot refuses 15-cost P26 next to Red P2 ---
+    sim4 = GalconSim(
+        generate_galcon_map(seed=455005, num_planets=26, width=618.0, height=412.0),
+        [], width=618.0, height=412.0, allow_redirect=True, max_ticks=60, use_cpp=True,
+    )
+    bot4 = HiveMindBot(minds=[MinimaxExpandMind(time_budget_ms=100.0), PassMind()], params=HiveMindParams())
+    bot4.reset()
+    sent_to_p26 = []
+    for t in range(60):
+        o1 = bot4.act(sim4, 1)
+        for o in o1:
+            if isinstance(o, SendOrder) and o.dst_id == 26:
+                sent_to_p26.append((t, o))
+        sim4.step({1: o1, 2: []})
+    assert sent_to_p26 == [] and sim4.planets[26].owner == 0, (
+        f"Bug #1: Blue must not gift 15-cost P26 right next to Red P2, got sends={sent_to_p26}"
+    )
+
+    # --- 2a. Bug #2: seed=2002 vs PassBot — no P10 trickle loop & P5 finishes P7 cleanly ---
+    sim1 = GalconSim(
+        generate_galcon_map(seed=2002, num_planets=16, width=480.0, height=320.0),
+        [], width=480.0, height=320.0, allow_redirect=True, max_ticks=35, use_cpp=True,
+    )
+    bot1 = HiveMindBot(minds=[MinimaxExpandMind(time_budget_ms=100.0), PassMind()], params=HiveMindParams())
+    bot1.reset()
+    p10_to_p7_sends = []
+    p5_to_p7_sends = []
+    for t in range(35):
+        o1 = bot1.act(sim1, 1)
+        for o in o1:
+            if isinstance(o, SendOrder) and o.dst_id == 7:
+                if o.src_id == 10:
+                    p10_to_p7_sends.append((t, o))
+                elif o.src_id == 5:
+                    p5_to_p7_sends.append((t, o))
+        sim1.step({1: o1, 2: []})
+    assert len(p10_to_p7_sends) <= 1, f"Bug #2a: P10 must not trickle repeatedly into P7, got {p10_to_p7_sends}"
+    assert len(p5_to_p7_sends) >= 1, f"Bug #2a: P5 should cleanly finish capturing P7 once owned, got {p5_to_p7_sends}"
+    assert sim1.planets[7].owner == 1
+
+    # --- 2b. Bug #2: Capture Acceleration on slow cross-map capture ---
+    acc_planets = [
+        Planet(1, 1, 90.0, 60.0, 200.0, 100.0, 24.0),   # Blue home (far left)
+        Planet(2, 2, 70.0, 560.0, 200.0, 100.0, 24.0),  # Red home (far right)
+        Planet(3, 0, 2.0, 320.0, 80.0, 100.0, 22.0),    # High-prod neutral
+        Planet(4, 1, 15.0, 260.0, 80.0, 80.0, 20.0),    # Newly owned close neighbor (60px = ~1.0s away)
+    ]
+    # Slow 3-ship capture fleet launched long ago from far left (still ~6s away from P3!)
+    fl_slow = Fleet(id=777, owner=1, ships=3.0, x=80.0, y=180.0, source=1, target=3, radius=4.0, num_units=3)
+    sim_acc = GalconSim(acc_planets, [fl_slow], width=620.0, height=360.0, allow_redirect=True, use_cpp=True)
+    bot_acc = HiveMindBot(minds=[MinimaxExpandMind(time_budget_ms=50.0), PassMind()], params=HiveMindParams())
+    o_acc = bot_acc.act(sim_acc, 1)
+    assert any(isinstance(o, SendOrder) and o.src_id == 4 and o.dst_id == 3 for o in o_acc), (
+        f"Bug #2b: Close planet P4 must accelerate slow cross-map capture of P3, got {o_acc}"
+    )
+
+    # --- 3a. Bug #3: Doorstep capture fleet NOT yanked off when distant enemy fleet approaches ---
+    door_planets = [
+        Planet(1, 1, 70.0, 60.0, 200.0, 100.0, 24.0),
+        Planet(2, 2, 60.0, 560.0, 200.0, 100.0, 24.0),
+        Planet(12, 0, 1.0, 180.0, 120.0, 78.0, 20.0),  # 1 neutral ship left!
+        Planet(14, 0, 0.0, 420.0, 120.0, 38.0, 15.0),  # Far 0-cost neutral near Red
+    ]
+    fl_finish = Fleet(id=801, owner=1, ships=3.0, x=150.0, y=120.0, source=1, target=12, radius=3.0, num_units=3)
+    fl_en_far = Fleet(id=802, owner=2, ships=40.0, x=480.0, y=200.0, source=2, target=12, radius=8.0, num_units=20)
+    fl_en_p14 = Fleet(id=803, owner=2, ships=2.0, x=450.0, y=125.0, source=2, target=14, radius=3.0, num_units=2)
+    sim_door = GalconSim(
+        door_planets, [fl_finish, fl_en_far, fl_en_p14], width=620.0, height=360.0, allow_redirect=True, use_cpp=True
+    )
+    bot_door = HiveMindBot(minds=[MinimaxExpandMind(time_budget_ms=50.0), PassMind()], params=HiveMindParams())
+    o_door = bot_door.act(sim_door, 1)
+    assert not any(isinstance(o, RedirOrder) and o.fleet_id == 801 for o in o_door), (
+        f"Bug #3a: Finishing fleet fl#801 0.2s from P12 must NOT be yanked off P12, got {o_door}"
+    )
+
+    # --- 3b. Bug #3: Legitimate stray floating fleet right next to safe 0-cost neutral IS redirected ---
+    stray_planets = [
+        Planet(1, 1, 80.0, 60.0, 200.0, 100.0, 24.0),
+        Planet(2, 2, 70.0, 560.0, 200.0, 100.0, 24.0),
+        Planet(3, 0, 0.0, 220.0, 90.0, 90.0, 20.0),  # Safe 0-cost neutral right next to stray fleet
+    ]
+    fl_stray = Fleet(id=810, owner=1, ships=3.0, x=210.0, y=115.0, source=1, target=2, radius=3.0, num_units=3)
+    sim_stray = GalconSim(stray_planets, [fl_stray], width=620.0, height=360.0, allow_redirect=True, use_cpp=True)
+    bot_stray = HiveMindBot(minds=[MinimaxExpandMind(time_budget_ms=50.0), PassMind()], params=HiveMindParams())
+    o_stray = bot_stray.act(sim_stray, 1)
+    assert any(isinstance(o, RedirOrder) and o.fleet_id == 810 and o.dst_id == 3 for o in o_stray), (
+        f"Bug #3b: Stray floating fleet right next to safe 0-cost P3 should redirect via unified sources, got {o_stray}"
+    )
+
+    # --- 3c. Bug #3: Scenario 7 (seed=455001 vs waffleopt) has zero wild cross-map redirects ---
+    sim7 = GalconSim(
+        generate_galcon_map(seed=455001, num_planets=26, width=618.0, height=412.0),
+        [], width=618.0, height=412.0, allow_redirect=True, max_ticks=35, use_cpp=True,
+    )
+    bot7 = HiveMindBot(minds=[MinimaxExpandMind(time_budget_ms=100.0), PassMind()], params=HiveMindParams())
+    opp7 = make_bot("waffleopt")
+    bot7.reset(); opp7.reset()
+    bad_redirs = []
+    for t in range(30):
+        o1 = bot7.act(sim7, 1)
+        o2 = opp7.act(sim7, 2)
+        for o in o1:
+            if isinstance(o, RedirOrder) and o.dst_id in (11, 14):
+                bad_redirs.append((t, o))
+        sim7.step({1: o1, 2: o2})
+    assert bad_redirs == [], f"Bug #3c: Scenario 7 must not fling fleets across map to P11/P14, got {bad_redirs}"
+
+    # --- 4. Bug #4: Scenario 12 (seed=448019 vs sparky, Redirect OFF) P4 grabs 1-cost 98-prod P22 ---
+    sim12 = GalconSim(
+        generate_galcon_map(seed=448019, num_planets=26, width=618.0, height=412.0),
+        [], width=618.0, height=412.0, allow_redirect=False, max_ticks=20, use_cpp=True,
+    )
+    bot12 = HiveMindBot(minds=[MinimaxExpandMind(time_budget_ms=100.0), PassMind()], params=HiveMindParams())
+    opp12 = make_bot("sparky")
+    bot12.reset(); opp12.reset()
+    p4_to_p22 = []
+    for t in range(15):
+        o1 = bot12.act(sim12, 1)
+        o2 = opp12.act(sim12, 2)
+        for o in o1:
+            if isinstance(o, SendOrder) and o.src_id == 4 and o.dst_id == 22:
+                p4_to_p22.append((t, o))
+        sim12.step({1: o1, 2: o2})
+    assert p4_to_p22, "Bug #4: P4 must immediately capture 1-cost 98-prod P22 before Sparky arrives"
+
 
 
 

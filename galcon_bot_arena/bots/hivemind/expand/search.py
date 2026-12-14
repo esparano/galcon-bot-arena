@@ -80,6 +80,28 @@ def _eval_leaf_score(
             score += val
         elif ow == opp:
             score -= val
+    # Exact ship conservation for unconsumed live fleets not already counted in inflight_ships
+    if tctx.fleets:
+        used_mask = state.used_fleets
+        init_inc = tctx.init_owned_inc_ships
+        for fi, pf in enumerate(tctx.fleets):
+            if (used_mask >> fi) & 1:
+                continue
+            if pf.orig_tp_owner == pf.owner and init_inc[pf.orig_tp_idx] > 1e-6:
+                continue
+            if pf.owner == max_player:
+                score += ship_w * pf.ships
+            elif pf.owner == opp:
+                score -= ship_w * pf.ships
+    # Exact ship conservation for promised future production debt
+    if state.prod_debt:
+        for k_idx, debt in state.prod_debt.items():
+            if debt <= 1e-6:
+                continue
+            if owners[k_idx] == max_player:
+                score -= ship_w * debt
+            elif owners[k_idx] == opp:
+                score += ship_w * debt
     return score
 
 
@@ -136,7 +158,24 @@ def _candidate_neutrals(
             en_prod_sum += w
             en_wx += xs[i] * w
             en_wy += ys[i] * w
-    if not my_idxs or avail < 1.0:
+    # Count eligible live fleet ships (already targeting a neutral or redirectable) in avail!
+    fleet_avail_global = 0.0
+    fleet_avail_by_target: Dict[int, float] = {}
+    if tctx.fleets:
+        used_mask = state.used_fleets
+        prot_mask = tctx.protected_fleet_mask
+        allow_redir = tctx.allow_redirect and (player == root_player)
+        for fi, pf in enumerate(tctx.fleets):
+            if pf.owner != player or pf.ships < 1.0 - 1e-6 or ((used_mask >> fi) & 1):
+                continue
+            if pf.orig_tp_owner == 0 and state.owner[pf.orig_tp_idx] == 0:
+                fleet_avail_by_target[pf.orig_tp_idx] = fleet_avail_by_target.get(pf.orig_tp_idx, 0.0) + pf.ships
+            if allow_redir and not ((prot_mask >> fi) & 1):
+                if not (pf.orig_tp_owner == player and tctx.init_owned_inc_ships[pf.orig_tp_idx] > 1e-6):
+                    fleet_avail_global += pf.ships
+    if not my_idxs and fleet_avail_global < 1.0 and not fleet_avail_by_target:
+        return []
+    if avail + fleet_avail_global < 1.0 and not fleet_avail_by_target:
         return []
 
     speed = tctx.speed
@@ -145,13 +184,18 @@ def _candidate_neutrals(
     ex = en_wx * inv_en_p if en_idxs else 0.0
     ey = en_wy * inv_en_p if en_idxs else 0.0
 
+    # Generous upper bound on future production from owned/planned planets over ~4s so
+    # `_pooled_cap_dist` can accurately evaluate coordinated future-prod captures!
+    future_prod_ub = my_prod_sum * prod_rate * 4.0
+
     scored: List[Tuple[float, int]] = []
     blocked = tctx.blocked_expand_idxs if player == root_player else ()
     for i in range(tctx.n):
         if state.owner[i] != 0 or prod[i] <= 1e-6 or (blocked and i in blocked):
             continue
         cost_ships = state.ships[i]
-        if cost_ships + 1.0 > avail + 1e-4:
+        avail_i = avail + fleet_avail_global + fleet_avail_by_target.get(i, 0.0) + future_prod_ub
+        if cost_ships + 1.0 > avail_i + 1e-4:
             continue
 
         d_cap = _pooled_cap_dist(tctx, state, player, root_player, i, fast_nom=True)
@@ -235,7 +279,21 @@ def _find_step1_guaranteed_neutral(
             avail += max(0.0, state.ships[i] - (res_arr[i] if player == root_player else 0.0)) + state.inflight_ships[i]
         else:
             avail += max(0.0, state.ships[i] - 1.0)
-    if avail < 1.0:
+    fleet_avail_global = 0.0
+    fleet_avail_by_target: Dict[int, float] = {}
+    if tctx.fleets:
+        used_mask = state.used_fleets
+        prot_mask = tctx.protected_fleet_mask
+        allow_redir = tctx.allow_redirect and (player == root_player)
+        for fi, pf in enumerate(tctx.fleets):
+            if pf.owner != player or pf.ships < 1.0 - 1e-6 or ((used_mask >> fi) & 1):
+                continue
+            if pf.orig_tp_owner == 0 and state.owner[pf.orig_tp_idx] == 0:
+                fleet_avail_by_target[pf.orig_tp_idx] = fleet_avail_by_target.get(pf.orig_tp_idx, 0.0) + pf.ships
+            if allow_redir and not ((prot_mask >> fi) & 1):
+                if not (pf.orig_tp_owner == player and tctx.init_owned_inc_ships[pf.orig_tp_idx] > 1e-6):
+                    fleet_avail_global += pf.ships
+    if avail + fleet_avail_global < 1.0 and not fleet_avail_by_target:
         return None
 
     home_idx = max(my_idxs, key=lambda idx: tctx.prod[idx])
@@ -274,7 +332,7 @@ def _find_step1_guaranteed_neutral(
         if state.owner[i] != 0 or (blocked and i in blocked):
             continue
         cost_ships = state.ships[i]
-        if cost_ships + 1.0 > avail + 1e-4:
+        if cost_ships + 1.0 > avail + fleet_avail_global + fleet_avail_by_target.get(i, 0.0) + 1e-4:
             continue
         rate = tctx.prod[i] * prod_rate
         if rate <= 1e-6:
@@ -387,10 +445,12 @@ def step2_pick_next(
         key = (
             pl,
             gained_idx,
+            st.used_fleets,
             tuple(st.owner),
             tuple(int(round(s)) for s in st.ships),
             tuple(int(round(c)) for c in st.cap_dist),
             tuple(int(round(s)) for s in st.inflight_ships) if has_inflight else (),
+            tuple(sorted((k, int(round(v))) for k, v in st.prod_debt.items())) if st.prod_debt else (),
         )
         res = safety_cache.get(key)
         if res is not None:
@@ -410,10 +470,7 @@ def step2_pick_next(
         safety_cache[key] = res
         return res
 
-    greedy_cache: Dict[
-        Tuple[int, int, Tuple[int, ...], Tuple[int, ...], Tuple[int, ...], Tuple[int, ...]],
-        Optional[Tuple[int, _ExpandState]],
-    ] = {}
+    greedy_cache: Dict[tuple, Optional[Tuple[int, _ExpandState]]] = {}
 
     def greedy_best_safe(
         st: _ExpandState, pl: int, delay_dist: float, *, max_raw: int = 6
@@ -422,10 +479,12 @@ def step2_pick_next(
         gkey = (
             pl,
             int(round(delay_dist)),
+            st.used_fleets,
             tuple(st.owner),
             tuple(int(round(s)) for s in st.ships),
             tuple(int(round(c)) for c in st.cap_dist),
             tuple(int(round(s)) for s in st.inflight_ships) if has_inflight else (),
+            tuple(sorted((k, int(round(v))) for k, v in st.prod_debt.items())) if st.prod_debt else (),
         )
         if gkey in greedy_cache:
             return greedy_cache[gkey]
@@ -642,10 +701,12 @@ def step2_pick_next(
                     ck_c = (
                         max_player,
                         ci,
+                        nxt_c.used_fleets,
                         tuple(nxt_c.owner),
                         tuple(int(d * 2.0) for d in nxt_c.cap_dist),
                         tuple(int(s * 2.0) for s in nxt_c.ships),
                         tuple(int(s * 2.0) for s in nxt_c.inflight_ships) if any(s > 1e-6 for s in tc_c.init_owned_inc_ships) else (),
+                        tuple(sorted((k, int(round(v))) for k, v in nxt_c.prod_debt.items())) if nxt_c.prod_debt else (),
                     )
                     cached_c = commit_safety_cache.get(ck_c)
                     if cached_c is None:

@@ -7,8 +7,8 @@ from typing import Dict, List, Optional, Set, Tuple
 
 from ..core import Action, HiveContext, Mind, Opinion
 from ..minds import discounted_future_prod
-from ..tunnels import TunnelCache, fleet_calibrated_eta, fleet_direct_distance
-from .execution import build_bundled_expand_action, try_rush_punish_action
+from ..tunnels import TunnelCache
+from .execution import build_bundled_expand_action, suggest_capture_accelerations, try_rush_punish_action
 from .feint import (
     _active_enemy_neutral_commitments,
     try_abort_conditional_mirror,
@@ -54,6 +54,7 @@ class MinimaxExpandMind(Mind):
         budget_grace_max_ms: float = 10.0,
         budget_grace_max_calls: int = 40,
         full_attack_horizon_mult: object = _UNSET,
+        max_enemy_hold_alpha: object = _UNSET,
     ) -> None:
         self._explicit_params: Set[str] = set()
         if w_ship is not _UNSET:
@@ -74,6 +75,8 @@ class MinimaxExpandMind(Mind):
             self._explicit_params.add("redir_fork_scale")
         if full_attack_horizon_mult is not _UNSET:
             self._explicit_params.add("full_attack_horizon_mult")
+        if max_enemy_hold_alpha is not _UNSET:
+            self._explicit_params.add("max_enemy_hold_alpha")
 
         self.depth = max(2, int(depth))
         self.tail_plies = max(0, int(tail_plies))
@@ -100,6 +103,9 @@ class MinimaxExpandMind(Mind):
         self.budget_grace_max_calls = max(0, int(budget_grace_max_calls))
         self.full_attack_horizon_mult = (
             0.25 if full_attack_horizon_mult is _UNSET else max(0.0, float(full_attack_horizon_mult))
+        )
+        self.max_enemy_hold_alpha = (
+            0.35 if max_enemy_hold_alpha is _UNSET else max(0.0, float(max_enemy_hold_alpha))
         )
         # Active planned-tunnel relays: hub_pid -> (downstream_target_pid, ships_needed, expire_tick)
         self._active_relays: Dict[int, Tuple[int, float, int]] = {}
@@ -145,6 +151,8 @@ class MinimaxExpandMind(Mind):
             self.redir_fork_scale = float(par.mm_redir_fork_scale)
         if "full_attack_horizon_mult" not in exp:
             self.full_attack_horizon_mult = max(0.0, float(par.mm_fa_horizon_mult))
+        if "max_enemy_hold_alpha" not in exp:
+            self.max_enemy_hold_alpha = max(0.0, float(par.mm_max_enemy_hold_alpha))
 
     def prepare(self, ctx: HiveContext) -> None:
         self._sync_from_params(ctx)
@@ -234,9 +242,11 @@ class MinimaxExpandMind(Mind):
         ckey = (
             round(float(eff_h), 4),
             round(float(self.full_attack_horizon_mult), 4),
+            round(float(self.max_enemy_hold_alpha), 4),
             absorb_enemy_neutrals,
             frozenset(absorb_enemy_pids) if absorb_enemy_pids else frozenset(),
             frozenset(self._conditional_mirror_pids),
+            frozenset(self._active_relays.keys()),
         )
         cached = ctx.expand_state_cache.get(ckey)
         if cached is not None:
@@ -249,6 +259,8 @@ class MinimaxExpandMind(Mind):
             conditional_mirror_pids=self._conditional_mirror_pids,
             absorb_enemy_neutrals=absorb_enemy_neutrals,
             absorb_enemy_pids=absorb_enemy_pids,
+            max_enemy_hold_alpha=self.max_enemy_hold_alpha,
+            active_relay_hubs=set(self._active_relays.keys()),
         )
         ctx.expand_state_cache[ckey] = res
         return res
@@ -499,109 +511,23 @@ class MinimaxExpandMind(Mind):
                 last_plan_stats=self.last_plan_stats,
             )
 
-        # Phase 5 (Redirects ON): Fleet-redirect neutral capture for nearby idle floating fleets!
-        if sim.allow_redirect:
-            redir_acts = self._suggest_redirect_expands(ctx, actions)
-            if redir_acts:
-                actions.extend(redir_acts)
+        # Phase 5: Capture Acceleration — let closer owned planets accelerate slow in-flight
+        # neutral captures whenever capturing earlier earns >= 1 ship of extra production safely!
+        accel_acts = suggest_capture_accelerations(
+            ctx,
+            tctx,
+            root,
+            mind_name=self.name,
+            margin=margin,
+            existing_actions=actions,
+            redir_fork_scale=self.redir_fork_scale,
+            tunnel_bound_cushion=self.tunnel_bound_cushion,
+            commit_world=strict_commit_world,
+        )
+        if accel_acts:
+            actions.extend(accel_acts)
 
         return actions
-
-    def _suggest_redirect_expands(self, ctx: HiveContext, existing_actions: List[Action]) -> List[Action]:
-        """Single-type fleet-redirect neutral capture (Redirects ON) for nearby idle floating fleets."""
-        sim = ctx.sim
-        par = ctx.params
-        speed = max(1e-6, float(sim.fleet_speed))
-        tau_pv = max(0.5, float(par.expand_prod_discount_tau_sec))
-        idle_fleets = []
-        for fl in sim.fleets.values():
-            if fl.owner != ctx.player or fl.ships < 1.0 or fl.id in ctx.redirected_fleets:
-                continue
-            if fl.target in self._conditional_mirror_pids or fl.target in self._active_relays:
-                continue
-            cur_tp = sim.planets.get(fl.target)
-            cur_tl = ctx.timelines.get(fl.target)
-            if cur_tp is not None and cur_tl is not None:
-                if cur_tp.owner == ctx.player and cur_tl.inc_enemy > 0.0:
-                    continue
-                if cur_tl.final_owner == ctx.player and cur_tp.owner != ctx.player:
-                    continue
-            idle_fleets.append(fl)
-        if not idle_fleets:
-            return []
-
-        en_planets = [p for p in sim.planets.values() if p.owner == ctx.opp]
-        planned_tids = {a.target_id for a in existing_actions if a.target_id is not None}
-        planned_reqs_by_target: Dict[int, Dict[int, float]] = {}
-        for act in existing_actions:
-            prbt = act.meta.get("planned_reqs_by_target")
-            if isinstance(prbt, dict) and prbt:
-                planned_reqs_by_target = prbt
-                break
-        out: List[Action] = []
-        for target in sim.planets.values():
-            if target.owner != 0 or target.production <= 0.0:
-                continue
-            if target.id in ctx.planned_captures or target.id in planned_tids:
-                continue
-            tl_t = ctx.timelines[target.id]
-            if tl_t.final_owner == ctx.player:
-                continue
-            rem_fl_need = float(target.ships) + 1.0 - tl_t.inc_friendly - ctx.extra_inc_my.get(target.id, 0.0)
-            if rem_fl_need <= 0.0:
-                continue
-            d_t_en = min((ctx.tunnels.raw_dist(target.id, ep.id) for ep in en_planets), default=0.0)
-            best_fl_act = None
-            for fl in idle_fleets:
-                if fl.target == target.id or fl.ships < rem_fl_need:
-                    continue
-                eta_fl = fleet_calibrated_eta(fl, target, sim, include_turn=True)
-                pv_fl = par.expand_pv_scale * discounted_future_prod(ctx, target.production, tau_pv, delay_sec=eta_fl)
-                d_fl_en = min((fleet_direct_distance(fl, ep) for ep in en_planets), default=0.0)
-                retreat_sec = max(0.0, (d_t_en - d_fl_en) / speed)
-                prio_fl = (
-                    par.expand_fleet_redir_bias
-                    + pv_fl
-                    - par.expand_cost_weight * rem_fl_need
-                    - par.expand_fleet_retreat_weight * float(fl.ships) * retreat_sec
-                )
-                if best_fl_act is None or prio_fl > best_fl_act[0]:
-                    best_fl_act = (prio_fl, eta_fl, fl)
-            if best_fl_act is not None:
-                prio_fl, eta_fl, fl = best_fl_act
-                on_redir_exec = None
-                if planned_reqs_by_target:
-                    def _make_redir_cb(_tpid=target.id, _prbt=planned_reqs_by_target):
-                        def _on_redir_executed(_exec_ctx: HiveContext) -> None:
-                            done = set(_exec_ctx.planned_captures.keys()) | set(_exec_ctx.expand_relayed_targets)
-                            done.add(_tpid)
-                            for req_tpid, req_srcs in _prbt.items():
-                                if req_tpid in done:
-                                    continue
-                                for spid, damt in req_srcs.items():
-                                    if spid in _exec_ctx.live_ships and damt > 1e-4:
-                                        _exec_ctx.expand_staging_reserved[spid] = min(
-                                            _exec_ctx.live_ships[spid],
-                                            _exec_ctx.expand_staging_reserved.get(spid, 0.0) + damt,
-                                        )
-                                        _exec_ctx.expand_staging_value[spid] = max(
-                                            _exec_ctx.expand_staging_value.get(spid, 0.0), 25.0
-                                        )
-                        return _on_redir_executed
-                    on_redir_exec = _make_redir_cb()
-                out.append(
-                    Action.make_redirect(
-                        priority=prio_fl,
-                        mind=self.name,
-                        description=f"redir-expand fl#{fl.id} ({fl.ships:.0f}s) -> P{target.id} (eta={eta_fl:.1f}s)",
-                        target_id=target.id,
-                        fleet_ids=[fl.id],
-                        tags=("expand", "redirect_expand"),
-                        meta={"neutral_cost": rem_fl_need, "t_cap": eta_fl},
-                        on_executed=on_redir_exec,
-                    )
-                )
-        return out
 
     def grade_action(self, action: Action, ctx: HiveContext) -> Optional[Opinion]:
         """Protect planned captures and active planned-tunnel hub relay reserves from being drained."""

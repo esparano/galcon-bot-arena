@@ -750,7 +750,11 @@ class HiveMindBot:
                     return False
                 tl = ctx.timelines[target_id]
                 already_inc = tl.inc_friendly + ctx.extra_inc_my.get(target_id, 0.0)
-                if tp.owner == 0 and (tl.final_owner == ctx.player or already_inc >= tp.ships + 0.5):
+                if (
+                    tp.owner == 0
+                    and not action.has_tag("expand_accelerate")
+                    and (tl.final_owner == ctx.player or already_inc >= tp.ships + 0.5)
+                ):
                     return False
         elif (action.has_tag("attack") or action.has_tag("exploit_empty")) and not action.has_tag("rush_punish"):
             proj_owner, proj_ships = _effective_target_state(ctx, target_id)

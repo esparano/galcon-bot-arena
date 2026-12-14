@@ -644,7 +644,10 @@ class HiveMindParams:
         1.0, 0.0, 2.0, "expand", "Redirect-ON fork penalty weight in FullAttack safety check"
     )
     mm_fa_horizon_mult: float = _p(
-        0.25, 0.05, 0.75, "expand", "FullAttack settle-time horizon multiplier"
+        0.25, 0.0, 0.75, "expand", "FullAttack settle-time horizon multiplier for MinimaxExpandMind"
+    )
+    mm_max_enemy_hold_alpha: float = _p(
+        0.35, 0.0, 1.0, "expand", "Max consecutive enemy hold fraction of home-to-home distance before lost in expansion FullAttack"
     )
 
     # ------------------------------------------------------------------

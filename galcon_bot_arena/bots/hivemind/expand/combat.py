@@ -40,6 +40,8 @@ def _simulate_full_attack_state(
     att_tunnels_override: Optional[MapTunnels] = None,
     redir_fork_scale: float = 1.0,
     out_def_prod: Optional[List[float]] = None,
+    max_enemy_hold_sec: Optional[float] = None,
+    out_long_hold: Optional[List[bool]] = None,
 ) -> Tuple[bool, float, float, bool, float]:
     """Calibrated 0.25s DiscreteFlow v5 tunnel-tree FullAttackSimulation on ``_ExpandState``.
 
@@ -257,26 +259,37 @@ def _simulate_full_attack_state(
 
     # Mid-flight fleets (including non-Euclidean Redirect-ON tunneling directly into hub buffers!)
     fleet_deposits: List[Tuple[int, int, float, float, float, float]] = []
+    has_direct_enemy_fleet_on_target = False
     if tctx.fleets:
         sim = tctx.sim
         target_p = sim.planets[tctx.planet_ids[target_idx]]
         allow_redir = tctx.allow_redirect
+        used_mask = state.used_fleets
         init_inc = tctx.init_owned_inc_ships
         cur_inc = state.inflight_ships
+        used_inc_by_tp: Optional[Dict[int, float]] = None
+        if used_mask:
+            for fi_u, pf_u in enumerate(tctx.fleets):
+                if ((used_mask >> fi_u) & 1) and pf_u.owner == pf_u.orig_tp_owner:
+                    if used_inc_by_tp is None:
+                        used_inc_by_tp = {}
+                    used_inc_by_tp[pf_u.orig_tp_idx] = used_inc_by_tp.get(pf_u.orig_tp_idx, 0.0) + pf_u.ships
         rem_deduct: Optional[Dict[int, float]] = None
         for idx_i in range(n):
             used = init_inc[idx_i] - cur_inc[idx_i]
+            if used_inc_by_tp is not None and idx_i in used_inc_by_tp:
+                used = max(0.0, used - used_inc_by_tp[idx_i])
             if used > 1e-4:
                 if rem_deduct is None:
                     rem_deduct = {}
                 rem_deduct[idx_i] = used
 
-        fleets_iter = (
-            sorted(tctx.fleets, key=lambda f: f.orig_eta[0])
-            if (rem_res is not None and len(tctx.fleets) > 1)
-            else tctx.fleets
-        )
-        for pf in fleets_iter:
+        fleets_enum = list(enumerate(tctx.fleets))
+        if rem_res is not None and len(fleets_enum) > 1:
+            fleets_enum.sort(key=lambda item: item[1].orig_eta[0])
+        for fi, pf in fleets_enum:
+            if (used_mask >> fi) & 1:
+                continue
             fl_ships = pf.ships
             if rem_deduct is not None and pf.orig_tp_idx in rem_deduct and pf.owner == pf.orig_tp_owner:
                 ded = min(fl_ships, rem_deduct[pf.orig_tp_idx])
@@ -289,6 +302,8 @@ def _simulate_full_attack_state(
             own_s = 1 if is_def else -1
             t_own = t_def if is_def else t_att
             direct_t = pf.orig_tp_idx == target_idx
+            if direct_t and not is_def:
+                has_direct_enemy_fleet_on_target = True
 
             if direct_t or allow_redir:
                 eta_tup = pf.redir_cache.get(target_idx)
@@ -453,6 +468,17 @@ def _simulate_full_attack_state(
     enemy_engaged = False
     min_net = float("inf")
     def_prod_on_target = 0.0
+    eff_hold_cap = tctx.max_enemy_hold_sec if max_enemy_hold_sec is None else max(0.0, float(max_enemy_hold_sec))
+    enemy_hold_sec = 0.0
+    permanently_lost = False
+    cap_tk = max(0, int(round(target_planned_cap_d * inv_tick_dist))) if live_owner == 0 else 0
+    recup_end_tk = cap_tk + max(1, int(round(tctx.home_dist_sec / tick_sec)))
+    p_debt: Optional[List[float]] = None
+    if state.prod_debt:
+        p_debt = [0.0] * n
+        for d_i, d_v in state.prod_debt.items():
+            if 0 <= d_i < n and d_v > 1e-6:
+                p_debt[d_i] = float(d_v)
 
     for tk in range(n_ticks):
         ftk = float(tk)
@@ -506,7 +532,12 @@ def _simulate_full_attack_state(
         # 2. Advance non-target senders: production (once tk >= p_start_tk[i]) + relay arrivals
         for i in active_senders:
             if tk >= p_start_tk[i]:
-                p_ships[i] += p_prod_tick[i] + arr_p[i][tk]
+                pr_add = p_prod_tick[i]
+                if p_debt is not None and p_debt[i] > 0.0:
+                    paid = pr_add if pr_add < p_debt[i] else p_debt[i]
+                    p_debt[i] -= paid
+                    pr_add -= paid
+                p_ships[i] += pr_add + arr_p[i][tk]
             else:
                 p_ships[i] += arr_p[i][tk]
 
@@ -515,15 +546,17 @@ def _simulate_full_attack_state(
         a_att = arr_t_att[tk]
         if a_att > 1e-9:
             enemy_engaged = True
+        can_credit_prod = (not permanently_lost) and (tk <= recup_end_tk)
 
         if not is_neutral:
             # First half-tick production by current owner
-            if def_owns:
+            if def_owns and can_credit_prod:
                 def_prod_on_target += 0.5 * target_prod_tick
             signed_s = net_ships + (0.5 * target_prod_tick if def_owns else -0.5 * target_prod_tick) + (a_def - a_att)
             if signed_s > 0.0:
                 def_owns = True
-                def_prod_on_target += 0.5 * target_prod_tick
+                if can_credit_prod:
+                    def_prod_on_target += 0.5 * target_prod_tick
                 net_ships = signed_s + 0.5 * target_prod_tick
             elif signed_s < 0.0:
                 if def_owns:
@@ -531,11 +564,13 @@ def _simulate_full_attack_state(
                 def_owns = False
                 net_ships = signed_s - 0.5 * target_prod_tick
             else:
-                if def_owns:
+                if def_owns and can_credit_prod:
                     def_prod_on_target += 0.5 * target_prod_tick
                 net_ships = 0.5 * target_prod_tick if def_owns else -0.5 * target_prod_tick
         else:
-            # Neutral target: defender arrivals pay neutral cost; attacker arrivals buffer until flip
+            # Neutral target: defender arrivals pay neutral cost; attacker either captures first
+            # (when already physically targeting the neutral or profitable before defender arrives)
+            # or buffers until defender pays the neutral cost.
             net_ships += a_def
             att_buf += a_att
             if net_ships > 1e-6:
@@ -544,19 +579,37 @@ def _simulate_full_attack_state(
                 att_buf = 0.0
                 if net_ships >= 0.0:
                     def_owns = True
-                    def_prod_on_target += 0.5 * target_prod_tick
+                    if can_credit_prod:
+                        def_prod_on_target += 0.5 * target_prod_tick
                     net_ships += 0.5 * target_prod_tick
                 else:
                     def_owns = False
                     ever_lost = True
                     net_ships -= 0.5 * target_prod_tick
+            elif att_buf > (-net_ships) + 1e-6:
+                neutral_rem = max(0.0, -net_ships)
+                if has_direct_enemy_fleet_on_target and tk <= cap_tk - 2:
+                    is_neutral = False
+                    def_owns = False
+                    ever_lost = True
+                    net_ships = -(att_buf - neutral_rem) - 0.5 * target_prod_tick
+                    att_buf = 0.0
 
-        if not is_neutral and enemy_engaged and net_ships < min_net:
-            min_net = net_ships
+        if not is_neutral:
+            if def_owns:
+                enemy_hold_sec = 0.0
+            else:
+                enemy_hold_sec += tick_sec
+                if eff_hold_cap > 0.0 and enemy_hold_sec >= eff_hold_cap - 1e-9:
+                    permanently_lost = True
+            if enemy_engaged and net_ships < min_net:
+                min_net = net_ships
 
     end_net = (net_ships - att_buf) if is_neutral else net_ships
     if min_net == float("inf"):
         min_net = end_net
+    if out_long_hold is not None:
+        out_long_hold[0] = permanently_lost
     if out_def_prod is not None:
         out_def_prod[0] = def_prod_on_target
     return def_owns, end_net, min_net, ever_lost, t_end
@@ -709,6 +762,15 @@ def _check_condition1_safety(
 
     for ci in crits:
         def_prod_box: Optional[List[float]] = [0.0] if ci == gained_idx else None
+        long_hold_box: Optional[List[bool]] = [False] if ci == gained_idx else None
+        # Apply consecutive enemy-hold cutoff strictly to the candidate neutral we are paying
+        # ships to capture (ci == gained_idx):
+        # 1) Stop crediting production for 2x cost recuperation after X seconds of enemy hold.
+        # 2) If the enemy holds our freshly captured neutral continuously for >= X seconds,
+        #    charge the unrecouped ambush gift `max(0, 2*cost - pre_loss_prod)` (0 for 0-cost
+        #    steals, tiny 2s for 1-cost contested centers, massive 30s penalty for gifting a
+        #    15-cost fortress right next to the enemy's home!).
+        ci_hold_cap = tctx.max_enemy_hold_sec if ci == gained_idx else 0.0
         owns, end_net, _min_net, _lost, t_end = _simulate_full_attack_state(
             tctx,
             state,
@@ -717,9 +779,22 @@ def _check_condition1_safety(
             root_player=root_player,
             redir_fork_scale=redir_fork_scale,
             out_def_prod=def_prod_box,
+            max_enemy_hold_sec=ci_hold_cap,
+            out_long_hold=long_hold_box,
         )
         eff = end_net if owns else min(end_net, -1.0)
         min_def_prod = def_prod_box[0] if def_prod_box is not None else 0.0
+        if long_hold_box is not None and long_hold_box[0] and gained_cost > 0.0:
+            # Check if an enemy planet reaches `ci` strictly faster than our capture wave
+            # (meaning we paid ships to clear a neutral sitting right next to an enemy hub).
+            my_cap_d = cap_d_arr[ci]
+            en_planet_faster = any((cap_d_arr[ei] + td_att[ei][ci]) < my_cap_d - 1e-3 for ei in en_idxs)
+            if en_planet_faster and min_def_prod < 2.0 * gained_cost + 1.0:
+                eff = min(eff, -1.0)
+            else:
+                ambush_gift = max(0.0, 2.0 * gained_cost - min_def_prod)
+                if ambush_gift > 0.0:
+                    eff -= ambush_gift
 
         recup_thresh = (2.0 * max(0.0, gained_cost) + 1.0) if ci == gained_idx else float("inf")
         need_recup_rush = (ci == gained_idx and eff < margin and min_def_prod >= recup_thresh)
@@ -758,6 +833,7 @@ def _check_condition1_safety(
                     st_en, _ = applied_en
                     tctx.enemy_tunnel_exact_calls += 1
                     dp_t: Optional[List[float]] = [0.0] if ci == gained_idx else None
+                    lh_t: Optional[List[bool]] = [False] if ci == gained_idx else None
                     owns_t, end_t, _min_t, _lost_t, _tend_t = _simulate_full_attack_state(
                         tctx,
                         st_en,
@@ -766,10 +842,22 @@ def _check_condition1_safety(
                         root_player=root_player,
                         redir_fork_scale=redir_fork_scale,
                         out_def_prod=dp_t,
+                        max_enemy_hold_sec=ci_hold_cap,
+                        out_long_hold=lh_t,
                     )
                     eff_t = end_t if owns_t else min(end_t, -1.0)
                     if dp_t is not None and dp_t[0] < min_def_prod:
                         min_def_prod = dp_t[0]
+                    if lh_t is not None and lh_t[0] and gained_cost > 0.0:
+                        dp_val = dp_t[0] if dp_t is not None else 0.0
+                        my_cap_d = cap_d_arr[ci]
+                        en_planet_faster = any((cap_d_arr[ei] + td_att[ei][ci]) < my_cap_d - 1e-3 for ei in en_idxs)
+                        if en_planet_faster and dp_val < 2.0 * gained_cost + 1.0:
+                            eff_t = min(eff_t, -1.0)
+                        else:
+                            ambush_gift_t = max(0.0, 2.0 * gained_cost - dp_val)
+                            if ambush_gift_t > 0.0:
+                                eff_t -= ambush_gift_t
                     if eff_t < eff:
                         eff = eff_t
                     if eff < margin and (ci != gained_idx or min_def_prod < recup_thresh):
@@ -832,6 +920,7 @@ def _check_condition1_safety(
                 root_player=root_player,
                 att_tunnels_override=t_att_chain,
                 redir_fork_scale=redir_fork_scale,
+                max_enemy_hold_sec=0.0,
             )
             eff = end_net if owns else min(end_net, -1.0)
             if eff < core_worst:
@@ -891,9 +980,9 @@ def _check_condition3_rush_punish(
     best_via_neutral: Optional[int] = None
 
     for ei in en_sorted:
-        # Run FullAttack from enemy's perspective as defender
+        # Run FullAttack from enemy's perspective as defender (full all-in horizon, no enemy-hold cutoff)
         en_owns, base_en_end, _en_min, _lost, t_end = _simulate_full_attack_state(
-            tctx, root, opp, ei, root_player=player, redir_fork_scale=redir_fork_scale
+            tctx, root, opp, ei, root_player=player, redir_fork_scale=redir_fork_scale, max_enemy_hold_sec=0.0
         )
         if not en_owns and (-base_en_end) > best_margin:
             best_margin = -base_en_end
@@ -935,7 +1024,7 @@ def _check_condition3_rush_punish(
                         continue
                     st_n, _ = applied
                     en_owns_n, en_end_n, _min_n, _lost_n, _tend_n = _simulate_full_attack_state(
-                        tctx, st_n, opp, ei, root_player=player, redir_fork_scale=redir_fork_scale
+                        tctx, st_n, opp, ei, root_player=player, redir_fork_scale=redir_fork_scale, max_enemy_hold_sec=0.0
                     )
                     if not en_owns_n and (-en_end_n) > best_margin:
                         best_margin = -en_end_n

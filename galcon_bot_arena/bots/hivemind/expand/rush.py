@@ -91,8 +91,6 @@ class RushMind(Mind):
             self.rush_win_margin = float(par.mm_rush_win_margin)
         if "redir_fork_scale" not in exp:
             self.redir_fork_scale = float(par.mm_redir_fork_scale)
-        if "full_attack_horizon_mult" not in exp:
-            self.full_attack_horizon_mult = max(0.0, float(par.mm_fa_horizon_mult))
         if "t_min" not in exp:
             self.t_min = float(par.mm_t_min)
         if "horizon_k" not in exp:
@@ -124,6 +122,7 @@ class RushMind(Mind):
         ckey = (
             round(float(horizon_T), 4),
             round(float(self.full_attack_horizon_mult), 4),
+            0.0,
             absorb_enemy_neutrals,
             frozenset(absorb_enemy_pids) if absorb_enemy_pids else frozenset(),
             frozenset(),
@@ -139,6 +138,7 @@ class RushMind(Mind):
             conditional_mirror_pids=(),
             absorb_enemy_neutrals=absorb_enemy_neutrals,
             absorb_enemy_pids=absorb_enemy_pids,
+            max_enemy_hold_alpha=0.0,
         )
         ctx.expand_state_cache[ckey] = res
         return res
