@@ -831,8 +831,14 @@ def run_strength_parity(n_seeds: int = 5, only_bots: Optional[set[str]] = None) 
         w = s.winner() if callable(s.winner) else s.winner
         if w not in (None, 0):
             return int(w)
-        s1 = sum(p.ships for p in s.planets.values() if p.owner == 1) + sum(f.ships for f in s.fleets.values() if f.owner == 1)
-        s2 = sum(p.ships for p in s.planets.values() if p.owner == 2) + sum(f.ships for f in s.fleets.values() if f.owner == 2)
+        if getattr(s, "done", False):
+            return 0
+        pr1 = math.floor(sum(p.production for p in s.planets.values() if p.owner == 1) * 100.0 + 0.5) / 100.0
+        pr2 = math.floor(sum(p.production for p in s.planets.values() if p.owner == 2) * 100.0 + 0.5) / 100.0
+        if pr1 != pr2:
+            return 1 if pr1 > pr2 else 2
+        s1 = math.floor((sum(p.ships for p in s.planets.values() if p.owner == 1) + sum(f.ships for f in s.fleets.values() if f.owner == 1)) * 100.0 + 0.5) / 100.0
+        s2 = math.floor((sum(p.ships for p in s.planets.values() if p.owner == 2) + sum(f.ships for f in s.fleets.values() if f.owner == 2)) * 100.0 + 0.5) / 100.0
         return 1 if s1 > s2 else (2 if s2 > s1 else 0)
 
     specs = [

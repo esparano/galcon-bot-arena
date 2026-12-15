@@ -1485,6 +1485,28 @@ struct SimState {
         return s;
     }
 
+    int32_t score_by_prod_then_ships(const int32_t* alive_owners, int32_t n_alive) const {
+        int32_t best_pid = 0;
+        double best_prod = -1.0;
+        double best_ships = -1.0;
+        bool tie = false;
+        auto round2_pos = [](double v) { return std::floor(v * 100.0 + 0.5) / 100.0; };
+        for (int32_t k = 0; k < n_alive; ++k) {
+            const int32_t pid = alive_owners[k];
+            const double pr = round2_pos(total_production(pid));
+            const double sh = round2_pos(total_ships(pid));
+            if (pr > best_prod || (pr == best_prod && sh > best_ships)) {
+                best_pid = pid;
+                best_prod = pr;
+                best_ships = sh;
+                tie = false;
+            } else if (pr == best_prod && sh == best_ships) {
+                tie = true;
+            }
+        }
+        return tie ? 0 : best_pid;
+    }
+
     void check_terminal() {
         int32_t alive_owners[MAX_ARR_OWNERS];
         int32_t n_alive = 0;
@@ -1535,49 +1557,15 @@ struct SimState {
         }
         if (single_owner_seconds >= SINGLE_OWNER_END_SECONDS - 1e-9) {
             done = 1;
-            int32_t best_pid = 0;
-            double best_prod = -1.0;
-            double best_ships = -1.0;
-            bool tie = false;
-            auto round2_pos = [](double v) { return std::floor(v * 100.0 + 0.5) / 100.0; };
-            for (int32_t k = 0; k < n_alive; ++k) {
-                const int32_t pid = alive_owners[k];
-                const double pr = round2_pos(total_production(pid));
-                const double sh = round2_pos(total_ships(pid));
-                if (pr > best_prod || (pr == best_prod && sh > best_ships)) {
-                    best_pid = pid;
-                    best_prod = pr;
-                    best_ships = sh;
-                    tie = false;
-                } else if (pr == best_prod && sh == best_ships) {
-                    tie = true;
-                }
-            }
-            winner = tie ? 0 : best_pid;
+            winner = score_by_prod_then_ships(alive_owners, n_alive);
             return;
         }
 
+        // Official Galcon timeout rule (matches Galcon 2 / Galcon 3 / MiniZero):
+        // highest total production wins, tiebreak: total ships (planets + in-flight fleets), else draw.
         if (tick >= max_ticks) {
             done = 1;
-            int32_t best_pid = 0;
-            double best_sc = -1e300;
-            double sec_sc = -1e300;
-            for (int32_t k = 0; k < n_alive; ++k) {
-                const int32_t pid = alive_owners[k];
-                const double sc = total_ships(pid) + 12.0 * (total_production(pid) / prod_divisor);
-                if (sc > best_sc) {
-                    sec_sc = best_sc;
-                    best_sc = sc;
-                    best_pid = pid;
-                } else if (sc > sec_sc) {
-                    sec_sc = sc;
-                }
-            }
-            if (n_alive >= 2 && std::fabs(best_sc - sec_sc) < 1e-3) {
-                winner = 0;
-            } else {
-                winner = best_pid;
-            }
+            winner = score_by_prod_then_ships(alive_owners, n_alive);
         }
     }
 

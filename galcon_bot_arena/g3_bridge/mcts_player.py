@@ -947,13 +947,19 @@ class MiniZeroEntityMCTSPlayer:
     @staticmethod
     def _terminal_value(sim: GalconSim, player: int) -> float:
         w = sim.winner()
+        if w == 0 and not sim.done:
+            # Fallback if reached max_ticks without _check_terminal having run
+            pr1 = math.floor(sim.total_production(1) * 100.0 + 0.5) / 100.0
+            pr2 = math.floor(sim.total_production(2) * 100.0 + 0.5) / 100.0
+            if pr1 != pr2:
+                w = 1 if pr1 > pr2 else 2
+            else:
+                sh1 = math.floor(sim.total_ships(1) * 100.0 + 0.5) / 100.0
+                sh2 = math.floor(sim.total_ships(2) * 100.0 + 0.5) / 100.0
+                if sh1 != sh2:
+                    w = 1 if sh1 > sh2 else 2
         if w == 0:
-            # Tie-break by production if at max_ticks
-            p1 = sum(p.production for p in sim.planets.values() if p.owner == 1)
-            p2 = sum(p.production for p in sim.planets.values() if p.owner == 2)
-            if p1 == p2:
-                return 0.0
-            w = 1 if p1 > p2 else 2
+            return 0.0
         return 1.0 if w == player else -1.0
 
     @staticmethod

@@ -291,3 +291,76 @@ def test_single_owner_3s_rule_3player_ffa() -> None:
     assert sim_b.done and sim_b.winner() == 1
     if sim_b_fast is not None:
         assert sim_b_fast.done and sim_b_fast.winner() == 1
+
+
+def test_timeout_official_galcon_prod_rule_and_cpp_parity() -> None:
+    """At max_ticks, official Galcon rules award the win to highest total production,
+    tie-breaking by total ships (planets + in-flight fleets, rounded to 0.01), else draw (0).
+    """
+
+    def _run_case(planets: list[Planet], fleets: list[Fleet], expected_winner: int) -> None:
+        sim_py = GalconSim(planets, fleets, tick_dt=0.25, max_ticks=1, physics_substeps=5, use_cpp=False)
+        sim_cpp_phys = GalconSim(planets, fleets, tick_dt=0.25, max_ticks=1, physics_substeps=5, use_cpp=True)
+        sim_fast = FastGalconCppSim.from_sim(sim_py) if HAS_FAST_SIM_CPP else None
+        sim_py.step({})
+        sim_cpp_phys.step({})
+        if sim_fast is not None:
+            sim_fast.step({})
+        assert sim_py.done and sim_py.winner() == expected_winner
+        assert sim_cpp_phys.done and sim_cpp_phys.winner() == expected_winner
+        if sim_fast is not None:
+            assert sim_fast.done and sim_fast.winner() == expected_winner
+
+    # Case 1: Higher production (60 vs 40) beats a huge ship lead (10 vs 200).
+    # (Would have flipped to P2 under the legacy ships + 12*(prod/50) rule.)
+    _run_case(
+        [
+            Planet(1, 1, 10.0, 60.0, 160.0, 60.0, 18.0),
+            Planet(2, 2, 200.0, 420.0, 160.0, 40.0, 15.0),
+        ],
+        [],
+        expected_winner=1,
+    )
+
+    # Case 2: Equal production (50 vs 50) tie-breaks by total ships including in-flight fleets.
+    _run_case(
+        [
+            Planet(1, 1, 25.0, 60.0, 160.0, 50.0, 16.0),
+            Planet(2, 2, 10.0, 420.0, 160.0, 50.0, 16.0),
+            Planet(3, 0, 500.0, 240.0, 60.0, 50.0, 16.0),
+        ],
+        [
+            Fleet(1000, 2, 40.0, 240.0, 280.0, 2, 3, 0.0, 1, [[240.0, 280.0]], [[0.0, -1.0]]),
+        ],
+        expected_winner=2,
+    )
+
+    # Case 3: Exact tie in production and ships (after 0.01 rounding) returns draw (0).
+    _run_case(
+        [
+            Planet(1, 1, 20.001, 60.0, 160.0, 50.0, 16.0),
+            Planet(2, 2, 20.002, 420.0, 160.0, 50.0, 16.0),
+        ],
+        [],
+        expected_winner=0,
+    )
+
+    # Case 4: 3-player FFA: tie at top production & ships -> draw (0); higher ships among tied top prod -> wins.
+    _run_case(
+        [
+            Planet(1, 1, 10.0, 60.0, 160.0, 80.0, 20.0),
+            Planet(2, 2, 150.0, 240.0, 160.0, 60.0, 18.0),
+            Planet(3, 3, 10.0, 420.0, 160.0, 80.0, 20.0),
+        ],
+        [],
+        expected_winner=0,
+    )
+    _run_case(
+        [
+            Planet(1, 1, 10.0, 60.0, 160.0, 80.0, 20.0),
+            Planet(2, 2, 150.0, 240.0, 160.0, 60.0, 18.0),
+            Planet(3, 3, 20.0, 420.0, 160.0, 80.0, 20.0),
+        ],
+        [],
+        expected_winner=3,
+    )
