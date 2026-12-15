@@ -9,11 +9,21 @@ from galcon_bot_arena.g3_bridge.mcts_player import MiniZeroEntityMCTSPlayer
 from galcon_bot_arena.sim.sim import GalconSim, Order
 
 _WEIGHTS_DIR = Path(__file__).resolve().parent / "weights"
+GZ_0_7_3C_WEIGHTS_PATH = _WEIGHTS_DIR / "gz_0.7.3c_iter136400.pt"
 GZ_0_7_4_WEIGHTS_PATH = _WEIGHTS_DIR / "gz_0.7.4_iter78400.pt"
+GZ_0_7_4H_WEIGHTS_PATH = _WEIGHTS_DIR / "gz_0.7.4h_iter99500.pt"
+
+GZ_0_7_3C_PURE_VERSION = "GalconZero v0.7.3c pure (v6 76ch ETF, KataGo RR + expand RB, iter 136400, 0-sim)"
+GZ_0_7_3C_50MS_VERSION = "GalconZero v0.7.3c 50ms (v6 76ch ETF, KataGo RR + expand RB, iter 136400, S=14 K=4 m=4 c=0.5)"
+GZ_0_7_3C_MCTS50_VERSION = "GalconZero v0.7.3c mcts50 (v6 76ch ETF, KataGo RR + expand RB, iter 136400, S=50 K=8 m=8)"
 
 GZ_0_7_4_PURE_VERSION = "GalconZero v0.7.4 pure (v6 76ch ETF, iter 78400, 0-sim)"
 GZ_0_7_4_50MS_VERSION = "GalconZero v0.7.4 50ms (v6 76ch ETF, iter 78400, S=14 K=4 m=4 c=0.5)"
 GZ_0_7_4_MCTS50_VERSION = "GalconZero v0.7.4 mcts50 (v6 76ch ETF, iter 78400, S=50 K=8 m=8)"
+
+GZ_0_7_4H_PURE_VERSION = "GalconZero v0.7.4h pure (v6 76ch ETF, WaffleNN boot + KataGo RR + expand RB, iter 99500, 0-sim)"
+GZ_0_7_4H_50MS_VERSION = "GalconZero v0.7.4h 50ms (v6 76ch ETF, WaffleNN boot + KataGo RR + expand RB, iter 99500, S=14 K=4 m=4 c=0.5)"
+GZ_0_7_4H_MCTS50_VERSION = "GalconZero v0.7.4h mcts50 (v6 76ch ETF, WaffleNN boot + KataGo RR + expand RB, iter 99500, S=50 K=8 m=8)"
 
 _MODE_PRESETS: Dict[str, Tuple[int, int, float]] = {
     # mode -> (simulations, sample_k, c_scale)
@@ -23,7 +33,9 @@ _MODE_PRESETS: Dict[str, Tuple[int, int, float]] = {
 }
 
 _VERSION_WEIGHTS: Dict[str, Path] = {
+    "0.7.3c": GZ_0_7_3C_WEIGHTS_PATH,
     "0.7.4": GZ_0_7_4_WEIGHTS_PATH,
+    "0.7.4h": GZ_0_7_4H_WEIGHTS_PATH,
 }
 
 

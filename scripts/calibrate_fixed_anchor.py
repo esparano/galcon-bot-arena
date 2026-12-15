@@ -59,7 +59,7 @@ def _is_slow_opponent(bot_type: str) -> bool:
     bt = bot_type.lower()
     if bt == "mcts" or bt.startswith("mcts:"):
         return True
-    if bt.endswith("_mcts") or bt.endswith("_mcts50") or bt.endswith("_50ms"):
+    if bt.endswith("_mcts") or bt.endswith("_mcts50") or bt.endswith("_50ms") or bt.endswith("_beam"):
         return True
     return False
 
@@ -113,7 +113,7 @@ def _pair_weight(name_a: str, name_b: str) -> int:
         sl = s.lower()
         if sl.endswith("_mcts50"):
             return 3
-        if sl.endswith("_mcts") or sl == "bot:mcts":
+        if sl.endswith("_mcts") or sl.endswith("_beam") or sl == "bot:mcts":
             return 2
         if sl.endswith("_50ms"):
             return 1

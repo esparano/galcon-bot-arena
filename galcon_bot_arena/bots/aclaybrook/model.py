@@ -1156,19 +1156,28 @@ class Gen8SearchV3Agent(Gen8PureAgent):
 
         opp_orders: List[Order] = []
         opp_gate0_l: Optional[torch.Tensor] = None
+        opp_tgt0_l: Optional[torch.Tensor] = None
+        opp_h_cls: Optional[torch.Tensor] = None
+        opp_h_ent: Optional[torch.Tensor] = None
+        opp_tok8: Optional[torch.Tensor] = None
+        opp_batch: Optional[Dict[str, Any]] = None
         if use_opp and opp_enc is not None:
             opp_batch = {k: (v[1:2] if isinstance(v, torch.Tensor) else v) for k, v in root_batch.items()}
-            opp_subs, _, opp_gate0_l, _ = self._decode_ar_suborders(
-                opp_enc, h_cls_all[1:2], h_ent_all[1:2], tok8_all[1:2], opp_batch, k_max=k_max, model=net
+            opp_h_cls = h_cls_all[1:2]
+            opp_h_ent = h_ent_all[1:2]
+            opp_tok8 = tok8_all[1:2]
+            opp_subs, _, opp_gate0_l, opp_tgt0_l = self._decode_ar_suborders(
+                opp_enc, opp_h_cls, opp_h_ent, opp_tok8, opp_batch, k_max=k_max, model=net
             )
             if opp_subs:
                 opp_orders = _decode_suborders_to_orders(sim, opp_enc, opp_subs)
 
         return None, {
             "match_t": match_t, "enc": enc, "mx": mx, "my": my, "net": net, "k_max": k_max,
-            "ar_orders": ar_orders, "ordered": ordered, "opp_orders": opp_orders,
+            "ar_orders": ar_orders, "ar_subs": ar_subs, "ordered": ordered, "opp_orders": opp_orders,
             "use_opp": use_opp, "opp_enc": opp_enc, "opp_player": opp_player,
-            "gate0_l": gate0_l, "opp_gate0_l": opp_gate0_l,
+            "gate0_l": gate0_l, "opp_gate0_l": opp_gate0_l, "opp_tgt0_l": opp_tgt0_l,
+            "opp_h_cls": opp_h_cls, "opp_h_ent": opp_h_ent, "opp_tok8": opp_tok8, "opp_batch": opp_batch,
         }
 
     @torch.inference_mode()
@@ -1576,3 +1585,412 @@ class Gen8MCTSV4Agent(Gen8SearchV3Agent):
         best = int(np.lexsort((q, root.my_N))[-1])
         pick = best if (best != 0 and float(q[best] - q[0]) >= self.override_margin) else 0
         return ordered[pick][0] if pick != 0 else ar_orders
+
+
+class Gen8BeamSearchAgent(Gen8MCTSV4Agent):
+    """Hydra Matched-Horizon Progressive 4-Ply Reactive Beam Search (AClaybrook/galcon@f76fa7f).
+
+    Screens all root candidates with exact Search v3 1-ply, selects the top ``beam_k=4``
+    candidates (always keeping slot 0 = raw AR policy), builds up to ``root_op_k=2``
+    symmetric opponent counter-replies, rolls all active ``(cand, opp)`` beams through
+    ``react_steps=(2, 2, 2, 2)`` reactive policy plies + a board-aware flight-resolution
+    tail (``board_step_ticks(...) + 2``), prunes ``4 -> 2`` finalists after ply 2, and
+    overrides AR when the best finalist exceeds ``override_margin=0.025``.
+    """
+
+    def __init__(
+        self,
+        *,
+        beam_k: int = 4,
+        react_steps: Tuple[int, ...] | str = (2, 2, 2, 2),
+        tail_ticks: Optional[int] = None,
+        prune_after: int = 2,
+        prune_k: int = 2,
+        root_op_k: int = 2,
+        min_opp_branch_prob: float = 0.22,
+        opp_worst_weight: float = 0.25,
+        mid_weight: float = 0.25,
+        override_margin: float = 0.025,
+        early_stop_margin: float = 0.25,
+        decided_value: float = 0.92,
+        **kwargs: Any,
+    ) -> None:
+        kwargs.setdefault("v3_above_planets", 0)
+        super().__init__(
+            override_margin=override_margin,
+            early_stop_margin=early_stop_margin,
+            decided_value=decided_value,
+            **kwargs,
+        )
+        self.beam_k = max(2, int(beam_k))
+        if isinstance(react_steps, str):
+            self.react_steps = tuple(max(1, int(x)) for x in react_steps.split("-") if x.strip())
+        else:
+            self.react_steps = tuple(max(1, int(x)) for x in react_steps)
+        self.tail_ticks = None if tail_ticks is None else max(1, int(tail_ticks))
+        self.prune_after = max(0, int(prune_after))
+        self.prune_k = max(2, int(prune_k))
+        self.root_op_k = max(1, int(root_op_k))
+        self.min_opp_branch_prob = float(min_opp_branch_prob)
+        self.opp_worst_weight = float(opp_worst_weight)
+        self.mid_weight = float(mid_weight)
+        self.last_stats: Dict[str, Any] = {}
+
+    @staticmethod
+    def _action_sig(enc: EncodedGen8State, orders: Sequence[Order], mp: int) -> Tuple[Any, ...]:
+        """Canonical slot-level action signature matching upstream ``_Action.sig()``."""
+        if not orders:
+            return ()
+        parts: List[Tuple[int, int, Tuple[int, ...]]] = []
+        fc = min(GEN8_MAX_FLEETS, len(enc.fleet_ids))
+        for ts, pb, sb in _orders_to_suborders(enc, list(orders), k_max=GEN8_MAX_SUBORDERS)[:GEN8_MAX_SUBORDERS]:
+            if int(ts) < 0:
+                continue
+            lim = mp + fc
+            srcs = tuple(int(s) for s in np.flatnonzero(sb[:lim]).tolist())
+            if not srcs:
+                continue
+            has_planet = any(s < mp for s in srcs)
+            parts.append((int(ts), int(pb) if has_planet else 9, srcs))
+        return tuple(parts)
+
+    def _build_root_opp_actions(
+        self, sim: GalconSim, ctx: Dict[str, Any], mp: int
+    ) -> Tuple[List[List[Order]], np.ndarray]:
+        """Build 1 or more full multi-order opponent replies at root (matching upstream)."""
+        opp_enc: Optional[EncodedGen8State] = ctx.get("opp_enc")
+        if opp_enc is None or not ctx.get("use_opp", True):
+            return [[]], np.ones(1, dtype=np.float64)
+
+        opp_orders: List[Order] = list(ctx.get("opp_orders") or [])
+        op_ar_sig = self._action_sig(opp_enc, opp_orders, mp)
+        op_is_hold = len(op_ar_sig) == 0
+        g_t = ctx.get("opp_gate0_l")
+        g = float(torch.sigmoid(g_t[0]).item()) if g_t is not None else (0.75 if not op_is_hold else 0.25)
+
+        if self.root_op_k <= 1 and self.opp_mode == "argmax":
+            return [opp_orders], np.ones(1, dtype=np.float64)
+
+        raw_acts: List[List[Order]] = []
+        raw_sigs: List[Tuple[Any, ...]] = []
+        raw_w: List[float] = []
+        opp_tgt0_l: Optional[torch.Tensor] = ctx.get("opp_tgt0_l")
+        tgt_p = F.softmax(opp_tgt0_l[0].float(), dim=-1).cpu().numpy() if opp_tgt0_l is not None else None
+
+        if not op_is_hold:
+            first_t = int(op_ar_sig[0][0])
+            p0 = float(tgt_p[first_t]) if (tgt_p is not None and first_t >= 0) else 1.0
+            raw_acts.append(opp_orders)
+            raw_sigs.append(op_ar_sig)
+            raw_w.append(max(1e-6, g * p0))
+        else:
+            first_t = -1
+            raw_acts.append([])
+            raw_sigs.append(())
+            raw_w.append(max(1e-6, 1.0 - g))
+
+        if self.root_op_k > 1 and tgt_p is not None and ctx.get("opp_h_cls") is not None:
+            leg = np.flatnonzero(opp_enc.legal_targets)
+            if leg.size > 0:
+                order = leg[np.argsort(-tgt_p[leg])]
+                net = ctx["net"]
+                k_max = int(ctx["k_max"])
+                added = 0
+                need_alts = self.root_op_k - (0 if op_is_hold else 1)
+                for t_idx in order:
+                    if added >= need_alts:
+                        break
+                    ti = int(t_idx)
+                    if ti == first_t:
+                        continue
+                    pt = float(tgt_p[ti])
+                    if pt < self.min_opp_branch_prob:
+                        break
+                    s_alt, _, _, _ = self._decode_ar_suborders(
+                        opp_enc,
+                        ctx["opp_h_cls"],
+                        ctx["opp_h_ent"],
+                        ctx["opp_tok8"],
+                        ctx["opp_batch"],
+                        k_max=k_max,
+                        force_first_target=ti,
+                        model=net,
+                    )
+                    o_alt = _decode_suborders_to_orders(sim, opp_enc, s_alt)
+                    if o_alt:
+                        raw_acts.append(o_alt)
+                        raw_sigs.append(self._action_sig(opp_enc, o_alt, mp))
+                        raw_w.append(max(1e-6, g * pt))
+                        added += 1
+
+        # Deduplicate by canonical action signature, summing probabilities
+        by_sig: Dict[Tuple[Any, ...], int] = {}
+        out_acts: List[List[Order]] = []
+        out_w: List[float] = []
+        for act, sig, w in zip(raw_acts, raw_sigs, raw_w):
+            idx = by_sig.get(sig)
+            w_f = max(1e-6, float(w))
+            if idx is None:
+                by_sig[sig] = len(out_acts)
+                out_acts.append(act)
+                out_w.append(w_f)
+            else:
+                out_w[idx] += w_f
+        arr = np.asarray(out_w, dtype=np.float64)
+        if self.prior_temp != 1.0:
+            lp = np.log(np.maximum(arr, 1e-12)) / self.prior_temp
+            arr = np.exp(lp - lp.max())
+        s = float(arr.sum())
+        arr = (arr / s) if s > 0.0 else np.full(len(out_acts), 1.0 / max(1, len(out_acts)), dtype=np.float64)
+        return out_acts, arr
+
+    def _rollout_step_policy(
+        self,
+        sims: List[GalconSim],
+        ts: List[float],
+        player: int,
+        mirrors: Tuple[Tuple[bool, bool], Tuple[bool, bool]],
+        net: GalconGen8Transformer,
+        need_actions: bool,
+    ) -> Tuple[List[float], List[List[Order]], List[List[Order]]]:
+        """Score our value and (optionally) decode greedy multi-order policy for both seats in ONE encode."""
+        B = len(sims)
+        if B == 0:
+            return [], [], []
+        opp = 2 if player == 1 else 1
+        g11_mf = self._glob11_max_fleets()
+
+        if not need_actions:
+            encs = [
+                extract_gen8_state(ws, player, mirror_x=mirrors[0][0], mirror_y=mirrors[0][1], glob11_max_fleets=g11_mf)
+                for ws in sims
+            ]
+            b = stack_gen8_encoded(encs, self.device)
+            t8, g8, pr = augment_gen8_batch(
+                b["tok"], b["coords"], b["ftgt"], b["glob"],
+                b["tok_mask"], b["planet_mask"], b["raw_ships"],
+                b["raw_x"], b["raw_y"], b["raw_p_rad"],
+                b["raw_p_ships"], b["raw_p_own_sign"],
+                b["map_diag"], b["fleet_speed"],
+                fp16_surplus_cmp=self.use_v2_norm,
+            )
+            h_cls, h_ent = self.main_model.encode(t8, pr, g8, b["tok_mask"])
+            v_my = self.main_model.decode_value_only(
+                h_cls, h_ent, b["tok_mask"], wdl_temp=self.wdl_temp
+            ).float().cpu().numpy()
+            vals = [
+                (self.val_weight_open if ts[i] < GEN8_OPENING_SWAP_T else self.val_weight) * float(v_my[i])
+                + (1.0 - (self.val_weight_open if ts[i] < GEN8_OPENING_SWAP_T else self.val_weight))
+                * float(eval_heuristic(sims[i], player, self.heur_horizon))
+                for i in range(B)
+            ]
+            return vals, [], []
+
+        encs = [
+            extract_gen8_state(ws, player, mirror_x=mirrors[0][0], mirror_y=mirrors[0][1], glob11_max_fleets=g11_mf)
+            for ws in sims
+        ] + [
+            extract_gen8_state(ws, opp, mirror_x=mirrors[1][0], mirror_y=mirrors[1][1], glob11_max_fleets=g11_mf)
+            for ws in sims
+        ]
+        b = stack_gen8_encoded(encs, self.device)
+        t8, g8, pr = augment_gen8_batch(
+            b["tok"], b["coords"], b["ftgt"], b["glob"],
+            b["tok_mask"], b["planet_mask"], b["raw_ships"],
+            b["raw_x"], b["raw_y"], b["raw_p_rad"],
+            b["raw_p_ships"], b["raw_p_own_sign"],
+            b["map_diag"], b["fleet_speed"],
+            fp16_surplus_cmp=self.use_v2_norm,
+        )
+        h_cls, h_ent = net.encode(t8, pr, g8, b["tok_mask"])
+        if net is self.main_model:
+            v_my = self.main_model.decode_value_only(
+                h_cls[:B], h_ent[:B], b["tok_mask"][:B], wdl_temp=self.wdl_temp
+            ).float().cpu().numpy()
+        else:
+            hc_v, he_v = self.main_model.encode(t8[:B], pr[:B], g8[:B], b["tok_mask"][:B])
+            v_my = self.main_model.decode_value_only(
+                hc_v, he_v, b["tok_mask"][:B], wdl_temp=self.wdl_temp
+            ).float().cpu().numpy()
+
+        vals = [
+            (self.val_weight_open if ts[i] < GEN8_OPENING_SWAP_T else self.val_weight) * float(v_my[i])
+            + (1.0 - (self.val_weight_open if ts[i] < GEN8_OPENING_SWAP_T else self.val_weight))
+            * float(eval_heuristic(sims[i], player, self.heur_horizon))
+            for i in range(B)
+        ]
+
+        my_acts: List[List[Order]] = []
+        op_acts: List[List[Order]] = []
+        for i in range(B):
+            k_max = self.opening_k_max if ts[i] < self.opening_swap_t else self.midgame_k_max
+            for row_idx, out_list in ((i, my_acts), (B + i, op_acts)):
+                e_r = encs[row_idx]
+                if not e_r.planet_ids or not np.any(e_r.legal_targets):
+                    out_list.append([])
+                    continue
+                sub_b = {k: (v[row_idx : row_idx + 1] if isinstance(v, torch.Tensor) else v) for k, v in b.items()}
+                subs, _, _, _ = self._decode_ar_suborders(
+                    e_r, h_cls[row_idx : row_idx + 1], h_ent[row_idx : row_idx + 1], t8[row_idx : row_idx + 1],
+                    sub_b, k_max=k_max, model=net,
+                )
+                out_list.append(_decode_suborders_to_orders(sims[i], e_r, subs) if subs else [])
+        return vals, my_acts, op_acts
+
+    @torch.inference_mode()
+    def act(self, sim: GalconSim, player: int) -> List[Order]:
+        early, ctx = self._search_root(sim, player)
+        if ctx is None:
+            return early if early is not None else []
+
+        match_t = float(ctx["match_t"])
+        enc: EncodedGen8State = ctx["enc"]
+        mx, my = bool(ctx["mx"]), bool(ctx["my"])
+        ar_orders: List[Order] = ctx["ar_orders"]
+        ordered: List[Tuple[List[Order], float]] = ctx["ordered"]
+        opp_orders: List[Order] = ctx["opp_orders"]
+        opp = 2 if player == 1 else 1
+        mp = max(1, len(enc.planet_ids))
+        net: GalconGen8Transformer = ctx["net"]
+
+        # Stage 1: exact Search v3 1-ply screen over all root candidates
+        horizon1 = self.rollout_horizon_open if match_t < self.opening_swap_t else self.rollout_horizon_mid
+        vw1 = self.val_weight_open if match_t < GEN8_OPENING_SWAP_T else self.val_weight
+        sims_1: List[Tuple[int, GalconSim]] = []
+        for ci, (ords, _) in enumerate(ordered):
+            wsim = sim.clone()
+            wsim.step({player: ords, opp: opp_orders})
+            for _ in range(max(0, horizon1 - 1)):
+                if wsim.done or wsim.tick >= wsim.max_ticks:
+                    break
+                wsim.step({})
+            sims_1.append((ci, wsim))
+        v1_by_ci = self._eval_leaves_batch(sims_1, player, mx, my, vw1)
+        s1_by_ci = {ci: v1_by_ci[ci] + self.prior_weight * ordered[ci][1] for ci in range(len(ordered))}
+        ranked = sorted(range(len(ordered)), key=lambda ci: -s1_by_ci[ci])
+        v1_vals = [v1_by_ci[ci] for ci in range(len(ordered))]
+        if min(v1_vals) > self.decided_value or max(v1_vals) < -self.decided_value:
+            self.last_stats = {"mode": "beam", "stage2": False, "pick": 0}
+            return ar_orders
+        if ranked[0] == 0 and len(ranked) >= 2 and (s1_by_ci[0] - s1_by_ci[ranked[1]]) >= self.early_stop_margin:
+            self.last_stats = {"mode": "beam", "stage2": False, "pick": 0}
+            return ar_orders
+
+        # Select top-K beam candidates (always retaining slot 0 = ar_orders)
+        beam_cis: List[int] = [0]
+        for ci in ranked:
+            if ci not in beam_cis:
+                beam_cis.append(ci)
+            if len(beam_cis) >= self.beam_k:
+                break
+
+        # Build symmetric opponent root replies (1 or 2 when uncertain)
+        op_acts, op_P = self._build_root_opp_actions(sim, ctx, mp)
+        op_acts = op_acts[: self.root_op_k]
+        op_P = op_P[: len(op_acts)]
+        op_P = op_P / max(1e-12, float(op_P.sum()))
+
+        mirrors = ((mx, my), self._get_mirror(sim, opp))
+        tail = self.tail_ticks or (board_step_ticks(sim.width, sim.height, sim.fleet_speed, sim.tick_dt) + 2)
+        schedule = list(self.react_steps) + [tail]
+        dt = float(sim.tick_dt)
+
+        # Stage 2: matched-horizon progressive 4-ply reactive rollout
+        K, O = len(beam_cis), len(op_acts)
+        B = K * O
+        sims_beam = [sim.clone() for _ in range(B)]
+        cur_my: List[List[Order]] = [list(ordered[beam_cis[ci_idx]][0]) for ci_idx in range(K) for _ in range(O)]
+        cur_op: List[List[Order]] = [list(op_acts[b_idx]) for _ in range(K) for b_idx in range(O)]
+        cur_t = [match_t] * B
+        done_flags = [False] * B
+        active_cands = list(range(K))
+        term_vals = [0.0] * B
+        traj_vals: List[List[float]] = [[] for _ in range(B)]
+
+        def _cand_agg(ci_idx: int) -> float:
+            opp_vs: List[float] = []
+            for b_idx in range(O):
+                tr = traj_vals[ci_idx * O + b_idx]
+                v_fin = tr[-1]
+                if len(tr) > 1 and self.mid_weight > 0.0:
+                    v_mid = float(sum(tr[:-1]) / len(tr[:-1]))
+                    v_path = (1.0 - self.mid_weight) * v_fin + self.mid_weight * v_mid
+                else:
+                    v_path = v_fin
+                opp_vs.append(v_path)
+            if O == 1:
+                v_cand = opp_vs[0]
+            else:
+                v_exp = float(sum(float(op_P[b]) * opp_vs[b] for b in range(O)))
+                v_min = float(min(opp_vs))
+                v_cand = (1.0 - self.opp_worst_weight) * v_exp + self.opp_worst_weight * v_min
+            return v_cand + self.prior_weight * ordered[beam_cis[ci_idx]][1]
+
+        for s_idx, step in enumerate(schedule):
+            is_last = s_idx == len(schedule) - 1
+            active_beams = [ci_idx * O + b_idx for ci_idx in active_cands for b_idx in range(O)]
+            for i in active_beams:
+                if done_flags[i]:
+                    continue
+                ws = sims_beam[i]
+                ws.step({player: cur_my[i], opp: cur_op[i]})
+                for _ in range(max(0, step - 1)):
+                    if ws.done or ws.tick >= ws.max_ticks:
+                        break
+                    ws.step({})
+                cur_t[i] += step * dt
+                if ws.done:
+                    done_flags[i] = True
+                    win = int(ws.winner())
+                    term_vals[i] = 2.0 if win == player else (0.0 if win == 0 else -2.0)
+
+            eval_idxs = [i for i in active_beams if not done_flags[i]]
+            if eval_idxs:
+                vals, next_my, next_op = self._rollout_step_policy(
+                    [sims_beam[i] for i in eval_idxs],
+                    [cur_t[i] for i in eval_idxs],
+                    player,
+                    mirrors,
+                    net,
+                    need_actions=not is_last,
+                )
+                for j, i in enumerate(eval_idxs):
+                    traj_vals[i].append(vals[j])
+                    if not is_last:
+                        cur_my[i] = next_my[j]
+                        cur_op[i] = next_op[j]
+            for i in active_beams:
+                if done_flags[i]:
+                    traj_vals[i].append(term_vals[i])
+
+            if (
+                not is_last
+                and self.prune_after > 0
+                and (s_idx + 1) == self.prune_after
+                and len(active_cands) > self.prune_k
+            ):
+                ranked_c = sorted(active_cands, key=lambda c_i: -_cand_agg(c_i))
+                kept = [0]
+                for c_i in ranked_c:
+                    if c_i not in kept:
+                        kept.append(c_i)
+                    if len(kept) >= self.prune_k:
+                        break
+                active_cands = kept
+
+        scores_map = {c_i: _cand_agg(c_i) for c_i in active_cands}
+        best_c = max(active_cands, key=lambda c_i: scores_map[c_i])
+        pick_ci = 0
+        if best_c != 0 and (scores_map[best_c] - scores_map[0]) >= self.override_margin:
+            pick_ci = beam_cis[best_c]
+        self.last_stats = {
+            "mode": "beam",
+            "stage2": True,
+            "beam_k": K,
+            "finalists": len(active_cands),
+            "root_op_acts": O,
+            "horizon_ticks": sum(schedule),
+            "pick": pick_ci,
+            "scores": [scores_map.get(i, float("-inf")) for i in range(K)],
+        }
+        return ordered[pick_ci][0] if pick_ci != 0 else ar_orders

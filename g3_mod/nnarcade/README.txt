@@ -5,13 +5,13 @@ Standalone Pure-VEX Neural Nets (no external bridge required):
 - WAFFLENN CE1B   : WaffleNN ce1b (expert iteration, TF=73/GF=33, D=96, 2L, 322K; ~2233 Elo on 20p, 3012 Elo on 48p).
 - GALCONZERO PURE : GalconZero v0.7.4 (iter 78,400) 0-sim raw policy (~2-4 ms/move; ~2214 Elo on 20p).
 - GALCONZERO K4   : GalconZero v0.7.4 1-tick K=4 value-head reranker + opp reply (~6-14 ms/move).
-- GALCONZERO 50MS : GalconZero v0.7.4 14-sim Sampled Gumbel MCTS (K=4, m=4, c_scale=0.5, ~23-43 ms/move; ~2297 Elo on 20p).
+- GALCONZERO 50MS : GalconZero v0.7.4 14-sim Sampled Gumbel MCTS (K=4, m=4, c_scale=0.5, ~35-49 ms/move; ~2308 Elo on 20p).
 - GEN 8.6 S4 PURE : AClaybrook Gen 8.6 Soup4 Pure (92bbc26, 4L/128d 1.05M, <=32 planets, ~20-40 ms/move; ~2158 Elo on 20p; plays best with COST MAX = 35 / CLASSIC = ON).
-- HYDRA 8.7D PURE : AClaybrook Gen 8.7d Soup3 Pure / Hydra (7ceeeb0, 6L/128d 1.38M, <=32 planets, ~25-54 ms/move; ~2278 Elo on 20p; plays best with COST MAX = 35 / CLASSIC = ON).
+- HYDRA 8.7D PURE : AClaybrook Gen 8.7d Soup3 Pure / Hydra (7ceeeb0, 6L/128d 1.38M, <=32 planets, ~25-54 ms/move; ~2259 Elo on 20p; plays best with COST MAX = 35 / CLASSIC = ON).
 
 Classic & Optional SQLite Bridge Bots (run g3_mod/start_bridge.ps1):
 - WAFFLE, SPARKY, SPARKY+ (classic heuristics)
-- GZ BRIDGE (external Python/C++ GalconZero MCTS), HIVEMIND, ARENA BOT (any galcon-bot-arena bot)
+- GZ BRIDGE (external Python/C++ GalconZero MCTS), HIVEMIND, ARENA BOT (any galcon-bot-arena bot, including hydra_beam [2447 Elo on 20p / 2768 Elo on 26p])
 
 --- Original Upstream nnarcade Notes ---
 

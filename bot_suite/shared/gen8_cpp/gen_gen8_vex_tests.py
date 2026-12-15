@@ -187,12 +187,15 @@ def _gen_family(
     pure_bot_name: str,
     search_bot_name: str,
     mcts_bot_name: str | None,
+    beam_bot_name: str | None = None,
     pure_pkg: str,
     search_pkg: str,
     mcts_pkg: str | None,
+    beam_pkg: str | None = None,
     pure_out: Path,
     search_out: Path,
     mcts_out: Path | None,
+    beam_out: Path | None = None,
     mid_k: int,
 ) -> None:
     planets = generate_galcon_map(seed=42, num_planets=20, width=542.0, height=361.0, symmetric=True, neutral_ships_max=35)
@@ -280,6 +283,37 @@ def _gen_family(
         mcts_out.write_text("\n".join(mtests), encoding="utf-8")
         print(f"Wrote {mcts_out}")
 
+    # 4. Progressive 4-Ply Reactive Beam Search tests (Hydra Beam)
+    if beam_bot_name and beam_pkg and beam_out:
+        py_beam = make_bot(beam_bot_name)
+        opp4 = make_bot("waffle")
+        sim_b = GalconSim(copy.deepcopy(planets), [], width=542.0, height=361.0, max_ticks=240, allow_redirect=True)
+        py_beam.reset()
+        btests: List[str] = [
+            f"package {beam_pkg}",
+            "",
+            f'import "{pure_pkg}"',
+            "",
+            f"// Auto-generated Python -> pure-VEX parity tests for AClaybrook {gen_label} Beam Search.",
+            "",
+        ]
+        btests.append(_capture_search_snapshot(sim_b, py_beam, 1, "tick0_delegate_pure", True, pure_pkg, "ActBeam"))
+        btests.append("")
+        for _ in range(10):
+            sim_b.step({1: py_beam.act(sim_b, 1), 2: opp4.act(sim_b, 2)})
+        btests.append(_capture_search_snapshot(sim_b, py_beam, 1, "tick10_beam_20p", False, pure_pkg, "ActBeam"))
+        btests.append("")
+        # Native beam search on 26p (no v3 fallback!)
+        pl26 = generate_galcon_map(seed=43, num_planets=26, width=618.0, height=412.0, symmetric=True, neutral_ships_max=45)
+        sim_26b = GalconSim(copy.deepcopy(pl26), [], width=618.0, height=412.0, max_ticks=240, allow_redirect=True)
+        py_beam.reset()
+        for _ in range(10):
+            sim_26b.step({1: py_beam.act(sim_26b, 1), 2: opp4.act(sim_26b, 2)})
+        btests.append(_capture_search_snapshot(sim_26b, py_beam, 1, "tick10_beam_26p", False, pure_pkg, "ActBeam"))
+        btests.append("")
+        beam_out.write_text("\n".join(btests), encoding="utf-8")
+        print(f"Wrote {beam_out}")
+
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="Generate PyTorch -> pure-VEX parity tests for AClaybrook Gen 8 families")
@@ -338,12 +372,15 @@ def main() -> None:
             pure_bot_name="gen8_7d_soup3_pure",
             search_bot_name="gen8_7d_soup3_search",
             mcts_bot_name="gen8_7d_soup3_mcts",
+            beam_bot_name="gen8_7d_soup3_beam",
             pure_pkg="gen87dsoup3",
             search_pkg="gen87dsoup3search",
             mcts_pkg="gen87dsoup3mcts",
+            beam_pkg="gen87dsoup3beam",
             pure_out=repo / "bot_suite" / "aclaybrook_gen8_7d_soup3_pure" / "vex" / "gen87dsoup3_test.vex",
             search_out=repo / "bot_suite" / "aclaybrook_gen8_7d_soup3_search_v3" / "vex" / "gen87dsoup3search_test.vex",
             mcts_out=repo / "bot_suite" / "aclaybrook_gen8_7d_soup3_mcts_v4" / "vex" / "gen87dsoup3mcts_test.vex",
+            beam_out=repo / "bot_suite" / "aclaybrook_gen8_7d_soup3_beam" / "vex" / "gen87dsoup3beam_test.vex",
             mid_k=3,
         ),
     ]

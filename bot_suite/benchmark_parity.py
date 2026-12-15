@@ -58,6 +58,7 @@ ALL_BOTS = [
     "aclaybrook_gen8_7d_soup3_pure",
     "aclaybrook_gen8_7d_soup3_search_v3",
     "aclaybrook_gen8_7d_soup3_mcts_v4",
+    "aclaybrook_gen8_7d_soup3_beam",
 ]
 
 ACLAYBROOK_SPECS = [
@@ -72,6 +73,7 @@ ACLAYBROOK_SPECS = [
     ("aclaybrook_gen8_7d_soup3_pure", "8.7d_soup3", "pure", "gen87dsoup3"),
     ("aclaybrook_gen8_7d_soup3_search_v3", "8.7d_soup3", "search", "gen87dsoup3search"),
     ("aclaybrook_gen8_7d_soup3_mcts_v4", "8.7d_soup3", "mcts", "gen87dsoup3mcts"),
+    ("aclaybrook_gen8_7d_soup3_beam", "8.7d_soup3", "beam", "gen87dsoup3beam"),
 ]
 
 
@@ -294,6 +296,7 @@ class Gen8CppAdapter:
             ("8.7d_soup3", "pure"): "aclaybrook_gen8_7d_soup3_pure",
             ("8.7d_soup3", "search"): "aclaybrook_gen8_7d_soup3_search_v3",
             ("8.7d_soup3", "mcts"): "aclaybrook_gen8_7d_soup3_mcts_v4",
+            ("8.7d_soup3", "beam"): "aclaybrook_gen8_7d_soup3_beam",
         }
         bot_dir = bot_dir_map[(self.generation, mode)]
         cpp_dir = SUITE_DIR / bot_dir / "cpp"
@@ -340,6 +343,8 @@ class Gen8CppAdapter:
         self.lib.gen8_search_act.restype = ctypes.c_int
         self.lib.gen8_mcts_act.argtypes = search_argtypes
         self.lib.gen8_mcts_act.restype = ctypes.c_int
+        self.lib.gen8_beam_act.argtypes = search_argtypes
+        self.lib.gen8_beam_act.restype = ctypes.c_int
 
         weights_map = {
             "8.5": "gen8_weights.bin",
@@ -387,7 +392,7 @@ class Gen8CppAdapter:
         os_ = np.zeros(mo, dtype=np.int32)
         od = np.zeros(mo, dtype=np.int32)
         op = np.zeros(mo, dtype=np.int32)
-        if self.mode in ("search", "mcts"):
+        if self.mode in ("search", "mcts", "beam"):
             ucnts, uxs, uys, uhxs, uhys = [], [], [], [], []
             for f in fl:
                 if f.units and f.unit_headings and len(f.units) == len(f.unit_headings):
@@ -402,7 +407,12 @@ class Gen8CppAdapter:
             uy = np.array(uys, dtype=np.float64) if tot_u else np.zeros(1, dtype=np.float64)
             uhx = np.array(uhxs, dtype=np.float64) if tot_u else np.zeros(1, dtype=np.float64)
             uhy = np.array(uhys, dtype=np.float64) if tot_u else np.zeros(1, dtype=np.float64)
-            act_fn = self.lib.gen8_mcts_act if self.mode == "mcts" else self.lib.gen8_search_act
+            if self.mode == "beam":
+                act_fn = self.lib.gen8_beam_act
+            elif self.mode == "mcts":
+                act_fn = self.lib.gen8_mcts_act
+            else:
+                act_fn = self.lib.gen8_search_act
             n = act_fn(
                 self.handle,
                 np_c, p_id.ctypes.data_as(p_i32), p_ow.ctypes.data_as(p_i32), p_sh.ctypes.data_as(p_f64),
@@ -459,12 +469,14 @@ def _run_gen8_vex_tests(vexigo: Path, pkg: str = "gen8") -> Tuple[bool, str]:
                 shutil.copytree(SUITE_DIR / "aclaybrook_gen8_6_soup4_search_v3" / "vex", tmp_dir / "gen86soup4search")
             if pkg == "gen86soup4mcts":
                 shutil.copytree(SUITE_DIR / "aclaybrook_gen8_6_soup4_mcts_v4" / "vex", tmp_dir / "gen86soup4mcts")
-        elif pkg in ("gen87dsoup3", "gen87dsoup3search", "gen87dsoup3mcts"):
+        elif pkg in ("gen87dsoup3", "gen87dsoup3search", "gen87dsoup3mcts", "gen87dsoup3beam"):
             shutil.copytree(SUITE_DIR / "aclaybrook_gen8_7d_soup3_pure" / "vex", tmp_dir / "gen87dsoup3")
-            if pkg in ("gen87dsoup3search", "gen87dsoup3mcts"):
+            if pkg in ("gen87dsoup3search", "gen87dsoup3mcts", "gen87dsoup3beam"):
                 shutil.copytree(SUITE_DIR / "aclaybrook_gen8_7d_soup3_search_v3" / "vex", tmp_dir / "gen87dsoup3search")
             if pkg == "gen87dsoup3mcts":
                 shutil.copytree(SUITE_DIR / "aclaybrook_gen8_7d_soup3_mcts_v4" / "vex", tmp_dir / "gen87dsoup3mcts")
+            if pkg == "gen87dsoup3beam":
+                shutil.copytree(SUITE_DIR / "aclaybrook_gen8_7d_soup3_beam" / "vex", tmp_dir / "gen87dsoup3beam")
         else:
             shutil.copytree(SUITE_DIR / "aclaybrook_gen8_6_pure" / "vex", tmp_dir / "gen86")
             if pkg in ("gen86search", "gen86mcts"):
@@ -478,7 +490,7 @@ def _run_gen8_vex_tests(vexigo: Path, pkg: str = "gen8") -> Tuple[bool, str]:
             cmd = [str(vexigo), "test", win_path]
         proc = subprocess.run(cmd, capture_output=True, text=True)
         out = proc.stdout + "\n" + proc.stderr
-        pass_lines = [ln.strip() for ln in out.splitlines() if ln.strip().startswith("PASS:") or "parity " in ln or "ActSearch " in ln or "ActMCTS " in ln]
+        pass_lines = [ln.strip() for ln in out.splitlines() if ln.strip().startswith("PASS:") or "parity " in ln or "ActSearch " in ln or "ActMCTS " in ln or "ActBeam " in ln]
         detail = pass_lines[-1] if pass_lines else f"rc={proc.returncode}"
         return proc.returncode == 0, detail
     finally:
@@ -733,7 +745,7 @@ def run_parity(states: List[GalconSim], only_bots: Optional[set[str]] = None) ->
             cpp_g = Gen8CppAdapter(mode=gmode, generation=ggen)
             py_g.reset()
             cpp_g.reset()
-            sample_st = states[::2][:12] if gmode in ("search", "mcts") else states[::2]
+            sample_st = states[::2][:12] if gmode in ("search", "mcts", "beam") else states[::2]
             matches = 0
             total = 0
             for st in sample_st:
@@ -793,7 +805,7 @@ def run_latency(states: List[GalconSim], only_bots: Optional[set[str]] = None) -
         cpp_g = Gen8CppAdapter(mode=gmode, generation=ggen)
         py_g.reset()
         cpp_g.reset()
-        sample_st = states[::2][:10] if gmode in ("search", "mcts") else states
+        sample_st = states[::2][:10] if gmode in ("search", "mcts", "beam") else states
         py_g.act(sample_st[0], 1)
         cpp_g.act(sample_st[0], 1)
         t_py, t_cpp = [], []

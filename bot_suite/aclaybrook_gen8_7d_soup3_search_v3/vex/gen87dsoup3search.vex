@@ -1154,6 +1154,18 @@ func tacticalRedirectCand(
 	return out
 }
 
+func SigmoidF(x float) float {
+	return sigmoidF(x)
+}
+
+func OrdersToSuborders(enc gen87dsoup3.EncState, ords []gen87dsoup3.Order, kMax int) []gen87dsoup3.Suborder {
+	return ordersToSuborders(enc, ords, kMax)
+}
+
+func SimFleetTgtIds(s SimState) []int {
+	return simFleetTgtIds(s)
+}
+
 type SearchRootCtx struct {
 	Early       bool
 	EarlyOrders []gen87dsoup3.Order
@@ -1162,6 +1174,14 @@ type SearchRootCtx struct {
 	OrdRels     []float
 	OppOrders   []gen87dsoup3.Order
 	MatchT      float
+	KMax        int
+	MP          int
+	HasOppCtx   bool
+	OppEnc      gen87dsoup3.EncState
+	OppAug      gen87dsoup3.AugState
+	OppTrunk    gen87dsoup3.EncodedTrunk
+	OppGate0    float
+	OppTgt0     []float
 }
 
 func BuildSearchRoot(
@@ -1378,9 +1398,69 @@ func BuildSearchRoot(
 	if player == 2 {
 		opp = 1
 	}
-	rootSim := NewSim(pId, pOwn, pSh, pX, pY, pPr, pRad, fId, fOwn, fSh, fX, fY, fTgtId, fRad, w, h, speed, tick, tickDt, maxTicks, allowRedir)
-	oppOrders := DecodePolicy(rootSim, opp, omx, omy)
-	return SearchRootCtx{Early: false, ArOrders: arOrders, OrdCands: ordCands, OrdRels: ordRels, OppOrders: oppOrders, MatchT: matchT}
+	oppOrders := make([]gen87dsoup3.Order, 0)
+	hasOppCtx := false
+	var oppEnc gen87dsoup3.EncState
+	var oppAug gen87dsoup3.AugState
+	var oppTrunk gen87dsoup3.EncodedTrunk
+	oppGate0 := 0.0
+	oppTgt0 := make([]float, 0)
+
+	oppAlive := false
+	for i := 0; i < len(pOwn); i++ {
+		if pOwn[i] == opp {
+			oppAlive = true
+			break
+		}
+	}
+	if !oppAlive {
+		for f := 0; f < len(fOwn); f++ {
+			if fOwn[f] == opp {
+				oppAlive = true
+				break
+			}
+		}
+	}
+	if oppAlive {
+		oppEnc = gen87dsoup3.ExtractGen7(
+			pId, pOwn, pSh, pX, pY, pPr, pRad,
+			fId, fOwn, fSh, fX, fY, fTgtId, fRad,
+			w, h, speed, tick, tickDt, maxTicks,
+			opp, allowRedir, omx, omy, 0,
+		)
+		oLt := false
+		for i := 0; i < oppEnc.P; i++ {
+			if oppEnc.LegalTgt[i] != 0 {
+				oLt = true
+				break
+			}
+		}
+		if oppEnc.P > 0 && oLt {
+			oppAug = gen87dsoup3.AugmentGen8(oppEnc)
+			oppTrunk = gen87dsoup3.Encode(oppAug)
+			oppDec := gen87dsoup3.DecodeAR(oppEnc, oppAug, oppTrunk, kMax, -1)
+			oppGate0 = oppDec.FirstGateLogit
+			oppTgt0 = oppDec.FirstTgtLogits
+			oppOrders = gen87dsoup3.SubordersToOrders(oppEnc, oppDec.Suborders, fId, fOwn, fTgtId)
+			hasOppCtx = true
+		}
+	}
+	return SearchRootCtx{
+		Early:     false,
+		ArOrders:  arOrders,
+		OrdCands:  ordCands,
+		OrdRels:   ordRels,
+		OppOrders: oppOrders,
+		MatchT:    matchT,
+		KMax:      kMax,
+		MP:        P,
+		HasOppCtx: hasOppCtx,
+		OppEnc:    oppEnc,
+		OppAug:    oppAug,
+		OppTrunk:  oppTrunk,
+		OppGate0:  oppGate0,
+		OppTgt0:   oppTgt0,
+	}
 }
 
 func ActSearch(

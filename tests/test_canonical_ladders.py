@@ -149,8 +149,19 @@ def test_curate_benchmark_rungs_deduplicates_all_canonical_ladders():
         if canon.sim_config.get("allow_redirect", False):
             raw_ids = {r.player_id for r in canon.bot_rungs}
             raw_ckpt_ids = {r.player_id for r in canon.checkpoint_rungs}
-            for gz_id in ("gz_0.7.4_pure", "gz_0.7.4_50ms", "gz_0.7.4_mcts50"):
+            for gz_id in (
+                "gz_0.7.3c_pure",
+                "gz_0.7.3c_50ms",
+                "gz_0.7.3c_mcts50",
+                "gz_0.7.4_pure",
+                "gz_0.7.4_50ms",
+                "gz_0.7.4_mcts50",
+                "gz_0.7.4h_pure",
+                "gz_0.7.4h_50ms",
+                "gz_0.7.4h_mcts50",
+            ):
                 assert f"bot:{gz_id}" in raw_ids, f"bot:{gz_id} missing from {lpath.name}"
+            for gz_id in ("gz_0.7.4_pure", "gz_0.7.4_50ms", "gz_0.7.4_mcts50"):
                 assert gz_id in raw_ckpt_ids, f"checkpoint {gz_id} missing from {lpath.name}"
             assert "gz_0.7.4_mcts50" in ids
             assert "bot:gz_0.7.4_mcts50" not in ids
@@ -167,7 +178,7 @@ def test_curate_benchmark_rungs_deduplicates_all_canonical_ladders():
             if "bot:wafflenn_av1_s5" in raw_ids:
                 assert "bot:wafflenn_av1_s5" in ids
             if int(canon.sim_config.get("num_planets", 0)) <= 32:
-                # All 11 static Gen 8.5, Gen 8.6, Gen 8.6 Soup4, and Gen 8.7d Soup3 (Hydra) bots must be
+                # All 12 static Gen 8.5, Gen 8.6, Gen 8.6 Soup4, and Gen 8.7d Soup3 (Hydra + Beam) bots must be
                 # calibrated on <=32p redirect ladders, with no legacy unversioned bot:gen8_pure / bot:gen8_search entries.
                 assert "bot:gen8_pure" not in raw_ids
                 assert "bot:gen8_search" not in raw_ids
@@ -183,11 +194,12 @@ def test_curate_benchmark_rungs_deduplicates_all_canonical_ladders():
                     "bot:gen8_7d_soup3_pure",
                     "bot:gen8_7d_soup3_search",
                     "bot:gen8_7d_soup3_mcts",
+                    "bot:gen8_7d_soup3_beam",
                 ):
                     assert expected_id in raw_ids, f"{expected_id} missing from {lpath.name}"
                 assert "bot:gen8_5_search" in ids
                 assert "bot:gen8_6_soup4_mcts" in ids
-                assert "bot:gen8_7d_soup3_mcts" in ids
+                assert "bot:gen8_7d_soup3_beam" in ids
                 assert "bot:gen8_5_pure" not in ids
                 assert "bot:gen8_6_pure" not in ids
                 assert "bot:gen8_6_search" not in ids
@@ -196,6 +208,7 @@ def test_curate_benchmark_rungs_deduplicates_all_canonical_ladders():
                 assert "bot:gen8_6_soup4_search" not in ids
                 assert "bot:gen8_7d_soup3_pure" not in ids
                 assert "bot:gen8_7d_soup3_search" not in ids
+                assert "bot:gen8_7d_soup3_mcts" not in ids
         assert "bot:wafflenn_main" not in ids
         assert "bot:wafflenn_tun2" not in ids
         assert "bot:wafflenn_ns1" not in ids

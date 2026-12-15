@@ -1,0 +1,788 @@
+package gen87dsoup3beam
+
+import (
+	"galcon"
+	"gen87dsoup3"
+	"gen87dsoup3search"
+)
+
+// Pure-VEX implementation of AClaybrook's Gen 8.7d Soup3 Hydra Beam Search (`GalconGen8BeamSearchAgent`,
+// `AClaybrook/galcon@f76fa7f`): Matched-Horizon Progressive 4-Ply Reactive Beam Search
+// (Stage 1 exact Search v3 1-ply screen -> top beam_k=4 -> root_op_k=2 symmetric opponent
+// branching -> react_steps=(2,2,2,2) + board-aware tail (board_step_ticks+2) -> prune 4->2
+// after ply 2 -> override_margin=0.025; runs natively across all <=32p boards).
+
+const BEAM_K = 4
+const PRUNE_AFTER = 2
+const PRUNE_K = 2
+const ROOT_OP_K = 2
+const MIN_OPP_BRANCH_PROB = 0.22
+const OPP_WORST_WEIGHT = 0.25
+const MID_WEIGHT = 0.25
+const BEAM_OVERRIDE_MARGIN = 0.025
+const BEAM_EARLY_STOP_MARGIN = 0.25
+const BEAM_DECIDED_VALUE = 0.92
+const MAX_SUBORDERS = 3
+
+const STEP_REF_CROSS = 57.7
+const STEP_PER_EXTRA = 8.3
+
+func BoardStepTicks(w, h, speed, tickDt float) int {
+	denom := speed * tickDt
+	if denom < 1e-6 {
+		denom = 1e-6
+	}
+	cross := sqrt(w*w+h*h) / denom
+	st := int(floor(4.0 + (cross-STEP_REF_CROSS)/STEP_PER_EXTRA + 0.5))
+	if st < 3 {
+		st = 3
+	} else if st > 8 {
+		st = 8
+	}
+	return st
+}
+
+// Canonical slot-level action signature matching upstream `_Action.sig()` (string-encoded for VEX).
+func actionSigStr(enc gen87dsoup3.EncState, ords []gen87dsoup3.Order, mp int) (string, int) {
+	if len(ords) == 0 {
+		return "", -1
+	}
+	fc := enc.F
+	if fc > gen87dsoup3.MAX_F {
+		fc = gen87dsoup3.MAX_F
+	}
+	lim := mp + fc
+	if lim > enc.T {
+		lim = enc.T
+	}
+	subs := gen87dsoup3search.OrdersToSuborders(enc, ords, MAX_SUBORDERS)
+	nSub := len(subs)
+	if nSub > MAX_SUBORDERS {
+		nSub = MAX_SUBORDERS
+	}
+	sig := ""
+	firstT := -1
+	partCnt := 0
+	for si := 0; si < nSub; si++ {
+		sub := subs[si]
+		if sub.TgtSlot < 0 {
+			continue
+		}
+		sbLim := lim
+		if len(sub.SelBits) < sbLim {
+			sbLim = len(sub.SelBits)
+		}
+		hasPl := false
+		srcStr := ""
+		srcCnt := 0
+		for s := 0; s < sbLim; s++ {
+			if sub.SelBits[s] != 0 {
+				if srcCnt > 0 {
+					srcStr += ","
+				}
+				srcStr += str(s)
+				srcCnt++
+				if s < mp {
+					hasPl = true
+				}
+			}
+		}
+		if srcCnt == 0 {
+			continue
+		}
+		pb := 9
+		if hasPl {
+			pb = sub.PctBucket
+		}
+		if partCnt == 0 {
+			firstT = sub.TgtSlot
+		} else {
+			sig += "|"
+		}
+		sig += str(sub.TgtSlot) + ":" + str(pb) + ":" + srcStr
+		partCnt++
+	}
+	return sig, firstT
+}
+
+func buildRootOppActions(
+	ctx gen87dsoup3search.SearchRootCtx,
+	fId, fOwn, fTgtId []int,
+	mp int,
+) ([][]gen87dsoup3.Order, []float) {
+	if !ctx.HasOppCtx {
+		acts := make([][]gen87dsoup3.Order, 1)
+		acts[0] = make([]gen87dsoup3.Order, 0)
+		return acts, []float{1.0}
+	}
+
+	opSig, firstT := actionSigStr(ctx.OppEnc, ctx.OppOrders, mp)
+	opIsHold := len(opSig) == 0
+	g := gen87dsoup3search.SigmoidF(ctx.OppGate0)
+
+	P := len(ctx.OppTgt0)
+	tgtP := make([]float, P)
+	if P > 0 {
+		tmax := -1e30
+		for i := 0; i < P; i++ {
+			if ctx.OppTgt0[i] > tmax {
+				tmax = ctx.OppTgt0[i]
+			}
+		}
+		z := 0.0
+		for i := 0; i < P; i++ {
+			e := exp(ctx.OppTgt0[i] - tmax)
+			tgtP[i] = e
+			z += e
+		}
+		if z > 0.0 {
+			for i := 0; i < P; i++ {
+				tgtP[i] /= z
+			}
+		}
+	}
+
+	rawActs := make([][]gen87dsoup3.Order, 0)
+	rawSigs := make([]string, 0)
+	rawW := make([]float, 0)
+
+	if !opIsHold {
+		p0 := 1.0
+		if P > 0 && firstT >= 0 && firstT < P {
+			p0 = tgtP[firstT]
+		}
+		w0 := g * p0
+		if w0 < 1e-6 {
+			w0 = 1e-6
+		}
+		rawActs = append(rawActs, ctx.OppOrders)
+		rawSigs = append(rawSigs, opSig)
+		rawW = append(rawW, w0)
+	} else {
+		firstT = -1
+		w0 := 1.0 - g
+		if w0 < 1e-6 {
+			w0 = 1e-6
+		}
+		rawActs = append(rawActs, make([]gen87dsoup3.Order, 0))
+		rawSigs = append(rawSigs, "")
+		rawW = append(rawW, w0)
+	}
+
+	if ROOT_OP_K > 1 && P > 0 {
+		leg := make([]int, 0)
+		for i := 0; i < ctx.OppEnc.P; i++ {
+			if ctx.OppEnc.LegalTgt[i] != 0 {
+				leg = append(leg, i)
+			}
+		}
+		// Stable descending sort by tgtP
+		for a := 1; a < len(leg); a++ {
+			ki := leg[a]
+			kp := tgtP[ki]
+			b := a - 1
+			for b >= 0 && tgtP[leg[b]] < kp {
+				leg[b+1] = leg[b]
+				b--
+			}
+			leg[b+1] = ki
+		}
+		needAlts := ROOT_OP_K - 1
+		if opIsHold {
+			needAlts = ROOT_OP_K
+		}
+		added := 0
+		for li := 0; li < len(leg); li++ {
+			if added >= needAlts {
+				break
+			}
+			ti := leg[li]
+			if ti == firstT {
+				continue
+			}
+			pt := tgtP[ti]
+			if pt < MIN_OPP_BRANCH_PROB {
+				break
+			}
+			sAlt := gen87dsoup3.DecodeAR(ctx.OppEnc, ctx.OppAug, ctx.OppTrunk, ctx.KMax, ti)
+			oAlt := gen87dsoup3.SubordersToOrders(ctx.OppEnc, sAlt.Suborders, fId, fOwn, fTgtId)
+			if len(oAlt) > 0 {
+				aSig, _ := actionSigStr(ctx.OppEnc, oAlt, mp)
+				wa := g * pt
+				if wa < 1e-6 {
+					wa = 1e-6
+				}
+				rawActs = append(rawActs, oAlt)
+				rawSigs = append(rawSigs, aSig)
+				rawW = append(rawW, wa)
+				added++
+			}
+		}
+	}
+
+	// Deduplicate by canonical action signature, summing weights
+	outActs := make([][]gen87dsoup3.Order, 0)
+	outSigs := make([]string, 0)
+	outW := make([]float, 0)
+	for i := 0; i < len(rawActs); i++ {
+		wf := rawW[i]
+		if wf < 1e-6 {
+			wf = 1e-6
+		}
+		found := -1
+		for j := 0; j < len(outSigs); j++ {
+			if outSigs[j] == rawSigs[i] {
+				found = j
+				break
+			}
+		}
+		if found < 0 {
+			outActs = append(outActs, rawActs[i])
+			outSigs = append(outSigs, rawSigs[i])
+			outW = append(outW, wf)
+		} else {
+			outW[found] += wf
+		}
+	}
+
+	if len(outActs) > ROOT_OP_K {
+		outActs = outActs[0:ROOT_OP_K]
+		outW = outW[0:ROOT_OP_K]
+	}
+	wSum := 0.0
+	for i := 0; i < len(outW); i++ {
+		wSum += outW[i]
+	}
+	outP := make([]float, len(outActs))
+	if wSum > 0.0 {
+		for i := 0; i < len(outActs); i++ {
+			outP[i] = outW[i] / wSum
+		}
+	} else {
+		u := 1.0 / float(max(1, len(outActs)))
+		for i := 0; i < len(outActs); i++ {
+			outP[i] = u
+		}
+	}
+	return outActs, outP
+}
+
+func evalAndDecodeStep(
+	s gen87dsoup3search.SimState,
+	curT float,
+	player int,
+	mx, my, omx, omy, needActions bool,
+) (float, []gen87dsoup3.Order, []gen87dsoup3.Order) {
+	vw := gen87dsoup3search.VAL_W_MID
+	if curT < float(gen87dsoup3.OPEN_SWAP_T) {
+		vw = gen87dsoup3search.VAL_W_OPEN
+	}
+	ftIds := gen87dsoup3search.SimFleetTgtIds(s)
+	myEnc := gen87dsoup3.ExtractGen7(
+		s.PId, s.POwn, s.PSh, s.PX, s.PY, s.PPr, s.PRad,
+		s.FId, s.FOwn, s.FSh, s.FX, s.FY, ftIds, s.FRad,
+		s.W, s.H, s.Speed, s.Tick, s.TickDt, s.MaxTicks,
+		player, s.AllowRedir, mx, my, gen87dsoup3.MAX_F,
+	)
+	myAug := gen87dsoup3.AugmentGen8(myEnc)
+	myTrunk := gen87dsoup3.Encode(myAug)
+	vMy := gen87dsoup3.DecodeValueOnly(myTrunk, myEnc.T, 1.0)
+	heur := gen87dsoup3search.EvalHeuristic(s, player, gen87dsoup3search.HEUR_HORIZON)
+	val := vw*vMy + (1.0-vw)*heur
+
+	emptyMy := make([]gen87dsoup3.Order, 0)
+	emptyOp := make([]gen87dsoup3.Order, 0)
+	if !needActions {
+		return val, emptyMy, emptyOp
+	}
+
+	kMax := gen87dsoup3.MIDGAME_K_MAX
+	if curT < float(gen87dsoup3.OPEN_SWAP_T) {
+		kMax = 3
+	}
+
+	myOrds := emptyMy
+	myLt := false
+	for i := 0; i < myEnc.P; i++ {
+		if myEnc.LegalTgt[i] != 0 {
+			myLt = true
+			break
+		}
+	}
+	if myEnc.P > 0 && myLt {
+		dec := gen87dsoup3.DecodeAR(myEnc, myAug, myTrunk, kMax, -1)
+		if len(dec.Suborders) > 0 {
+			myOrds = gen87dsoup3.SubordersToOrders(myEnc, dec.Suborders, s.FId, s.FOwn, ftIds)
+		}
+	}
+
+	opp := 2
+	if player == 2 {
+		opp = 1
+	}
+	opOrds := emptyOp
+	opEnc := gen87dsoup3.ExtractGen7(
+		s.PId, s.POwn, s.PSh, s.PX, s.PY, s.PPr, s.PRad,
+		s.FId, s.FOwn, s.FSh, s.FX, s.FY, ftIds, s.FRad,
+		s.W, s.H, s.Speed, s.Tick, s.TickDt, s.MaxTicks,
+		opp, s.AllowRedir, omx, omy, gen87dsoup3.MAX_F,
+	)
+	opLt := false
+	for i := 0; i < opEnc.P; i++ {
+		if opEnc.LegalTgt[i] != 0 {
+			opLt = true
+			break
+		}
+	}
+	if opEnc.P > 0 && opLt {
+		opAug := gen87dsoup3.AugmentGen8(opEnc)
+		opTrunk := gen87dsoup3.Encode(opAug)
+		dec := gen87dsoup3.DecodeAR(opEnc, opAug, opTrunk, kMax, -1)
+		if len(dec.Suborders) > 0 {
+			opOrds = gen87dsoup3.SubordersToOrders(opEnc, dec.Suborders, s.FId, s.FOwn, ftIds)
+		}
+	}
+
+	return val, myOrds, opOrds
+}
+
+func candAggScore(
+	ciIdx, O int,
+	trajVals [][]float,
+	opP []float,
+	relLp float,
+) float {
+	oppVs := make([]float, O)
+	for bIdx := 0; bIdx < O; bIdx++ {
+		tr := trajVals[ciIdx*O+bIdx]
+		nTr := len(tr)
+		vFin := tr[nTr-1]
+		vPath := vFin
+		if nTr > 1 && MID_WEIGHT > 0.0 {
+			midSum := 0.0
+			for ti := 0; ti < nTr-1; ti++ {
+				midSum += tr[ti]
+			}
+			vMid := midSum / float(nTr-1)
+			vPath = (1.0-MID_WEIGHT)*vFin + MID_WEIGHT*vMid
+		}
+		oppVs[bIdx] = vPath
+	}
+	vCand := oppVs[0]
+	if O > 1 {
+		vExp := 0.0
+		vMin := oppVs[0]
+		for b := 0; b < O; b++ {
+			vExp += opP[b] * oppVs[b]
+			if oppVs[b] < vMin {
+				vMin = oppVs[b]
+			}
+		}
+		vCand = (1.0-OPP_WORST_WEIGHT)*vExp + OPP_WORST_WEIGHT*vMin
+	}
+	return vCand + gen87dsoup3search.PRIOR_W*relLp
+}
+
+func ActBeam(
+	pId, pOwn []int, pSh, pX, pY, pPr, pRad []float,
+	fId, fOwn []int, fSh, fX, fY []float, fTgtId []int, fRad []float,
+	w, h, speed float, tick int, tickDt float, maxTicks int,
+	player int, allowRedir, mx, my, omx, omy bool,
+) []gen87dsoup3.Order {
+	ctx := gen87dsoup3search.BuildSearchRoot(
+		pId, pOwn, pSh, pX, pY, pPr, pRad,
+		fId, fOwn, fSh, fX, fY, fTgtId, fRad,
+		w, h, speed, tick, tickDt, maxTicks,
+		player, allowRedir, mx, my, omx, omy,
+	)
+	if ctx.Early {
+		return ctx.EarlyOrders
+	}
+
+	rootSim := gen87dsoup3search.NewSim(
+		pId, pOwn, pSh, pX, pY, pPr, pRad,
+		fId, fOwn, fSh, fX, fY, fTgtId, fRad,
+		w, h, speed, tick, tickDt, maxTicks, allowRedir,
+	)
+	C := len(ctx.OrdCands)
+	mp := ctx.MP
+	if mp < 1 {
+		mp = 1
+	}
+
+	// Stage 1: exact Search v3 1-ply screen over all root candidates
+	horizon1 := gen87dsoup3search.HORIZON_MID
+	if ctx.MatchT < float(gen87dsoup3.OPEN_SWAP_T) {
+		horizon1 = gen87dsoup3search.HORIZON_OPEN
+	}
+	vw1 := gen87dsoup3search.VAL_W_MID
+	if ctx.MatchT < float(gen87dsoup3.OPEN_SWAP_T) {
+		vw1 = gen87dsoup3search.VAL_W_OPEN
+	}
+	v1 := make([]float, C)
+	s1 := make([]float, C)
+	v1Min := 1e30
+	v1Max := -1e30
+	for ci := 0; ci < C; ci++ {
+		ws := gen87dsoup3search.CloneSim(rootSim)
+		if player == 1 {
+			ws = gen87dsoup3search.ApplyOrders(ws, 1, ctx.OrdCands[ci])
+			ws = gen87dsoup3search.ApplyOrders(ws, 2, ctx.OppOrders)
+		} else {
+			ws = gen87dsoup3search.ApplyOrders(ws, 1, ctx.OppOrders)
+			ws = gen87dsoup3search.ApplyOrders(ws, 2, ctx.OrdCands[ci])
+		}
+		ws = gen87dsoup3search.StepOneTick(ws)
+		for st := 0; st < horizon1-1 && !ws.Done && ws.Tick < ws.MaxTicks; st++ {
+			ws = gen87dsoup3search.StepOneTick(ws)
+		}
+		v1[ci] = gen87dsoup3search.EvalLeaf(ws, player, mx, my, vw1)
+		s1[ci] = v1[ci] + gen87dsoup3search.PRIOR_W*ctx.OrdRels[ci]
+		if v1[ci] < v1Min {
+			v1Min = v1[ci]
+		}
+		if v1[ci] > v1Max {
+			v1Max = v1[ci]
+		}
+	}
+
+	ranked := make([]int, C)
+	for i := 0; i < C; i++ {
+		ranked[i] = i
+	}
+	for a := 1; a < C; a++ {
+		ki := ranked[a]
+		ks := s1[ki]
+		b := a - 1
+		for b >= 0 && s1[ranked[b]] < ks {
+			ranked[b+1] = ranked[b]
+			b--
+		}
+		ranked[b+1] = ki
+	}
+
+	if v1Min > BEAM_DECIDED_VALUE || v1Max < -BEAM_DECIDED_VALUE {
+		return ctx.ArOrders
+	}
+	if ranked[0] == 0 && C >= 2 && (s1[0]-s1[ranked[1]]) >= BEAM_EARLY_STOP_MARGIN {
+		return ctx.ArOrders
+	}
+
+	// Select top-K beam candidates (always retaining slot 0 = ar_orders)
+	beamCis := []int{0}
+	for i := 0; i < C; i++ {
+		ci := ranked[i]
+		exists := false
+		for j := 0; j < len(beamCis); j++ {
+			if beamCis[j] == ci {
+				exists = true
+				break
+			}
+		}
+		if !exists {
+			beamCis = append(beamCis, ci)
+		}
+		if len(beamCis) >= BEAM_K {
+			break
+		}
+	}
+
+	// Build symmetric opponent root replies (1 or 2 when uncertain)
+	opActs, opP := buildRootOppActions(ctx, fId, fOwn, fTgtId, mp)
+	tail := BoardStepTicks(w, h, speed, tickDt) + 2
+	schedule := []int{2, 2, 2, 2, tail}
+
+	K := len(beamCis)
+	O := len(opActs)
+	B := K * O
+
+	simsBeam := make([]gen87dsoup3search.SimState, B)
+	curMy := make([][]gen87dsoup3.Order, B)
+	curOp := make([][]gen87dsoup3.Order, B)
+	curT := make([]float, B)
+	doneFlags := make([]int, B)
+	termVals := make([]float, B)
+	trajVals := make([][]float, B)
+
+	for ciIdx := 0; ciIdx < K; ciIdx++ {
+		for bIdx := 0; bIdx < O; bIdx++ {
+			idx := ciIdx*O + bIdx
+			simsBeam[idx] = gen87dsoup3search.CloneSim(rootSim)
+			curMy[idx] = ctx.OrdCands[beamCis[ciIdx]]
+			curOp[idx] = opActs[bIdx]
+			curT[idx] = ctx.MatchT
+			trajVals[idx] = make([]float, 0)
+		}
+	}
+
+	activeCands := make([]int, K)
+	for i := 0; i < K; i++ {
+		activeCands[i] = i
+	}
+
+	for sIdx := 0; sIdx < len(schedule); sIdx++ {
+		isLast := sIdx == len(schedule)-1
+		step := schedule[sIdx]
+
+		activeBeams := make([]int, 0)
+		for ai := 0; ai < len(activeCands); ai++ {
+			ciIdx := activeCands[ai]
+			for bIdx := 0; bIdx < O; bIdx++ {
+				activeBeams = append(activeBeams, ciIdx*O+bIdx)
+			}
+		}
+
+		for bi := 0; bi < len(activeBeams); bi++ {
+			i := activeBeams[bi]
+			if doneFlags[i] != 0 {
+				continue
+			}
+			ws := simsBeam[i]
+			if player == 1 {
+				ws = gen87dsoup3search.ApplyOrders(ws, 1, curMy[i])
+				ws = gen87dsoup3search.ApplyOrders(ws, 2, curOp[i])
+			} else {
+				ws = gen87dsoup3search.ApplyOrders(ws, 1, curOp[i])
+				ws = gen87dsoup3search.ApplyOrders(ws, 2, curMy[i])
+			}
+			ws = gen87dsoup3search.StepOneTick(ws)
+			for st := 0; st < step-1 && !ws.Done && ws.Tick < ws.MaxTicks; st++ {
+				ws = gen87dsoup3search.StepOneTick(ws)
+			}
+			simsBeam[i] = ws
+			curT[i] += float(step) * tickDt
+			if ws.Done {
+				doneFlags[i] = 1
+				if ws.Winner == player {
+					termVals[i] = 2.0
+				} else if ws.Winner == 0 {
+					termVals[i] = 0.0
+				} else {
+					termVals[i] = -2.0
+				}
+			}
+		}
+
+		for bi := 0; bi < len(activeBeams); bi++ {
+			i := activeBeams[bi]
+			if doneFlags[i] != 0 {
+				trajVals[i] = append(trajVals[i], termVals[i])
+			} else {
+				v, nMy, nOp := evalAndDecodeStep(simsBeam[i], curT[i], player, mx, my, omx, omy, !isLast)
+				trajVals[i] = append(trajVals[i], v)
+				if !isLast {
+					curMy[i] = nMy
+					curOp[i] = nOp
+				}
+			}
+		}
+
+		if !isLast && PRUNE_AFTER > 0 && (sIdx+1) == PRUNE_AFTER && len(activeCands) > PRUNE_K {
+			aggCache := make([]float, K)
+			for ai := 0; ai < len(activeCands); ai++ {
+				cI := activeCands[ai]
+				aggCache[cI] = candAggScore(cI, O, trajVals, opP, ctx.OrdRels[beamCis[cI]])
+			}
+			rankedC := make([]int, len(activeCands))
+			for ai := 0; ai < len(activeCands); ai++ {
+				rankedC[ai] = activeCands[ai]
+			}
+			for a := 1; a < len(rankedC); a++ {
+				ki := rankedC[a]
+				ks := aggCache[ki]
+				b := a - 1
+				for b >= 0 && aggCache[rankedC[b]] < ks {
+					rankedC[b+1] = rankedC[b]
+					b--
+				}
+				rankedC[b+1] = ki
+			}
+			kept := []int{0}
+			for i := 0; i < len(rankedC); i++ {
+				cI := rankedC[i]
+				exists := false
+				for j := 0; j < len(kept); j++ {
+					if kept[j] == cI {
+						exists = true
+						break
+					}
+				}
+				if !exists {
+					kept = append(kept, cI)
+				}
+				if len(kept) >= PRUNE_K {
+					break
+				}
+			}
+			activeCands = kept
+		}
+	}
+
+	scores := make([]float, K)
+	bestC := activeCands[0]
+	bestSc := -1e30
+	for ai := 0; ai < len(activeCands); ai++ {
+		cI := activeCands[ai]
+		sc := candAggScore(cI, O, trajVals, opP, ctx.OrdRels[beamCis[cI]])
+		scores[cI] = sc
+		if sc > bestSc {
+			bestSc = sc
+			bestC = cI
+		}
+	}
+	if bestC != 0 && (scores[bestC]-scores[0]) >= BEAM_OVERRIDE_MARGIN {
+		return ctx.OrdCands[beamCis[bestC]]
+	}
+	return ctx.ArOrders
+}
+
+// ============================================================================
+// Galcon Playtest (g3) Driver
+// ============================================================================
+
+var MapW = 542.0
+var MapH = 361.0
+var FleetSpeed = 40.0
+var TickDt = 0.25
+var MaxTicks = 240
+var AllowRedir = true
+
+var hasM = []int{0, 0, 0}
+var mX = []bool{false, false, false}
+var mY = []bool{false, false, false}
+
+func SetMap(w, h, speed float, maxTicks int, allowRedir bool) {
+	MapW = w
+	MapH = h
+	FleetSpeed = speed
+	MaxTicks = maxTicks
+	AllowRedir = allowRedir
+}
+
+func Reset() {
+	for i := 0; i < 3; i++ {
+		hasM[i] = 0
+		mX[i] = false
+		mY[i] = false
+	}
+}
+
+func latchMirror(pOwn []int, pX, pY, pPr []float, tick, pl int) (bool, bool) {
+	if tick == 0 || hasM[pl] == 0 {
+		bestPr := -1.0
+		bx := 0.0
+		by := 0.0
+		for i := 0; i < len(pOwn); i++ {
+			if pOwn[i] == pl && pPr[i] > bestPr {
+				bestPr = pPr[i]
+				bx = pX[i]
+				by = pY[i]
+			}
+		}
+		mX[pl] = bx > MapW*0.5
+		mY[pl] = by > MapH*0.5
+		hasM[pl] = 1
+	}
+	return mX[pl], mY[pl]
+}
+
+func Step(me int, tick int) int {
+	if !gen87dsoup3.Init(50000) {
+		return 0
+	}
+	pId := make([]int, 0)
+	pOwn := make([]int, 0)
+	pSh := make([]float, 0)
+	pX := make([]float, 0)
+	pY := make([]float, 0)
+	pPr := make([]float, 0)
+	pRad := make([]float, 0)
+	fId := make([]int, 0)
+	fOwn := make([]int, 0)
+	fSh := make([]float, 0)
+	fX := make([]float, 0)
+	fY := make([]float, 0)
+	fTgtId := make([]int, 0)
+	fRad := make([]float, 0)
+
+	meTeam := galcon.Items[galcon.ID(me)].Team
+	for id, it := range galcon.Items {
+		if it.Type == galcon.TypePlanet {
+			ow := 0
+			if it.Owner == galcon.ID(me) {
+				ow = 1
+			} else if it.Team != 0 {
+				ow = 2
+			}
+			pId = append(pId, int(id))
+			pOwn = append(pOwn, ow)
+			pSh = append(pSh, it.Ships)
+			pX = append(pX, it.X)
+			pY = append(pY, it.Y)
+			pPr = append(pPr, it.Production)
+			rad := it.Radius
+			if rad <= 0 {
+				rad = (it.Production + 70.0) * 12.0 / 85.0
+			}
+			pRad = append(pRad, rad)
+		} else if it.Type == galcon.TypeFleet {
+			ow := 2
+			if it.Owner == galcon.ID(me) {
+				ow = 1
+			}
+			fId = append(fId, int(id))
+			fOwn = append(fOwn, ow)
+			fSh = append(fSh, it.Ships)
+			fX = append(fX, it.X)
+			fY = append(fY, it.Y)
+			fTgtId = append(fTgtId, int(it.Target))
+			fRad = append(fRad, it.Radius)
+		}
+	}
+
+	mx, my := latchMirror(pOwn, pX, pY, pPr, tick, 1)
+	omx, omy := latchMirror(pOwn, pX, pY, pPr, tick, 2)
+	ords := ActBeam(
+		pId, pOwn, pSh, pX, pY, pPr, pRad,
+		fId, fOwn, fSh, fX, fY, fTgtId, fRad,
+		MapW, MapH, FleetSpeed, tick, TickDt, MaxTicks,
+		1, AllowRedir, mx, my, omx, omy,
+	)
+
+	applied := 0
+	for i := 0; i < len(ords); i++ {
+		o := ords[i]
+		if o.Kind == 1 {
+			p, ok := galcon.Items[galcon.ID(o.SrcId)]
+			if !ok || p.Owner != galcon.ID(me) {
+				continue
+			}
+			ships := floor(p.Ships*float(o.Percent)/100.0 + 0.5)
+			if ships <= 0 {
+				continue
+			}
+			p.Ships -= ships
+			galcon.Items[galcon.ID(o.SrcId)] = p
+			galcon.Insert(galcon.Item{
+				Type:   galcon.TypeFleet,
+				Owner:  galcon.ID(me),
+				Team:   meTeam,
+				Ships:  ships,
+				Source: galcon.ID(o.SrcId),
+				Target: galcon.ID(o.DstId),
+				X:      p.X,
+				Y:      p.Y,
+			})
+			applied++
+		} else if o.Kind == 2 && AllowRedir {
+			f, ok := galcon.Items[galcon.ID(o.SrcId)]
+			if !ok || f.Owner != galcon.ID(me) || f.Target == galcon.ID(o.DstId) {
+				continue
+			}
+			f.Target = galcon.ID(o.DstId)
+			galcon.Items[galcon.ID(o.SrcId)] = f
+			applied++
+		}
+	}
+	return applied
+}

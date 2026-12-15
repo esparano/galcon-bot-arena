@@ -342,6 +342,12 @@ struct RootSearchCtx {
     std::vector<CandEntry> ordered;
     std::vector<OrderOut> opp_orders;
     float opp_gate0_logit = 0.0f;
+    bool has_opp_ctx = false;
+    EncodedState opp_enc;
+    AugmentedState opp_aug;
+    std::vector<float> opp_h_cls;
+    std::vector<float> opp_h_ent;
+    std::vector<float> opp_tgt0_logits;
 };
 
 class SearchAgent : public PureAgent {
@@ -625,9 +631,15 @@ public:
                     model.encode(opp_aug, ohc, ohe);
                     DecodeARResult opp_dec = decode_ar_suborders(model, opp_enc, opp_aug, ohc, ohe, ctx.k_max);
                     ctx.opp_gate0_logit = opp_dec.first_gate_logit;
+                    ctx.opp_tgt0_logits = std::move(opp_dec.first_tgt_logits);
                     if (!opp_dec.suborders.empty()) {
                         ctx.opp_orders = decode_suborders_to_orders(opp_enc, opp_dec.suborders, fleets, n_fleets);
                     }
+                    ctx.has_opp_ctx = true;
+                    ctx.opp_enc = std::move(opp_enc);
+                    ctx.opp_aug = std::move(opp_aug);
+                    ctx.opp_h_cls = std::move(ohc);
+                    ctx.opp_h_ent = std::move(ohe);
                 }
             }
         }

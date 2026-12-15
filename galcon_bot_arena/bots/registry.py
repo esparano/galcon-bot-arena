@@ -16,6 +16,7 @@ from galcon_bot_arena.bots.aclaybrook import (
     GEN8_6_SOUP4_MCTS_VERSION,
     GEN8_6_SOUP4_PURE_VERSION,
     GEN8_6_SOUP4_SEARCH_VERSION,
+    GEN8_7D_SOUP3_BEAM_VERSION,
     GEN8_7D_SOUP3_MCTS_VERSION,
     GEN8_7D_SOUP3_PURE_VERSION,
     GEN8_7D_SOUP3_SEARCH_VERSION,
@@ -23,9 +24,15 @@ from galcon_bot_arena.bots.aclaybrook import (
 from galcon_bot_arena.bots.base import PassBot, RandomSimBot
 from galcon_bot_arena.bots.cpp import CPP_BOT_KINDS, CPP_BOT_TYPES, GalconSimCppBot
 from galcon_bot_arena.bots.galconzero import (
+    GZ_0_7_3C_50MS_VERSION,
+    GZ_0_7_3C_MCTS50_VERSION,
+    GZ_0_7_3C_PURE_VERSION,
     GZ_0_7_4_50MS_VERSION,
     GZ_0_7_4_MCTS50_VERSION,
     GZ_0_7_4_PURE_VERSION,
+    GZ_0_7_4H_50MS_VERSION,
+    GZ_0_7_4H_MCTS50_VERSION,
+    GZ_0_7_4H_PURE_VERSION,
     GalconZeroBot,
 )
 from galcon_bot_arena.bots.hivemind import HIVEMIND_VERSION_OFF, HIVEMIND_VERSION_ON, HiveMindBot
@@ -78,9 +85,16 @@ BOT_VERSIONS: Dict[str, str] = {
     "gen8_7d_soup3_pure": GEN8_7D_SOUP3_PURE_VERSION,
     "gen8_7d_soup3_search": GEN8_7D_SOUP3_SEARCH_VERSION,
     "gen8_7d_soup3_mcts": GEN8_7D_SOUP3_MCTS_VERSION,
+    "gen8_7d_soup3_beam": GEN8_7D_SOUP3_BEAM_VERSION,
+    "gz_0.7.3c_pure": GZ_0_7_3C_PURE_VERSION,
+    "gz_0.7.3c_50ms": GZ_0_7_3C_50MS_VERSION,
+    "gz_0.7.3c_mcts50": GZ_0_7_3C_MCTS50_VERSION,
     "gz_0.7.4_pure": GZ_0_7_4_PURE_VERSION,
     "gz_0.7.4_50ms": GZ_0_7_4_50MS_VERSION,
     "gz_0.7.4_mcts50": GZ_0_7_4_MCTS50_VERSION,
+    "gz_0.7.4h_pure": GZ_0_7_4H_PURE_VERSION,
+    "gz_0.7.4h_50ms": GZ_0_7_4H_50MS_VERSION,
+    "gz_0.7.4h_mcts50": GZ_0_7_4H_MCTS50_VERSION,
     "waffle": "waffle3z (waffle.lua)",
     "waffleopt": "waffle3z-opt (GalconModVault)",
     "sparky": "Sparky v1.6 (4Hz FIFO)",
@@ -252,6 +266,48 @@ def get_bot_version(name: str) -> str:
     ):
         return GEN8_7D_SOUP3_MCTS_VERSION
     if key in (
+        "gen8_7d_soup3_beam",
+        "gen8.7d_soup3_beam",
+        "gen8-7d-soup3-beam",
+        "gen8_7d_beam",
+        "gen8.7d_beam",
+        "gen8_7d_hydra_beam",
+        "gen8_beam",
+        "gen8-beam",
+        "aclaybrook_gen8_7d_soup3_beam",
+        "aclaybrook_hydra_beam",
+        "hydra_beam",
+        "hydra-beam",
+    ):
+        return GEN8_7D_SOUP3_BEAM_VERSION
+    if key in (
+        "gz_0.7.3c_pure",
+        "gz_v0.7.3c_pure",
+        "gz-0.7.3c-pure",
+        "galconzero_0.7.3c_pure",
+        "galconzero_v0.7.3c_pure",
+    ):
+        return GZ_0_7_3C_PURE_VERSION
+    if key in (
+        "gz_0.7.3c_50ms",
+        "gz_v0.7.3c_50ms",
+        "gz-0.7.3c-50ms",
+        "gz_0.7.3c",
+        "gz_v0.7.3c",
+        "galconzero_0.7.3c",
+        "galconzero_0.7.3c_50ms",
+        "galconzero_v0.7.3c_50ms",
+    ):
+        return GZ_0_7_3C_50MS_VERSION
+    if key in (
+        "gz_0.7.3c_mcts50",
+        "gz_v0.7.3c_mcts50",
+        "gz-0.7.3c-mcts50",
+        "galconzero_0.7.3c_mcts50",
+        "galconzero_v0.7.3c_mcts50",
+    ):
+        return GZ_0_7_3C_MCTS50_VERSION
+    if key in (
         "gz_0.7.4_pure",
         "gz_v0.7.4_pure",
         "gz-0.7.4-pure",
@@ -279,6 +335,33 @@ def get_bot_version(name: str) -> str:
         "galconzero_v0.7.4_mcts50",
     ):
         return GZ_0_7_4_MCTS50_VERSION
+    if key in (
+        "gz_0.7.4h_pure",
+        "gz_v0.7.4h_pure",
+        "gz-0.7.4h-pure",
+        "galconzero_0.7.4h_pure",
+        "galconzero_v0.7.4h_pure",
+    ):
+        return GZ_0_7_4H_PURE_VERSION
+    if key in (
+        "gz_0.7.4h_50ms",
+        "gz_v0.7.4h_50ms",
+        "gz-0.7.4h-50ms",
+        "gz_0.7.4h",
+        "gz_v0.7.4h",
+        "galconzero_0.7.4h",
+        "galconzero_0.7.4h_50ms",
+        "galconzero_v0.7.4h_50ms",
+    ):
+        return GZ_0_7_4H_50MS_VERSION
+    if key in (
+        "gz_0.7.4h_mcts50",
+        "gz_v0.7.4h_mcts50",
+        "gz-0.7.4h-mcts50",
+        "galconzero_0.7.4h_mcts50",
+        "galconzero_v0.7.4h_mcts50",
+    ):
+        return GZ_0_7_4H_MCTS50_VERSION
     if key.startswith("mcts:") or (key.startswith("mcts") and key[4:].isdigit()):
         sims_str = key.split(":", 1)[1] if ":" in key else key[4:]
         if sims_str.isdigit():
@@ -314,9 +397,16 @@ def list_bots() -> List[str]:
         "gen8_7d_soup3_pure",
         "gen8_7d_soup3_search",
         "gen8_7d_soup3_mcts",
+        "gen8_7d_soup3_beam",
+        "gz_0.7.3c_pure",
+        "gz_0.7.3c_50ms",
+        "gz_0.7.3c_mcts50",
         "gz_0.7.4_pure",
         "gz_0.7.4_50ms",
         "gz_0.7.4_mcts50",
+        "gz_0.7.4h_pure",
+        "gz_0.7.4h_50ms",
+        "gz_0.7.4h_mcts50",
         *CPP_BOT_TYPES,
     ]
 
@@ -543,6 +633,60 @@ def make_bot(name: str, **kwargs: Any) -> Any:
         kw.setdefault("mode", "mcts")
         return AClaybrookGen8Bot(**kw)
     if key in (
+        "gen8_7d_soup3_beam",
+        "gen8.7d_soup3_beam",
+        "gen8-7d-soup3-beam",
+        "gen8_7d_beam",
+        "gen8.7d_beam",
+        "gen8_7d_hydra_beam",
+        "gen8_beam",
+        "gen8-beam",
+        "aclaybrook_gen8_7d_soup3_beam",
+        "aclaybrook_hydra_beam",
+        "hydra_beam",
+        "hydra-beam",
+    ):
+        kw = dict(kwargs)
+        kw.setdefault("generation", "8.7d_soup3")
+        kw.setdefault("mode", "beam")
+        return AClaybrookGen8Bot(**kw)
+    if key in (
+        "gz_0.7.3c_pure",
+        "gz_v0.7.3c_pure",
+        "gz-0.7.3c-pure",
+        "galconzero_0.7.3c_pure",
+        "galconzero_v0.7.3c_pure",
+    ):
+        kw = dict(kwargs)
+        kw.setdefault("version", "0.7.3c")
+        kw.setdefault("mode", "pure")
+        return GalconZeroBot(**kw)
+    if key in (
+        "gz_0.7.3c_50ms",
+        "gz_v0.7.3c_50ms",
+        "gz-0.7.3c-50ms",
+        "gz_0.7.3c",
+        "gz_v0.7.3c",
+        "galconzero_0.7.3c",
+        "galconzero_0.7.3c_50ms",
+        "galconzero_v0.7.3c_50ms",
+    ):
+        kw = dict(kwargs)
+        kw.setdefault("version", "0.7.3c")
+        kw.setdefault("mode", "50ms")
+        return GalconZeroBot(**kw)
+    if key in (
+        "gz_0.7.3c_mcts50",
+        "gz_v0.7.3c_mcts50",
+        "gz-0.7.3c-mcts50",
+        "galconzero_0.7.3c_mcts50",
+        "galconzero_v0.7.3c_mcts50",
+    ):
+        kw = dict(kwargs)
+        kw.setdefault("version", "0.7.3c")
+        kw.setdefault("mode", "mcts50")
+        return GalconZeroBot(**kw)
+    if key in (
         "gz_0.7.4_pure",
         "gz_v0.7.4_pure",
         "gz-0.7.4-pure",
@@ -577,6 +721,42 @@ def make_bot(name: str, **kwargs: Any) -> Any:
     ):
         kw = dict(kwargs)
         kw.setdefault("version", "0.7.4")
+        kw.setdefault("mode", "mcts50")
+        return GalconZeroBot(**kw)
+    if key in (
+        "gz_0.7.4h_pure",
+        "gz_v0.7.4h_pure",
+        "gz-0.7.4h-pure",
+        "galconzero_0.7.4h_pure",
+        "galconzero_v0.7.4h_pure",
+    ):
+        kw = dict(kwargs)
+        kw.setdefault("version", "0.7.4h")
+        kw.setdefault("mode", "pure")
+        return GalconZeroBot(**kw)
+    if key in (
+        "gz_0.7.4h_50ms",
+        "gz_v0.7.4h_50ms",
+        "gz-0.7.4h-50ms",
+        "gz_0.7.4h",
+        "gz_v0.7.4h",
+        "galconzero_0.7.4h",
+        "galconzero_0.7.4h_50ms",
+        "galconzero_v0.7.4h_50ms",
+    ):
+        kw = dict(kwargs)
+        kw.setdefault("version", "0.7.4h")
+        kw.setdefault("mode", "50ms")
+        return GalconZeroBot(**kw)
+    if key in (
+        "gz_0.7.4h_mcts50",
+        "gz_v0.7.4h_mcts50",
+        "gz-0.7.4h-mcts50",
+        "galconzero_0.7.4h_mcts50",
+        "galconzero_v0.7.4h_mcts50",
+    ):
+        kw = dict(kwargs)
+        kw.setdefault("version", "0.7.4h")
         kw.setdefault("mode", "mcts50")
         return GalconZeroBot(**kw)
     if key == "mcts":

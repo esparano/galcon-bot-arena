@@ -23,6 +23,7 @@ Unified repository of the top 10 Galcon bots, organized under one root with **co
 | `aclaybrook_gen8_7d_soup3_pure` | Austin Claybrook (`Gen 8.7d Soup3 / Hydra` Pure, 3-ckpt soup `g87d_b5+b6+b7`, frozen `AClaybrook/galcon@7ceeeb0`) | 6L × 128d SwiGLU Relational Transformer (1,381,936 params, `pair_dim=10`, per-layer pair bias, unified `K<=3`, v2 fixed-denominator norm) | Standalone C++17 (`gen8_core.hpp` + `gen8_7d_soup3_weights.bin` `G8W3`, 9.00 ms/tick) | Static `AClaybrookGen8Bot(generation="8.7d_soup3", mode="pure")` | Standalone Pure-VEX (`gen87dsoup3.vex`, `gen87dsoup3bot.vex`, `gen87dsoup3w.vex`, `gen87dsoup3_test.vex`, 25–54 ms/tick, Base-85 compact + `SetLowMem`, live in `g3_mod/nnarcade`) |
 | `aclaybrook_gen8_7d_soup3_search_v3` | Austin Claybrook (`Gen 8.7d Soup3 / Hydra + Search v3`, frozen `AClaybrook/galcon@7ceeeb0`) | Same 1.38M Hydra Transformer + Search v3 (`max_candidates=8`, `c_noredir` + `tactical_redirect` + round-trip filter, 1-ply + 2-ply reactive override) | C++17 (`gen8_core.hpp` + `gen8_sim.hpp` linked to `sim_core.cpp` + `gen8_search.hpp` + `gen8_7d_soup3_weights.bin`, 46.19 ms/tick) | Static `AClaybrookGen8Bot(generation="8.7d_soup3", mode="search")` | Standalone Pure-VEX (`gen87dsoup3search.vex`, `gen87dsoup3search_test.vex`, imports `"gen87dsoup3"`, `3/3 PASS`) |
 | `aclaybrook_gen8_7d_soup3_mcts_v4` | Austin Claybrook (`Gen 8.7d Soup3 / Hydra + Search v4 MCTS`, frozen `AClaybrook/galcon@7ceeeb0`) | Same 1.38M Hydra Transformer + board-size-aware PUCT MCTS (`sims=24`, `leaf_batch=8`, `max_depth=3`, `v3_above_planets=20` fallback) | C++17 (`gen8_core.hpp` + `gen8_sim.hpp` linked to `sim_core.cpp` + `gen8_search.hpp` + `gen8_mcts.hpp` + `gen8_7d_soup3_weights.bin`, 110.59 ms/tick) | Static `AClaybrookGen8Bot(generation="8.7d_soup3", mode="mcts")` | Standalone Pure-VEX (`gen87dsoup3mcts.vex`, `gen87dsoup3mcts_test.vex`, imports `"gen87dsoup3"` & `"gen87dsoup3search"`, `3/3 PASS`) |
+| `aclaybrook_gen8_7d_soup3_beam` | Austin Claybrook (`Gen 8.7d Soup3 / Hydra Beam`, frozen `AClaybrook/galcon@f76fa7f`, **2447.2 Elo** on 20p / **2767.8 Elo** on 26p) | Same 1.38M Hydra Transformer + Matched-Horizon Progressive 4-Ply Reactive Beam Search (`beam_k=4`, `root_op_k=2`, `react_steps=(2,2,2,2)` + `tail`, prune `4->2` after ply 2, native across all `<=32p` boards) | C++17 (`gen8_core.hpp` + `gen8_sim.hpp` linked to `sim_core.cpp` + `gen8_search.hpp` + `gen8_beam.hpp` + `gen8_7d_soup3_weights.bin`, 239.33 ms/tick) | Static `AClaybrookGen8Bot(generation="8.7d_soup3", mode="beam")` | Standalone Pure-VEX (`gen87dsoup3beam.vex`, `gen87dsoup3beam_test.vex`, imports `"gen87dsoup3"` & `"gen87dsoup3search"`, `3/3 PASS`, 34–2022 ms) |
 
 ## Building & Running Cross-Language Parity & Strength Benchmarks
 
@@ -65,21 +66,29 @@ Modes:
 | `aclaybrook_gen8_6_soup4_mcts_v4` | `12/12 (100.0%)` exact (`sim_core.cpp`) | `gen86soup4mcts_test.vex`: `3/3 PASS` (18–1149 ms) | 80.84 ms | **77.70 ms** | **1.04×** | **0/117** diverged (`wins py=2/2, cpp=2/2`) |
 | `aclaybrook_gen8_7d_soup3_pure` | `19/19 (100.0%)` exact (`v_diff < 1e-6`) | `gen87dsoup3_test.vex`: `4/4 PASS` (25–54 ms) | 8.70 ms | **9.00 ms** | **0.97×** | **0/552** diverged (`wins py=3/3, cpp=3/3`) |
 | `aclaybrook_gen8_7d_soup3_search_v3` | `12/12 (100.0%)` exact (`sim_core.cpp`) | `gen87dsoup3search_test.vex`: `3/3 PASS` | 34.40 ms | **46.19 ms** | **0.74×** | **0/334** diverged (`wins py=2/2, cpp=2/2`) |
-| `aclaybrook_gen8_7d_soup3_mcts_v4` | `12/12 (100.0%)` exact (`sim_core.cpp`) | `gen87dsoup3mcts_test.vex`: `3/3 PASS` | 96.12 ms | **110.59 ms** | **0.87×** | **0/309** diverged (`wins py=2/2, cpp=2/2`) |
+| `aclaybrook_gen8_7d_soup3_mcts_v4` | `12/12 (100.0%)` exact (`sim_core.cpp`) | `gen87dsoup3mcts_test.vex`: `3/3 PASS` (40–1527 ms) | 96.12 ms | **110.59 ms** | **0.87×** | **0/309** diverged (`wins py=2/2, cpp=2/2`) |
+| `aclaybrook_gen8_7d_soup3_beam` | `12/12 (100.0%)` exact (`sim_core.cpp`) | `gen87dsoup3beam_test.vex`: `3/3 PASS` (34–2022 ms) | 193.55 ms | **239.33 ms** | **0.81×** | **0/475** diverged (`wins py=2/2, cpp=2/2`) |
 
-> Note: Gen 8.5 and Gen 8.6 C++17 builds use `-ffp-contract=off` and link directly against `galcon_bot_arena/sim/sim_core.cpp` so both neural feature thresholds and 20 Hz search/MCTS rollouts match Python bit-for-bit (`100.0%` exact state parity and `0/1,510` diverged ticks across all five bots).
+> Note: Gen 8.5, Gen 8.6, and Gen 8.7d C++17 builds use `-ffp-contract=off` and link directly against `galcon_bot_arena/sim/sim_core.cpp` so both neural feature thresholds and 20 Hz search/MCTS/beam rollouts match Python bit-for-bit (`100.0%` exact state parity and `0` diverged ticks across every bot).
 
 ## Canonical Fixed-Anchor Bradley-Terry Elo Snapshot (`ladders/*_redir.json`)
 
 | Full Bot ID | Canonical Ladder ID | `6p` Elo | `16p` Elo | `20p` Elo | `26p` Elo | `48p` Elo |
 |---|---|---:|---:|---:|---:|---:|
-| `minizero_exp_20p_v6_pcr_deep_boot_wafflenn_iter78400` (50-sim MCTS) | `bot:gz_0.7.4_mcts50` | **1459.0 ± 24.8** | 1993.8 ± 31.0 | **2371.4 ± 21.3** | 2649.2 ± 32.4 | 2927.4 ± 47.5 |
-| `aclaybrook_gen8_7d_soup3_mcts_v4` (`7ceeeb0`, `b5+b6+b7` Hydra) | `bot:gen8_7d_soup3_mcts` | 1318.8 ± 22.5 | **2080.3 ± 32.5** | 2355.1 ± 21.0 | **2673.6 ± 32.9** | — |
-| `aclaybrook_gen8_7d_soup3_search_v3` (`7ceeeb0`, `b5+b6+b7` Hydra) | `bot:gen8_7d_soup3_search` | 1281.5 ± 22.5 | 2056.1 ± 31.9 | 2335.2 ± 20.7 | **2673.6 ± 32.9** | — |
+| `aclaybrook_gen8_7d_soup3_beam` (`7ceeeb0+f76fa7f`, Hydra Beam) | `bot:gen8_7d_soup3_beam` | 1337.7 ± 24.9 | 2062.0 ± 28.4 | **2447.2 ± 27.1** | **2767.8 ± 30.2** | — |
+| `minizero_exp_20p_v6_pcr_deep_boot_wafflenn_iter78400` (50-sim MCTS) | `bot:gz_0.7.4_mcts50` | 1459.0 ± 24.8 | 1993.8 ± 31.0 | 2371.4 ± 21.3 | 2649.2 ± 32.4 | 2927.4 ± 47.5 |
+| `aclaybrook_gen8_7d_soup3_mcts_v4` (`7ceeeb0`, `b5+b6+b7` Hydra) | `bot:gen8_7d_soup3_mcts` | 1318.8 ± 22.5 | **2080.3 ± 32.5** | 2355.1 ± 21.0 | 2673.6 ± 32.9 | — |
+| `aclaybrook_gen8_7d_soup3_search_v3` (`7ceeeb0`, `b5+b6+b7` Hydra) | `bot:gen8_7d_soup3_search` | 1281.5 ± 22.5 | 2056.1 ± 31.9 | 2335.2 ± 20.7 | 2673.6 ± 32.9 | — |
 | `minizero_exp_20p_v6_pcr_deep_boot_wafflenn_iter78400` (`<=50ms` MCTS) | `bot:gz_0.7.4_50ms` | 1351.6 ± 22.7 | 1946.2 ± 30.9 | 2308.1 ± 20.4 | 2630.0 ± 32.0 | 2823.5 ± 42.4 |
+| `minizero_exp_20p_boot_wafflenn_katago_rr_expand_rb_iter99500` (50-sim MCTS) | `bot:gz_0.7.4h_mcts50` | **1489.2 ± 28.9** | 1955.0 ± 29.5 | 2266.9 ± 27.5 | 2594.3 ± 31.2 | 2828.4 ± 41.0 |
 | `aclaybrook_gen8_7d_soup3_pure` (`7ceeeb0`, `b5+b6+b7` Hydra) | `bot:gen8_7d_soup3_pure` | 1230.3 ± 22.8 | 2053.8 ± 31.8 | 2259.0 ± 20.0 | 2606.5 ± 31.8 | — |
+| `minizero_exp_20p_katago_rr_expand_rb_iter136400` (50-sim MCTS) | `bot:gz_0.7.3c_mcts50` | 1443.6 ± 27.8 | 1999.2 ± 29.9 | 2245.5 ± 27.3 | 2594.3 ± 31.2 | 2574.9 ± 37.4 |
 | `wafflenn_ce1b` (`v0.0.54`, expert iteration) | `bot:wafflenn_ce1b` | 1358.5 ± 23.4 | 1982.0 ± 23.6 | 2233.2 ± 23.9 | 2623.3 ± 24.0 | **3012.1 ± 38.5** |
 | `minizero_exp_20p_v6_pcr_deep_boot_wafflenn_iter78400` (0-sim pure) | `bot:gz_0.7.4_pure` | 1275.9 ± 25.3 | 1991.5 ± 29.9 | 2214.1 ± 30.4 | 2557.5 ± 31.1 | 2492.1 ± 42.0 |
+| `minizero_exp_20p_boot_wafflenn_katago_rr_expand_rb_iter99500` (`<=50ms` MCTS) | `bot:gz_0.7.4h_50ms` | 1458.5 ± 28.1 | 1928.1 ± 29.5 | 2203.3 ± 27.3 | 2465.9 ± 30.6 | 2790.3 ± 39.7 |
+| `minizero_exp_20p_katago_rr_expand_rb_iter136400` (`<=50ms` MCTS) | `bot:gz_0.7.3c_50ms` | 1348.1 ± 27.0 | 2012.1 ± 30.1 | 2106.8 ± 28.3 | 2443.9 ± 30.8 | 2452.1 ± 40.0 |
+| `minizero_exp_20p_boot_wafflenn_katago_rr_expand_rb_iter99500` (0-sim pure) | `bot:gz_0.7.4h_pure` | 1207.2 ± 28.7 | 1821.7 ± 30.8 | 2028.2 ± 30.4 | 2394.0 ± 31.6 | 2466.5 ± 39.5 |
+| `minizero_exp_20p_katago_rr_expand_rb_iter136400` (0-sim pure) | `bot:gz_0.7.3c_pure` | 1087.8 ± 33.3 | 1798.8 ± 31.4 | 1974.7 ± 32.4 | 2309.5 ± 34.1 | 2281.0 ± 49.5 |
 | `aclaybrook_gen8_6_soup4_mcts_v4` (`92bbc26`, `b47+50+52+54`) | `bot:gen8_6_soup4_mcts` | 1290.0 ± 21.5 | 1983.7 ± 21.8 | 2238.1 ± 22.1 | 2516.5 ± 22.0 | — |
 | `aclaybrook_gen8_6_soup4_search_v3` (`92bbc26`, `b47+50+52+54`) | `bot:gen8_6_soup4_search` | 1308.9 ± 21.7 | 1952.2 ± 21.6 | 2233.5 ± 22.1 | 2516.5 ± 22.0 | — |
 | `aclaybrook_gen8_6_soup4_pure` (`92bbc26`, `b47+50+52+54`) | `bot:gen8_6_soup4_pure` | 1187.0 ± 22.0 | 1838.7 ± 22.2 | 2157.8 ± 21.7 | 2430.0 ± 22.0 | — |

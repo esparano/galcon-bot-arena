@@ -50,6 +50,7 @@ def test_gen8_5_and_gen8_6_static_checkpoints_and_registry():
         "gen8_7d_soup3_pure",
         "gen8_7d_soup3_search",
         "gen8_7d_soup3_mcts",
+        "gen8_7d_soup3_beam",
     ):
         assert name in bots
     # Bare unversioned names must not be canonical registry entries
@@ -65,6 +66,7 @@ def test_gen8_5_and_gen8_6_static_checkpoints_and_registry():
     assert "gen8.7d_soup3" in get_bot_version("gen8_7d_soup3_pure") and "7ceeeb0" in get_bot_version("gen8_7d_soup3_pure")
     assert "gen8.7d_soup3" in get_bot_version("gen8_7d_soup3_search") and "7ceeeb0" in get_bot_version("gen8_7d_soup3_search")
     assert "gen8.7d_soup3" in get_bot_version("gen8_7d_soup3_mcts") and "7ceeeb0" in get_bot_version("gen8_7d_soup3_mcts")
+    assert "gen8.7d_soup3" in get_bot_version("gen8_7d_soup3_beam") and "f76fa7f" in get_bot_version("gen8_7d_soup3_beam")
 
     # Legacy bare aliases remain strictly pinned to frozen Gen 8.5 (099e192), never a moving target
     assert get_bot_version("gen8_pure") == get_bot_version("gen8_5_pure")
@@ -78,6 +80,8 @@ def test_gen8_5_and_gen8_6_static_checkpoints_and_registry():
     assert get_bot_version("hydra_pure") == get_bot_version("gen8_7d_soup3_pure")
     assert get_bot_version("hydra_search") == get_bot_version("gen8_7d_soup3_search")
     assert get_bot_version("hydra_mcts") == get_bot_version("gen8_7d_soup3_mcts")
+    assert get_bot_version("hydra_beam") == get_bot_version("gen8_7d_soup3_beam")
+    assert get_bot_version("gen8_beam") == get_bot_version("gen8_7d_soup3_beam")
 
 
 @pytest.mark.skipif(not _has_torch(), reason="PyTorch unavailable")
@@ -93,6 +97,7 @@ def test_gen8_5_and_gen8_6_act_and_planet_cap():
             "gen8_7d_soup3_pure",
             "gen8_7d_soup3_search",
             "gen8_7d_soup3_mcts",
+            "gen8_7d_soup3_beam",
         )
     }
     for name, b in bots.items():
@@ -111,8 +116,18 @@ def test_gen8_5_and_gen8_6_act_and_planet_cap():
     for name, b in bots.items():
         o = b.act(sim, 1)
         assert isinstance(o, list), f"{name} returned non-list"
+    # Verify determinism of Hydra Beam Search both at tick 0 and during active beam search (t >= 2.0s)
+    o_beam_1 = bots["gen8_7d_soup3_beam"].act(sim, 1)
+    o_beam_2 = bots["gen8_7d_soup3_beam"].act(sim, 1)
+    assert o_beam_1 == o_beam_2
     sim.step({1: bots["gen8_6_pure"].act(sim, 1), 2: bots["gen8_5_search"].act(sim, 2)})
     assert sim.tick == 1
+    for _ in range(9):
+        sim.step({1: bots["gen8_7d_soup3_pure"].act(sim, 1), 2: bots["gen8_7d_soup3_pure"].act(sim, 2)})
+    o_beam_mid1 = bots["gen8_7d_soup3_beam"].act(sim, 1)
+    o_beam_mid2 = bots["gen8_7d_soup3_beam"].act(sim, 1)
+    assert o_beam_mid1 == o_beam_mid2
+    assert isinstance(bots["gen8_7d_soup3_beam"]._agent.last_stats, dict)
 
     # >32 planets should raise clearly instead of silently truncating
     planets_big = generate_galcon_map(seed=102, num_planets=GEN8_MAX_PLANETS + 4, width=840.0, height=560.0, symmetric=True)

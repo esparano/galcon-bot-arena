@@ -17,6 +17,7 @@ import torch
 from galcon_bot_arena.bots.aclaybrook.extract import GEN8_MAX_PLANETS
 from galcon_bot_arena.bots.aclaybrook.model import (
     GalconGen8Transformer,
+    Gen8BeamSearchAgent,
     Gen8MCTSV4Agent,
     Gen8PureAgent,
     Gen8SearchV3Agent,
@@ -42,6 +43,7 @@ GEN8_6_SOUP4_MCTS_VERSION = "aclaybrook_gen8.6_soup4_mcts_v4 (b08bff6/92bbc26, b
 GEN8_7D_SOUP3_PURE_VERSION = "aclaybrook_gen8.7d_soup3_pure (Hydra, 7ceeeb0, 6L/128d b5+b6+b7, 163K)"
 GEN8_7D_SOUP3_SEARCH_VERSION = "aclaybrook_gen8.7d_soup3_search_v3 (Hydra, 7ceeeb0, 6L/128d b5+b6+b7, 163K)"
 GEN8_7D_SOUP3_MCTS_VERSION = "aclaybrook_gen8.7d_soup3_mcts_v4 (Hydra, 7ceeeb0, 6L/128d b5+b6+b7, 163K)"
+GEN8_7D_SOUP3_BEAM_VERSION = "aclaybrook_gen8.7d_soup3_beam (Hydra, f76fa7f/7ceeeb0, 4-ply reactive beam, 6L/128d)"
 
 # Backwards-compat aliases strictly pinned to frozen Gen 8.5 (never a moving target)
 GEN8_PURE_VERSION = GEN8_5_PURE_VERSION
@@ -89,10 +91,12 @@ class AClaybrookGen8Bot:
                 f"Unsupported AClaybrook generation {generation!r}; expected '8.5', '8.6', '8.6_soup4', or '8.7d_soup3'."
             )
         mode_norm = str(mode).strip().lower()
-        if mode_norm not in ("pure", "search", "mcts"):
-            raise ValueError(f"Unsupported AClaybrook mode {mode!r}; expected 'pure', 'search', or 'mcts'.")
-        if gen_norm == "8.5" and mode_norm == "mcts":
-            raise ValueError("Search v4 ('mcts') is only defined for Gen 8.6+ (use generation='8.6', '8.6_soup4', or '8.7d_soup3').")
+        if mode_norm not in ("pure", "search", "mcts", "beam"):
+            raise ValueError(f"Unsupported AClaybrook mode {mode!r}; expected 'pure', 'search', 'mcts', or 'beam'.")
+        if gen_norm == "8.5" and mode_norm in ("mcts", "beam"):
+            raise ValueError(
+                f"Mode {mode_norm!r} is only defined for Gen 8.6+ (use generation='8.6', '8.6_soup4', or '8.7d_soup3')."
+            )
 
         self.generation = gen_norm
         self.mode = mode_norm
@@ -114,8 +118,20 @@ class AClaybrookGen8Bot:
             agent_kwargs.setdefault("use_v2_norm", True)
 
         main_model, opening_model, swap_t = _load_static_bundle_cached(str(self.checkpoint_path), self.device)
-        if mode_norm == "mcts":
-            self._agent: Gen8PureAgent = Gen8MCTSV4Agent(
+        if mode_norm == "beam":
+            self._agent: Gen8PureAgent = Gen8BeamSearchAgent(
+                model=main_model,
+                opening_model=opening_model,
+                opening_swap_t=swap_t,
+                device=self.device,
+                **agent_kwargs,
+            )
+            if gen_norm == "8.7d_soup3":
+                self.version = GEN8_7D_SOUP3_BEAM_VERSION
+            else:
+                self.version = f"aclaybrook_gen{gen_norm}_beam (f76fa7f)"
+        elif mode_norm == "mcts":
+            self._agent = Gen8MCTSV4Agent(
                 model=main_model,
                 opening_model=opening_model,
                 opening_swap_t=swap_t,

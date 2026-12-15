@@ -179,6 +179,26 @@
       "feature_version": 6,
       "notes": "v6 76ch fast entity schema (v2_core + 1.0x PlanetTimeline + fixed safe_surplus + 1.0x log1p K obs edge, no FullAttack) + deep PCR."
     },
+    "0.7.3c": {
+      "display_name": "GalconZero v0.7.3c",
+      "run_dir": "exp_20p_katago_rr_expand_rb",
+      "tensorboard_name": "gz_v0.7.3c_20p_katago_rr_expand_rb",
+      "checkpoint": "weight_iter_136400.pt",
+      "iteration": 136400,
+      "feature_version": 6,
+      "architecture": "4L x 80d Fast Bipartite Entity Transformer (v6 76ch schema, multiselect + 5%..100% pct + value head)",
+      "elo_20p_pure": 1974.7,
+      "elo_20p_50ms": 2106.8,
+      "elo_20p_mcts50": 2245.5,
+      "mcts_50ms_defaults": {
+        "simulations": 14,
+        "sample_k": 4,
+        "gumbel_m": 4,
+        "c_scale": 0.5,
+        "think_batch_size": 1
+      },
+      "notes": "Pure from-scratch v6 76ch Entity Transformer with KataGo replay ratio + expanding replay buffer (frozen @ iter 136,400; 2245.5 +- 27.3 Elo @ 20p 50-sim MCTS, 2012.1 @ 16p 50ms)."
+    },
     "0.7.4": {
       "display_name": "GalconZero v0.7.4",
       "run_dir": "exp_20p_v6_pcr_deep_boot_wafflenn",
@@ -187,7 +207,9 @@
       "iteration": 78400,
       "feature_version": 6,
       "architecture": "4L x 80d Fast Bipartite Entity Transformer (v6 76ch schema, multiselect + 5%..100% pct + value head)",
-      "elo_20p_mcts50": 2368.6,
+      "elo_20p_pure": 2214.1,
+      "elo_20p_50ms": 2308.1,
+      "elo_20p_mcts50": 2371.4,
       "mcts_50ms_defaults": {
         "simulations": 14,
         "sample_k": 4,
@@ -200,7 +222,27 @@
         "opp_greedy": true,
         "prior_weight": 0.05
       },
-      "notes": "Current champion: v6 76ch Entity Transformer bootstrapped via 6k offline BC from wafflenn_av1_s5 then continued with deep PCR RL (2368.6 +- 50.2 Elo @ 50-sim MCTS, 84.8% vs wafflenn_av1_s5 at iter 69,600; latest checkpoint iter 78,400; tuned <=50ms CPU defaults: S=14, K=4, m=4, c_scale=0.5)."
+      "notes": "Current 20p/26p/48p champion: v6 76ch Entity Transformer bootstrapped via 6k offline BC from wafflenn_av1_s5 then continued with deep PCR RL (2371.4 +- 21.3 Elo @ 20p 50-sim MCTS, 2308.1 @ 50ms, 2214.1 @ pure, iter 78,400)."
+    },
+    "0.7.4h": {
+      "display_name": "GalconZero v0.7.4h",
+      "run_dir": "exp_20p_boot_wafflenn_katago_rr_expand_rb",
+      "tensorboard_name": "gz_v0.7.4h_20p_boot_wafflenn_katago_rr_expand_rb",
+      "checkpoint": "weight_iter_99500.pt",
+      "iteration": 99500,
+      "feature_version": 6,
+      "architecture": "4L x 80d Fast Bipartite Entity Transformer (v6 76ch schema, multiselect + 5%..100% pct + value head)",
+      "elo_20p_pure": 2028.2,
+      "elo_20p_50ms": 2203.3,
+      "elo_20p_mcts50": 2266.9,
+      "mcts_50ms_defaults": {
+        "simulations": 14,
+        "sample_k": 4,
+        "gumbel_m": 4,
+        "c_scale": 0.5,
+        "think_batch_size": 1
+      },
+      "notes": "WaffleNN-bootstrapped v6 76ch Entity Transformer with KataGo replay ratio + expanding replay buffer (frozen @ iter 99,500; 2266.9 +- 27.5 Elo @ 20p 50-sim MCTS, 1489.2 @ 6p, 2828.4 @ 48p)."
     }
   }
 }
