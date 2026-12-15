@@ -3,6 +3,25 @@
   "base_url": "https://esparano.github.io/galcon-bot-arena",
   "replays": [
     {
+      "slug": "gz_0.7.3c_193k_vs_hydra_beam_20replays",
+      "path": "replays/gz_0.7.3c_193k_vs_hydra_beam_20replays.html",
+      "url": "https://esparano.github.io/galcon-bot-arena/replays/gz_0.7.3c_193k_vs_hydra_beam_20replays.html",
+      "title": "GalconZero v0.7.3c @ 193k vs Hydra Beam \u2014 20 Games",
+      "notes": "20p standard symmetric (542x361, ns 0-35, np 15-100, redirect ON, 0.25s ticks) \u2022 Held-out seeds 200601-200620 (10 P1 / 10 P2, normalized Blue/Left) \u2022 Official C++ minizero_galcon 50-sim MCTS (from-scratch iter 193,000) vs AClaybrook Hydra Beam (2447 Elo) \u2022 13W-0D-7L (65.0%), 0.0000 ship parity diff",
+      "published_at": "2026-12-15T06:20:53Z",
+      "games": 20,
+      "p1_name": "GalconZero v0.7.3c @ 193k (50-sim MCTS)",
+      "p2_name": "bot:gen8_7d_soup3_beam",
+      "wins": 13,
+      "draws": 0,
+      "losses": 7,
+      "score": "13W\u20130D\u20137L",
+      "seeds": "200601\u2013200620",
+      "ruleset": "20p 542\u00d7361 (0.25s ticks)",
+      "size_mb": 33.99,
+      "category": "GalconZero v0.7.3c @ 193k vs Hydra Beam"
+    },
+    {
       "slug": "gz_0.7.4h_vs_gz_0.7.4_mcts50_20replays",
       "path": "replays/gz_0.7.4h_vs_gz_0.7.4_mcts50_20replays.html",
       "url": "https://esparano.github.io/galcon-bot-arena/replays/gz_0.7.4h_vs_gz_0.7.4_mcts50_20replays.html",
@@ -98,5 +117,5 @@
       "category": "GalconZero v0.7.4 vs Austin Gen 8.6 Soup4 MCTS"
     }
   ],
-  "updated_at": "2026-12-14T18:39:26Z"
+  "updated_at": "2026-12-15T06:20:53Z"
 }
