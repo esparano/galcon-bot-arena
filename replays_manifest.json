@@ -8,7 +8,7 @@
       "url": "https://esparano.github.io/galcon-bot-arena/replays/exp_20p_katago_rr_expand_rb_351k_vs_top5_bots_20replays.html",
       "title": "GalconZero v0.7.3c (exp_20p_katago_rr_expand_rb @ 351.7k, 50-sim) vs Top 5 Bots - 20 Games",
       "notes": "20p standard symmetric (542x361, redirect ON, 0.25s ticks) | 18W-0D-2L (90%) vs gz_0.7.4_mcts50 (3-1), gz_0.7.4h_mcts50 (4-0), gen8_7d_soup3_beam (3-1), gen8_7d_soup3_search (4-0), wafflenn_ce1b (4-0) | Held-out seeds 200601-200604 (2 P1 / 2 P2 per bot, Blue=hero left)",
-      "published_at": "2026-12-16T21:34:47Z",
+      "published_at": "2026-12-16T21:48:24Z",
       "games": 20,
       "p1_name": "exp_20p_katago_rr_expand_rb (351.7k 50-sim)",
       "p2_name": "bot:gz_0.7.4h_mcts50",
@@ -136,5 +136,5 @@
       "category": "GalconZero v0.7.4 vs Austin Gen 8.6 Soup4 MCTS"
     }
   ],
-  "updated_at": "2026-12-16T21:34:47Z"
+  "updated_at": "2026-12-16T21:48:24Z"
 }

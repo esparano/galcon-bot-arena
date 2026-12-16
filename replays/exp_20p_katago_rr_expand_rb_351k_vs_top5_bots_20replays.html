@@ -12,9 +12,10 @@
       font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     }
     canvas { display: block; }
-    .tab-active {
-      border-color: var(--primary, #3b82f6);
-      background: color-mix(in srgb, var(--primary, #3b82f6) 14%, var(--card, #111827));
+    #matchTabs button.tab-active {
+      border-color: var(--primary, #3b82f6) !important;
+      background: color-mix(in srgb, var(--primary, #3b82f6) 22%, var(--card, #111827)) !important;
+      box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.35), 0 4px 12px rgba(59, 130, 246, 0.16);
     }
     input[type="range"] {
       accent-color: var(--primary, #3b82f6);
@@ -47,6 +48,18 @@
     <div id="viewerSplitGrid" class="grid grid-cols-1 gap-4 items-start">
       <!-- Main Viewer Card -->
       <div class="bg-[var(--card,#111827)] border border-[var(--border,#1e293b)] rounded-xl overflow-hidden shadow-sm min-w-0">
+      <!-- Active Replay Title Bar -->
+      <div class="px-3 sm:px-4 py-2 border-b border-[var(--border,#1e293b)] bg-[var(--background,#0b0f19)] flex items-center justify-between gap-2 text-xs">
+        <div class="flex items-center gap-2 min-w-0">
+          <span id="viewerReplayIndex" class="px-1.5 py-0.5 rounded font-mono text-[11px] font-semibold shrink-0 bg-[rgba(59,130,246,0.18)] text-[#6ab5ff] border border-[rgba(59,130,246,0.4)]">#1 / 1</span>
+          <span id="viewerReplayTitle" class="font-semibold text-[var(--foreground,#e2e8f0)] truncate min-w-0">Replay</span>
+          <span id="viewerReplayMeta" class="hidden sm:inline-block px-1.5 py-0.5 rounded font-mono text-[11px] shrink-0 bg-[var(--secondary,#1e293b)] text-[var(--muted-foreground,#94a3b8)] border border-[var(--border,#334155)]"></span>
+        </div>
+        <div id="viewerReplayNav" class="flex items-center gap-1 shrink-0">
+          <button id="btnPrevMatch" class="px-2 py-0.5 rounded text-[11px] font-mono bg-[var(--secondary,#1e293b)] text-[var(--secondary-foreground,#cbd5e1)] border border-[var(--border,#334155)] hover:border-[var(--primary,#3b82f6)] transition" title="Previous replay">‹ Prev</button>
+          <button id="btnNextMatch" class="px-2 py-0.5 rounded text-[11px] font-mono bg-[var(--secondary,#1e293b)] text-[var(--secondary-foreground,#cbd5e1)] border border-[var(--border,#334155)] hover:border-[var(--primary,#3b82f6)] transition" title="Next replay">Next ›</button>
+        </div>
+      </div>
       <!-- Scoreboard HUD -->
       <div class="px-3 sm:px-4 py-2 border-b border-[var(--border,#1e293b)] flex flex-col gap-1.5 text-xs">
         <div class="grid grid-cols-2 items-center gap-2 sm:gap-3 h-6">
@@ -339,13 +352,22 @@
                               r.winner === 2 ? 'background:rgba(255,92,92,0.18);color:#ff8080' :
                                                'background:rgba(124,134,152,0.2);color:#9aa4b5';
         const lastTick = r.frames[r.frames.length - 1].k;
-        btn.className = `text-left p-2.5 rounded-xl border transition bg-[var(--card,#111827)] border-[var(--border,#1e293b)] hover:border-[var(--primary,#3b82f6)] ${active ? 'tab-active' : ''}`;
+        btn.className = active
+          ? 'text-left p-2.5 rounded-xl border transition tab-active'
+          : 'text-left p-2.5 rounded-xl border transition bg-[var(--card,#111827)] border-[var(--border,#1e293b)] hover:border-[var(--primary,#3b82f6)]';
+        btn.setAttribute('aria-current', active ? 'true' : 'false');
+        const activeDot = active
+          ? '<span class="inline-block w-2 h-2 rounded-full shrink-0 bg-[#3b82f6] shadow-[0_0_6px_#3b82f6]" title="Currently selected"></span>'
+          : '';
         btn.innerHTML = `
           <div class="flex items-center justify-between gap-2">
-            <span class="text-xs font-semibold text-[var(--foreground,#e2e8f0)] truncate">${idx + 1}. ${r.title}</span>
+            <span class="flex items-center gap-1.5 min-w-0">
+              ${activeDot}
+              <span class="text-xs font-semibold ${active ? 'text-white' : 'text-[var(--foreground,#e2e8f0)]'} truncate">${idx + 1}. ${r.title}</span>
+            </span>
             <span class="px-1.5 py-0.5 rounded text-[11px] font-mono shrink-0" style="${winBadgeColor}">${winnerLabel(r)}</span>
           </div>
-          <div class="flex items-center justify-between text-xs text-[var(--muted-foreground,#94a3b8)] mt-1">
+          <div class="flex items-center justify-between text-xs ${active ? 'text-[#cbd5e1]' : 'text-[var(--muted-foreground,#94a3b8)]'} mt-1">
             <span class="truncate">${r.category}</span>
             <span class="font-mono shrink-0 ml-2">seed ${r.map_seed} • ${lastTick}t</span>
           </div>
@@ -370,6 +392,23 @@
       elP1Name.title = r.p1_name;
       elP2Name.textContent = r.p2_name;
       elP2Name.title = r.p2_name;
+
+      const elViewerIdx = document.getElementById('viewerReplayIndex');
+      const elViewerTitle = document.getElementById('viewerReplayTitle');
+      const elViewerMeta = document.getElementById('viewerReplayMeta');
+      const elViewerNav = document.getElementById('viewerReplayNav');
+      const lastTick = r.frames[r.frames.length - 1].k;
+      if (elViewerIdx) elViewerIdx.textContent = `#${currentIdx + 1} / ${REPLAYS.length}`;
+      if (elViewerTitle) {
+        elViewerTitle.textContent = r.title;
+        elViewerTitle.title = r.title;
+      }
+      if (elViewerMeta) {
+        elViewerMeta.textContent = `seed ${r.map_seed} • ${lastTick}t`;
+      }
+      if (elViewerNav) {
+        elViewerNav.classList.toggle('hidden', REPLAYS.length <= 1);
+      }
       document.getElementById('infoCategory').textContent = r.category;
       const elInfoTitle = document.getElementById('infoTitle');
       const elInfoSub = document.getElementById('infoSubtitle');
@@ -1856,6 +1895,19 @@
       elScrubber.value = '0';
       renderAll();
     };
+
+    const elBtnPrevMatch = document.getElementById('btnPrevMatch');
+    const elBtnNextMatch = document.getElementById('btnNextMatch');
+    if (elBtnPrevMatch) {
+      elBtnPrevMatch.onclick = () => {
+        if (REPLAYS.length > 1) selectReplay((currentIdx - 1 + REPLAYS.length) % REPLAYS.length);
+      };
+    }
+    if (elBtnNextMatch) {
+      elBtnNextMatch.onclick = () => {
+        if (REPLAYS.length > 1) selectReplay((currentIdx + 1) % REPLAYS.length);
+      };
+    }
 
     elScrubber.oninput = () => {
       playing = false;
