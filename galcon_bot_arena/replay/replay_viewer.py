@@ -129,6 +129,16 @@ def _alpha_key_g2_color_fx(png_path: Path) -> str:
     return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
 
 
+G2_PLAYER_RGB: Tuple[Tuple[str, Tuple[int, int, int]], ...] = (
+    ("p1", (74, 158, 255)),
+    ("p2", (255, 92, 92)),
+    ("p3", (52, 211, 153)),
+    ("p4", (251, 191, 36)),
+    ("p_cyan", (56, 189, 248)),
+    ("p_orange", (251, 146, 60)),
+)
+
+
 def load_g2_sprites(
     g2_data_dir: Optional[str | os.PathLike] = None,
     use_bundled: bool = True,
@@ -147,12 +157,10 @@ def load_g2_sprites(
             for key, label, fname in G2_SHIP_SKINS:
                 fpath = g2_root / fname
                 if fpath.is_file():
-                    assets["ships"][key] = {
-                        "label": label,
-                        "file": fname,
-                        "p1": _tint_g2_sprite(fpath, (74, 158, 255)),
-                        "p2": _tint_g2_sprite(fpath, (255, 92, 92)),
-                    }
+                    ship_entry: Dict[str, Any] = {"label": label, "file": fname}
+                    for pk, rgb in G2_PLAYER_RGB:
+                        ship_entry[pk] = _tint_g2_sprite(fpath, rgb)
+                    assets["ships"][key] = ship_entry
             spark_path = g2_root / "spark.png"
             spark_glow_path = g2_root / "spark-1.png"
             if spark_path.is_file():
@@ -166,12 +174,10 @@ def load_g2_sprites(
         for key, label, fname in BUNDLED_SHIP_SKINS:
             fpath = BUNDLED_ASSETS_DIR / fname
             if fpath.is_file():
-                assets["ships"][key] = {
-                    "label": label,
-                    "file": fname,
-                    "p1": _tint_g2_sprite(fpath, (74, 158, 255)),
-                    "p2": _tint_g2_sprite(fpath, (255, 92, 92)),
-                }
+                ship_entry = {"label": label, "file": fname}
+                for pk, rgb in G2_PLAYER_RGB:
+                    ship_entry[pk] = _tint_g2_sprite(fpath, rgb)
+                assets["ships"][key] = ship_entry
         spark_path = BUNDLED_ASSETS_DIR / "spark.png"
         spark_glow_path = BUNDLED_ASSETS_DIR / "spark-glow.png"
         if spark_path.is_file():
@@ -268,9 +274,23 @@ def build_compact_snapshot(
     all_sends: Optional[List[List[int]]] = None,
     redir_recs: Optional[List[List[int]]] = None,
     est_values: Optional[Sequence[Optional[float]]] = None,
+    planet_dyn_extra: bool = False,
+    mode_frame: Optional[Dict[str, Any]] = None,
+    player_totals: Optional[Sequence[Sequence[float]]] = None,
 ) -> Dict[str, Any]:
     """Build one compact 20 Hz replay frame matching ``replay_viewer_template.html``."""
-    p_dyn = [[int(p.owner), int(round(float(p.ships) * 10))] for p in planets]
+    if planet_dyn_extra:
+        p_dyn = [
+            [
+                int(p.owner),
+                int(round(float(p.ships) * 10)),
+                int(round(float(p.production))),
+                int(getattr(p, "flags", 0)),
+            ]
+            for p in planets
+        ]
+    else:
+        p_dyn = [[int(p.owner), int(round(float(p.ships) * 10))] for p in planets]
     fleets_out: List[List[Any]] = []
     total_units = 0
     for f in fleets:
@@ -305,6 +325,10 @@ def build_compact_snapshot(
         "s": [int(round(float(v))) for v in totals],
         "u": total_units,
     }
+    if player_totals is not None:
+        rec["ps"] = [[int(round(float(sh))), int(round(float(pr)))] for sh, pr in player_totals]
+    if mode_frame:
+        rec["m"] = mode_frame
     if act_rec is not None:
         rec["a"] = act_rec
     if all_sends:
@@ -356,6 +380,7 @@ def collect_substep_hits(
     *,
     ox: float = 0.0,
     oy: float = 0.0,
+    team_of: Optional[Callable[[int], int]] = None,
 ) -> List[List[int]]:
     """Detect units that landed during one physics substep and project impacts onto planet rims."""
     hits: List[List[int]] = []
@@ -368,7 +393,11 @@ def collect_substep_hits(
         tp = planet_by_id.get(tgt)
         if tp is None:
             continue
-        hostile = 1 if before_owners.get(tgt, 0) != owner else 0
+        b_own = before_owners.get(tgt, 0)
+        if team_of is not None:
+            hostile = 1 if team_of(b_own) != team_of(owner) else 0
+        else:
+            hostile = 1 if b_own != owner else 0
         for lx, ly in landed:
             dx = lx - tp.x
             dy = ly - tp.y
@@ -402,7 +431,38 @@ def _sim_compact_snapshot(
     all_sends: Optional[List[List[int]]] = None,
     redir_recs: Optional[List[List[int]]] = None,
     est_values: Optional[Sequence[Optional[float]]] = None,
+    *,
+    planet_dyn_extra: bool = False,
+    mode_frame: Optional[Dict[str, Any]] = None,
+    player_ids: Optional[Sequence[int]] = None,
 ) -> Dict[str, Any]:
+    if player_ids and len(player_ids) > 2:
+        if sim.has_shared_teams():
+            teams = sorted({sim.team_of(pid) for pid in player_ids if sim.team_of(pid) > 0})
+            t1 = teams[0] if len(teams) > 0 else 1
+            t2 = teams[1] if len(teams) > 1 else 2
+            totals = (
+                sim.total_ships_team(t1),
+                sim.total_ships_team(t2),
+                sim.total_production_team(t1),
+                sim.total_production_team(t2),
+            )
+        else:
+            totals = (
+                sim.total_ships(player_ids[0]),
+                sim.total_ships(player_ids[1]),
+                sim.total_production(player_ids[0]),
+                sim.total_production(player_ids[1]),
+            )
+        p_totals = [(sim.total_ships(pid), sim.total_production(pid)) for pid in player_ids]
+    else:
+        totals = (
+            sim.total_ships(1),
+            sim.total_ships(2),
+            sim.total_production(1),
+            sim.total_production(2),
+        )
+        p_totals = None
     return build_compact_snapshot(
         [sim.planets[pid] for pid in planet_ids],
         list(sim.fleets.values()),
@@ -411,12 +471,7 @@ def _sim_compact_snapshot(
         step_idx=step_idx,
         sub_idx=sub_idx,
         t_sec=t_sec,
-        totals=(
-            sim.total_ships(1),
-            sim.total_ships(2),
-            sim.total_production(1),
-            sim.total_production(2),
-        ),
+        totals=totals,
         ox=ox,
         oy=oy,
         act_rec=act_rec,
@@ -424,6 +479,9 @@ def _sim_compact_snapshot(
         all_sends=all_sends,
         redir_recs=redir_recs,
         est_values=est_values,
+        planet_dyn_extra=planet_dyn_extra,
+        mode_frame=mode_frame,
+        player_totals=p_totals,
     )
 
 
@@ -823,6 +881,503 @@ def record_sim_match_20hz(
         "resign_threshold": float(resign_threshold),
         **({"value_label": str(value_label)} if value_label else {}),
         **({"traces": traces} if traces else {}),
+        "planets": planets_static,
+        "frames": frames,
+    }
+
+
+_FFA_PALETTE: Tuple[Tuple[str, str, str], ...] = (
+    ("#4A9EFF", "p1", "Blue"),
+    ("#FF5C5C", "p2", "Red"),
+    ("#34D399", "p3", "Green"),
+    ("#FBBF24", "p4", "Gold"),
+)
+
+_TEAM_PALETTE: Dict[int, Tuple[Tuple[str, str, str], ...]] = {
+    1: (("#4A9EFF", "p1", "Blue"), ("#38BDF8", "p_cyan", "Cyan")),
+    2: (("#FF5C5C", "p2", "Red"), ("#FB923C", "p_orange", "Orange")),
+}
+
+
+def _extract_mode_frame(
+    sim: GalconSim,
+    pid_to_idx: Dict[int, int],
+    *,
+    zap_laser: Optional[List[int]] = None,
+    zap_nuked_event: bool = False,
+    king_nuked_event: bool = False,
+    divide_shatter_event: bool = False,
+    standoff_revolt_event: bool = False,
+) -> Optional[Dict[str, Any]]:
+    ms = getattr(sim, "mode_state", None)
+    if ms is None:
+        return None
+    mf: Dict[str, Any] = {}
+    if ms.zap_enabled:
+        mf["ht"] = round(float(ms.zap_t), 2)
+        mf["hc"] = round(float(ms._calc_zap_clock()), 2)
+        mf["ho"] = int(ms.zap_owner)
+    elif ms.king_enabled:
+        mf["ht"] = round(float(ms.king_t), 2)
+        mf["hc"] = round(float(ms._calc_king_clock()), 2)
+        mf["ho"] = int(ms.king_owner)
+    if ms.divide_enabled:
+        mf["dv"] = round(float(ms.divide_clock), 2)
+    if ms.empires_enabled:
+        mf["ea"] = {str(int(k)): int(round(float(v))) for k, v in sorted(ms.empires_area_scores.items())}
+    if zap_laser is not None:
+        mf["zl"] = zap_laser
+    if zap_nuked_event:
+        mf["zn"] = 1
+    if king_nuked_event:
+        mf["kn"] = 1
+    if divide_shatter_event:
+        mf["ds"] = 1
+    if standoff_revolt_event:
+        mf["sr"] = 1
+    return mf or None
+
+
+def record_g3_match_20hz(
+    bots: Union[
+        Sequence[Callable[[GalconSim, int], Sequence[Order]]],
+        Dict[int, Callable[[GalconSim, int], Sequence[Order]]],
+    ],
+    *,
+    sim: Optional[GalconSim] = None,
+    game_mode: str = "elim",
+    map_generator: Optional[str] = None,
+    rules_profile: Union[str, Any] = "g3_standard",
+    seed: int = 42,
+    num_players: Optional[int] = None,
+    num_planets: Optional[int] = None,
+    max_ticks: Optional[int] = None,
+    mode_clock: float = 0.0,
+    player_names: Optional[Dict[int, str]] = None,
+    player_teams: Optional[Sequence[int]] = None,
+    category: str = "",
+    title: str = "",
+    subtitle: str = "",
+    grid_square_size: float = 50.0,
+    resign_threshold: float = -0.95,
+    record_traces: bool = False,
+) -> Dict[str, Any]:
+    """Record a 20 Hz replay for any G3 map generator or official mode (2–4 players/teams)."""
+    from galcon_bot_arena.sim.g3_maps import MapStyle, PlayerSpec, PresetConfig, g3_generate_map
+    from galcon_bot_arena.sim.g3_modes import (
+        MODE_CLASSIC,
+        MODE_DEFAULT_TIMERS,
+        MODE_ID_TO_NAME,
+        create_g3_match,
+        parse_mode_name,
+    )
+    from galcon_bot_arena.sim.rules import get_rules_profile
+    from galcon_bot_arena.sim.sim import Planet
+
+    prof = get_rules_profile(rules_profile)
+    gen_label = str(map_generator or "auto").strip().lower()
+    saand_meta: Optional[Tuple[int, int]] = None
+
+    if sim is None:
+        mode_id = parse_mode_name(game_mode)
+        if gen_label not in ("", "auto"):
+            style_map = {
+                "saand": MapStyle.SAAND,
+                "philgen3_asym": MapStyle.ASYMMETRIC,
+                "philgen3_sym": MapStyle.SYMMETRIC,
+                "philgen3_fair_asym": MapStyle.FAIR_ASYMMETRIC,
+                "classic_g3": MapStyle.CLASSIC,
+            }
+            if gen_label not in style_map:
+                raise ValueError(f"Unknown G3 map_generator: {map_generator!r}")
+            np_count = int(num_players) if (num_players is not None and num_players > 0) else 2
+            n_pl = int(num_planets) if (num_planets is not None and num_planets > 0) else 24
+            players_spec = []
+            pteams: Dict[int, int] = {}
+            for i in range(np_count):
+                pid = i + 1
+                tm = int(player_teams[i]) if (player_teams is not None and i < len(player_teams)) else pid
+                players_spec.append(PlayerSpec(id=pid, team=tm))
+                pteams[pid] = tm
+            cfg = PresetConfig(
+                players=np_count,
+                teams=0,
+                planets=n_pl,
+                homes=1,
+                philgen_category="elim" if np_count <= 2 else "ffa",
+                mode="elim",
+                map_style=style_map[gen_label],
+                perimeter_homes=True,
+                corner_homes=True,
+                centered=False,
+            )
+            gmap = g3_generate_map(cfg, seed=int(seed), players=players_spec)
+            if gmap.saand_core >= 0:
+                saand_meta = (int(gmap.saand_core), int(gmap.saand_generator))
+            dt = float(prof.tick_dt)
+            sub = int(prof.physics_substeps)
+            default_timer = MODE_DEFAULT_TIMERS.get(mode_id, 90.0)
+            mt = int(max_ticks) if max_ticks is not None else int(round(default_timer / dt))
+            sim_planets = [
+                Planet(
+                    id=p.id,
+                    owner=p.owner,
+                    ships=p.ships,
+                    x=p.x,
+                    y=p.y,
+                    production=p.production,
+                    radius=p.radius,
+                )
+                for p in gmap.planets
+            ]
+            sim = GalconSim(
+                sim_planets,
+                width=gmap.bounds.w,
+                height=gmap.bounds.h,
+                fleet_speed=prof.fleet_speed,
+                tick_dt=dt,
+                max_ticks=mt,
+                physics_substeps=sub,
+                use_cpp=True,
+                rules_profile=prof,
+                single_owner_end_seconds=3.0 if np_count <= 2 else 30.0,
+                player_teams=pteams,
+            )
+            if mode_id != MODE_CLASSIC:
+                sim.set_game_mode(
+                    mode_id,
+                    mode_clock=mode_clock,
+                    mode_timer=float(mt) * dt,
+                    rng_seed=int(seed) if int(seed) != 0 else 1,
+                )
+        else:
+            sim = create_g3_match(
+                mode_id,
+                seed=int(seed),
+                players=num_players,
+                planets=num_planets,
+                player_teams=player_teams,
+                rules_profile=prof,
+                max_ticks=max_ticks,
+                mode_clock=mode_clock,
+                use_cpp=True,
+            )
+
+    if isinstance(bots, dict):
+        bot_map: Dict[int, Callable[[GalconSim, int], Sequence[Order]]] = {int(k): v for k, v in bots.items()}
+    else:
+        bot_map = {i + 1: b for i, b in enumerate(bots)}
+
+    player_ids = sorted(bot_map.keys())
+    for b in bot_map.values():
+        b_obj = getattr(b, "__self__", b)
+        if hasattr(b_obj, "reset"):
+            b_obj.reset()
+
+    min_px = min(p.x for p in sim.planets.values())
+    min_py = min(p.y for p in sim.planets.values())
+    if min_px < -1.0 or min_py < -1.0:
+        ox, oy = 0.0, 0.0
+    else:
+        ox, oy = float(sim.width) * 0.5, float(sim.height) * 0.5
+
+    grid_max_x = max(
+        float(sim.width) * 0.5,
+        max(abs(p.x - ox) + p.radius + 8.0 for p in sim.planets.values()),
+    )
+    grid_max_y = max(
+        float(sim.height) * 0.5,
+        max(abs(p.y - oy) + p.radius + 8.0 for p in sim.planets.values()),
+    )
+
+    planet_ids = sorted(sim.planets.keys())
+    pid_to_idx = {pid: idx for idx, pid in enumerate(planet_ids)}
+    planets_static = [
+        [
+            int(pid),
+            round(float(sim.planets[pid].x - ox), 2),
+            round(float(sim.planets[pid].y - oy), 2),
+            int(round(float(sim.planets[pid].production))),
+            round(float(sim.planets[pid].radius), 2),
+        ]
+        for pid in planet_ids
+    ]
+
+    ms0 = getattr(sim, "mode_state", None)
+    mode_name = MODE_ID_TO_NAME.get(ms0.game_mode, str(game_mode)) if ms0 is not None else str(game_mode)
+    planet_dyn_extra = bool(ms0 is not None and ms0.empires_enabled)
+
+    substeps = max(1, int(sim.physics_substeps))
+    sub_dt = float(sim.tick_dt) / float(substeps)
+    sub_step_dist = float(sim.fleet_speed) * sub_dt
+
+    frames: List[Dict[str, Any]] = [
+        _sim_compact_snapshot(
+            sim,
+            planet_ids,
+            pid_to_idx,
+            ox,
+            oy,
+            step_idx=0,
+            sub_idx=0,
+            t_sec=0.0,
+            act_rec=None,
+            hits=None,
+            planet_dyn_extra=planet_dyn_extra,
+            mode_frame=_extract_mode_frame(sim, pid_to_idx),
+            player_ids=player_ids,
+        )
+    ]
+
+    sends = {pid: 0 for pid in player_ids}
+    redirects = {pid: 0 for pid in player_ids}
+    max_units = 0
+
+    while not sim.done and sim.tick < sim.max_ticks:
+        orders_by_player: Dict[int, List[Order]] = {}
+        for pid in player_ids:
+            bot_obj = bot_map[pid]
+            if hasattr(bot_obj, "act"):
+                orders_by_player[pid] = list(bot_obj.act(sim, pid) or ())
+            else:
+                orders_by_player[pid] = list(bot_obj(sim, pid) or ())
+
+        act_rec: Optional[List[int]] = None
+        all_sends: List[List[int]] = []
+        redir_recs: List[List[int]] = []
+        for pid in player_ids:
+            for o in orders_by_player[pid]:
+                if isinstance(o, SendOrder):
+                    if not sim.can_send(pid, o.src_id, o.dst_id):
+                        continue
+                    sends[pid] += 1
+                    s_idx = int(pid_to_idx[o.src_id])
+                    d_idx = int(pid_to_idx[o.dst_id])
+                    if act_rec is None:
+                        act_rec = [pid, s_idx, d_idx]
+                    all_sends.append([pid, s_idx, d_idx, int(round(float(o.percent)))])
+                elif isinstance(o, RedirOrder):
+                    if not sim.can_redirect(pid, o.fleet_id, o.dst_id):
+                        continue
+                    fl = sim.fleets.get(o.fleet_id)
+                    if fl is None:
+                        continue
+                    redirects[pid] += 1
+                    old_idx = int(pid_to_idx.get(fl.target, fl.target))
+                    new_idx = int(pid_to_idx[o.dst_id])
+                    redir_recs.append([
+                        pid,
+                        int(fl.id),
+                        int(round(float(fl.x - ox) * 10)),
+                        int(round(float(fl.y - oy) * 10)),
+                        old_idx,
+                        new_idx,
+                        int(round(float(fl.ships) * 10)),
+                    ])
+
+        ms_cur = getattr(sim, "mode_state", None)
+        prev_zap_line_t = ms_cur.zap_line_t if ms_cur else 0.0
+        prev_zap_nuked = ms_cur.zap_nuked_fleets if ms_cur else False
+        prev_king_nuked = ms_cur.king_nuked if ms_cur else False
+        prev_divide_enabled = ms_cur.divide_enabled if ms_cur else False
+
+        sim.apply_orders(orders_by_player)
+        step_idx = sim.tick + 1
+        saved_dt = sim.tick_dt
+        saved_sub = sim.physics_substeps
+
+        for sb in range(1, substeps + 1):
+            before_owners = {pid: int(sim.planets[pid].owner) for pid in planet_ids}
+            before_fleets = snapshot_pre_substep_fleets(list(sim.fleets.values()), sim.planets)
+
+            sim.tick_dt = sub_dt
+            sim.physics_substeps = 1
+            if sim.use_cpp and HAS_FAST_SIM_CPP:
+                step_physics_cpp(sim)
+            else:
+                sim._step_physics_python()
+
+            hits = collect_substep_hits(
+                before_owners,
+                before_fleets,
+                sim.fleets,
+                sim.planets,
+                sub_step_dist,
+                ox=ox,
+                oy=oy,
+                team_of=sim.team_of,
+            )
+
+            mode_frame_cur: Optional[Dict[str, Any]] = None
+            if sb == substeps:
+                sim.tick_dt = saved_dt
+                sim.physics_substeps = saved_sub
+                sim.tick += 1
+                mode_handled = False
+                if ms_cur is not None:
+                    mode_handled = ms_cur.step_mode(sim, saved_dt)
+                if not mode_handled:
+                    sim._check_terminal()
+
+                zap_laser = None
+                zap_nuked_ev = False
+                king_nuked_ev = False
+                divide_shatter_ev = False
+                standoff_revolt_ev = False
+                if ms_cur is not None:
+                    if ms_cur.zap_enabled and ms_cur.zap_line_t > 0.0 and prev_zap_line_t <= 0.0 and ms_cur.zap_last_target_id in pid_to_idx:
+                        zap_laser = [
+                            int(pid_to_idx.get(ms_cur.zap_hill_id, -1)),
+                            int(pid_to_idx[ms_cur.zap_last_target_id]),
+                            int(ms_cur.zap_last_owner),
+                        ]
+                    if ms_cur.zap_nuked_fleets and not prev_zap_nuked:
+                        zap_nuked_ev = True
+                    if ms_cur.king_nuked and not prev_king_nuked:
+                        king_nuked_ev = True
+                    if prev_divide_enabled and not ms_cur.divide_enabled:
+                        divide_shatter_ev = True
+                    if ms_cur.standoff_revolt_fired:
+                        standoff_revolt_ev = True
+
+                mode_frame_cur = _extract_mode_frame(
+                    sim,
+                    pid_to_idx,
+                    zap_laser=zap_laser,
+                    zap_nuked_event=zap_nuked_ev,
+                    king_nuked_event=king_nuked_ev,
+                    divide_shatter_event=divide_shatter_ev,
+                    standoff_revolt_event=standoff_revolt_ev,
+                )
+
+            t_sec = (step_idx - 1) * float(saved_dt) + sb * sub_dt
+            snap = _sim_compact_snapshot(
+                sim,
+                planet_ids,
+                pid_to_idx,
+                ox,
+                oy,
+                step_idx=step_idx,
+                sub_idx=sb,
+                t_sec=t_sec,
+                act_rec=act_rec if sb == 1 else None,
+                hits=hits if hits else None,
+                all_sends=all_sends if (sb == 1 and all_sends) else None,
+                redir_recs=redir_recs if (sb == 1 and redir_recs) else None,
+                planet_dyn_extra=planet_dyn_extra,
+                mode_frame=mode_frame_cur,
+                player_ids=player_ids,
+            )
+            max_units = max(max_units, snap["u"])
+            frames.append(snap)
+
+        sim.tick_dt = saved_dt
+        sim.physics_substeps = saved_sub
+
+    # Build player/team palette metadata
+    shared_teams = sim.has_shared_teams()
+    team_slot_counts: Dict[int, int] = {}
+    players_meta: List[Dict[str, Any]] = []
+    for i, pid in enumerate(player_ids):
+        tm = sim.team_of(pid)
+        if shared_teams and tm in _TEAM_PALETTE:
+            slot = team_slot_counts.get(tm, 0)
+            team_slot_counts[tm] = slot + 1
+            pal = _TEAM_PALETTE[tm]
+            col, sp_key, col_name = pal[min(slot, len(pal) - 1)]
+        else:
+            col, sp_key, col_name = _FFA_PALETTE[min(i, len(_FFA_PALETTE) - 1)]
+        nm = (player_names or {}).get(pid, f"P{pid} ({col_name})")
+        players_meta.append({
+            "id": int(pid),
+            "name": str(nm),
+            "team": int(tm),
+            "color": col,
+            "sprite": sp_key,
+        })
+
+    w = int(sim.winner())
+    if shared_teams:
+        p1_hud_name = f"Team 1 ({players_meta[0]['name']})" if len(players_meta) >= 1 else "Team 1"
+        t2_names = [pm["name"] for pm in players_meta if pm["team"] != players_meta[0]["team"]]
+        p2_hud_name = f"Team 2 ({t2_names[0]})" if t2_names else "Team 2"
+        if w > 0:
+            winner_label = f"Team {w} Win"
+            winner_norm = 1 if w == 1 else 2
+        else:
+            winner_label = "Draw"
+            winner_norm = -1
+    else:
+        p1_hud_name = players_meta[0]["name"] if len(players_meta) >= 1 else "P1"
+        p2_hud_name = players_meta[1]["name"] if len(players_meta) >= 2 else "P2"
+        if w > 0:
+            match_p = next((pm for pm in players_meta if pm["id"] == w), None)
+            winner_label = f"{match_p['name']} Win" if match_p else f"P{w} Win"
+            winner_norm = int(w)
+        else:
+            winner_label = "Draw"
+            winner_norm = -1
+
+    hill_idx = -1
+    hill_kind = ""
+    triangles_meta: List[List[int]] = []
+    bases_meta: List[int] = []
+    if ms0 is not None:
+        if ms0.zap_enabled:
+            hill_idx = int(pid_to_idx.get(ms0.zap_hill_id, -1))
+            hill_kind = "zap"
+        elif ms0.king_enabled:
+            hill_idx = int(pid_to_idx.get(ms0.king_hill_id, -1))
+            hill_kind = "king"
+        if ms0.empires_enabled:
+            triangles_meta = [
+                [int(pid_to_idx[t.a_id]), int(pid_to_idx[t.b_id]), int(pid_to_idx[t.c_id]), int(round(t.area))]
+                for t in ms0.empires_triangles
+                if t.a_id in pid_to_idx and t.b_id in pid_to_idx and t.c_id in pid_to_idx
+            ]
+            bases_meta = [int(pid_to_idx[pid]) for pid, is_b in ms0.empires_bases.items() if is_b and pid in pid_to_idx]
+
+    mode_info: Dict[str, Any] = {
+        "mode": mode_name,
+        "rules_profile": prof.name,
+        "map_generator": gen_label,
+        "hill_idx": hill_idx,
+        "hill_kind": hill_kind,
+        "divide_half_gap": 16.0 if (ms0 is not None and ms0.divide_enabled) else 0.0,
+        "triangles": triangles_meta,
+        "bases": bases_meta,
+        "player_teams": {str(pid): int(sim.team_of(pid)) for pid in player_ids},
+        "players": players_meta,
+        "shared_teams": bool(shared_teams),
+        "winner_label": winner_label,
+    }
+    if saand_meta is not None:
+        mode_info["saand_core"] = saand_meta[0] + 1
+        mode_info["saand_generator"] = saand_meta[1]
+
+    return {
+        "title": title or f"{mode_name.upper()} (seed {seed})",
+        "subtitle": subtitle,
+        "category": category or f"Galcon 3 • {mode_name.upper()}",
+        "map_seed": int(seed),
+        "p1_name": p1_hud_name,
+        "p2_name": p2_hud_name,
+        "p1": p1_hud_name,
+        "p2": p2_hud_name,
+        "seed": int(seed),
+        "winner": winner_norm,
+        "steps": int(sim.tick),
+        "grid_max_x": float(grid_max_x),
+        "grid_max_y": float(grid_max_y),
+        "grid_square_size": float(grid_square_size),
+        "tick_seconds": float(sim.tick_dt),
+        "sub_dt": float(sub_dt),
+        "substeps": int(substeps),
+        "sends": [sends.get(player_ids[0], 0), sends.get(player_ids[1], 0)] if len(player_ids) >= 2 else [0, 0],
+        "redirects": [redirects.get(player_ids[0], 0), redirects.get(player_ids[1], 0)] if len(player_ids) >= 2 else [0, 0],
+        "max_units": int(max_units),
+        "resign_threshold": float(resign_threshold),
+        "mode_info": mode_info,
         "planets": planets_static,
         "frames": frames,
     }

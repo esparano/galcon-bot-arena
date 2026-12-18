@@ -125,6 +125,9 @@ class ModeView:
     zap_nuked_fleets: bool
     king_nuked: bool
     zap_line_t: float
+    zap_last_target_idx: int = -1
+    zap_last_owner: int = 0
+    standoff_revolt_fired: bool = False
 
 
 @dataclass
@@ -143,6 +146,7 @@ class ModeState:
     standoff_enabled: bool = False
     standoff_t: float = 0.0
     standoff_shots: List[Tuple[Dict[int, int], float]] = field(default_factory=list)
+    standoff_revolt_fired: bool = False
 
     # Zap
     zap_enabled: bool = False
@@ -152,6 +156,8 @@ class ModeState:
     zap_clock: float = ZAP_DEFAULT_CLOCK
     zap_line_t: float = 0.0
     zap_nuked_fleets: bool = False
+    zap_last_target_id: int = -1
+    zap_last_owner: int = 0
 
     # King
     king_enabled: bool = False
@@ -188,6 +194,7 @@ class ModeState:
             standoff_enabled=self.standoff_enabled,
             standoff_t=self.standoff_t,
             standoff_shots=[(dict(p_own), float(tot)) for p_own, tot in self.standoff_shots],
+            standoff_revolt_fired=self.standoff_revolt_fired,
             zap_enabled=self.zap_enabled,
             zap_hill_id=self.zap_hill_id,
             zap_owner=self.zap_owner,
@@ -195,6 +202,8 @@ class ModeState:
             zap_clock=self.zap_clock,
             zap_line_t=self.zap_line_t,
             zap_nuked_fleets=self.zap_nuked_fleets,
+            zap_last_target_id=self.zap_last_target_id,
+            zap_last_owner=self.zap_last_owner,
             king_enabled=self.king_enabled,
             king_hill_id=self.king_hill_id,
             king_owner=self.king_owner,
@@ -336,6 +345,9 @@ class ModeState:
             zap_nuked_fleets=self.zap_nuked_fleets,
             king_nuked=self.king_nuked,
             zap_line_t=self.zap_line_t,
+            zap_last_target_idx=pid_to_idx.get(self.zap_last_target_id, -1),
+            zap_last_owner=self.zap_last_owner,
+            standoff_revolt_fired=self.standoff_revolt_fired,
         )
 
     def _load_rng(self) -> PCG:
@@ -353,6 +365,7 @@ class ModeState:
             self.standoff_shots = self.standoff_shots[-64:]
 
     def _tick_standoff(self, sim: "GalconSim", dt: float) -> None:
+        self.standoff_revolt_fired = False
         if not self.standoff_enabled:
             return
         prev = int(math.trunc(self.standoff_t))
@@ -425,6 +438,7 @@ class ModeState:
             else:
                 sim.fleets.pop(tid, None)
         self.standoff_shots.clear()
+        self.standoff_revolt_fired = True
 
     def _calc_zap_clock(self) -> float:
         shave = (self.mode_timer / self.mode_timer_total) if self.mode_timer_total >= 1.0 else 1.0
@@ -445,6 +459,9 @@ class ModeState:
         zc = self._calc_zap_clock()
         if self.zap_line_t > 0.0:
             self.zap_line_t -= dt
+            if self.zap_line_t <= 0.0:
+                self.zap_last_target_id = -1
+                self.zap_last_owner = 0
         else:
             self.zap_t += dt
 
@@ -487,6 +504,8 @@ class ModeState:
             self._save_rng(rng)
 
             self.zap_line_t = ZAP_LASER_T
+            self.zap_last_target_id = target_pid
+            self.zap_last_owner = self.zap_owner
             target_pl = sim.planets[target_pid]
             old_owner = target_pl.owner
             for fl in sim.fleets.values():

@@ -12,9 +12,10 @@
       font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     }
     canvas { display: block; }
-    .tab-active {
-      border-color: var(--primary, #3b82f6);
-      background: color-mix(in srgb, var(--primary, #3b82f6) 14%, var(--card, #111827));
+    #matchTabs button.tab-active {
+      border-color: var(--primary, #3b82f6) !important;
+      background: color-mix(in srgb, var(--primary, #3b82f6) 22%, var(--card, #111827)) !important;
+      box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.35), 0 4px 12px rgba(59, 130, 246, 0.16);
     }
     input[type="range"] {
       accent-color: var(--primary, #3b82f6);
@@ -47,6 +48,18 @@
     <div id="viewerSplitGrid" class="grid grid-cols-1 gap-4 items-start">
       <!-- Main Viewer Card -->
       <div class="bg-[var(--card,#111827)] border border-[var(--border,#1e293b)] rounded-xl overflow-hidden shadow-sm min-w-0">
+      <!-- Active Replay Title Bar -->
+      <div class="px-3 sm:px-4 py-2 border-b border-[var(--border,#1e293b)] bg-[var(--background,#0b0f19)] flex items-center justify-between gap-2 text-xs">
+        <div class="flex items-center gap-2 min-w-0">
+          <span id="viewerReplayIndex" class="px-1.5 py-0.5 rounded font-mono text-[11px] font-semibold shrink-0 bg-[rgba(59,130,246,0.18)] text-[#6ab5ff] border border-[rgba(59,130,246,0.4)]">#1 / 1</span>
+          <span id="viewerReplayTitle" class="font-semibold text-[var(--foreground,#e2e8f0)] truncate min-w-0">Replay</span>
+          <span id="viewerReplayMeta" class="hidden sm:inline-block px-1.5 py-0.5 rounded font-mono text-[11px] shrink-0 bg-[var(--secondary,#1e293b)] text-[var(--muted-foreground,#94a3b8)] border border-[var(--border,#334155)]"></span>
+        </div>
+        <div id="viewerReplayNav" class="flex items-center gap-1 shrink-0">
+          <button id="btnPrevMatch" class="px-2 py-0.5 rounded text-[11px] font-mono bg-[var(--secondary,#1e293b)] text-[var(--secondary-foreground,#cbd5e1)] border border-[var(--border,#334155)] hover:border-[var(--primary,#3b82f6)] transition" title="Previous replay">‹ Prev</button>
+          <button id="btnNextMatch" class="px-2 py-0.5 rounded text-[11px] font-mono bg-[var(--secondary,#1e293b)] text-[var(--secondary-foreground,#cbd5e1)] border border-[var(--border,#334155)] hover:border-[var(--primary,#3b82f6)] transition" title="Next replay">Next ›</button>
+        </div>
+      </div>
       <!-- Scoreboard HUD -->
       <div class="px-3 sm:px-4 py-2 border-b border-[var(--border,#1e293b)] flex flex-col gap-1.5 text-xs">
         <div class="grid grid-cols-2 items-center gap-2 sm:gap-3 h-6">
@@ -64,11 +77,13 @@
           </div>
         </div>
         <div class="flex items-center justify-center gap-2 h-6 font-mono tabular-nums text-[var(--foreground,#e2e8f0)] font-medium overflow-hidden">
+          <span id="hudModePill" class="hidden px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wider bg-[rgba(56,189,248,0.16)] text-[#7dd3fc] border border-[rgba(56,189,248,0.35)] shrink-0"></span>
           <span id="hudStep" class="whitespace-nowrap shrink-0 min-w-[104px] text-right">Step 0 / 100</span>
           <span class="text-[var(--muted-foreground,#94a3b8)] shrink-0">•</span>
           <span id="hudTime" class="whitespace-nowrap shrink-0 min-w-[52px] text-left">0.00s</span>
           <span id="hudLastAction" class="hidden sm:inline-block w-[240px] max-w-[55vw] text-center truncate px-2 py-0.5 rounded bg-[var(--background,#0b0f19)] border border-[var(--border,#1e293b)] text-[var(--muted-foreground,#94a3b8)] shrink-0"></span>
         </div>
+        <div id="hudMultiPlayers" class="hidden flex flex-wrap items-center justify-center gap-1.5 pt-0.5 text-[11px] font-mono"></div>
       </div>
 
       <!-- Canvas Area -->
@@ -244,10 +259,15 @@
     let currentSkin = 'classic';
     Object.keys(G2_ASSETS.ships || {}).forEach(key => {
       const e = G2_ASSETS.ships[key];
-      const i1 = new Image(), i2 = new Image();
-      i1.src = e.p1;
-      i2.src = e.p2;
-      loadedShips[key] = { p1: i1, p2: i2 };
+      const pack = {};
+      ['p1', 'p2', 'p3', 'p4', 'p_cyan', 'p_orange'].forEach(pk => {
+        if (e[pk]) {
+          const img = new Image();
+          img.src = e[pk];
+          pack[pk] = img;
+        }
+      });
+      loadedShips[key] = pack;
     });
 
     const loadedFx = {};
@@ -307,16 +327,80 @@
     let hoveredCandIdx = -1;
     let lastTraceRenderKey = '';
 
-    function ownerColor(owner) {
-      if (owner === 1) return COLOR_P1;
-      if (owner === 2) return COLOR_P2;
-      return COLOR_NEUTRAL;
+    const elHudModePill = document.getElementById('hudModePill');
+    const elHudMultiPlayers = document.getElementById('hudMultiPlayers');
+
+    const DEFAULT_PLAYER_PALETTES = {
+      1: { color: COLOR_P1, glow: COLOR_P1_GLOW, dark: '#295b96', redir: COLOR_P1_REDIR, spriteKey: 'p1' },
+      2: { color: COLOR_P2, glow: COLOR_P2_GLOW, dark: '#9c3232', redir: COLOR_P2_REDIR, spriteKey: 'p2' },
+      3: { color: '#34D399', glow: 'rgba(52, 211, 153, 0.30)', dark: '#1a6b4f', redir: '#6ee7b7', spriteKey: 'p3' },
+      4: { color: '#FBBF24', glow: 'rgba(251, 191, 36, 0.30)', dark: '#855f12', redir: '#fde68a', spriteKey: 'p4' },
+    };
+
+    const SPRITE_PALETTE_EXTRA = {
+      p_cyan: { color: '#38BDF8', glow: 'rgba(56, 189, 248, 0.30)', dark: '#1a5d7c', redir: '#7dd3fc', spriteKey: 'p_cyan' },
+      p_orange: { color: '#FB923C', glow: 'rgba(251, 146, 60, 0.30)', dark: '#7c4316', redir: '#fdba74', spriteKey: 'p_orange' },
+    };
+
+    function playerPalette(r, owner) {
+      if (owner > 0 && r && r.mode_info && Array.isArray(r.mode_info.players)) {
+        const meta = r.mode_info.players.find(p => p.id === owner);
+        if (meta) {
+          if (SPRITE_PALETTE_EXTRA[meta.sprite]) return SPRITE_PALETTE_EXTRA[meta.sprite];
+          const base = DEFAULT_PLAYER_PALETTES[owner] || DEFAULT_PLAYER_PALETTES[1];
+          return {
+            color: meta.color || base.color,
+            glow: base.glow,
+            dark: base.dark,
+            redir: base.redir,
+            spriteKey: meta.sprite || base.spriteKey,
+          };
+        }
+      }
+      if (DEFAULT_PLAYER_PALETTES[owner]) return DEFAULT_PLAYER_PALETTES[owner];
+      return { color: COLOR_NEUTRAL, glow: 'rgba(124,134,152,0.2)', dark: '#4d5565', redir: COLOR_NEUTRAL, spriteKey: 'p1' };
     }
 
-    function redirColor(owner) {
-      if (owner === 1) return COLOR_P1_REDIR;
-      if (owner === 2) return COLOR_P2_REDIR;
-      return COLOR_NEUTRAL;
+    function hexToRgba(hex, alpha) {
+      if (!hex || hex[0] !== '#' || (hex.length !== 7 && hex.length !== 4)) return `rgba(148, 163, 184, ${alpha})`;
+      let rv, gv, bv;
+      if (hex.length === 7) {
+        rv = parseInt(hex.slice(1, 3), 16);
+        gv = parseInt(hex.slice(3, 5), 16);
+        bv = parseInt(hex.slice(5, 7), 16);
+      } else {
+        rv = parseInt(hex[1] + hex[1], 16);
+        gv = parseInt(hex[2] + hex[2], 16);
+        bv = parseInt(hex[3] + hex[3], 16);
+      }
+      return `rgba(${rv}, ${gv}, ${bv}, ${alpha})`;
+    }
+
+    function teamColor(r, teamId) {
+      if (r && r.mode_info && Array.isArray(r.mode_info.players)) {
+        const pm = r.mode_info.players.find(p => p.team === teamId);
+        if (pm && pm.color) return pm.color;
+      }
+      return (DEFAULT_PLAYER_PALETTES[teamId] || {}).color || COLOR_NEUTRAL;
+    }
+
+    function getLatestModeState(r, f0Idx) {
+      if (!r || !r.frames || !r.frames.length) return null;
+      const cur = r.frames[f0Idx];
+      if (cur && cur.m) return cur.m;
+      const lookback = Math.max(1, r.substeps || 5);
+      for (let k = f0Idx - 1; k >= Math.max(0, f0Idx - lookback); k--) {
+        if (r.frames[k] && r.frames[k].m) return r.frames[k].m;
+      }
+      return null;
+    }
+
+    function ownerColor(owner, r = null) {
+      return playerPalette(r || REPLAYS[currentIdx], owner).color;
+    }
+
+    function redirColor(owner, r = null) {
+      return playerPalette(r || REPLAYS[currentIdx], owner).redir;
     }
 
     function planetLabel(r, idx) {
@@ -325,27 +409,44 @@
     }
 
     function winnerLabel(r) {
+      if (r.mode_info && r.mode_info.winner_label) return r.mode_info.winner_label;
       if (r.winner === 1) return 'P1 Win';
       if (r.winner === 2) return 'P2 Win';
+      if (r.winner > 2) return `P${r.winner} Win`;
       return 'Draw';
     }
 
     function buildTabs() {
       elTabs.innerHTML = '';
+      if (elTabs) {
+        elTabs.className = REPLAYS.length > 9
+          ? 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-[220px] overflow-y-auto pr-1'
+          : 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-[210px] overflow-y-auto sm:max-h-none sm:overflow-visible';
+      }
       REPLAYS.forEach((r, idx) => {
         const btn = document.createElement('button');
         const active = idx === currentIdx;
-        const winBadgeColor = r.winner === 1 ? 'background:rgba(74,158,255,0.18);color:#6ab5ff' :
-                              r.winner === 2 ? 'background:rgba(255,92,92,0.18);color:#ff8080' :
-                                               'background:rgba(124,134,152,0.2);color:#9aa4b5';
+        const wPal = r.winner > 0 ? playerPalette(r, r.winner) : null;
+        const winBadgeColor = wPal
+          ? `background:${hexToRgba(wPal.color, 0.18)};color:${wPal.color}`
+          : 'background:rgba(124,134,152,0.2);color:#9aa4b5';
         const lastTick = r.frames[r.frames.length - 1].k;
-        btn.className = `text-left p-2.5 rounded-xl border transition bg-[var(--card,#111827)] border-[var(--border,#1e293b)] hover:border-[var(--primary,#3b82f6)] ${active ? 'tab-active' : ''}`;
+        btn.className = active
+          ? 'text-left p-2.5 rounded-xl border transition tab-active'
+          : 'text-left p-2.5 rounded-xl border transition bg-[var(--card,#111827)] border-[var(--border,#1e293b)] hover:border-[var(--primary,#3b82f6)]';
+        btn.setAttribute('aria-current', active ? 'true' : 'false');
+        const activeDot = active
+          ? '<span class="inline-block w-2 h-2 rounded-full shrink-0 bg-[#3b82f6] shadow-[0_0_6px_#3b82f6]" title="Currently selected"></span>'
+          : '';
         btn.innerHTML = `
           <div class="flex items-center justify-between gap-2">
-            <span class="text-xs font-semibold text-[var(--foreground,#e2e8f0)] truncate">${idx + 1}. ${r.title}</span>
+            <span class="flex items-center gap-1.5 min-w-0">
+              ${activeDot}
+              <span class="text-xs font-semibold ${active ? 'text-white' : 'text-[var(--foreground,#e2e8f0)]'} truncate">${idx + 1}. ${r.title}</span>
+            </span>
             <span class="px-1.5 py-0.5 rounded text-[11px] font-mono shrink-0" style="${winBadgeColor}">${winnerLabel(r)}</span>
           </div>
-          <div class="flex items-center justify-between text-xs text-[var(--muted-foreground,#94a3b8)] mt-1">
+          <div class="flex items-center justify-between text-xs ${active ? 'text-[#cbd5e1]' : 'text-[var(--muted-foreground,#94a3b8)]'} mt-1">
             <span class="truncate">${r.category}</span>
             <span class="font-mono shrink-0 ml-2">seed ${r.map_seed} • ${lastTick}t</span>
           </div>
@@ -370,6 +471,23 @@
       elP1Name.title = r.p1_name;
       elP2Name.textContent = r.p2_name;
       elP2Name.title = r.p2_name;
+
+      const elViewerIdx = document.getElementById('viewerReplayIndex');
+      const elViewerTitle = document.getElementById('viewerReplayTitle');
+      const elViewerMeta = document.getElementById('viewerReplayMeta');
+      const elViewerNav = document.getElementById('viewerReplayNav');
+      const lastTick = r.frames[r.frames.length - 1].k;
+      if (elViewerIdx) elViewerIdx.textContent = `#${currentIdx + 1} / ${REPLAYS.length}`;
+      if (elViewerTitle) {
+        elViewerTitle.textContent = r.title;
+        elViewerTitle.title = r.title;
+      }
+      if (elViewerMeta) {
+        elViewerMeta.textContent = `seed ${r.map_seed} • ${lastTick}t`;
+      }
+      if (elViewerNav) {
+        elViewerNav.classList.toggle('hidden', REPLAYS.length <= 1);
+      }
       document.getElementById('infoCategory').textContent = r.category;
       const elInfoTitle = document.getElementById('infoTitle');
       const elInfoSub = document.getElementById('infoSubtitle');
@@ -382,8 +500,27 @@
         : '';
       document.getElementById('infoSeedUnits').textContent = `${r.map_seed} / ${r.max_units} ships${redirNote}`;
       document.getElementById('infoOutcome').textContent =
-        r.winner === 1 ? `${r.p1_name} wins` :
-        r.winner === 2 ? `${r.p2_name} wins` : 'Draw';
+        (r.mode_info && r.mode_info.winner_label)
+          ? r.mode_info.winner_label
+          : (r.winner === 1 ? `${r.p1_name} wins` :
+             r.winner === 2 ? `${r.p2_name} wins` :
+             r.winner > 2 ? `P${r.winner} wins` : 'Draw');
+
+      if (elHudModePill) {
+        if (r.mode_info && r.mode_info.mode && r.mode_info.mode !== 'classic') {
+          const nPlayers = (r.mode_info.players || []).length || 2;
+          const tag = r.mode_info.shared_teams ? `${Math.floor(nPlayers / 2)}v${Math.floor(nPlayers / 2)}` : `${nPlayers}P`;
+          const genTag = r.mode_info.saand_core ? ` • SAAND C${r.mode_info.saand_core}` : '';
+          elHudModePill.textContent = `${r.mode_info.mode.toUpperCase()} • ${tag}${genTag}`;
+          elHudModePill.classList.remove('hidden');
+        } else {
+          elHudModePill.classList.add('hidden');
+        }
+      }
+      if (elHudMultiPlayers) {
+        const hasMulti = Boolean(r.mode_info && Array.isArray(r.mode_info.players) && r.mode_info.players.length > 2);
+        elHudMultiPlayers.classList.toggle('hidden', !hasMulti);
+      }
 
       bakeSmoothedVelocityAngles(r, currentIdx);
       const hasTraces = replayHasTraces(r);
@@ -932,16 +1069,16 @@
       return { w, h, dpr };
     }
 
-    function drawFallbackHollowShip(ctx, x, y, angRad, spriteSize, owner, alpha) {
-      const col = ownerColor(owner);
-      const r = spriteSize * 0.34;
+    function drawFallbackHollowShip(ctx, x, y, angRad, spriteSize, owner, alpha, r) {
+      const col = ownerColor(owner, r);
+      const rad = spriteSize * 0.34;
       ctx.save();
       ctx.translate(x, y);
       ctx.rotate(-angRad);
       ctx.beginPath();
-      ctx.moveTo(r * 1.15, 0);
-      ctx.lineTo(-r * 0.85, r * 0.72);
-      ctx.lineTo(-r * 0.85, -r * 0.72);
+      ctx.moveTo(rad * 1.15, 0);
+      ctx.lineTo(-rad * 0.85, rad * 0.72);
+      ctx.lineTo(-rad * 0.85, -rad * 0.72);
       ctx.closePath();
       ctx.strokeStyle = col;
       ctx.lineWidth = Math.max(1.5, spriteSize * 0.12);
@@ -950,11 +1087,12 @@
       ctx.restore();
     }
 
-    function drawG2SpriteShip(ctx, x, y, angRad, spriteSize, owner, alpha) {
+    function drawG2SpriteShip(ctx, x, y, angRad, spriteSize, owner, alpha, r) {
       const pack = loadedShips[currentSkin] || loadedShips.classic;
-      const img = pack ? (owner === 1 ? pack.p1 : pack.p2) : null;
+      const sk = playerPalette(r, owner).spriteKey;
+      const img = pack ? (pack[sk] || (owner === 1 ? pack.p1 : pack.p2)) : null;
       if (!img || !img.complete || img.naturalWidth === 0) {
-        drawFallbackHollowShip(ctx, x, y, angRad, spriteSize, owner, alpha);
+        drawFallbackHollowShip(ctx, x, y, angRad, spriteSize, owner, alpha, r);
         return;
       }
       // World angRad has +Y upward; canvas has +Y downward, and G2 sprite points UP (-Y)
@@ -1252,6 +1390,134 @@
       const f0 = r.frames[f0Idx];
       const f1 = r.frames[f1Idx];
       const planetFrame = f0;
+      const modeInfo = r.mode_info || null;
+      const mState = getLatestModeState(r, f0Idx);
+
+      // Empires: Delaunay territory mesh & claimed team triangles (under planets & fleets)
+      if (modeInfo && Array.isArray(modeInfo.triangles) && modeInfo.triangles.length > 0) {
+        const pTeams = modeInfo.player_teams || {};
+        const teamOf = own => (own > 0 ? (pTeams[String(own)] || own) : 0);
+        for (let ti = 0; ti < modeInfo.triangles.length; ti++) {
+          const tri = modeInfo.triangles[ti];
+          const pa = r.planets[tri[0]];
+          const pb = r.planets[tri[1]];
+          const pc = r.planets[tri[2]];
+          if (!pa || !pb || !pc) continue;
+          const ta = teamOf(planetFrame.p[tri[0]][0]);
+          const tb = teamOf(planetFrame.p[tri[1]][0]);
+          const tc = teamOf(planetFrame.p[tri[2]][0]);
+          const held = (ta > 0 && ta === tb && ta === tc) ? ta : 0;
+          ctx.save();
+          ctx.beginPath();
+          ctx.moveTo(wx(pa[1]), wy(pa[2]));
+          ctx.lineTo(wx(pb[1]), wy(pb[2]));
+          ctx.lineTo(wx(pc[1]), wy(pc[2]));
+          ctx.closePath();
+          if (held > 0) {
+            const tcCol = teamColor(r, held);
+            ctx.fillStyle = hexToRgba(tcCol, 0.22);
+            ctx.fill();
+            ctx.strokeStyle = hexToRgba(tcCol, 0.60);
+            ctx.lineWidth = 1.6 * dpr;
+            ctx.stroke();
+          } else {
+            ctx.strokeStyle = 'rgba(148, 163, 184, 0.20)';
+            ctx.lineWidth = 1.0 * dpr;
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+      }
+
+      // Divide: Mirrored lane wall & shatter shockwave
+      if (modeInfo && modeInfo.mode === 'divide') {
+        const divX = wx(0);
+        const topY = wy(r.grid_max_y);
+        const botY = wy(-r.grid_max_y);
+        if (mState && typeof mState.dv === 'number' && mState.dv > 0) {
+          ctx.save();
+          ctx.fillStyle = 'rgba(74, 158, 255, 0.035)';
+          ctx.fillRect(wx(-r.grid_max_x), topY, divX - wx(-r.grid_max_x), botY - topY);
+          ctx.fillStyle = 'rgba(255, 92, 92, 0.035)';
+          ctx.fillRect(divX, topY, wx(r.grid_max_x) - divX, botY - topY);
+          const halfGap = modeInfo.divide_half_gap || 16.0;
+          ctx.strokeStyle = 'rgba(148, 163, 184, 0.20)';
+          ctx.lineWidth = 1.0 * dpr;
+          ctx.setLineDash([4 * dpr, 5 * dpr]);
+          ctx.beginPath();
+          ctx.moveTo(wx(-halfGap), topY); ctx.lineTo(wx(-halfGap), botY);
+          ctx.moveTo(wx(halfGap), topY); ctx.lineTo(wx(halfGap), botY);
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          ctx.shadowColor = '#38bdf8';
+          ctx.shadowBlur = 12 * dpr;
+          ctx.strokeStyle = 'rgba(56, 189, 248, 0.78)';
+          ctx.lineWidth = 3.2 * dpr;
+          ctx.beginPath();
+          ctx.moveTo(divX, topY);
+          ctx.lineTo(divX, botY);
+          ctx.stroke();
+          ctx.shadowBlur = 0;
+          ctx.strokeStyle = '#e0f2fe';
+          ctx.lineWidth = 1.2 * dpr;
+          ctx.beginPath();
+          ctx.moveTo(divX, topY);
+          ctx.lineTo(divX, botY);
+          ctx.stroke();
+
+          const divLabel = `DIVIDE WALL • ${mState.dv.toFixed(1)}s`;
+          ctx.font = `700 ${Math.round(10 * dpr)}px ui-monospace, monospace`;
+          const tw = ctx.measureText(divLabel).width;
+          const pw = tw + 14 * dpr, ph = 18 * dpr;
+          const pyTop = topY + 8 * dpr;
+          ctx.fillStyle = 'rgba(11, 16, 29, 0.88)';
+          ctx.strokeStyle = '#38bdf8';
+          ctx.lineWidth = 1.2 * dpr;
+          ctx.beginPath();
+          ctx.roundRect(divX - pw * 0.5, pyTop, pw, ph, 9 * dpr);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = '#e0f2fe';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(divLabel, divX, pyTop + ph * 0.5);
+          ctx.restore();
+        } else {
+          for (let k = Math.max(1, f0Idx - 16); k <= f0Idx; k++) {
+            const fr = r.frames[k];
+            if (fr.m && fr.m.ds === 1) {
+              const p = (playFrame - k) / 16.0;
+              const fade = Math.max(0, 1 - p);
+              ctx.save();
+              ctx.strokeStyle = `rgba(56, 189, 248, ${fade * 0.85})`;
+              ctx.lineWidth = (4 + 14 * p) * dpr;
+              ctx.beginPath();
+              ctx.moveTo(divX, topY);
+              ctx.lineTo(divX, botY);
+              ctx.stroke();
+              const shLbl = 'DIVIDE SHATTERED!';
+              ctx.font = `700 ${Math.round(11 * dpr)}px ui-monospace, monospace`;
+              const tw = ctx.measureText(shLbl).width;
+              const pw = tw + 16 * dpr, ph = 20 * dpr;
+              const pyTop = topY + 10 * dpr;
+              ctx.fillStyle = `rgba(11, 16, 29, ${fade * 0.9})`;
+              ctx.strokeStyle = `rgba(56, 189, 248, ${fade})`;
+              ctx.lineWidth = 1.4 * dpr;
+              ctx.beginPath();
+              ctx.roundRect(divX - pw * 0.5, pyTop, pw, ph, 10 * dpr);
+              ctx.fill();
+              ctx.stroke();
+              ctx.fillStyle = `rgba(224, 242, 254, ${fade})`;
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'middle';
+              ctx.fillText(shLbl, divX, pyTop + ph * 0.5);
+              ctx.restore();
+              break;
+            }
+          }
+        }
+      }
 
       // Dotted send-order lines (fade smoothly over 15 substeps = 0.75s)
       if (elChkArcs.checked) {
@@ -1283,6 +1549,8 @@
       }
 
       // Draw planets with immediate 20 Hz ship counts (no gradual ramp)
+      const hillIdx = (modeInfo && typeof modeInfo.hill_idx === 'number') ? modeInfo.hill_idx : -1;
+      const hillKind = (modeInfo && modeInfo.hill_kind) ? modeInfo.hill_kind : '';
       for (let i = 0; i < r.planets.length; i++) {
         const pStatic = r.planets[i];
         const pDyn = planetFrame.p[i];
@@ -1290,31 +1558,98 @@
         const ships = pDyn[1] * 0.1;
         const px = wx(pStatic[1]);
         const py = wy(pStatic[2]);
-        const prod = pStatic[3];
+        const baseProd = pStatic[3];
+        const liveProd = (pDyn.length >= 3) ? pDyn[2] : baseProd;
+        const pFlags = (pDyn.length >= 4) ? pDyn[3] : 0;
         const rad = pStatic[4] * scale;
-        const col = ownerColor(owner);
+        const pal = playerPalette(r, owner);
+        const col = pal.color;
+        const isHill = (i === hillIdx);
 
-        if (owner === 1 || owner === 2) {
+        if (owner > 0) {
           ctx.save();
           ctx.beginPath();
           const glowPad = isMobileCanvas ? Math.max(2 * dpr, 3.0 * scale) : 5 * dpr;
           ctx.arc(px, py, rad + glowPad, 0, Math.PI * 2);
-          ctx.fillStyle = owner === 1 ? COLOR_P1_GLOW : COLOR_P2_GLOW;
+          ctx.fillStyle = hexToRgba(col, 0.30);
           ctx.fill();
+          ctx.restore();
+        }
+
+        if (isHill) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(px, py, rad + 4.5 * dpr, 0, Math.PI * 2);
+          ctx.strokeStyle = hillKind === 'zap' ? 'rgba(250, 204, 21, 0.85)' : 'rgba(251, 191, 36, 0.85)';
+          ctx.lineWidth = 2.0 * dpr;
+          ctx.setLineDash([4 * dpr, 3 * dpr]);
+          ctx.stroke();
+          ctx.setLineDash([]);
           ctx.restore();
         }
 
         const pGrad = ctx.createRadialGradient(px - rad * 0.3, py - rad * 0.3, rad * 0.1, px, py, rad);
         pGrad.addColorStop(0, col);
-        pGrad.addColorStop(1, owner === 1 ? '#295b96' : owner === 2 ? '#9c3232' : '#4d5565');
+        pGrad.addColorStop(1, owner > 0 ? pal.dark : '#4d5565');
         ctx.beginPath();
         ctx.arc(px, py, rad, 0, Math.PI * 2);
         ctx.fillStyle = pGrad;
         ctx.fill();
 
         ctx.lineWidth = (isMobileCanvas ? 1.0 : 1.4) * dpr;
-        ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+        ctx.strokeStyle = isHill ? '#fbbf24' : 'rgba(255,255,255,0.45)';
         ctx.stroke();
+
+        // Empires shielded base ring (FLAG_SHIELD = 1024)
+        if ((pFlags & 1024) !== 0) {
+          ctx.save();
+          const sr = rad + 3.8 * dpr;
+          ctx.strokeStyle = 'rgba(56, 189, 248, 0.92)';
+          ctx.shadowColor = '#38bdf8';
+          ctx.shadowBlur = 7 * dpr;
+          ctx.lineWidth = 2.2 * dpr;
+          ctx.beginPath();
+          for (let h = 0; h < 6; h++) {
+            const ang = (Math.PI / 3) * h - Math.PI / 6;
+            const hx = px + sr * Math.cos(ang);
+            const hy = py + sr * Math.sin(ang);
+            if (h === 0) ctx.moveTo(hx, hy);
+            else ctx.lineTo(hx, hy);
+          }
+          ctx.closePath();
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // Zap / King radial hold countdown arc & badge on hill
+        if (isHill && mState && typeof mState.hc === 'number' && mState.hc > 0) {
+          const ht = Math.max(0, mState.ht || 0);
+          const hc = Math.max(0.01, mState.hc);
+          const frac = Math.max(0, Math.min(1, ht / hc));
+          const holdOwner = mState.ho || owner;
+          const arcCol = holdOwner > 0 ? ownerColor(holdOwner, r) : '#fbbf24';
+          if (holdOwner > 0 && frac > 0) {
+            ctx.save();
+            ctx.strokeStyle = arcCol;
+            ctx.shadowColor = arcCol;
+            ctx.shadowBlur = 6 * dpr;
+            ctx.lineWidth = 3.2 * dpr;
+            ctx.beginPath();
+            ctx.arc(px, py, rad + 7.5 * dpr, -Math.PI * 0.5, -Math.PI * 0.5 + frac * Math.PI * 2);
+            ctx.stroke();
+            ctx.restore();
+          }
+          ctx.save();
+          const hillTxt = hillKind === 'zap'
+            ? (holdOwner > 0 ? `⚡ ZAP ${Math.max(0, hc - ht).toFixed(1)}s` : '⚡ ZAP HILL')
+            : (holdOwner > 0 ? `👑 ${ht.toFixed(1)}/${hc.toFixed(1)}s` : '👑 KING HILL');
+          ctx.font = `700 ${Math.round(8.5 * dpr)}px ui-monospace, monospace`;
+          ctx.fillStyle = '#fde68a';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(hillTxt, px, py + rad + 9.5 * dpr);
+          ctx.restore();
+        }
 
         ctx.fillStyle = 'rgba(255,255,255,0.55)';
         const pIdFont = isMobileCanvas ? Math.max(5.5 * dpr, 5.2 * scale) : 8.5 * dpr;
@@ -1335,12 +1670,13 @@
         ctx.fillText(String(Math.floor(ships)), px, elChkProd.checked ? py - shipYOff : py);
 
         if (elChkProd.checked) {
-          ctx.fillStyle = 'rgba(255,255,255,0.75)';
+          const isEmpInactive = (pDyn.length >= 3 && liveProd === 0 && baseProd > 0);
+          ctx.fillStyle = isEmpInactive ? 'rgba(148,163,184,0.65)' : 'rgba(255,255,255,0.75)';
           const prodFont = isMobileCanvas
             ? Math.max(5.5 * dpr, Math.min(8.5 * dpr, rad * 0.48))
             : 9 * dpr;
           ctx.font = `500 ${Math.round(prodFont)}px ui-monospace, monospace`;
-          ctx.fillText(`+${prod}`, px, py + fontSize * (isMobileCanvas ? 0.62 : 0.56));
+          ctx.fillText(isEmpInactive ? `(${baseProd})` : `+${liveProd}`, px, py + fontSize * (isMobileCanvas ? 0.62 : 0.56));
         }
       }
 
@@ -1377,7 +1713,7 @@
           const unit = drawUnits[u];
           sx += unit[0];
           sy += unit[1];
-          drawG2SpriteShip(ctx, wx(unit[0]), wy(unit[1]), unit[2], g2SpriteSize, fl0[1], 0.96);
+          drawG2SpriteShip(ctx, wx(unit[0]), wy(unit[1]), unit[2], g2SpriteSize, fl0[1], 0.96, r);
         }
 
         if (elChkCounts.checked && drawUnits.length > 1) {
@@ -1541,18 +1877,130 @@
       // Draw HiveMind suggested action vectors & priority badges on the map
       drawMindSuggestions(ctx, r, f0Idx, wx, wy, scale, dpr);
 
+      // Zap Laser Beam + Zap Fleet Nuke + King Nuke + Standoff Revolt + Empires Score Pill
+      if (modeInfo) {
+        if (modeInfo.mode === 'empires' && mState && mState.ea) {
+          const entries = Object.entries(mState.ea);
+          const scoreParts = entries.length
+            ? entries.map(([tm, sc]) => `T${tm}: ${Number(sc).toLocaleString()}`).join(' • ')
+            : 'No claimed region yet';
+          const empLbl = `EMPIRES AREA • ${scoreParts}`;
+          ctx.save();
+          ctx.font = `700 ${Math.round(9.5 * dpr)}px ui-monospace, monospace`;
+          const tw = ctx.measureText(empLbl).width;
+          const pw = tw + 14 * dpr, ph = 18 * dpr;
+          const pyTop = wy(r.grid_max_y) + 6 * dpr;
+          ctx.fillStyle = 'rgba(11, 16, 29, 0.85)';
+          ctx.strokeStyle = 'rgba(148, 163, 184, 0.38)';
+          ctx.lineWidth = 1.0 * dpr;
+          ctx.beginPath();
+          ctx.roundRect(ox - pw * 0.5, pyTop, pw, ph, 9 * dpr);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = '#e2e8f0';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(empLbl, ox, pyTop + ph * 0.5);
+          ctx.restore();
+        }
+
+        // Zap laser beams (look back 10 substeps = 0.50s)
+        for (let k = Math.max(1, f0Idx - 10); k <= f0Idx; k++) {
+          const fr = r.frames[k];
+          if (!fr.m || !fr.m.zl) continue;
+          const zl = fr.m.zl;
+          const hp = r.planets[zl[0]];
+          const tp = r.planets[zl[1]];
+          if (!hp || !tp) continue;
+          const age = (playFrame - k) / 10.0;
+          if (age < 0 || age > 1) continue;
+          const fade = Math.max(0, 1 - age);
+          const lCol = ownerColor(zl[2], r);
+          const x1 = wx(hp[1]), y1 = wy(hp[2]);
+          const x2 = wx(tp[1]), y2 = wy(tp[2]);
+          const dx = x2 - x1, dy = y2 - y1;
+          const dist = Math.hypot(dx, dy);
+          const nx = dist > 1e-3 ? -dy / dist : 0;
+          const ny = dist > 1e-3 ? dx / dist : 0;
+          const segs = 10;
+
+          ctx.save();
+          ctx.globalCompositeOperation = 'lighter';
+          ctx.shadowColor = lCol;
+          ctx.shadowBlur = 14 * dpr;
+          ctx.strokeStyle = hexToRgba(lCol, fade * 0.85);
+          ctx.lineWidth = 6.0 * dpr;
+          ctx.beginPath();
+          ctx.moveTo(x1, y1);
+          for (let s = 1; s < segs; s++) {
+            const t = s / segs;
+            const jitter = Math.sin(s * 17.3 + k * 7.1) * 9.0 * dpr;
+            ctx.lineTo(x1 + dx * t + nx * jitter, y1 + dy * t + ny * jitter);
+          }
+          ctx.lineTo(x2, y2);
+          ctx.stroke();
+
+          ctx.shadowBlur = 0;
+          ctx.strokeStyle = `rgba(255, 255, 255, ${fade * 0.96})`;
+          ctx.lineWidth = 2.0 * dpr;
+          ctx.stroke();
+
+          const ringR = (tp[4] * scale) + (4 + 18 * age) * dpr;
+          ctx.strokeStyle = hexToRgba(lCol, fade * 0.9);
+          ctx.lineWidth = 2.4 * dpr;
+          ctx.beginPath();
+          ctx.arc(x2, y2, ringR, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // Zap fleet nuke / King nuke shockwaves & Standoff Revolt banner
+        for (let k = Math.max(1, f0Idx - 20); k <= f0Idx; k++) {
+          const fr = r.frames[k];
+          if (!fr.m) continue;
+          if ((fr.m.kn === 1 || fr.m.zn === 1) && hillIdx >= 0 && r.planets[hillIdx]) {
+            const hp = r.planets[hillIdx];
+            const dur = fr.m.kn === 1 ? 20.0 : 16.0;
+            const p = (playFrame - k) / dur;
+            if (p >= 0 && p <= 1) {
+              const fade = 1 - p;
+              const maxR = Math.hypot(worldW, worldH) * 0.65 * scale;
+              ctx.save();
+              ctx.strokeStyle = `rgba(251, 191, 36, ${fade * 0.9})`;
+              ctx.lineWidth = (5 * fade + 1.5) * dpr;
+              ctx.beginPath();
+              ctx.arc(wx(hp[1]), wy(hp[2]), (hp[4] * scale) + maxR * p, 0, Math.PI * 2);
+              ctx.stroke();
+              const nkLbl = fr.m.kn === 1 ? 'KING NUKE!' : 'ENEMY FLEETS NUKED!';
+              ctx.font = `800 ${Math.round(12 * dpr)}px ui-monospace, monospace`;
+              ctx.fillStyle = `rgba(253, 224, 71, ${fade})`;
+              ctx.textAlign = 'center';
+              ctx.fillText(nkLbl, ox, wy(r.grid_max_y) + 32 * dpr);
+              ctx.restore();
+            }
+          }
+          if (fr.m.sr === 1) {
+            const p = (playFrame - k) / 18.0;
+            if (p >= 0 && p <= 1) {
+              ctx.save();
+              ctx.font = `800 ${Math.round(12 * dpr)}px ui-monospace, monospace`;
+              ctx.fillStyle = `rgba(251, 146, 60, ${1 - p})`;
+              ctx.textAlign = 'center';
+              ctx.fillText('STANDOFF REVOLT!', ox, wy(r.grid_max_y) + 32 * dpr);
+              ctx.restore();
+            }
+          }
+        }
+      }
+
       if (f0Idx >= maxIdx) {
         bannerEl.classList.remove('hidden');
-        if (r.winner === 1) {
-          bannerEl.style.background = 'rgba(74, 158, 255, 0.88)';
-          bannerEl.style.borderColor = '#89bff5';
+        if (r.winner > 0) {
+          const wPal = playerPalette(r, r.winner);
+          bannerEl.style.background = hexToRgba(wPal.color, 0.88);
+          bannerEl.style.borderColor = '#ffffff';
           bannerEl.style.color = '#ffffff';
-          bannerEl.textContent = `Winner: ${r.p1_name} (P1)`;
-        } else if (r.winner === 2) {
-          bannerEl.style.background = 'rgba(255, 92, 92, 0.88)';
-          bannerEl.style.borderColor = '#f59b9b';
-          bannerEl.style.color = '#ffffff';
-          bannerEl.textContent = `Winner: ${r.p2_name} (P2)`;
+          bannerEl.textContent = `Winner: ${winnerLabel(r)}`;
         } else {
           bannerEl.style.background = 'rgba(100, 116, 139, 0.88)';
           bannerEl.style.borderColor = '#cbd5e1';
@@ -1579,6 +2027,16 @@
       const s0 = f0.s;
       document.getElementById('hudP1Stats').textContent = `${s0[0]} ships • +${s0[2]}`;
       document.getElementById('hudP2Stats').textContent = `${s0[1]} ships • +${s0[3]}`;
+      if (elHudMultiPlayers && r.mode_info && Array.isArray(r.mode_info.players) && r.mode_info.players.length > 2 && Array.isArray(f0.ps)) {
+        elHudMultiPlayers.innerHTML = r.mode_info.players.map((pm, idx) => {
+          const st = f0.ps[idx] || [0, 0];
+          const col = pm.color || ownerColor(pm.id, r);
+          return `<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--background,#0b0f19)] border border-[var(--border,#1e293b)]">` +
+            `<span class="w-2 h-2 rounded-full" style="background:${col}"></span>` +
+            `<span class="text-[var(--foreground,#e2e8f0)] font-semibold">${escapeHtml(pm.name)}</span>` +
+            `<span class="text-[var(--muted-foreground,#94a3b8)]">${st[0]}s/+${st[1]}</span></span>`;
+        }).join('');
+      }
       if (replayHasValues(r)) {
         const [v1, v2] = getFrameValues(r, f0Idx);
         const thr = getResignThreshold(r);
@@ -1635,8 +2093,14 @@
       if (n < 2) return;
 
       let maxShips = 100;
+      const hasMultiPs = Boolean(frames[0] && Array.isArray(frames[0].ps));
       for (let i = 0; i < n; i++) {
         maxShips = Math.max(maxShips, frames[i].s[0], frames[i].s[1]);
+        if (hasMultiPs && frames[i].ps) {
+          for (let j = 0; j < frames[i].ps.length; j++) {
+            maxShips = Math.max(maxShips, frames[i].ps[j][0]);
+          }
+        }
       }
 
       const padX = 6 * dpr;
@@ -1654,11 +2118,11 @@
       ctx.lineTo(w - padX, padY + plotH * 0.5);
       ctx.stroke();
 
-      function drawSeries(idx, color) {
+      function drawSeries(getVal, color) {
         ctx.beginPath();
         for (let i = 0; i < n; i++) {
           const x = xFor(i);
-          const y = yFor(frames[i].s[idx]);
+          const y = yFor(getVal(frames[i]));
           if (i === 0) ctx.moveTo(x, y);
           else ctx.lineTo(x, y);
         }
@@ -1666,8 +2130,14 @@
         ctx.lineWidth = 2 * dpr;
         ctx.stroke();
       }
-      drawSeries(0, COLOR_P1);
-      drawSeries(1, COLOR_P2);
+      if (hasMultiPs && r.mode_info && Array.isArray(r.mode_info.players)) {
+        r.mode_info.players.forEach((pm, pIdx) => {
+          drawSeries(fr => (fr.ps && fr.ps[pIdx]) ? fr.ps[pIdx][0] : 0, pm.color || ownerColor(pm.id, r));
+        });
+      } else {
+        drawSeries(fr => fr.s[0], COLOR_P1);
+        drawSeries(fr => fr.s[1], COLOR_P2);
+      }
 
       const px = xFor(playFrame);
       ctx.strokeStyle = isLight ? '#0f172a' : '#f8fafc';
@@ -1856,6 +2326,19 @@
       elScrubber.value = '0';
       renderAll();
     };
+
+    const elBtnPrevMatch = document.getElementById('btnPrevMatch');
+    const elBtnNextMatch = document.getElementById('btnNextMatch');
+    if (elBtnPrevMatch) {
+      elBtnPrevMatch.onclick = () => {
+        if (REPLAYS.length > 1) selectReplay((currentIdx - 1 + REPLAYS.length) % REPLAYS.length);
+      };
+    }
+    if (elBtnNextMatch) {
+      elBtnNextMatch.onclick = () => {
+        if (REPLAYS.length > 1) selectReplay((currentIdx + 1) % REPLAYS.length);
+      };
+    }
 
     elScrubber.oninput = () => {
       playing = false;
