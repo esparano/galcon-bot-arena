@@ -43,6 +43,11 @@ from galcon_bot_arena.bots.galconzero import (
 )
 from galcon_bot_arena.bots.hivemind import HIVEMIND_VERSION_OFF, HIVEMIND_VERSION_ON, HiveMindBot
 from galcon_bot_arena.bots.mcts import GalconSimMCTSBot
+from galcon_bot_arena.bots.pvp_predict import (
+    PVP_PREDICT_1APS_VERSION,
+    PVP_PREDICT_4APS_VERSION,
+    PVPPredictBot,
+)
 from galcon_bot_arena.bots.wafflenn import (
     AV1_S5_WEIGHTS_PATH,
     CE1B_WEIGHTS_PATH,
@@ -116,6 +121,8 @@ BOT_VERSIONS: Dict[str, str] = {
     "pressure": "arena-baseline",
     "arcade": "arena-baseline",
     "counter": "waffle3z + rush-counter",
+    "pvp_predict": PVP_PREDICT_1APS_VERSION,
+    "pvp_predict_4aps": PVP_PREDICT_4APS_VERSION,
 }
 
 
@@ -447,6 +454,22 @@ def get_bot_version(name: str) -> str:
         "galconzero_mcts50",
     ):
         return GZ_1_0_0_MCTS50_VERSION
+    if key in ("pvp-predict", "pvp_predict_1aps", "pvp-predict-1aps"):
+        return PVP_PREDICT_1APS_VERSION
+    if key in ("pvp-predict-4aps", "pvp-predict_4aps"):
+        return PVP_PREDICT_4APS_VERSION
+    if key in ("pvp_predict_3aps", "pvp-predict-3aps"):
+        return "G3 pvp-predict (3 APS)"
+    if key.startswith("pvp_predict:") or key.startswith("pvp-predict:"):
+        aps_str = key.split(":", 1)[1].strip()
+        try:
+            aps = float(aps_str)
+        except ValueError:
+            return ""
+        if not (aps > 0.0) or aps == float("inf"):
+            return ""
+        aps_lbl = str(int(aps)) if aps.is_integer() else f"{aps:g}"
+        return f"G3 pvp-predict ({aps_lbl} APS)"
     if key.startswith("mcts:") or (key.startswith("mcts") and key[4:].isdigit()):
         sims_str = key.split(":", 1)[1] if ":" in key else key[4:]
         if sims_str.isdigit():
@@ -498,6 +521,8 @@ def list_bots() -> List[str]:
         "gz_1.0.0_pure",
         "gz_1.0.0_50ms",
         "gz_1.0.0_mcts50",
+        "pvp_predict",
+        "pvp_predict_4aps",
         *CPP_BOT_TYPES,
     ]
 
@@ -941,8 +966,49 @@ def make_bot(name: str, **kwargs: Any) -> Any:
         kw.setdefault("version", "1.0.0")
         kw.setdefault("mode", "mcts50")
         return GalconZeroBot(**kw)
+    if key in ("pvp_predict", "pvp-predict", "pvp_predict_1aps", "pvp-predict-1aps"):
+        kw = dict(kwargs)
+        kw.setdefault("actions_per_second", 1.0)
+        kw.setdefault("initial_delay", 0.5)
+        return PVPPredictBot(**kw)
+    if key in ("pvp_predict_4aps", "pvp-predict-4aps"):
+        kw = dict(kwargs)
+        kw.setdefault("actions_per_second", 4.0)
+        kw.setdefault("initial_delay", 0.0)
+        return PVPPredictBot(**kw)
+    if key in ("pvp_predict_3aps", "pvp-predict-3aps"):
+        kw = dict(kwargs)
+        kw.setdefault("actions_per_second", 3.0)
+        return PVPPredictBot(**kw)
+    if key.startswith("pvp_predict:") or key.startswith("pvp-predict:"):
+        aps_str = key.split(":", 1)[1].strip()
+        try:
+            aps = float(aps_str)
+        except ValueError as exc:
+            raise ValueError(f"Invalid pvp_predict bot spec: {name!r}") from exc
+        if not (aps > 0.0) or aps == float("inf"):
+            raise ValueError(f"Invalid pvp_predict bot spec: {name!r}")
+        kw = dict(kwargs)
+        kw.setdefault("actions_per_second", aps)
+        return PVPPredictBot(**kw)
     if key == "mcts":
         return GalconSimMCTSBot(**kwargs)
+    if key in ("pvp-predict", "pvp_predict_1aps", "pvp-predict-1aps"):
+        return PVP_PREDICT_1APS_VERSION
+    if key in ("pvp-predict-4aps", "pvp-predict_4aps"):
+        return PVP_PREDICT_4APS_VERSION
+    if key in ("pvp_predict_3aps", "pvp-predict-3aps"):
+        return "G3 pvp-predict (3 APS)"
+    if key.startswith("pvp_predict:") or key.startswith("pvp-predict:"):
+        aps_str = key.split(":", 1)[1].strip()
+        try:
+            aps = float(aps_str)
+        except ValueError:
+            return ""
+        if not (aps > 0.0) or aps == float("inf"):
+            return ""
+        aps_lbl = str(int(aps)) if aps.is_integer() else f"{aps:g}"
+        return f"G3 pvp-predict ({aps_lbl} APS)"
     if key.startswith("mcts:") or (key.startswith("mcts") and key[4:].isdigit()):
         sims_str = key.split(":", 1)[1] if ":" in key else key[4:]
         if not sims_str.isdigit() or int(sims_str) < 1:

@@ -22,14 +22,16 @@ import re
 import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 from galcon_bot_arena.sim import (
     GalconSim,
     HAS_FAST_SIM_CPP,
     Planet,
     RedirOrder,
+    RulesProfile,
     SendOrder,
+    get_rules_profile,
     planet_radius_from_production,
 )
 
@@ -486,8 +488,11 @@ def replay_scenario_in_sim(
     *,
     use_cpp: Optional[bool] = None,
     use_g2_radii: bool = False,
+    rules_profile: Union[str, RulesProfile] = "g2_classic",
+    substeps: Optional[int] = None,
 ) -> Tuple[List[Dict[str, Any]], float]:
-    """Replay a recorded G2 scenario in GalconSim and return (sim_samples, max_radius_err)."""
+    """Replay a recorded G2/G3 scenario in GalconSim and return (sim_samples, max_radius_err)."""
+    prof = get_rules_profile(rules_profile)
     sample_dt = float(scenario.get("sample_dt", 0.05))
     g2_samples: List[Dict[str, Any]] = scenario["samples"]
     if not g2_samples:
@@ -501,7 +506,7 @@ def replay_scenario_in_sim(
     planets: List[Planet] = []
     max_radius_err = 0.0
     for p in sample0["planets"]:
-        sim_r = planet_radius_from_production(float(p["prod"]))
+        sim_r = prof.planet_radius_fn(float(p["prod"]))
         g2_r = float(p.get("r", sim_r))
         max_radius_err = max(max_radius_err, abs(g2_r - sim_r))
         planets.append(
@@ -520,8 +525,9 @@ def replay_scenario_in_sim(
         planets,
         tick_dt=sample_dt,
         max_ticks=max(1000, len(g2_samples) + 10),
-        physics_substeps=1,  # sample_dt=0.05s IS one 20 Hz substep
+        physics_substeps=max(1, int(substeps)) if substeps is not None else 1,
         use_cpp=use_cpp,
+        rules_profile=prof,
     )
 
     # Match each executed order to the exact sample index where G2 executed it (by closest t_actual).
@@ -541,10 +547,10 @@ def replay_scenario_in_sim(
         if step_idx == len(g2_samples) - 1:
             break
 
-        # Advance by the exact elapsed delta between consecutive G2 samples so variable frame dt adds zero jitter.
+        # Advance by the exact elapsed delta between consecutive samples so variable frame dt adds zero jitter.
         dt_step = max(1e-6, sample_times[step_idx + 1] - t_now)
         sim.tick_dt = dt_step
-        sim.physics_substeps = max(1, int(round(dt_step / 0.05)))
+        sim.physics_substeps = max(1, int(substeps)) if substeps is not None else max(1, int(round(dt_step / 0.05)))
 
         due = orders_by_step.get(step_idx, [])
         orders_by_player: Dict[int, List[Any]] = {1: [], 2: []}
@@ -557,8 +563,10 @@ def replay_scenario_in_sim(
                 dst_pid = tag_to_pid[ord_spec["to"]]
                 owner = sim.planets[src_pid].owner
                 if owner in (1, 2):
+                    pct_raw = ord_spec["percent"]
+                    pct_val: Union[int, float] = float(pct_raw) if prof.exact_float_sends else int(pct_raw)
                     orders_by_player[owner].append(
-                        SendOrder(src_id=src_pid, dst_id=dst_pid, percent=int(ord_spec["percent"]))
+                        SendOrder(src_id=src_pid, dst_id=dst_pid, percent=pct_val)
                     )
                     if ord_spec.get("fleet_tag"):
                         send_tags_ordered.append((owner, ord_spec["fleet_tag"], src_pid, dst_pid))
@@ -594,8 +602,11 @@ def generate_sim_trace(
     *,
     sample_dt: float = 0.05,
     use_cpp: Optional[bool] = None,
+    rules_profile: Union[str, RulesProfile] = "g2_classic",
+    substeps: int = 1,
 ) -> Dict[str, Any]:
     """Generate a trace payload directly from GalconSim using the probe schema."""
+    prof = get_rules_profile(rules_profile)
     results: List[Dict[str, Any]] = []
     for sc in scenarios:
         n_steps = int(round(float(sc["duration"]) / sample_dt)) + 1
@@ -610,7 +621,7 @@ def generate_sim_trace(
                 x=float(p["x"]),
                 y=float(p["y"]),
                 production=float(p["prod"]),
-                radius=planet_radius_from_production(float(p["prod"])),
+                radius=prof.planet_radius_fn(float(p["prod"])),
             )
             for p in sc["planets"]
         ]
@@ -618,8 +629,9 @@ def generate_sim_trace(
             planets,
             tick_dt=sample_dt,
             max_ticks=n_steps + 10,
-            physics_substeps=1,
+            physics_substeps=max(1, int(substeps)),
             use_cpp=use_cpp,
+            rules_profile=prof,
         )
         orders_by_step: Dict[int, List[Dict[str, Any]]] = {}
         executed_orders: List[Dict[str, Any]] = []
@@ -643,8 +655,10 @@ def generate_sim_trace(
                     src_pid = tag_to_pid[ord_spec["from"]]
                     dst_pid = tag_to_pid[ord_spec["to"]]
                     owner = sim.planets[src_pid].owner
+                    pct_raw = ord_spec["percent"]
+                    pct_val: Union[int, float] = float(pct_raw) if prof.exact_float_sends else int(pct_raw)
                     orders_by_player[owner].append(
-                        SendOrder(src_id=src_pid, dst_id=dst_pid, percent=int(ord_spec["percent"]))
+                        SendOrder(src_id=src_pid, dst_id=dst_pid, percent=pct_val)
                     )
                     if ord_spec.get("fleet_tag"):
                         send_tags_ordered.append((owner, ord_spec["fleet_tag"], src_pid, dst_pid))
@@ -734,11 +748,17 @@ def compare_scenario(
     *,
     use_cpp: Optional[bool] = None,
     use_g2_radii: bool = False,
+    rules_profile: Union[str, RulesProfile] = "g2_classic",
+    substeps: Optional[int] = None,
 ) -> ScenarioReport:
     """Replay a scenario in GalconSim and compute detailed divergence metrics against the trace."""
     g2_samples = scenario["samples"]
     sim_samples, max_radius_err = replay_scenario_in_sim(
-        scenario, use_cpp=use_cpp, use_g2_radii=use_g2_radii
+        scenario,
+        use_cpp=use_cpp,
+        use_g2_radii=use_g2_radii,
+        rules_profile=rules_profile,
+        substeps=substeps,
     )
 
     max_ship_err = 0.0
@@ -848,9 +868,23 @@ def compare_scenario(
     )
 
 
-def print_report(reports: Sequence[ScenarioReport], *, verbose: bool = False) -> None:
-    backend = "C++ (sim_core.cpp)" if HAS_FAST_SIM_CPP else "Python fallback"
-    print(f"=== Galcon 2 vs. GalconSim Physics Parity Report [{backend}] ===")
+def print_report(
+    reports: Sequence[ScenarioReport],
+    *,
+    verbose: bool = False,
+    use_cpp: Optional[bool] = None,
+    rules_profile: Optional[Union[str, RulesProfile]] = None,
+) -> None:
+    if use_cpp is False:
+        backend = "Python"
+    elif HAS_FAST_SIM_CPP:
+        backend = "C++ (sim_core.cpp)"
+    else:
+        backend = "Python fallback"
+    prof_tag = ""
+    if rules_profile is not None:
+        prof_tag = f" | {get_rules_profile(rules_profile).name}"
+    print(f"=== Galcon 2 vs. GalconSim Physics Parity Report [{backend}{prof_tag}] ===")
     header = (
         f"{'Scenario':<25} {'dR_max':>6} {'ShipMax':>8} {'ShipEnd':>8} "
         f"{'OwnErr':>6} {'PosRMS':>7} {'dT_1st':>8} {'dT_end':>8}"
@@ -909,13 +943,36 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         action="store_true",
         help="Use G2's logged planet_r values directly to isolate flight/combat diffs from radius diffs.",
     )
+    parser.add_argument(
+        "--rules-profile",
+        default="g2_classic",
+        help="Physics rules profile to use: g2_classic (default) or g3_standard.",
+    )
+    parser.add_argument(
+        "--sample-dt",
+        type=float,
+        default=0.05,
+        help="Sample timestep for --self-check (default: 0.05s = 20 Hz).",
+    )
+    parser.add_argument(
+        "--substeps",
+        type=int,
+        default=None,
+        help="Explicit physics substeps per sample step (default: auto from sample_dt/0.05).",
+    )
     parser.add_argument("--verbose", "-v", action="store_true", help="Print per-scenario arrival & mismatch details.")
     args = parser.parse_args(argv)
 
     use_cpp = False if args.use_python else None
+    prof = get_rules_profile(args.rules_profile)
 
     if args.self_check:
-        payload = generate_sim_trace(use_cpp=use_cpp)
+        payload = generate_sim_trace(
+            sample_dt=float(args.sample_dt),
+            use_cpp=use_cpp,
+            rules_profile=prof,
+            substeps=max(1, int(args.substeps)) if args.substeps is not None else 1,
+        )
     elif args.from_log is not None:
         log_path = find_default_g2_log() if args.from_log == "AUTO" else Path(args.from_log)
         if log_path is None or not log_path.is_file():
@@ -935,10 +992,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(f"Saved trace JSON to {args.save_trace}")
 
     reports = [
-        compare_scenario(sc, use_cpp=use_cpp, use_g2_radii=args.use_g2_radii)
+        compare_scenario(
+            sc,
+            use_cpp=use_cpp,
+            use_g2_radii=args.use_g2_radii,
+            rules_profile=prof,
+            substeps=args.substeps,
+        )
         for sc in payload["scenarios"]
     ]
-    print_report(reports, verbose=args.verbose)
+    print_report(reports, verbose=args.verbose, use_cpp=use_cpp, rules_profile=prof)
 
     if args.json_out is not None:
         args.json_out.parent.mkdir(parents=True, exist_ok=True)

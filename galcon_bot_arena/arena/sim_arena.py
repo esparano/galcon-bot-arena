@@ -31,7 +31,10 @@ from galcon_bot_arena.sim import (
     NEUTRAL_SHIPS_MIN,
     GalconSim,
     Order,
+    RulesProfile,
+    g3_calculate_bounds,
     generate_galcon_map,
+    get_rules_profile,
     resolve_map_dimensions,
 )
 
@@ -118,17 +121,29 @@ def play_sim_match(
     max_ticks: int = DEFAULT_MAX_TICKS,
     allow_redirect: bool = True,
     physics_substeps: int = DEFAULT_PHYSICS_SUBSTEPS,
+    rules_profile: Union[str, RulesProfile] = "g2_classic",
+    game_mode: Optional[str] = None,
+    map_generator: Optional[str] = None,
 ) -> MatchOutcome:
     """Play duplicate-bridge paired games (2 games per seed, swapping seats) between two bots."""
-    resolved_w, resolved_h = resolve_map_dimensions(
-        num_planets=num_planets,
-        symmetric=symmetric,
-        width=width,
-        height=height,
-        density=density,
-        auto_size=auto_size,
-        aspect_ratio=aspect_ratio,
-    )
+    prof = get_rules_profile(rules_profile)
+    use_g3_defaults = prof.rules_mode != 0
+    eff_n_ships_min = prof.neutral_ships_min if (use_g3_defaults and neutral_ships_min == NEUTRAL_SHIPS_MIN) else neutral_ships_min
+    eff_n_ships_max = prof.neutral_ships_max if (use_g3_defaults and neutral_ships_max == NEUTRAL_SHIPS_MAX) else neutral_ships_max
+    eff_n_prod_min = prof.neutral_prod_min if (use_g3_defaults and neutral_prod_min == NEUTRAL_PROD_MIN) else neutral_prod_min
+    eff_n_prod_max = prof.neutral_prod_max if (use_g3_defaults and neutral_prod_max == NEUTRAL_PROD_MAX) else neutral_prod_max
+    if use_g3_defaults and width is None and height is None and density is None and auto_size is None:
+        resolved_w, resolved_h = g3_calculate_bounds(num_planets)
+    else:
+        resolved_w, resolved_h = resolve_map_dimensions(
+            num_planets=num_planets,
+            symmetric=symmetric,
+            width=width,
+            height=height,
+            density=density,
+            auto_size=auto_size,
+            aspect_ratio=aspect_ratio,
+        )
     bot_a = spec_a.create()
     bot_b = spec_b.create()
     wins_a = draws = losses_a = 0
@@ -136,35 +151,65 @@ def play_sim_match(
     times_b: List[float] = []
     ticks_list: List[int] = []
 
+    use_custom_gen_or_mode = (game_mode is not None and str(game_mode).strip().lower() != "classic") or (
+        map_generator is not None and str(map_generator).strip().lower() in ("saand", "philgen3", "g3_classic")
+    )
+
     for seed in seeds:
-        planets_base = generate_galcon_map(
-            seed=int(seed),
-            num_planets=num_planets,
-            width=resolved_w,
-            height=resolved_h,
-            home_ships=home_ships,
-            home_prod=home_prod,
-            neutral_ships_min=neutral_ships_min,
-            neutral_ships_max=neutral_ships_max,
-            neutral_prod_min=neutral_prod_min,
-            neutral_prod_max=neutral_prod_max,
-            symmetric=symmetric,
-        )
-        for swap in (False, True):
-            _reset_bot(bot_a)
-            _reset_bot(bot_b)
-            sim = GalconSim(
-                [type(p)(p.id, p.owner, p.ships, p.x, p.y, p.production, p.radius) for p in planets_base],
-                [],
+        if use_custom_gen_or_mode:
+            base_sim = GalconSim.create(
+                seed=int(seed),
+                num_planets=num_planets,
+                num_players=2,
                 width=resolved_w,
                 height=resolved_h,
                 fleet_speed=fleet_speed,
                 tick_dt=tick_dt,
                 max_ticks=max_ticks,
+                symmetric=symmetric,
                 allow_redirect=allow_redirect,
                 physics_substeps=physics_substeps,
                 use_cpp=True,
+                rules_profile=prof,
+                game_mode=game_mode,
+                map_generator=map_generator,
             )
+            planets_base = None
+        else:
+            base_sim = None
+            planets_base = generate_galcon_map(
+                seed=int(seed),
+                num_planets=num_planets,
+                width=resolved_w,
+                height=resolved_h,
+                home_ships=home_ships,
+                home_prod=home_prod,
+                neutral_ships_min=eff_n_ships_min,
+                neutral_ships_max=eff_n_ships_max,
+                neutral_prod_min=eff_n_prod_min,
+                neutral_prod_max=eff_n_prod_max,
+                symmetric=symmetric,
+                rules_profile=prof,
+            )
+        for swap in (False, True):
+            _reset_bot(bot_a)
+            _reset_bot(bot_b)
+            if base_sim is not None:
+                sim = base_sim.clone(use_cpp=True)
+            else:
+                sim = GalconSim(
+                    [type(p)(p.id, p.owner, p.ships, p.x, p.y, p.production, p.radius, p.flags, p.region) for p in planets_base],
+                    [],
+                    width=resolved_w,
+                    height=resolved_h,
+                    fleet_speed=fleet_speed,
+                    tick_dt=tick_dt,
+                    max_ticks=max_ticks,
+                    allow_redirect=allow_redirect,
+                    physics_substeps=physics_substeps,
+                    use_cpp=True,
+                    rules_profile=prof,
+                )
             p1_bot, p2_bot = (bot_b, bot_a) if swap else (bot_a, bot_b)
             while not sim.done and sim.tick < sim.max_ticks:
                 t0 = time.perf_counter()
@@ -233,33 +278,44 @@ class SimArena:
         max_ticks: int = DEFAULT_MAX_TICKS,
         allow_redirect: bool = True,
         physics_substeps: int = DEFAULT_PHYSICS_SUBSTEPS,
+        rules_profile: Union[str, RulesProfile] = "g2_classic",
+        game_mode: Optional[str] = None,
+        map_generator: Optional[str] = None,
         max_workers: Optional[int] = None,
     ) -> None:
-        resolved_w, resolved_h = resolve_map_dimensions(
-            num_planets=num_planets,
-            symmetric=symmetric,
-            width=width,
-            height=height,
-            density=density,
-            auto_size=auto_size,
-            aspect_ratio=aspect_ratio,
-        )
+        prof = get_rules_profile(rules_profile)
+        use_g3_defaults = prof.rules_mode != 0
+        if use_g3_defaults and width is None and height is None and density is None and auto_size is None:
+            resolved_w, resolved_h = g3_calculate_bounds(num_planets)
+        else:
+            resolved_w, resolved_h = resolve_map_dimensions(
+                num_planets=num_planets,
+                symmetric=symmetric,
+                width=width,
+                height=height,
+                density=density,
+                auto_size=auto_size,
+                aspect_ratio=aspect_ratio,
+            )
         self.sim_kwargs: Dict[str, Any] = dict(
             num_planets=num_planets,
             width=resolved_w,
             height=resolved_h,
             home_ships=home_ships,
             home_prod=home_prod,
-            neutral_ships_min=neutral_ships_min,
-            neutral_ships_max=neutral_ships_max,
-            neutral_prod_min=neutral_prod_min,
-            neutral_prod_max=neutral_prod_max,
+            neutral_ships_min=prof.neutral_ships_min if (use_g3_defaults and neutral_ships_min == NEUTRAL_SHIPS_MIN) else neutral_ships_min,
+            neutral_ships_max=prof.neutral_ships_max if (use_g3_defaults and neutral_ships_max == NEUTRAL_SHIPS_MAX) else neutral_ships_max,
+            neutral_prod_min=prof.neutral_prod_min if (use_g3_defaults and neutral_prod_min == NEUTRAL_PROD_MIN) else neutral_prod_min,
+            neutral_prod_max=prof.neutral_prod_max if (use_g3_defaults and neutral_prod_max == NEUTRAL_PROD_MAX) else neutral_prod_max,
             symmetric=symmetric,
             fleet_speed=fleet_speed,
             tick_dt=tick_dt,
             max_ticks=max_ticks,
             allow_redirect=allow_redirect,
             physics_substeps=physics_substeps,
+            rules_profile=prof.name,
+            game_mode=game_mode,
+            map_generator=map_generator,
         )
         self.max_workers = max_workers
 

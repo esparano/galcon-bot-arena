@@ -24,7 +24,7 @@ import sys
 import tempfile
 import threading
 from pathlib import Path
-from typing import TYPE_CHECKING, Dict, List, Optional, Sequence
+from typing import TYPE_CHECKING, Dict, List, Optional, Sequence, Tuple, Union
 
 if TYPE_CHECKING:
     from .sim import Fleet, GalconSim, Order, Planet
@@ -66,6 +66,27 @@ class COrder(ctypes.Structure):
         ("a", ctypes.c_int32),
         ("b", ctypes.c_int32),
         ("percent", ctypes.c_int32),
+    ]
+
+
+class CModeView(ctypes.Structure):
+    """C ABI mode status view matching ``struct g3_modes::ModeView``."""
+
+    _fields_ = [
+        ("game_mode", ctypes.c_int32),
+        ("mode_elapsed", ctypes.c_double),
+        ("mode_timer", ctypes.c_double),
+        ("mode_clock", ctypes.c_double),
+        ("hill_idx", ctypes.c_int32),
+        ("hill_owner", ctypes.c_int32),
+        ("hill_timer", ctypes.c_double),
+        ("divide_enabled", ctypes.c_int32),
+        ("empires_prod_ready", ctypes.c_int32),
+        ("n_triangles", ctypes.c_int32),
+        ("empires_area_scores", ctypes.c_double * 16),
+        ("zap_nuked_fleets", ctypes.c_int32),
+        ("king_nuked", ctypes.c_int32),
+        ("zap_line_t", ctypes.c_double),
     ]
 
 
@@ -138,12 +159,18 @@ def _load_or_build_lib() -> Optional[ctypes.CDLL]:
     gpp = shutil.which("g++")
     if not gpp:
         return None
-    cpp_path = Path(__file__).resolve().parent / "sim_core.cpp"
+    sim_dir = Path(__file__).resolve().parent
+    cpp_path = sim_dir / "sim_core.cpp"
     if not cpp_path.is_file():
         return None
 
     try:
-        src_bytes = cpp_path.read_bytes()
+        src_parts = [cpp_path.read_bytes()]
+        for hdr_name in ("g3_modes.hpp", "g3_mapgen.hpp"):
+            hdr_path = sim_dir / hdr_name
+            if hdr_path.is_file():
+                src_parts.append(hdr_path.read_bytes())
+        src_bytes = b"\n".join(src_parts)
     except OSError:
         return None
 
@@ -184,6 +211,15 @@ def _load_or_build_lib() -> Optional[ctypes.CDLL]:
             _C_F64, _C_F64, _C_I32, _C_F64, _C_F64, _C_F64, _C_I32, _C_F64, _C_F64, _C_F64, _C_F64,
         ]
         lib.step_physics_cpp.restype = _C_I32
+
+        lib.step_physics_cpp_ex.argtypes = [
+            _C_I32, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP,
+            _C_I32, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP,
+            _C_I32, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP,
+            _C_F64, _C_F64, _C_I32, _C_F64, _C_F64, _C_F64, _C_I32, _C_F64, _C_F64, _C_F64, _C_F64,
+            _C_I32, _C_I32, _C_F64, _C_F64, _C_I32, _C_F64,
+        ]
+        lib.step_physics_cpp_ex.restype = _C_I32
 
         lib.sim_create.argtypes = [
             _C_I32, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP,
@@ -301,6 +337,73 @@ def _load_or_build_lib() -> Optional[ctypes.CDLL]:
         ]
         lib.sim_pick_bot_action.restype = _C_I32
 
+        lib.sim_set_rules_mode.argtypes = [_C_VP, _C_I32]
+        lib.sim_set_rules_mode.restype = None
+
+        lib.sim_set_rules_flags.argtypes = [
+            _C_VP, _C_I32, _C_I32, _C_I32, _C_I32, _C_I32, _C_I32, _C_F64, _C_F64, _C_F64,
+        ]
+        lib.sim_set_rules_flags.restype = None
+
+        lib.sim_set_single_owner_end_seconds.argtypes = [_C_VP, _C_F64]
+        lib.sim_set_single_owner_end_seconds.restype = None
+
+        lib.sim_get_single_owner_end_seconds.argtypes = [_C_VP]
+        lib.sim_get_single_owner_end_seconds.restype = _C_F64
+
+        lib.sim_set_player_teams.argtypes = [_C_VP, _C_VP, _C_I32]
+        lib.sim_set_player_teams.restype = None
+
+        lib.sim_get_player_teams.argtypes = [_C_VP, _C_VP, _C_I32]
+        lib.sim_get_player_teams.restype = None
+
+        lib.sim_set_planet_flags.argtypes = [_C_VP, _C_VP, _C_I32]
+        lib.sim_set_planet_flags.restype = None
+
+        lib.sim_get_planet_flags.argtypes = [_C_VP, _C_VP, _C_I32]
+        lib.sim_get_planet_flags.restype = None
+
+        lib.sim_set_planet_region.argtypes = [_C_VP, _C_VP, _C_I32]
+        lib.sim_set_planet_region.restype = None
+
+        lib.sim_get_planet_region.argtypes = [_C_VP, _C_VP, _C_I32]
+        lib.sim_get_planet_region.restype = None
+
+        lib.sim_set_fleet_regions.argtypes = [_C_VP, _C_VP, _C_I32]
+        lib.sim_set_fleet_regions.restype = None
+
+        lib.sim_get_fleet_regions.argtypes = [_C_VP, _C_VP, _C_I32]
+        lib.sim_get_fleet_regions.restype = None
+
+        lib.sim_read_unit_slide_state.argtypes = [_C_VP, _C_VP, _C_VP]
+        lib.sim_read_unit_slide_state.restype = None
+
+        lib.sim_load_unit_slide_state.argtypes = [_C_VP, _C_VP, _C_VP, _C_I32]
+        lib.sim_load_unit_slide_state.restype = None
+
+        lib.sim_can_send.argtypes = [_C_VP, _C_I32, _C_I32, _C_I32]
+        lib.sim_can_send.restype = _C_I32
+
+        lib.sim_can_redirect.argtypes = [_C_VP, _C_I32, _C_I32, _C_I32]
+        lib.sim_can_redirect.restype = _C_I32
+
+        lib.sim_send_order_f.argtypes = [_C_VP, _C_I32, _C_I32, _C_I32, _C_F64]
+        lib.sim_send_order_f.restype = _C_I32
+
+        lib.sim_generate_g3_map.argtypes = [
+            _C_I32, ctypes.c_uint64, _C_I32, _C_I32, _C_I32, _C_VP, _C_I32,
+            _C_VP, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP, _C_VP,
+        ]
+        lib.sim_generate_g3_map.restype = _C_I32
+
+        lib.sim_set_game_mode.argtypes = [
+            _C_VP, _C_I32, _C_F64, _C_F64, ctypes.c_uint64, _C_VP, _C_I32,
+        ]
+        lib.sim_set_game_mode.restype = None
+
+        lib.sim_get_mode_view.argtypes = [_C_VP, _C_VP]
+        lib.sim_get_mode_view.restype = None
+
         return lib
     except Exception:
         return None
@@ -308,6 +411,7 @@ def _load_or_build_lib() -> Optional[ctypes.CDLL]:
 
 _LIB: Optional[ctypes.CDLL] = _load_or_build_lib()
 _STEP_PHYSICS_FN = _LIB.step_physics_cpp if _LIB is not None else None
+_STEP_PHYSICS_EX_FN = _LIB.step_physics_cpp_ex if _LIB is not None else None
 HAS_FAST_SIM_CPP: bool = _LIB is not None
 
 
@@ -345,6 +449,9 @@ class _PhysicsScratch:
         self.p_y = (ctypes.c_double * cap)()
         self.p_prod = (ctypes.c_double * cap)()
         self.p_radius = (ctypes.c_double * cap)()
+        self.p_flags = (ctypes.c_int32 * cap)()
+        self.p_region = (ctypes.c_double * cap)()
+        self.player_team = (ctypes.c_int32 * 16)(*range(16))
         self.ptr_p_id = ctypes.addressof(self.p_id)
         self.ptr_p_owner = ctypes.addressof(self.p_owner)
         self.ptr_p_ships = ctypes.addressof(self.p_ships)
@@ -352,6 +459,9 @@ class _PhysicsScratch:
         self.ptr_p_y = ctypes.addressof(self.p_y)
         self.ptr_p_prod = ctypes.addressof(self.p_prod)
         self.ptr_p_radius = ctypes.addressof(self.p_radius)
+        self.ptr_p_flags = ctypes.addressof(self.p_flags)
+        self.ptr_p_region = ctypes.addressof(self.p_region)
+        self.ptr_player_team = ctypes.addressof(self.player_team)
 
     def _alloc_fleets(self, cap: int) -> None:
         self.fl_cap = cap
@@ -366,6 +476,7 @@ class _PhysicsScratch:
         self.fl_cx = (ctypes.c_double * cap)()
         self.fl_cy = (ctypes.c_double * cap)()
         self.fl_rad = (ctypes.c_double * cap)()
+        self.fl_region = (ctypes.c_double * cap)()
         self.ptr_fl_id = ctypes.addressof(self.fl_id)
         self.ptr_fl_owner = ctypes.addressof(self.fl_owner)
         self.ptr_fl_source = ctypes.addressof(self.fl_source)
@@ -377,6 +488,7 @@ class _PhysicsScratch:
         self.ptr_fl_cx = ctypes.addressof(self.fl_cx)
         self.ptr_fl_cy = ctypes.addressof(self.fl_cy)
         self.ptr_fl_rad = ctypes.addressof(self.fl_rad)
+        self.ptr_fl_region = ctypes.addressof(self.fl_region)
 
     def _alloc_units(self, cap: int) -> None:
         self.u_cap = cap
@@ -390,6 +502,8 @@ class _PhysicsScratch:
         self.u_uid = (ctypes.c_int32 * cap)()
         self.u_tr = (ctypes.c_double * cap)()
         self.u_tc = (ctypes.c_double * cap)()
+        self.u_slide = (ctypes.c_int32 * cap)()
+        self.u_collide = (ctypes.c_int32 * cap)()
         self.ptr_ux = ctypes.addressof(self.ux)
         self.ptr_uy = ctypes.addressof(self.uy)
         self.ptr_uhx = ctypes.addressof(self.uhx)
@@ -400,6 +514,8 @@ class _PhysicsScratch:
         self.ptr_u_uid = ctypes.addressof(self.u_uid)
         self.ptr_u_tr = ctypes.addressof(self.u_tr)
         self.ptr_u_tc = ctypes.addressof(self.u_tc)
+        self.ptr_u_slide = ctypes.addressof(self.u_slide)
+        self.ptr_u_collide = ctypes.addressof(self.u_collide)
 
     def _alloc_orders(self, cap: int) -> None:
         self.ord_cap = cap
@@ -442,6 +558,7 @@ def step_physics_cpp(sim: "GalconSim") -> None:
     C++17 20 Hz substep kernel, and writes updated planet and surviving fleet state back in place.
     """
     fn = _STEP_PHYSICS_FN
+    fn_ex = _STEP_PHYSICS_EX_FN
     if fn is None:
         sim._step_physics_python()
         return
@@ -454,6 +571,27 @@ def step_physics_cpp(sim: "GalconSim") -> None:
     planet_ids = sorted(sim_planets.keys())
     planets = [sim_planets[pid] for pid in planet_ids]
 
+    rules_mode = int(getattr(sim, "rules_mode", 0))
+    use_tangent_slide = 1 if getattr(sim, "use_tangent_slide", False) else 0
+    tick_rate_correction = 1 if getattr(sim, "tick_rate_correction", False) else 0
+    fleet_radius_base = float(getattr(sim, "fleet_radius_base", 0.0))
+    ship_sep_dist = float(getattr(sim, "ship_sep_dist", _SHIP_SEP_DIST))
+    stuck_jitter_seconds = float(getattr(sim, "stuck_jitter_seconds", 1.20))
+    has_shared_teams = sim.has_shared_teams() if hasattr(sim, "has_shared_teams") else False
+    has_flags = any(int(getattr(p, "flags", 0)) != 0 for p in planets)
+    use_ex = (
+        fn_ex is not None
+        and (
+            rules_mode != 0
+            or use_tangent_slide != 0
+            or tick_rate_correction != 0
+            or fleet_radius_base != 0.0
+            or ship_sep_dist != _SHIP_SEP_DIST
+            or has_shared_teams
+            or has_flags
+        )
+    )
+
     sc = _get_scratch()
     sc.ensure_planets(n_planets)
     p_owner = sc.p_owner
@@ -462,6 +600,7 @@ def step_physics_cpp(sim: "GalconSim") -> None:
     p_y = sc.p_y
     p_prod = sc.p_prod
     p_radius = sc.p_radius
+    p_flags = sc.p_flags
 
     for i, p in enumerate(planets):
         p_owner[i] = p.owner
@@ -470,53 +609,114 @@ def step_physics_cpp(sim: "GalconSim") -> None:
         p_y[i] = p.y
         p_prod[i] = p.production
         p_radius[i] = p.radius
+        p_flags[i] = int(getattr(p, "flags", 0))
+
+    if use_ex:
+        pt_arr = sc.player_team
+        team_map = getattr(sim, "player_teams", None)
+        pt_arr[0] = 0
+        for pi in range(1, 16):
+            pt_arr[pi] = int(team_map.get(pi, pi)) if team_map else pi
 
     sim_fleets = sim.fleets
     n_fleets = len(sim_fleets)
     substeps = max(1, int(sim.physics_substeps))
 
     if n_fleets == 0:
-        fn(
-            n_planets,
-            sc.ptr_p_owner,
-            sc.ptr_p_ships,
-            sc.ptr_p_x,
-            sc.ptr_p_y,
-            sc.ptr_p_prod,
-            sc.ptr_p_radius,
-            0,
-            sc.ptr_fl_owner,
-            sc.ptr_fl_tgt,
-            sc.ptr_fl_spu,
-            sc.ptr_fl_start,
-            sc.ptr_fl_cnt,
-            sc.ptr_fl_ships,
-            sc.ptr_fl_cx,
-            sc.ptr_fl_cy,
-            sc.ptr_fl_rad,
-            0,
-            sc.ptr_ux,
-            sc.ptr_uy,
-            sc.ptr_uhx,
-            sc.ptr_uhy,
-            sc.ptr_u_px,
-            sc.ptr_u_py,
-            sc.ptr_u_age,
-            sc.ptr_u_uid,
-            sc.ptr_u_tr,
-            sc.ptr_u_tc,
-            sim.tick_dt,
-            sim.fleet_speed,
-            substeps,
-            _SHIP_RADIUS,
-            _SHIP_SEP_STIFFNESS,
-            _SHIP_SEP_MAX_DISP,
-            _SEP_MODE_PER_SHIP_CAP,
-            _PRODUCTION_DIVISOR,
-            _ANTIPODE_ESCAPE_TANGENT,
-            _SHIP_TURN_RATE,
-            _SHIP_TURN_MIN_SPEED_FACTOR,
-        )
+        if use_ex:
+            fn_ex(
+                n_planets,
+                sc.ptr_p_owner,
+                sc.ptr_p_ships,
+                sc.ptr_p_x,
+                sc.ptr_p_y,
+                sc.ptr_p_prod,
+                sc.ptr_p_radius,
+                sc.ptr_p_flags,
+                sc.ptr_player_team,
+                0,
+                sc.ptr_fl_owner,
+                sc.ptr_fl_tgt,
+                sc.ptr_fl_spu,
+                sc.ptr_fl_start,
+                sc.ptr_fl_cnt,
+                sc.ptr_fl_ships,
+                sc.ptr_fl_cx,
+                sc.ptr_fl_cy,
+                sc.ptr_fl_rad,
+                0,
+                sc.ptr_ux,
+                sc.ptr_uy,
+                sc.ptr_uhx,
+                sc.ptr_uhy,
+                sc.ptr_u_px,
+                sc.ptr_u_py,
+                sc.ptr_u_age,
+                sc.ptr_u_uid,
+                sc.ptr_u_tr,
+                sc.ptr_u_tc,
+                sc.ptr_u_slide,
+                sc.ptr_u_collide,
+                sim.tick_dt,
+                sim.fleet_speed,
+                substeps,
+                _SHIP_RADIUS,
+                _SHIP_SEP_STIFFNESS,
+                _SHIP_SEP_MAX_DISP,
+                _SEP_MODE_PER_SHIP_CAP,
+                _PRODUCTION_DIVISOR,
+                _ANTIPODE_ESCAPE_TANGENT,
+                _SHIP_TURN_RATE,
+                _SHIP_TURN_MIN_SPEED_FACTOR,
+                rules_mode,
+                use_tangent_slide,
+                ship_sep_dist,
+                stuck_jitter_seconds,
+                tick_rate_correction,
+                fleet_radius_base,
+            )
+        else:
+            fn(
+                n_planets,
+                sc.ptr_p_owner,
+                sc.ptr_p_ships,
+                sc.ptr_p_x,
+                sc.ptr_p_y,
+                sc.ptr_p_prod,
+                sc.ptr_p_radius,
+                0,
+                sc.ptr_fl_owner,
+                sc.ptr_fl_tgt,
+                sc.ptr_fl_spu,
+                sc.ptr_fl_start,
+                sc.ptr_fl_cnt,
+                sc.ptr_fl_ships,
+                sc.ptr_fl_cx,
+                sc.ptr_fl_cy,
+                sc.ptr_fl_rad,
+                0,
+                sc.ptr_ux,
+                sc.ptr_uy,
+                sc.ptr_uhx,
+                sc.ptr_uhy,
+                sc.ptr_u_px,
+                sc.ptr_u_py,
+                sc.ptr_u_age,
+                sc.ptr_u_uid,
+                sc.ptr_u_tr,
+                sc.ptr_u_tc,
+                sim.tick_dt,
+                sim.fleet_speed,
+                substeps,
+                _SHIP_RADIUS,
+                _SHIP_SEP_STIFFNESS,
+                _SHIP_SEP_MAX_DISP,
+                _SEP_MODE_PER_SHIP_CAP,
+                _PRODUCTION_DIVISOR,
+                _ANTIPODE_ESCAPE_TANGENT,
+                _SHIP_TURN_RATE,
+                _SHIP_TURN_MIN_SPEED_FACTOR,
+            )
         for i, p in enumerate(planets):
             p.owner = p_owner[i]
             p.ships = p_ships[i]
@@ -554,6 +754,8 @@ def step_physics_cpp(sim: "GalconSim") -> None:
     u_uid = sc.u_uid
     u_tr = sc.u_tr
     u_tc = sc.u_tc
+    u_slide = sc.u_slide
+    u_collide = sc.u_collide
 
     next_uid = int(getattr(sim, "_next_uid", 0))
     pos = 0
@@ -572,6 +774,9 @@ def step_physics_cpp(sim: "GalconSim") -> None:
         f_uid = getattr(fl, "_u_uid", None)
         f_tr = getattr(fl, "_u_tr", None)
         f_tc = getattr(fl, "_u_tc", None)
+        f_slide = getattr(fl, "_u_slide_planet", None)
+        f_collide = getattr(fl, "_u_collide_planet", None)
+        has_slide = f_slide is not None and f_collide is not None and len(f_slide) == m
         has_meta = (
             f_px is not None
             and f_py is not None
@@ -595,9 +800,11 @@ def step_physics_cpp(sim: "GalconSim") -> None:
                 u_uid[pos] = f_uid[j]
                 u_tr[pos] = f_tr[j]
                 u_tc[pos] = f_tc[j]
+                u_slide[pos] = f_slide[j] if has_slide else -1
+                u_collide[pos] = f_collide[j] if has_slide else -1
                 pos += 1
         else:
-            for u, h in zip(units, headings):
+            for j, (u, h) in enumerate(zip(units, headings)):
                 ux[pos] = u[0]
                 uy[pos] = u[1]
                 uhx[pos] = h[0]
@@ -609,51 +816,106 @@ def step_physics_cpp(sim: "GalconSim") -> None:
                 next_uid += 1
                 u_tr[pos] = _SHIP_TURN_RATE
                 u_tc[pos] = 0.0
+                u_slide[pos] = f_slide[j] if has_slide else -1
+                u_collide[pos] = f_collide[j] if has_slide else -1
                 pos += 1
     if hasattr(sim, "__dict__"):
         sim._next_uid = next_uid
 
-    fn(
-        n_planets,
-        sc.ptr_p_owner,
-        sc.ptr_p_ships,
-        sc.ptr_p_x,
-        sc.ptr_p_y,
-        sc.ptr_p_prod,
-        sc.ptr_p_radius,
-        n_fleets,
-        sc.ptr_fl_owner,
-        sc.ptr_fl_tgt,
-        sc.ptr_fl_spu,
-        sc.ptr_fl_start,
-        sc.ptr_fl_cnt,
-        sc.ptr_fl_ships,
-        sc.ptr_fl_cx,
-        sc.ptr_fl_cy,
-        sc.ptr_fl_rad,
-        total_units,
-        sc.ptr_ux,
-        sc.ptr_uy,
-        sc.ptr_uhx,
-        sc.ptr_uhy,
-        sc.ptr_u_px,
-        sc.ptr_u_py,
-        sc.ptr_u_age,
-        sc.ptr_u_uid,
-        sc.ptr_u_tr,
-        sc.ptr_u_tc,
-        sim.tick_dt,
-        sim.fleet_speed,
-        substeps,
-        _SHIP_RADIUS,
-        _SHIP_SEP_STIFFNESS,
-        _SHIP_SEP_MAX_DISP,
-        _SEP_MODE_PER_SHIP_CAP,
-        _PRODUCTION_DIVISOR,
-        _ANTIPODE_ESCAPE_TANGENT,
-        _SHIP_TURN_RATE,
-        _SHIP_TURN_MIN_SPEED_FACTOR,
-    )
+    if use_ex:
+        fn_ex(
+            n_planets,
+            sc.ptr_p_owner,
+            sc.ptr_p_ships,
+            sc.ptr_p_x,
+            sc.ptr_p_y,
+            sc.ptr_p_prod,
+            sc.ptr_p_radius,
+            sc.ptr_p_flags,
+            sc.ptr_player_team,
+            n_fleets,
+            sc.ptr_fl_owner,
+            sc.ptr_fl_tgt,
+            sc.ptr_fl_spu,
+            sc.ptr_fl_start,
+            sc.ptr_fl_cnt,
+            sc.ptr_fl_ships,
+            sc.ptr_fl_cx,
+            sc.ptr_fl_cy,
+            sc.ptr_fl_rad,
+            total_units,
+            sc.ptr_ux,
+            sc.ptr_uy,
+            sc.ptr_uhx,
+            sc.ptr_uhy,
+            sc.ptr_u_px,
+            sc.ptr_u_py,
+            sc.ptr_u_age,
+            sc.ptr_u_uid,
+            sc.ptr_u_tr,
+            sc.ptr_u_tc,
+            sc.ptr_u_slide,
+            sc.ptr_u_collide,
+            sim.tick_dt,
+            sim.fleet_speed,
+            substeps,
+            _SHIP_RADIUS,
+            _SHIP_SEP_STIFFNESS,
+            _SHIP_SEP_MAX_DISP,
+            _SEP_MODE_PER_SHIP_CAP,
+            _PRODUCTION_DIVISOR,
+            _ANTIPODE_ESCAPE_TANGENT,
+            _SHIP_TURN_RATE,
+            _SHIP_TURN_MIN_SPEED_FACTOR,
+            rules_mode,
+            use_tangent_slide,
+            ship_sep_dist,
+            stuck_jitter_seconds,
+            tick_rate_correction,
+            fleet_radius_base,
+        )
+    else:
+        fn(
+            n_planets,
+            sc.ptr_p_owner,
+            sc.ptr_p_ships,
+            sc.ptr_p_x,
+            sc.ptr_p_y,
+            sc.ptr_p_prod,
+            sc.ptr_p_radius,
+            n_fleets,
+            sc.ptr_fl_owner,
+            sc.ptr_fl_tgt,
+            sc.ptr_fl_spu,
+            sc.ptr_fl_start,
+            sc.ptr_fl_cnt,
+            sc.ptr_fl_ships,
+            sc.ptr_fl_cx,
+            sc.ptr_fl_cy,
+            sc.ptr_fl_rad,
+            total_units,
+            sc.ptr_ux,
+            sc.ptr_uy,
+            sc.ptr_uhx,
+            sc.ptr_uhy,
+            sc.ptr_u_px,
+            sc.ptr_u_py,
+            sc.ptr_u_age,
+            sc.ptr_u_uid,
+            sc.ptr_u_tr,
+            sc.ptr_u_tc,
+            sim.tick_dt,
+            sim.fleet_speed,
+            substeps,
+            _SHIP_RADIUS,
+            _SHIP_SEP_STIFFNESS,
+            _SHIP_SEP_MAX_DISP,
+            _SEP_MODE_PER_SHIP_CAP,
+            _PRODUCTION_DIVISOR,
+            _ANTIPODE_ESCAPE_TANGENT,
+            _SHIP_TURN_RATE,
+            _SHIP_TURN_MIN_SPEED_FACTOR,
+        )
 
     for i, p in enumerate(planets):
         p.owner = p_owner[i]
@@ -679,6 +941,9 @@ def step_physics_cpp(sim: "GalconSim") -> None:
                 fl._u_uid = list(u_uid[st:end])
                 fl._u_tr = list(u_tr[st:end])
                 fl._u_tc = list(u_tc[st:end])
+                if use_ex:
+                    fl._u_slide_planet = list(u_slide[st:end])
+                    fl._u_collide_planet = list(u_collide[st:end])
             fl.num_units = kept
             fl.ships = fl_ships[fi]
             fl.x = fl_cx[fi]
@@ -715,9 +980,19 @@ class FastGalconCppSim:
     and native C++ ``step_n_ticks``) while maintaining bit-exact parity with ``GalconSim``.
     """
 
-    __slots__ = ("_handle", "_lib", "_meta", "_ptr_meta", "_state_view", "_ptr_state_view")
+    __slots__ = (
+        "_handle",
+        "_lib",
+        "_meta",
+        "_ptr_meta",
+        "_state_view",
+        "_ptr_state_view",
+        "_mode_view",
+        "_ptr_mode_view",
+        "_rules_profile",
+    )
 
-    def __init__(self, _handle: int) -> None:
+    def __init__(self, _handle: int, *, rules_profile: Optional[object] = None) -> None:
         if not HAS_FAST_SIM_CPP or _LIB is None:
             raise RuntimeError("FastGalconCppSim requires compiled C++ sim_core library (HAS_FAST_SIM_CPP is False)")
         if not _handle:
@@ -728,6 +1003,9 @@ class FastGalconCppSim:
         self._ptr_meta = ctypes.addressof(self._meta)
         self._state_view = CSimStateView()
         self._ptr_state_view = ctypes.addressof(self._state_view)
+        self._mode_view = CModeView()
+        self._ptr_mode_view = ctypes.addressof(self._mode_view)
+        self._rules_profile = rules_profile
 
     def close(self) -> None:
         handle = self._handle
@@ -832,6 +1110,8 @@ class FastGalconCppSim:
         p_y = sc.p_y
         p_prod = sc.p_prod
         p_radius = sc.p_radius
+        p_flags = sc.p_flags
+        p_region = sc.p_region
 
         for i, p in enumerate(planets):
             p_id[i] = p.id
@@ -841,6 +1121,8 @@ class FastGalconCppSim:
             p_y[i] = p.y
             p_prod[i] = p.production
             p_radius[i] = p.radius
+            p_flags[i] = int(getattr(p, "flags", 0))
+            p_region[i] = float(getattr(p, "region", 0.0))
 
         handle = _LIB.sim_create(
             n_planets,
@@ -870,6 +1152,31 @@ class FastGalconCppSim:
             raise RuntimeError("sim_create returned null handle")
 
         try:
+            _LIB.sim_set_rules_flags(
+                handle,
+                int(getattr(sim, "rules_mode", 0)),
+                1 if getattr(sim, "use_tangent_slide", False) else 0,
+                1 if getattr(sim, "use_g3_fleet_spawn", False) else 0,
+                1 if getattr(sim, "exact_float_sends", False) else 0,
+                1 if getattr(sim, "use_item_table_cap", True) else 0,
+                1 if getattr(sim, "tick_rate_correction", False) else 0,
+                float(getattr(sim, "fleet_radius_base", 0.0)),
+                float(getattr(sim, "stuck_jitter_seconds", 1.20)),
+                float(getattr(sim, "ship_sep_dist", _SHIP_SEP_DIST)),
+            )
+            _LIB.sim_set_single_owner_end_seconds(
+                handle,
+                float(getattr(sim, "single_owner_end_seconds", 3.0)),
+            )
+            team_map = getattr(sim, "player_teams", None)
+            pt_arr = sc.player_team
+            pt_arr[0] = 0
+            for pi in range(1, 16):
+                pt_arr[pi] = int(team_map.get(pi, pi)) if team_map else pi
+            _LIB.sim_set_player_teams(handle, sc.ptr_player_team, 16)
+            if n_planets > 0:
+                _LIB.sim_set_planet_flags(handle, sc.ptr_p_flags, n_planets)
+                _LIB.sim_set_planet_region(handle, sc.ptr_p_region, n_planets)
             _LIB.sim_set_meta(
                 handle,
                 int(sim.tick),
@@ -895,10 +1202,13 @@ class FastGalconCppSim:
                 fl_rad = sc.fl_rad
                 fl_start = sc.fl_start
                 fl_cnt = sc.fl_cnt
+                fl_region = sc.fl_region
                 ux = sc.ux
                 uy = sc.uy
                 uhx = sc.uhx
                 uhy = sc.uhy
+                u_slide = sc.u_slide
+                u_collide = sc.u_collide
 
                 pos = 0
                 for fi, (fl, units, headings) in enumerate(zip(fleets, unit_lists, heading_lists)):
@@ -913,11 +1223,17 @@ class FastGalconCppSim:
                     fl_rad[fi] = fl.radius
                     fl_start[fi] = pos
                     fl_cnt[fi] = m
-                    for u, h in zip(units, headings):
+                    fl_region[fi] = float(getattr(fl, "region", 0.0))
+                    f_slide = getattr(fl, "_u_slide_planet", None)
+                    f_collide = getattr(fl, "_u_collide_planet", None)
+                    has_slide = f_slide is not None and f_collide is not None and len(f_slide) == m
+                    for j, (u, h) in enumerate(zip(units, headings)):
                         ux[pos] = u[0]
                         uy[pos] = u[1]
                         uhx[pos] = h[0]
                         uhy[pos] = h[1]
+                        u_slide[pos] = f_slide[j] if has_slide else -1
+                        u_collide[pos] = f_collide[j] if has_slide else -1
                         pos += 1
 
                 rc = _LIB.sim_load_fleets(
@@ -941,22 +1257,87 @@ class FastGalconCppSim:
                 )
                 if rc != 0:
                     raise RuntimeError("sim_load_fleets failed")
+                _LIB.sim_set_fleet_regions(handle, sc.ptr_fl_region, n_fleets)
+                if total_units > 0:
+                    _LIB.sim_load_unit_slide_state(handle, sc.ptr_u_slide, sc.ptr_u_collide, total_units)
+            mode_state = getattr(sim, "mode_state", None)
+            if mode_state is not None and int(getattr(mode_state, "game_mode", 0)) != 0:
+                _LIB.sim_set_game_mode(
+                    handle,
+                    int(mode_state.game_mode),
+                    float(getattr(mode_state, "mode_clock", 0.0)),
+                    float(getattr(mode_state, "mode_timer", 180.0)),
+                    int(getattr(mode_state, "rng_hi", 1)),
+                    0,
+                    0,
+                )
         except Exception:
             _LIB.sim_destroy(handle)
             raise
 
-        return cls(handle)
+        return cls(handle, rules_profile=getattr(sim, "rules_profile", None))
 
     def clone(self) -> "FastGalconCppSim":
         """Allocate a fresh independent C++ copy of this simulation state."""
         new_handle = self._lib.sim_clone(self._require_handle())
         if not new_handle:
             raise RuntimeError("sim_clone returned null handle")
-        return FastGalconCppSim(new_handle)
+        return FastGalconCppSim(new_handle, rules_profile=self._rules_profile)
 
     def copy_from(self, other: "FastGalconCppSim") -> None:
         """Zero-allocation overwrite of ``self`` with ``other``'s full simulation state."""
         self._lib.sim_copy_into(other._require_handle(), self._require_handle())
+        self._rules_profile = other._rules_profile
+
+    def set_rules_mode(self, rules_mode: Union[int, str]) -> None:
+        from .rules import get_rules_profile
+
+        if isinstance(rules_mode, str):
+            prof = get_rules_profile(rules_mode)
+            mode_i = int(prof.rules_mode)
+        else:
+            mode_i = 1 if int(rules_mode) != 0 else 0
+            prof = get_rules_profile("g3_standard" if mode_i else "g2_classic")
+        self._lib.sim_set_rules_mode(self._require_handle(), mode_i)
+        self._rules_profile = prof
+
+    def set_game_mode(
+        self,
+        mode: Union[str, int],
+        *,
+        mode_clock: float = 0.0,
+        mode_timer: float = 180.0,
+        rng_seed: int = 1,
+        player_teams: Optional[Sequence[int]] = None,
+    ) -> None:
+        from .g3_modes import parse_mode_name
+
+        mode_id = parse_mode_name(mode)
+        pt_ptr = 0
+        n_pt = 0
+        if player_teams:
+            n_pt = min(len(player_teams), 15)
+            arr = (ctypes.c_int32 * n_pt)(*[int(x) for x in player_teams[:n_pt]])
+            pt_ptr = ctypes.addressof(arr)
+        self._lib.sim_set_game_mode(
+            self._require_handle(),
+            int(mode_id),
+            float(mode_clock),
+            float(mode_timer),
+            int(rng_seed),
+            pt_ptr,
+            n_pt,
+        )
+
+    def get_mode_view(self) -> CModeView:
+        self._lib.sim_get_mode_view(self._require_handle(), self._ptr_mode_view)
+        return self._mode_view
+
+    def can_send(self, player: int, src_id: int, dst_id: int) -> bool:
+        return bool(self._lib.sim_can_send(self._require_handle(), int(player), int(src_id), int(dst_id)))
+
+    def can_redirect(self, player: int, fleet_id: int, dst_id: int) -> bool:
+        return bool(self._lib.sim_can_redirect(self._require_handle(), int(player), int(fleet_id), int(dst_id)))
 
     def step(self, orders_by_player: Dict[int, Sequence["Order"]]) -> None:
         """Execute simultaneous player orders and advance one tick in native C++."""
@@ -966,6 +1347,27 @@ class FastGalconCppSim:
             return
 
         SendOrder, RedirOrder = _get_order_types()
+        has_float_pct = False
+        for orders in orders_by_player.values():
+            for order in orders:
+                if isinstance(order, SendOrder) and isinstance(order.percent, float):
+                    has_float_pct = True
+                    break
+            if has_float_pct:
+                break
+
+        if has_float_pct:
+            for pid in sorted(orders_by_player.keys()):
+                for order in orders_by_player[pid]:
+                    if isinstance(order, SendOrder):
+                        self._lib.sim_send_order_f(
+                            handle, int(pid), int(order.src_id), int(order.dst_id), float(order.percent)
+                        )
+                    elif isinstance(order, RedirOrder):
+                        self._lib.sim_redir_order(handle, int(pid), int(order.fleet_id), int(order.dst_id))
+            self._lib.sim_step_with_orders(handle, 0, 0)
+            return
+
         sc = _get_scratch()
         n_orders = 0
         for pid in sorted(orders_by_player.keys()):
@@ -977,7 +1379,7 @@ class FastGalconCppSim:
                     co.player = pid
                     co.a = order.src_id
                     co.b = order.dst_id
-                    co.percent = order.percent
+                    co.percent = int(order.percent)
                     n_orders += 1
                 elif isinstance(order, RedirOrder):
                     sc.ensure_orders(n_orders + 1)
@@ -1088,6 +1490,8 @@ class FastGalconCppSim:
                 sc.ptr_p_prod,
                 sc.ptr_p_radius,
             )
+            self._lib.sim_get_planet_flags(handle, sc.ptr_p_flags, np_)
+            self._lib.sim_get_planet_region(handle, sc.ptr_p_region, np_)
             p_id = sc.p_id
             p_owner = sc.p_owner
             p_ships = sc.p_ships
@@ -1095,6 +1499,8 @@ class FastGalconCppSim:
             p_y = sc.p_y
             p_prod = sc.p_prod
             p_radius = sc.p_radius
+            p_flags = sc.p_flags
+            p_region = sc.p_region
             for i in range(np_):
                 pid = p_id[i]
                 idx_to_pid.append(pid)
@@ -1106,6 +1512,8 @@ class FastGalconCppSim:
                     p_y[i],
                     p_prod[i],
                     p_radius[i],
+                    int(p_flags[i]),
+                    float(p_region[i]),
                 )
 
         fleets_dict: Dict[int, Fleet] = {}
@@ -1124,6 +1532,7 @@ class FastGalconCppSim:
                 sc.ptr_fl_cy,
                 sc.ptr_fl_rad,
             )
+            self._lib.sim_get_fleet_regions(handle, sc.ptr_fl_region, nf)
             fl_id = sc.fl_id
             fl_owner = sc.fl_owner
             fl_source = sc.fl_source
@@ -1133,6 +1542,7 @@ class FastGalconCppSim:
             fl_cx = sc.fl_cx
             fl_cy = sc.fl_cy
             fl_rad = sc.fl_rad
+            fl_region = sc.fl_region
             for fi in range(nf):
                 fid = fl_id[fi]
                 tgt_idx = fl_tgt[fi]
@@ -1149,9 +1559,33 @@ class FastGalconCppSim:
                     fl_cnt[fi],
                     None,
                     None,
+                    float(fl_region[fi]),
                 )
 
+        from .rules import get_rules_profile
+
+        prof = self._rules_profile if self._rules_profile is not None else get_rules_profile("g2_classic")
+        self._lib.sim_get_player_teams(handle, sc.ptr_player_team, 16)
+        player_teams = {0: 0}
+        for pi in range(1, 16):
+            tm = int(sc.player_team[pi])
+            if tm != pi:
+                player_teams[pi] = tm
+
         sim = object.__new__(GalconSim)
+        sim.rules_profile = prof
+        sim.rules_mode = int(prof.rules_mode)
+        sim.use_tangent_slide = bool(prof.use_tangent_slide)
+        sim.use_g3_fleet_spawn = bool(prof.use_g3_fleet_spawn)
+        sim.exact_float_sends = bool(prof.exact_float_sends)
+        sim.use_item_table_cap = bool(prof.use_item_table_cap)
+        sim.fleet_radius_base = float(prof.fleet_radius_base)
+        sim.stuck_jitter_seconds = float(prof.stuck_jitter_seconds)
+        sim.ship_sep_dist = float(prof.ship_sep_dist)
+        sim.tick_rate_correction = bool(prof.tick_rate_correction)
+        sim.single_owner_end_seconds = float(self._lib.sim_get_single_owner_end_seconds(handle))
+        sim.player_teams = player_teams
+        sim.mode_state = None
         sim.planets = planets_dict
         sim.fleets = fleets_dict
         sim.width = float(cfg_f64[0])
@@ -1201,6 +1635,8 @@ class FastGalconCppSim:
                 sc.ptr_p_prod,
                 sc.ptr_p_radius,
             )
+            self._lib.sim_get_planet_flags(handle, sc.ptr_p_flags, np_)
+            self._lib.sim_get_planet_region(handle, sc.ptr_p_region, np_)
             for i in range(np_):
                 pid = sc.p_id[i]
                 idx_to_pid.append(pid)
@@ -1213,6 +1649,8 @@ class FastGalconCppSim:
                         y=sc.p_y[i],
                         production=sc.p_prod[i],
                         radius=sc.p_radius[i],
+                        flags=int(sc.p_flags[i]),
+                        region=float(sc.p_region[i]),
                     )
                 )
 
@@ -1232,14 +1670,18 @@ class FastGalconCppSim:
                 sc.ptr_fl_cy,
                 sc.ptr_fl_rad,
             )
+            self._lib.sim_get_fleet_regions(handle, sc.ptr_fl_region, nf)
             if nu > 0:
                 sc.ensure_units(nu)
                 self._lib.sim_read_units(handle, sc.ptr_ux, sc.ptr_uy)
                 self._lib.sim_read_unit_headings(handle, sc.ptr_uhx, sc.ptr_uhy)
+                self._lib.sim_read_unit_slide_state(handle, sc.ptr_u_slide, sc.ptr_u_collide)
             ux = sc.ux
             uy = sc.uy
             uhx = sc.uhx
             uhy = sc.uhy
+            u_slide = sc.u_slide
+            u_collide = sc.u_collide
             for fi in range(nf):
                 tgt_idx = sc.fl_tgt[fi]
                 tgt_pid = idx_to_pid[tgt_idx] if 0 <= tgt_idx < np_ else -1
@@ -1247,21 +1689,34 @@ class FastGalconCppSim:
                 cnt = sc.fl_cnt[fi]
                 units = list(map(list, zip(ux[st : st + cnt], uy[st : st + cnt]))) if cnt > 0 else []
                 unit_headings = list(map(list, zip(uhx[st : st + cnt], uhy[st : st + cnt]))) if cnt > 0 else []
-                fleets.append(
-                    Fleet(
-                        id=sc.fl_id[fi],
-                        owner=sc.fl_owner[fi],
-                        ships=sc.fl_ships[fi],
-                        x=sc.fl_cx[fi],
-                        y=sc.fl_cy[fi],
-                        source=sc.fl_source[fi],
-                        target=tgt_pid,
-                        radius=sc.fl_rad[fi],
-                        num_units=cnt,
-                        units=units,
-                        unit_headings=unit_headings,
-                    )
+                fl_obj = Fleet(
+                    id=sc.fl_id[fi],
+                    owner=sc.fl_owner[fi],
+                    ships=sc.fl_ships[fi],
+                    x=sc.fl_cx[fi],
+                    y=sc.fl_cy[fi],
+                    source=sc.fl_source[fi],
+                    target=tgt_pid,
+                    radius=sc.fl_rad[fi],
+                    num_units=cnt,
+                    units=units,
+                    unit_headings=unit_headings,
+                    region=float(sc.fl_region[fi]),
                 )
+                if cnt > 0:
+                    fl_obj._u_slide_planet = list(u_slide[st : st + cnt])
+                    fl_obj._u_collide_planet = list(u_collide[st : st + cnt])
+                fleets.append(fl_obj)
+
+        from .rules import get_rules_profile
+
+        prof = self._rules_profile if self._rules_profile is not None else get_rules_profile("g2_classic")
+        self._lib.sim_get_player_teams(handle, sc.ptr_player_team, 16)
+        player_teams = {0: 0}
+        for pi in range(1, 16):
+            tm = int(sc.player_team[pi])
+            if tm != pi:
+                player_teams[pi] = tm
 
         sim = GalconSim(
             planets,
@@ -1276,6 +1731,9 @@ class FastGalconCppSim:
             allow_redirect=bool(cfg_i32[3]),
             physics_substeps=cfg_i32[1],
             use_cpp=use_cpp,
+            rules_profile=prof,
+            single_owner_end_seconds=float(self._lib.sim_get_single_owner_end_seconds(handle)),
+            player_teams=player_teams,
         )
         sim.done = done
         sim._winner = winner
@@ -1308,6 +1766,86 @@ class FastGalconCppSim:
     @property
     def single_owner_seconds(self) -> float:
         return float(self._lib.sim_get_single_owner_seconds(self._require_handle()))
+
+
+def generate_g3_map_cpp(
+    mode: Union[str, int],
+    seed: int,
+    num_players: int,
+    num_planets: int,
+    centered: bool = False,
+    player_teams: Optional[Sequence[int]] = None,
+) -> Tuple[List["Planet"], Tuple[float, float, float, float], int, List[int]]:
+    """Generate an official G3 mode map via native C++ ``sim_generate_g3_map``."""
+    if not HAS_FAST_SIM_CPP or _LIB is None:
+        raise RuntimeError("generate_g3_map_cpp requires compiled C++ sim_core library")
+    from .g3_modes import parse_mode_name
+
+    _, _, Planet = _get_sim_types()
+    mode_id = parse_mode_name(mode)
+    cap = max(_SIM_MAX_PLANETS, int(num_planets) + 8)
+    out_id = (ctypes.c_int32 * cap)()
+    out_owner = (ctypes.c_int32 * cap)()
+    out_ships = (ctypes.c_double * cap)()
+    out_x = (ctypes.c_double * cap)()
+    out_y = (ctypes.c_double * cap)()
+    out_prod = (ctypes.c_double * cap)()
+    out_radius = (ctypes.c_double * cap)()
+    out_flags = (ctypes.c_int32 * cap)()
+    out_region = (ctypes.c_double * cap)()
+    out_bounds = (ctypes.c_double * 4)()
+    out_hill_idx = ctypes.c_int32(-1)
+    out_teams = (ctypes.c_int32 * 16)()
+
+    pt_ptr = 0
+    if player_teams:
+        arr = (ctypes.c_int32 * 16)(*range(16))
+        for i, tm in enumerate(player_teams[:15]):
+            arr[i + 1] = int(tm)
+        pt_ptr = ctypes.addressof(arr)
+
+    np_ = int(
+        _LIB.sim_generate_g3_map(
+            int(mode_id),
+            int(seed),
+            int(num_players),
+            int(num_planets),
+            1 if centered else 0,
+            pt_ptr,
+            cap,
+            ctypes.addressof(out_id),
+            ctypes.addressof(out_owner),
+            ctypes.addressof(out_ships),
+            ctypes.addressof(out_x),
+            ctypes.addressof(out_y),
+            ctypes.addressof(out_prod),
+            ctypes.addressof(out_radius),
+            ctypes.addressof(out_flags),
+            ctypes.addressof(out_region),
+            ctypes.addressof(out_bounds),
+            ctypes.addressof(out_hill_idx),
+            ctypes.addressof(out_teams),
+        )
+    )
+    if np_ < 0:
+        raise RuntimeError(f"sim_generate_g3_map failed with code {np_}")
+    planets = [
+        Planet(
+            id=int(out_id[i]),
+            owner=int(out_owner[i]),
+            ships=float(out_ships[i]),
+            x=float(out_x[i]),
+            y=float(out_y[i]),
+            production=float(out_prod[i]),
+            radius=float(out_radius[i]),
+            flags=int(out_flags[i]),
+            region=float(out_region[i]),
+        )
+        for i in range(np_)
+    ]
+    bounds_xywh = (float(out_bounds[0]), float(out_bounds[1]), float(out_bounds[2]), float(out_bounds[3]))
+    teams_list = [int(out_teams[i]) for i in range(16)]
+    return planets, bounds_xywh, int(out_hill_idx.value), teams_list
 
 
 class EnvCppSimHandle:

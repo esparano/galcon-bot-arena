@@ -41,6 +41,11 @@ from galcon_bot_arena.bots.galconzero import (
 )
 from galcon_bot_arena.bots.hivemind import HiveMindBot
 from galcon_bot_arena.bots.mcts import GalconMCTSSearch, GalconSimMCTSBot
+from galcon_bot_arena.bots.pvp_predict import (
+    PVP_PREDICT_1APS_VERSION,
+    PVP_PREDICT_4APS_VERSION,
+    PVPPredictBot,
+)
 from galcon_bot_arena.bots.registry import BOT_VERSIONS, get_bot_version, list_bots, make_bot, make_bot_spec
 from galcon_bot_arena.bots.wafflenn import WaffleNNBot, WaffleNNModel
 
@@ -82,6 +87,9 @@ __all__ = [
     "GalconZeroBot",
     "HAS_CPP_BOTS",
     "HiveMindBot",
+    "PVP_PREDICT_1APS_VERSION",
+    "PVP_PREDICT_4APS_VERSION",
+    "PVPPredictBot",
     "PassBot",
     "RandomSimBot",
     "WaffleNNBot",

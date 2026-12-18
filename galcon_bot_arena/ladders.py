@@ -44,8 +44,15 @@ def get_ladders_dir(ladders_dir: Optional[os.PathLike | str] = None) -> Path:
 
 def normalize_sim_config(cfg: Mapping[str, Any]) -> Dict[str, Any]:
     """Normalize a ``sim_config`` dict so comparisons and filenames are canonical."""
+    raw_prof = str(cfg.get("rules_profile", "g2_classic")).strip().lower()
+    prof_alias = {"g2": "g2_classic", "g3": "g3_standard"}
+    rules_profile = prof_alias.get(raw_prof, raw_prof)
+    game_mode = str(cfg.get("game_mode") or "classic").strip().lower()
+    map_generator = str(cfg.get("map_generator") or "default").strip().lower()
     return {
-        "rules_profile": str(cfg.get("rules_profile", "g2_classic")),
+        "rules_profile": rules_profile,
+        "game_mode": game_mode,
+        "map_generator": map_generator,
         "width": float(cfg.get("width", DEFAULT_MAP_WIDTH)),
         "height": float(cfg.get("height", DEFAULT_MAP_HEIGHT)),
         "num_planets": int(cfg.get("num_planets", 16)),
@@ -112,11 +119,16 @@ def sim_config_from_minizero_cfg(cfg_path_or_kv: os.PathLike | str | Mapping[str
             return default
         return kv[key].lower() in ("1", "true", "yes", "on")
 
+    def _s(key: str, default: str) -> str:
+        return str(kv[key]).strip() if key in kv and str(kv[key]).strip() else default
+
     max_x = _f("env_galcon_grid_max_x", 100.0)
     max_y = _f("env_galcon_grid_max_y", 100.0)
     return normalize_sim_config(
         {
-            "rules_profile": "g2_classic",
+            "rules_profile": _s("env_galcon_rules_profile", "g2_classic"),
+            "game_mode": _s("env_galcon_game_mode", "classic"),
+            "map_generator": _s("env_galcon_map_generator", "default"),
             "width": 2.0 * max_x,
             "height": 2.0 * max_y,
             "num_planets": _i("env_galcon_num_planets", 6),
@@ -144,12 +156,20 @@ def ladder_filename_for_config(cfg: Mapping[str, Any]) -> str:
     redir_tag = "redir" if n["allow_redirect"] else "noredir"
     parts = [
         prof,
-        f"{n['width']:g}x{n['height']:g}",
-        f"{n['num_planets']}p",
-        sym_tag,
-        f"ns{n['neutral_ships_min']}-{n['neutral_ships_max']}",
-        f"np{n['neutral_prod_min']}-{n['neutral_prod_max']}",
     ]
+    if n["game_mode"] != "classic":
+        parts.append(n["game_mode"])
+    if n["map_generator"] not in ("", "default", "g2_classic"):
+        parts.append(n["map_generator"])
+    parts.extend(
+        [
+            f"{n['width']:g}x{n['height']:g}",
+            f"{n['num_planets']}p",
+            sym_tag,
+            f"ns{n['neutral_ships_min']}-{n['neutral_ships_max']}",
+            f"np{n['neutral_prod_min']}-{n['neutral_prod_max']}",
+        ]
+    )
     if n["home_ships"] != 100.0 or n["home_prod"] != 100.0:
         parts.append(f"h{n['home_ships']:g}-{n['home_prod']:g}")
     if n["fleet_speed"] != float(DEFAULT_FLEET_SPEED):

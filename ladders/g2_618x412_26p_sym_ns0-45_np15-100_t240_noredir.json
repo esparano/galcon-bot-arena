@@ -32,7 +32,9 @@
       "waffle",
       "waffleopt",
       "wafflenn",
-      "wafflenn_main"
+      "wafflenn_main",
+      "pvp_predict",
+      "pvp_predict_4aps"
     ],
     "anchor_id": "bot:random",
     "anchor_elo": 0.0,
@@ -45,8 +47,8 @@
     "l2_reg": 0.0001,
     "save_checkpoints": true,
     "last_candidate_elo": null,
-    "best_elo": null,
-    "best_player_id": null,
+    "best_elo": 1840.0020055627142,
+    "best_player_id": "bot:wafflenn",
     "evals_since_promotion": 0,
     "players": {
       "bot:random": {
@@ -217,6 +219,32 @@
         "active": true,
         "created_at": 1796203373.7593827,
         "version": "reach6 (mod v0.0.51)"
+      },
+      "bot:pvp_predict": {
+        "player_id": "bot:pvp_predict",
+        "kind": "bot",
+        "ckpt_path": null,
+        "config_path": null,
+        "bot_type": "pvp_predict",
+        "train_iter": null,
+        "envstep": null,
+        "is_anchor": false,
+        "active": true,
+        "created_at": 1797570215.6076887,
+        "version": "G3 pvp-predict (1 APS)"
+      },
+      "bot:pvp_predict_4aps": {
+        "player_id": "bot:pvp_predict_4aps",
+        "kind": "bot",
+        "ckpt_path": null,
+        "config_path": null,
+        "bot_type": "pvp_predict_4aps",
+        "train_iter": null,
+        "envstep": null,
+        "is_anchor": false,
+        "active": true,
+        "created_at": 1797570215.6076887,
+        "version": "G3 pvp-predict (4 APS)"
       }
     },
     "matches": [
@@ -1275,6 +1303,182 @@
           "n_seeds": 50,
           "kind": "calibrate"
         }
+      },
+      {
+        "player_a": "bot:pvp_predict",
+        "player_b": "bot:expand",
+        "wins_a": 40,
+        "draws": 0,
+        "losses_a": 0,
+        "timestamp": 1797570215.6076887,
+        "metadata": {
+          "seeds": [
+            8000,
+            8019
+          ],
+          "n_seeds": 20,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:pvp_predict",
+        "player_b": "bot:counter",
+        "wins_a": 29,
+        "draws": 0,
+        "losses_a": 11,
+        "timestamp": 1797570215.6076887,
+        "metadata": {
+          "seeds": [
+            8000,
+            8019
+          ],
+          "n_seeds": 20,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:pvp_predict",
+        "player_b": "bot:sparky",
+        "wins_a": 5,
+        "draws": 7,
+        "losses_a": 28,
+        "timestamp": 1797570215.6076887,
+        "metadata": {
+          "seeds": [
+            8000,
+            8019
+          ],
+          "n_seeds": 20,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:pvp_predict",
+        "player_b": "bot:waffleopt",
+        "wins_a": 14,
+        "draws": 0,
+        "losses_a": 26,
+        "timestamp": 1797570215.6076887,
+        "metadata": {
+          "seeds": [
+            8000,
+            8019
+          ],
+          "n_seeds": 20,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:pvp_predict",
+        "player_b": "bot:sparkyn",
+        "wins_a": 0,
+        "draws": 6,
+        "losses_a": 34,
+        "timestamp": 1797570215.6076887,
+        "metadata": {
+          "seeds": [
+            8000,
+            8019
+          ],
+          "n_seeds": 20,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:pvp_predict_4aps",
+        "player_b": "bot:expand",
+        "wins_a": 40,
+        "draws": 0,
+        "losses_a": 0,
+        "timestamp": 1797570215.6076887,
+        "metadata": {
+          "seeds": [
+            8000,
+            8019
+          ],
+          "n_seeds": 20,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:pvp_predict_4aps",
+        "player_b": "bot:counter",
+        "wins_a": 28,
+        "draws": 0,
+        "losses_a": 12,
+        "timestamp": 1797570215.6076887,
+        "metadata": {
+          "seeds": [
+            8000,
+            8019
+          ],
+          "n_seeds": 20,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:pvp_predict_4aps",
+        "player_b": "bot:sparky",
+        "wins_a": 17,
+        "draws": 0,
+        "losses_a": 23,
+        "timestamp": 1797570215.6076887,
+        "metadata": {
+          "seeds": [
+            8000,
+            8019
+          ],
+          "n_seeds": 20,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:pvp_predict_4aps",
+        "player_b": "bot:waffleopt",
+        "wins_a": 23,
+        "draws": 0,
+        "losses_a": 17,
+        "timestamp": 1797570215.6076887,
+        "metadata": {
+          "seeds": [
+            8000,
+            8019
+          ],
+          "n_seeds": 20,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:pvp_predict_4aps",
+        "player_b": "bot:sparkyn",
+        "wins_a": 7,
+        "draws": 1,
+        "losses_a": 32,
+        "timestamp": 1797570215.6076887,
+        "metadata": {
+          "seeds": [
+            8000,
+            8019
+          ],
+          "n_seeds": 20,
+          "kind": "calibrate_fixed_anchor"
+        }
+      },
+      {
+        "player_a": "bot:pvp_predict",
+        "player_b": "bot:pvp_predict_4aps",
+        "wins_a": 9,
+        "draws": 0,
+        "losses_a": 31,
+        "timestamp": 1797570215.6076887,
+        "metadata": {
+          "seeds": [
+            8000,
+            8019
+          ],
+          "n_seeds": 20,
+          "kind": "calibrate_fixed_anchor"
+        }
       }
     ],
     "estimates": {
@@ -1394,6 +1598,24 @@
         "wins": 302,
         "draws": 0,
         "losses": 298
+      },
+      "bot:pvp_predict": {
+        "player_id": "bot:pvp_predict",
+        "elo": 1429.815250952925,
+        "elo_std": 27.431370742447083,
+        "games": 240,
+        "wins": 97,
+        "draws": 13,
+        "losses": 130
+      },
+      "bot:pvp_predict_4aps": {
+        "player_id": "bot:pvp_predict_4aps",
+        "elo": 1568.112698179589,
+        "elo_std": 26.59564447063938,
+        "games": 240,
+        "wins": 146,
+        "draws": 1,
+        "losses": 93
       }
     },
     "eval_history": []

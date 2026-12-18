@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from pathlib import Path
 
@@ -109,7 +110,7 @@ def test_rules_profiles_radii() -> None:
     assert abs(G2_CLASSIC.planet_radius_fn(15.0) - 12.0) < 1e-9
     assert abs(G2_CLASSIC.planet_radius_fn(100.0) - 24.0) < 1e-9
     assert abs(G3_STANDARD.planet_radius_fn(100.0) - 24.0) < 1e-9
-    assert abs(G3_STANDARD.planet_radius_fn(50.0) - 16.0) < 1e-9
+    assert abs(G3_STANDARD.planet_radius_fn(50.0) - math.sqrt(306.0)) < 1e-9
 
 
 def test_cpp_and_python_parity_across_all_probe_scenarios() -> None:

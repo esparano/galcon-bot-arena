@@ -17,6 +17,7 @@ from typing import Dict, List, Optional, Sequence, Tuple, Union
 import numpy as np
 
 from .fast_sim_cpp import HAS_FAST_SIM_CPP, step_physics_cpp as _step_physics_cpp
+from .rules import G2_CLASSIC, G3_STANDARD, RulesProfile, get_rules_profile, g3_calculate_bounds, g3_planet_radius
 
 PRODUCTION_DIVISOR = 50.0  # production=100 => 2.0 ships/sec (120 ships/min)
 SINGLE_OWNER_END_SECONDS = 3.0  # End match if <= 1 non-neutral player owns planets for 3.0s
@@ -92,6 +93,8 @@ STUCK_JITTER_MOD = 24  # Real G2 (unit_move @0x453ac0): 48 frames at 40 Hz = 1.2
 _GOLDEN_ANGLE = 2.399963229728653  # pi * (3 - sqrt(5))
 _SPAWN_SPIRAL_STEP = 0.05
 _EPS_DIST2 = 1e-12
+FLAG_SHIELD = 1 << 10
+FLAG_NO_ENEMY_TARGET = 1 << 11
 
 
 @dataclass
@@ -103,6 +106,8 @@ class Planet:
     y: float
     production: float
     radius: float
+    flags: int = 0
+    region: float = 0.0
 
 
 @dataclass
@@ -118,6 +123,7 @@ class Fleet:
     num_units: int = 1
     units: Optional[List[List[float]]] = None
     unit_headings: Optional[List[List[float]]] = None
+    region: float = 0.0
 
     @property
     def ships_per_unit(self) -> float:
@@ -381,11 +387,234 @@ def physical_ship_count(
     return max(1, parts)
 
 
+def g3_effective_dt(sub_dt: float) -> float:
+    """Galcon 3 tick-rate correction ``y(x)`` from ``galcon/swarm.go``."""
+    x = max(1.0, 60.0 * float(sub_dt))
+    y = 0.9402128 + (1.016817 - 0.9402128) / (1.0 + (x / 3.109748) ** 1.120355)
+    return float(sub_dt) * y
+
+
+def physical_ship_count_g3(ships: float) -> int:
+    """Galcon 3 physical unit count: ``max(1, floor(min(ships, sqrt(17*ships))))`` (no item-table cap)."""
+    if ships < 1.0 - TIE_EPS:
+        return 0
+    return max(1, int(math.floor(min(ships, math.sqrt(17.0 * ships)))))
+
+
+_MASK64 = 0xFFFFFFFFFFFFFFFF
+
+
+def _splitmix64(x: int) -> int:
+    x = (x + 0x9E3779B97F4A7C15) & _MASK64
+    x = ((x ^ (x >> 30)) * 0xBF58476D1CE4E5B9) & _MASK64
+    x = ((x ^ (x >> 27)) * 0x94D049BB133111EB) & _MASK64
+    return (x ^ (x >> 31)) & _MASK64
+
+
+def _fleet_spawn_seed_g3(units: int, owner: int, fleet_id: int, source: int, target: int) -> int:
+    h = 0x9E3779B97F4A7C15
+    for v in (units & 0xFFFFFFFF, owner & 0xFFFFFFFF, fleet_id & 0xFFFFFFFF, source & 0xFFFFFFFF, target & 0xFFFFFFFF):
+        h = _splitmix64(h ^ v)
+    return h
+
+
+def _trunc_div(a: int, b: int) -> int:
+    """Integer division truncating toward zero, matching Go/C++ ``a / b``."""
+    if a < 0:
+        return -((-a) // b)
+    return a // b
+
+
+def _div_away(a: int, b: int) -> int:
+    if a < 0:
+        return -((-a + b - 1) // b)
+    return (a + b - 1) // b
+
+
+def spawn_fleet_units_g3(
+    parts: int,
+    owner: int,
+    fid: int,
+    src_id: int,
+    dst_id: int,
+    src_x: float,
+    src_y: float,
+    src_radius: float,
+    dst_x: float,
+    dst_y: float,
+    *,
+    ship_radius: float = SHIP_RADIUS,
+    fleet_speed: float = DEFAULT_FLEET_SPEED,
+    fleet_radius_base: float = 6.0,
+) -> Tuple[List[List[float]], List[List[float]], List[float], List[float], float, float, float]:
+    """Bit-exact Python port of Galcon 3 ``fleet_spawn.go`` + ``unitInit`` 6 pre-steps of ``1/40s``."""
+    fx = 256
+    spawn_gap = 1.0
+    spawn_lead = 5.0
+    settle_passes = 256
+
+    px = int(src_x * fx)
+    py = int(src_y * fx)
+    r = int(src_radius * fx)
+
+    ux_v = fx
+    uy_v = 0
+    dx = int(dst_x * fx) - px
+    dy = int(dst_y * fx) - py
+    d0 = math.isqrt(dx * dx + dy * dy)
+    if d0 > 0:
+        ux_v = _trunc_div(dx * fx, d0)
+        uy_v = _trunc_div(dy * fx, d0)
+    lead = int(spawn_lead * fx)
+
+    rng_state = _fleet_spawn_seed_g3(parts, owner, fid, src_id, dst_id)
+    edge = r + lead
+    cx_i = _trunc_div(ux_v * edge, fx)
+    cy_i = _trunc_div(uy_v * edge, fx)
+    blast = int(ship_radius * math.sqrt(float(parts)) * fx)
+
+    pos_x = [0] * parts
+    pos_y = [0] * parts
+    for i in range(parts):
+        while True:
+            rng_state = _splitmix64(rng_state)
+            r1 = rng_state % 2000
+            rng_state = _splitmix64(rng_state)
+            r2 = rng_state % 2000
+            ix = _trunc_div((r1 - 1000) * blast, 1000)
+            iy = _trunc_div((r2 - 1000) * blast, 1000)
+            if ix * ix + iy * iy <= blast * blast:
+                pos_x[i] = cx_i + ix
+                pos_y[i] = cy_i + iy
+                break
+
+    min_d = int((2.0 * ship_radius + spawn_gap) * fx)
+    clear = r + int((ship_radius + spawn_gap) * fx)
+    slack = int(spawn_gap * fx / 2.0)
+    near_d = min_d - slack
+    near_d2 = near_d * near_d
+    inside_d2 = (clear - slack) * (clear - slack)
+
+    order = list(range(parts))
+    for _pass in range(settle_passes):
+        moved = False
+        order.sort(key=lambda idx: (pos_x[idx], idx))
+        for oi in range(parts):
+            i = order[oi]
+            for oj in range(oi + 1, parts):
+                j = order[oj]
+                ddx = pos_x[j] - pos_x[i]
+                if ddx >= min_d:
+                    break
+                ddy = pos_y[j] - pos_y[i]
+                dd = ddx * ddx + ddy * ddy
+                if dd >= near_d2:
+                    continue
+                d = math.isqrt(dd)
+                if d == 0:
+                    ddx = -uy_v
+                    ddy = ux_v
+                    d = fx
+                push = ((min_d - d) // 2) + 1
+                px_d = _div_away(ddx * push, d)
+                py_d = _div_away(ddy * push, d)
+                pos_x[i] -= px_d
+                pos_y[i] -= py_d
+                pos_x[j] += px_d
+                pos_y[j] += py_d
+                moved = True
+
+        for i in range(parts):
+            pxi = pos_x[i]
+            pyi = pos_y[i]
+            if pxi * pxi + pyi * pyi >= inside_d2:
+                continue
+            moved = True
+            along = _trunc_div(pxi * ux_v + pyi * uy_v, fx)
+            if along < 0:
+                side = math.isqrt(clear * clear - along * along)
+                if pyi * ux_v - pxi * uy_v < 0:
+                    side = -side
+                pxi = _trunc_div(along * ux_v - side * uy_v, fx)
+                pyi = _trunc_div(along * uy_v + side * ux_v, fx)
+            d = math.isqrt(pxi * pxi + pyi * pyi)
+            if d == 0:
+                pxi = ux_v
+                pyi = uy_v
+                d = fx
+            pos_x[i] = _trunc_div(pxi * (clear + 2), d)
+            pos_y[i] = _trunc_div(pyi * (clear + 2), d)
+
+        if not moved:
+            break
+
+    order = list(range(parts))
+    order.sort(key=lambda idx: (-(pos_x[idx] * ux_v + pos_y[idx] * uy_v), idx))
+
+    lx = px - _trunc_div(ux_v * lead, fx)
+    ly = py - _trunc_div(uy_v * lead, fx)
+    pre_step = float(fleet_speed) * (1.0 / 40.0)
+    tx = float(dst_x)
+    ty = float(dst_y)
+
+    units: List[List[float]] = []
+    unit_headings: List[List[float]] = []
+    u_px_out: List[float] = []
+    u_py_out: List[float] = []
+    sum_x = 0.0
+    sum_y = 0.0
+    min_x = 1e300
+    max_x = -1e300
+    min_y = 1e300
+    max_y = -1e300
+    _sqrt = math.sqrt
+    fx_f = float(fx)
+
+    for i in order:
+        x = float(lx + pos_x[i]) / fx_f
+        y = float(ly + pos_y[i]) / fx_f
+        ppx = x
+        ppy = y
+        hx = 1.0
+        hy = 0.0
+        for _stp in range(6):
+            ppx = x
+            ppy = y
+            hdx = tx - x
+            hdy = ty - y
+            hd2 = hdx * hdx + hdy * hdy
+            if hd2 > _EPS_DIST2:
+                hd = _sqrt(hd2)
+                hx = hdx / hd
+                hy = hdy / hd
+            x += hx * pre_step
+            y += hy * pre_step
+        units.append([x, y])
+        unit_headings.append([hx, hy])
+        u_px_out.append(ppx)
+        u_py_out.append(ppy)
+        sum_x += x
+        sum_y += y
+        if x < min_x:
+            min_x = x
+        if x > max_x:
+            max_x = x
+        if y < min_y:
+            min_y = y
+        if y > max_y:
+            max_y = y
+
+    cx = sum_x / float(parts)
+    cy = sum_y / float(parts)
+    fl_radius = float(fleet_radius_base) + (((max_x - min_x) + (max_y - min_y)) / 5.0)
+    return units, unit_headings, u_px_out, u_py_out, cx, cy, fl_radius
+
+
 @dataclass(frozen=True)
 class SendOrder:
     src_id: int
     dst_id: int
-    percent: int  # integer in [1, 100], matching gbots `/SEND PERCENT SOURCE TARGET`
+    percent: Union[int, float]  # [1..100] int in G2, (0..100] float/int in G3
 
 
 @dataclass(frozen=True)
@@ -397,12 +626,14 @@ class RedirOrder:
 Order = Union[SendOrder, RedirOrder]
 
 
-def planet_radius_from_production(production: float) -> float:
-    """Exact Galcon 2 planet radius from production (15..100 -> 12.0..24.0, clamped below 15).
-
-    Note: Galcon 3 uses ``(production + 50.0) * 16.0 / 100.0``; we stick with the
-    Galcon 2 formula ``max(12.0, (production * 12.0 / 5.0 + 168.0) / 17.0)`` for now.
-    """
+def planet_radius_from_production(
+    production: float,
+    *,
+    rules_profile: Optional[Union[str, RulesProfile]] = None,
+) -> float:
+    """Planet radius from production (G2 classic by default, or according to ``rules_profile``)."""
+    if rules_profile is not None:
+        return get_rules_profile(rules_profile).planet_radius_fn(float(production))
     return max(12.0, (float(production) * 12.0 / 5.0 + 168.0) / 17.0)
 
 
@@ -763,6 +994,7 @@ def generate_galcon_map(
     neutral_prod_min: int = NEUTRAL_PROD_MIN,    # Reasonable range: 5..50 (standard G2/G3: 15; fair 1v1: 20)
     neutral_prod_max: int = NEUTRAL_PROD_MAX,    # Reasonable range: 50..150 (standard G2/G3: 100)
     symmetric: bool = True,                      # True for 180-deg rotational symmetry (fair 1v1), False for asymmetric
+    rules_profile: Optional[Union[str, RulesProfile]] = None,
 ) -> List[Planet]:
     """Generate a balanced 2P Galcon map (180-degree rotationally symmetric by default).
 
@@ -796,7 +1028,7 @@ def generate_galcon_map(
     rng = random.Random(seed)
     cx, cy = width * 0.5, height * 0.5
     min_gap = MIN_PLANET_GAP
-    home_r = planet_radius_from_production(home_prod)
+    home_r = planet_radius_from_production(home_prod, rules_profile=rules_profile)
 
     # Place P1 and P2 homes symmetrically on an outer ellipse within legal map bounds
     h_min_x, _ = _axis_bounds(home_r, width)
@@ -855,7 +1087,7 @@ def generate_galcon_map(
 
         for _ in range(pairs):
             prod = float(rng.randint(n_prod_lo, n_prod_hi))
-            r = planet_radius_from_production(prod)
+            r = planet_radius_from_production(prod, rules_profile=rules_profile)
             ships = float(rng.randint(n_ships_lo, n_ships_hi))
             lo_x, hi_x = _axis_bounds(r, width)
             lo_y, hi_y = _axis_bounds(r, height)
@@ -908,7 +1140,7 @@ def generate_galcon_map(
         planets = [home1, home2]
         for _ in range(target_neutrals):
             prod = float(rng.randint(n_prod_lo, n_prod_hi))
-            r = planet_radius_from_production(prod)
+            r = planet_radius_from_production(prod, rules_profile=rules_profile)
             ships = float(rng.randint(n_ships_lo, n_ships_hi))
             lo_x, hi_x = _axis_bounds(r, width)
             lo_y, hi_y = _axis_bounds(r, height)
@@ -981,9 +1213,43 @@ class GalconSim:
         physics_substeps: int = DEFAULT_PHYSICS_SUBSTEPS,
         use_cpp: Optional[bool] = None,
         single_owner_seconds: float = 0.0,
+        rules_profile: Union[str, RulesProfile] = G2_CLASSIC,
+        single_owner_end_seconds: Optional[float] = None,
+        player_teams: Optional[Dict[int, int]] = None,
     ) -> None:
+        prof = get_rules_profile(rules_profile)
+        self.rules_profile: RulesProfile = prof
+        self.rules_mode: int = int(prof.rules_mode)
+        self.use_tangent_slide: bool = bool(prof.use_tangent_slide)
+        self.use_g3_fleet_spawn: bool = bool(prof.use_g3_fleet_spawn)
+        self.exact_float_sends: bool = bool(prof.exact_float_sends)
+        self.use_item_table_cap: bool = bool(prof.use_item_table_cap)
+        self.fleet_radius_base: float = float(prof.fleet_radius_base)
+        self.stuck_jitter_seconds: float = float(prof.stuck_jitter_seconds)
+        self.ship_sep_dist: float = float(prof.ship_sep_dist)
+        self.tick_rate_correction: bool = bool(prof.tick_rate_correction)
+        self.single_owner_end_seconds: float = (
+            float(single_owner_end_seconds)
+            if single_owner_end_seconds is not None
+            else float(prof.single_owner_end_seconds)
+        )
+        self.player_teams: Dict[int, int] = {0: 0}
+        if player_teams:
+            for k, v in player_teams.items():
+                self.player_teams[int(k)] = int(v)
+
         self.planets: Dict[int, Planet] = {
-            p.id: Planet(p.id, p.owner, float(p.ships), float(p.x), float(p.y), float(p.production), float(p.radius))
+            p.id: Planet(
+                p.id,
+                p.owner,
+                float(p.ships),
+                float(p.x),
+                float(p.y),
+                float(p.production),
+                float(p.radius),
+                int(getattr(p, "flags", 0)),
+                float(getattr(p, "region", 0.0)),
+            )
             for p in planets
         }
         self.fleets: Dict[int, Fleet] = {}
@@ -1000,7 +1266,7 @@ class GalconSim:
                 unit_headings = [[float(h[0]), float(h[1])] for h in f.unit_headings]
             else:
                 unit_headings = _materialize_unit_headings(units, self.planets.get(f.target))
-            self.fleets[f.id] = Fleet(
+            fl_new = Fleet(
                 f.id,
                 f.owner,
                 float(f.ships),
@@ -1012,7 +1278,13 @@ class GalconSim:
                 num_units,
                 units,
                 unit_headings,
+                float(getattr(f, "region", 0.0)),
             )
+            for attr in ("_u_px", "_u_py", "_u_age", "_u_uid", "_u_tr", "_u_tc", "_u_slide_planet", "_u_collide_planet"):
+                val = getattr(f, attr, None)
+                if val is not None and len(val) == num_units:
+                    setattr(fl_new, attr, list(val))
+            self.fleets[f.id] = fl_new
         self.width = float(width)
         self.height = float(height)
         self.fleet_speed = float(fleet_speed)
@@ -1026,6 +1298,46 @@ class GalconSim:
         self.done = False
         self._winner = 0
         self.single_owner_seconds = max(0.0, float(single_owner_seconds))
+        self.mode_state = None
+
+    def team_of(self, owner: int) -> int:
+        if owner <= 0:
+            return 0
+        return self.player_teams.get(owner, owner)
+
+    def has_shared_teams(self) -> bool:
+        return any(tm != pid and tm != 0 for pid, tm in self.player_teams.items() if pid > 0)
+
+    def set_game_mode(
+        self,
+        mode: Union[str, int],
+        *,
+        mode_clock: float = 0.0,
+        mode_timer: Optional[float] = None,
+        rng_seed: int = 1,
+        hill_idx: int = -1,
+        player_teams: Optional[Dict[int, int]] = None,
+    ) -> None:
+        from .g3_modes import ModeState, parse_mode_name
+
+        if player_teams:
+            for k, v in player_teams.items():
+                self.player_teams[int(k)] = int(v)
+        mode_id = parse_mode_name(mode)
+        timer_val = float(mode_timer) if mode_timer is not None else float(self.max_ticks) * self.tick_dt
+        self.mode_state = ModeState.init_for_sim(
+            self,
+            mode_id,
+            mode_clock=float(mode_clock),
+            mode_timer=timer_val,
+            rng_seed=int(rng_seed),
+            hill_idx=int(hill_idx),
+        )
+
+    def get_mode_view(self):
+        if self.mode_state is None:
+            return None
+        return self.mode_state.to_view(self)
 
     @classmethod
     def create(
@@ -1046,24 +1358,89 @@ class GalconSim:
         allow_redirect: bool = True,
         physics_substeps: int = DEFAULT_PHYSICS_SUBSTEPS,
         use_cpp: Optional[bool] = None,
+        rules_profile: Union[str, RulesProfile] = G2_CLASSIC,
+        game_mode: Optional[Union[str, int]] = None,
+        map_generator: Optional[str] = None,
     ) -> "GalconSim":
-        resolved_w, resolved_h = resolve_map_dimensions(
-            num_planets=num_planets,
-            num_players=num_players,
-            symmetric=symmetric,
-            width=width,
-            height=height,
-            density=density,
-            auto_size=auto_size,
-            aspect_ratio=aspect_ratio,
-        )
+        prof = get_rules_profile(rules_profile)
+        if game_mode is not None:
+            from .g3_modes import MODE_CLASSIC, create_g3_match, parse_mode_name
+
+            mode_id = parse_mode_name(game_mode)
+            if mode_id != MODE_CLASSIC:
+                return create_g3_match(
+                    mode_id,
+                    seed=seed,
+                    players=num_players,
+                    planets=num_planets if num_planets != DEFAULT_NUM_PLANETS else None,
+                    rules_profile=prof,
+                    tick_dt=tick_dt,
+                    physics_substeps=physics_substeps,
+                    max_ticks=max_ticks if max_ticks != DEFAULT_MAX_TICKS else None,
+                    use_cpp=use_cpp,
+                )
+
+        if map_generator is not None:
+            gen_key = str(map_generator).strip().lower()
+            if gen_key in ("saand", "philgen3", "g3_classic"):
+                from .g3_maps import MapStyle, PresetConfig, g3_generate_map
+
+                style_map = {
+                    "saand": MapStyle.SAAND,
+                    "philgen3": MapStyle.SYMMETRIC if symmetric else MapStyle.ASYMMETRIC,
+                    "g3_classic": MapStyle.CLASSIC,
+                }
+                cfg = PresetConfig(
+                    players=num_players,
+                    planets=num_planets,
+                    map_style=style_map[gen_key],
+                    centered=False,
+                    neutral_max_ships=float(prof.neutral_ships_max),
+                )
+                gmap = g3_generate_map(cfg, seed=int(seed))
+                planets_g3 = [
+                    Planet(p.id, p.owner, p.ships, p.x, p.y, p.production, p.radius)
+                    for p in gmap.planets
+                ]
+                return cls(
+                    planets_g3,
+                    width=gmap.bounds.w,
+                    height=gmap.bounds.h,
+                    fleet_speed=fleet_speed,
+                    tick_dt=tick_dt,
+                    max_ticks=max_ticks,
+                    allow_redirect=allow_redirect,
+                    physics_substeps=physics_substeps,
+                    use_cpp=use_cpp,
+                    rules_profile=prof,
+                    single_owner_end_seconds=3.0 if num_players <= 2 else 30.0,
+                )
+
+        if prof.rules_mode != 0 and width is None and height is None and density is None and auto_size is None:
+            resolved_w, resolved_h = g3_calculate_bounds(num_planets)
+        else:
+            resolved_w, resolved_h = resolve_map_dimensions(
+                num_planets=num_planets,
+                num_players=num_players,
+                symmetric=symmetric,
+                width=width,
+                height=height,
+                density=density,
+                auto_size=auto_size,
+                aspect_ratio=aspect_ratio,
+            )
         planets = generate_galcon_map(
             seed=seed,
             num_planets=num_planets,
             num_players=num_players,
             width=resolved_w,
             height=resolved_h,
+            neutral_ships_min=prof.neutral_ships_min,
+            neutral_ships_max=prof.neutral_ships_max,
+            neutral_prod_min=prof.neutral_prod_min,
+            neutral_prod_max=prof.neutral_prod_max,
             symmetric=symmetric,
+            rules_profile=prof,
         )
         return cls(
             planets,
@@ -1075,6 +1452,8 @@ class GalconSim:
             allow_redirect=allow_redirect,
             physics_substeps=physics_substeps,
             use_cpp=use_cpp,
+            rules_profile=prof,
+            single_owner_end_seconds=3.0 if num_players <= 2 else 30.0,
         )
 
     def clone(self, use_cpp: Optional[bool] = None) -> "GalconSim":
@@ -1091,10 +1470,17 @@ class GalconSim:
             allow_redirect=self.allow_redirect,
             physics_substeps=self.physics_substeps,
             use_cpp=self.use_cpp if use_cpp is None else use_cpp,
+            rules_profile=self.rules_profile,
+            single_owner_end_seconds=self.single_owner_end_seconds,
+            player_teams=self.player_teams,
         )
         sim.done = self.done
         sim._winner = self._winner
         sim.single_owner_seconds = self.single_owner_seconds
+        if hasattr(self, "_next_uid"):
+            sim._next_uid = self._next_uid
+        if self.mode_state is not None:
+            sim.mode_state = self.mode_state.clone()
         return sim
 
     def item_count(self) -> int:
@@ -1131,10 +1517,11 @@ class GalconSim:
             return
 
         substeps = max(1, int(self.physics_substeps))
-        sub_dt = self.tick_dt / float(substeps)
+        nom_sub_dt = self.tick_dt / float(substeps)
+        sub_dt = g3_effective_dt(nom_sub_dt) if self.tick_rate_correction else nom_sub_dt
         sub_step_dist = self.fleet_speed * sub_dt
         ship_radius = SHIP_RADIUS
-        min_sep = SHIP_SEP_DIST
+        min_sep = float(self.ship_sep_dist)
         min_sep2 = min_sep * min_sep
         sep_k = SHIP_SEP_STIFFNESS
         half_k = 0.5 * sep_k
@@ -1145,6 +1532,16 @@ class GalconSim:
         eps_dist2 = _EPS_DIST2
         golden_angle = _GOLDEN_ANGLE
         tie_eps = TIE_EPS
+        rules_mode = int(self.rules_mode)
+        use_tangent_slide = bool(self.use_tangent_slide)
+        fleet_radius_base = float(self.fleet_radius_base)
+        stuck_jitter_mod = (
+            max(1, int(math.floor(float(self.stuck_jitter_seconds) / nom_sub_dt + 0.5)))
+            if rules_mode != 0
+            else STUCK_JITTER_MOD
+        )
+        has_shared_teams = self.has_shared_teams()
+        team_of = self.team_of
 
         _sqrt = math.sqrt
         _cos = math.cos
@@ -1163,6 +1560,8 @@ class GalconSim:
 
         p_x = [p.x for p in planets]
         p_y = [p.y for p in planets]
+        p_radius = [p.radius for p in planets]
+        p_flags = [int(p.flags) for p in planets]
         p_min_r = [p.radius + ship_radius for p in planets]
         p_min_r2 = [mr * mr for mr in p_min_r]
         p_land_r = [mr + ARRIVAL_EPS for mr in p_min_r]
@@ -1192,6 +1591,8 @@ class GalconSim:
         fl_uuid: List[List[int]] = []
         fl_utr: List[List[float]] = []
         fl_utc: List[List[float]] = []
+        fl_uslide: List[List[int]] = []
+        fl_ucollide: List[List[int]] = []
         fl_alive: List[List[bool]] = []
         fl_alive_cnt: List[int] = []
         fl_tgt_idx: List[int] = []
@@ -1242,6 +1643,10 @@ class GalconSim:
                 fl_uuid.append(uids)
                 fl_utr.append([turn_rate] * m)
                 fl_utc.append([0.0] * m)
+            f_slide = getattr(fl, "_u_slide_planet", None)
+            f_collide = getattr(fl, "_u_collide_planet", None)
+            fl_uslide.append(list(f_slide) if f_slide is not None and len(f_slide) == m else [-1] * m)
+            fl_ucollide.append(list(f_collide) if f_collide is not None and len(f_collide) == m else [-1] * m)
             fl_alive.append([True] * m)
             fl_alive_cnt.append(m)
             fl_tgt_idx.append(id_to_idx.get(fl.target, -1))
@@ -1285,11 +1690,13 @@ class GalconSim:
                 uuid = fl_uuid[fi]
                 utr = fl_utr[fi]
                 utc = fl_utc[fi]
+                uslide = fl_uslide[fi]
+                ucollide = fl_ucollide[fi]
                 alive = fl_alive[fi]
                 m = len(ux)
                 all_alive = alive_c == m
 
-                # 2a. G2 stuck-unit jitter + move toward target with heading turn limit + track exact fleet AABB
+                # 2a. G2/G3 stuck-unit jitter + move toward target with heading turn limit + tangent slide + exact fleet AABB
                 min_x = 1e300
                 max_x = -1e300
                 min_y = 1e300
@@ -1302,12 +1709,17 @@ class GalconSim:
                     y = uy[u]
                     age_u = uage[u]
                     if age_u > 0:
-                        if (abs(x - upx[u]) + abs(y - upy[u]) < stuck_thresh) and ((uuid[u] + age_u) % STUCK_JITTER_MOD == 0):
+                        if (abs(x - upx[u]) + abs(y - upy[u]) < stuck_thresh) and ((uuid[u] + age_u) % stuck_jitter_mod == 0):
                             hseed = ((uuid[u] * 1000003) & 0xFFFFFFFF) ^ ((age_u * 2654435761) & 0xFFFFFFFF)
                             x += (_spawn_hash_u01((hseed + 1) & 0xFFFFFFFF) * 2.0 - 1.0) * sub_step_dist
                             y += (_spawn_hash_u01((hseed + 2) & 0xFFFFFFFF) * 2.0 - 1.0) * sub_step_dist
                     upx[u] = x
                     upy[u] = y
+                    if use_tangent_slide:
+                        cp = ucollide[u]
+                        if cp >= 0:
+                            uslide[u] = cp
+                        ucollide[u] = -1
                     dx = tx - x
                     dy = ty - y
                     dist = _sqrt(dx * dx + dy * dy)
@@ -1331,16 +1743,12 @@ class GalconSim:
                             else:
                                 u_cos = _cos(u_max_turn)
                                 u_sin = _sin(u_max_turn)
-                        if u_instant or dot >= u_cos:
+                        can_snap = u_instant or dot >= u_cos
+                        step = sub_step_dist
+                        if can_snap:
                             hx = des_x
                             hy = des_y
                             utc[u] = 0.0
-                            if dist <= sub_step_dist:
-                                x = tx
-                                y = ty
-                            else:
-                                x += hx * sub_step_dist
-                                y += hy * sub_step_dist
                         else:
                             cross = hx * des_y - hy * des_x
                             turn_sign = 1.0 if cross >= 0.0 else -1.0
@@ -1363,8 +1771,33 @@ class GalconSim:
                                 align if align > 0.0 else 0.0
                             )
                             step = sub_step_dist * speed_scale
-                            x += hx * step
-                            y += hy * step
+                        vx = hx
+                        vy = hy
+                        sliding_active = False
+                        if use_tangent_slide:
+                            sp = uslide[u]
+                            if sp >= 0 and sp != tgt:
+                                rx = x - p_x[sp]
+                                ry = y - p_y[sp]
+                                d_sp = _sqrt(rx * rx + ry * ry)
+                                if d_sp > ship_radius + p_radius[sp] + 1.0:
+                                    uslide[u] = -1
+                                else:
+                                    sliding_active = True
+                                    if d_sp > 1e-9 and (vx * rx + vy * ry) < 0.0:
+                                        tx_s = -ry / d_sp
+                                        ty_s = rx / d_sp
+                                        if vx * tx_s + vy * ty_s < 0.0:
+                                            tx_s = -tx_s
+                                            ty_s = -ty_s
+                                        vx = tx_s
+                                        vy = ty_s
+                        if not sliding_active and can_snap and dist <= step:
+                            x = tx
+                            y = ty
+                        else:
+                            x += vx * step
+                            y += vy * step
                         uhx[u] = hx
                         uhy[u] = hy
                         ux[u] = x
@@ -1437,6 +1870,7 @@ class GalconSim:
                             and py_i - mr <= pad_max_y
                         ):
                             near_planets.append(pi)
+                    ucollide = fl_ucollide[fi]
                     for u in range(m):
                         if not all_alive_after and not alive[u]:
                             continue
@@ -1449,6 +1883,10 @@ class GalconSim:
                             dy = y - py_i
                             d2 = dx * dx + dy * dy
                             if d2 < p_min_r2[pi]:
+                                if use_tangent_slide:
+                                    prev_cp = ucollide[u]
+                                    if prev_cp < 0 or p_radius[pi] > p_radius[prev_cp]:
+                                        ucollide[u] = pi
                                 mr = p_min_r[pi]
                                 if d2 > eps_dist2:
                                     dist = _sqrt(d2)
@@ -1492,6 +1930,51 @@ class GalconSim:
             for pi, forces in arrivals.items():
                 p = planets[pi]
                 n_forces = len(forces)
+                if (p_flags[pi] & FLAG_SHIELD) != 0 and team_of(p.owner) > 0:
+                    pt = team_of(p.owner)
+                    p.ships = sum(v for o, v in forces.items() if team_of(o) == pt)
+                    continue
+                if has_shared_teams and n_forces >= 1:
+                    cur_own = p.owner
+                    cur_tm = team_of(cur_own)
+                    tm_ships: Dict[int, float] = {}
+                    tm_rep: Dict[int, int] = {}
+                    tm_rep_ships: Dict[int, float] = {}
+                    for o, v in forces.items():
+                        tm = team_of(o)
+                        tm_ships[tm] = tm_ships.get(tm, 0.0) + v
+                        if o == cur_own and cur_own > 0:
+                            tm_rep[tm] = o
+                            tm_rep_ships[tm] = 1e300
+                        elif cur_tm == tm and cur_own > 0:
+                            tm_rep[tm] = cur_own
+                            tm_rep_ships[tm] = 1e300
+                        else:
+                            prev_best = tm_rep_ships.get(tm, -1.0)
+                            if v > prev_best or (v == prev_best and o < tm_rep[tm]):
+                                tm_rep[tm] = o
+                                tm_rep_ships[tm] = v
+                    if len(tm_ships) == 1:
+                        only_tm, only_v = next(iter(tm_ships.items()))
+                        p.owner = tm_rep[only_tm]
+                        p.ships = only_v
+                    elif len(tm_ships) >= 2:
+                        top_v = -1.0
+                        sec_v = -1.0
+                        top_rep = cur_own
+                        for tm, v in tm_ships.items():
+                            if v > top_v:
+                                sec_v = top_v
+                                top_v = v
+                                top_rep = tm_rep[tm]
+                            elif v > sec_v:
+                                sec_v = v
+                        if abs(top_v - sec_v) <= tie_eps:
+                            p.ships = 0.0
+                        else:
+                            p.owner = top_rep
+                            p.ships = top_v - sec_v
+                    continue
                 if n_forces == 1:
                     only_o, only_v = next(iter(forces.items()))
                     p.owner = only_o
@@ -1696,6 +2179,8 @@ class GalconSim:
             uuid = fl_uuid[fi]
             utr = fl_utr[fi]
             utc = fl_utc[fi]
+            uslide = fl_uslide[fi]
+            ucollide = fl_ucollide[fi]
             m = len(ux)
             if alive_c == m:
                 new_ux = ux
@@ -1708,6 +2193,8 @@ class GalconSim:
                 new_uuid = uuid
                 new_utr = utr
                 new_utc = utc
+                new_uslide = uslide
+                new_ucollide = ucollide
             else:
                 alive = fl_alive[fi]
                 new_ux = [ux[u] for u in range(m) if alive[u]]
@@ -1720,6 +2207,8 @@ class GalconSim:
                 new_uuid = [uuid[u] for u in range(m) if alive[u]]
                 new_utr = [utr[u] for u in range(m) if alive[u]]
                 new_utc = [utc[u] for u in range(m) if alive[u]]
+                new_uslide = [uslide[u] for u in range(m) if alive[u]]
+                new_ucollide = [ucollide[u] for u in range(m) if alive[u]]
             kept = len(new_ux)
             sum_x = 0.0
             sum_y = 0.0
@@ -1749,11 +2238,13 @@ class GalconSim:
                 fl._u_uid = new_uuid
                 fl._u_tr = new_utr
                 fl._u_tc = new_utc
+                fl._u_slide_planet = new_uslide
+                fl._u_collide_planet = new_ucollide
             fl.num_units = kept
             fl.ships = float(kept) * fl_spu[fi]
             fl.x = sum_x / float(kept)
             fl.y = sum_y / float(kept)
-            fl.radius = (((max_x - min_x) + (max_y - min_y)) / 5.0) if kept > 1 else 0.0
+            fl.radius = fleet_radius_base + ((((max_x - min_x) + (max_y - min_y)) / 5.0) if kept > 1 else 0.0)
 
     def _non_target_planet_obstacles(self, dst_id: int) -> List[Tuple[float, float, float, float]]:
         obstacles: List[Tuple[float, float, float, float]] = []
@@ -1765,57 +2256,134 @@ class GalconSim:
             obstacles.append((pl.x, pl.y, mr, mr * mr))
         return obstacles
 
+    def can_send(self, player: int, src_id: int, dst_id: int) -> bool:
+        src = self.planets.get(src_id)
+        dst = self.planets.get(dst_id)
+        if src is None or dst is None or src.id == dst.id or src.owner != player:
+            return False
+        if src.region != dst.region:
+            return False
+        if (dst.flags & FLAG_NO_ENEMY_TARGET) and self.team_of(player) != self.team_of(dst.owner):
+            return False
+        return True
+
+    def can_redirect(self, player: int, fleet_id: int, dst_id: int) -> bool:
+        if not self.allow_redirect:
+            return False
+        fl = self.fleets.get(fleet_id)
+        dst = self.planets.get(dst_id)
+        if fl is None or dst is None or fl.owner != player or fl.target == dst.id:
+            return False
+        if fl.region != dst.region:
+            return False
+        if (dst.flags & FLAG_NO_ENEMY_TARGET) and self.team_of(player) != self.team_of(dst.owner):
+            return False
+        return True
+
     def apply_orders(self, orders_by_player: Dict[int, Sequence[Order]]) -> None:
         """Execute player orders simultaneously (deterministic by player ID) without advancing physics."""
         for pid in sorted(orders_by_player.keys()):
             for order in orders_by_player[pid]:
                 if isinstance(order, SendOrder):
-                    src = self.planets.get(order.src_id)
-                    dst = self.planets.get(order.dst_id)
-                    if src is None or dst is None or src.id == dst.id or src.owner != pid:
+                    if not self.can_send(pid, order.src_id, order.dst_id):
                         continue
+                    src = self.planets[order.src_id]
+                    dst = self.planets[order.dst_id]
                     if src.ships < 1.0 - TIE_EPS:
                         continue
-                    pct = max(1, min(100, int(order.percent)))
-                    # Exact Galcon 2 send formula (verified via send_rounding_edges + prod_and_rounding):
-                    # min(src.ships, floor(src.ships * pct / 100 + 0.5))
-                    send_ships = min(src.ships, float(int(math.floor(src.ships * (pct / 100.0) + 0.5))))
+                    if self.exact_float_sends:
+                        pct_f = float(order.percent)
+                        if pct_f <= 0.0:
+                            continue
+                        if pct_f > 100.0:
+                            pct_f = 100.0
+                        send_ships = min(src.ships, src.ships * (pct_f / 100.0))
+                    else:
+                        pct = max(1, min(100, int(order.percent)))
+                        # Exact Galcon 2 send formula (verified via send_rounding_edges + prod_and_rounding):
+                        # min(src.ships, floor(src.ships * pct / 100 + 0.5))
+                        send_ships = min(src.ships, float(int(math.floor(src.ships * (pct / 100.0) + 0.5))))
                     if send_ships < 1.0 - TIE_EPS:
                         continue
-                    total_planet_ships = sum(max(0.0, p.ships) for p in self.planets.values())
-                    parts = physical_ship_count(send_ships, total_planet_ships, self.item_count())
+                    if self.use_item_table_cap:
+                        total_planet_ships = sum(max(0.0, p.ships) for p in self.planets.values())
+                        parts = physical_ship_count(send_ships, total_planet_ships, self.item_count())
+                    else:
+                        parts = physical_ship_count_g3(send_ships)
                     src.ships = max(0.0, src.ships - send_ships)
                     fid = self.next_fleet_id
                     self.next_fleet_id += 1
-                    obstacles = self._non_target_planet_obstacles(dst.id) if SPAWN_SETTLE_ITERS > 0 else None
-                    units, unit_headings, cx, cy, fl_radius = spawn_fleet_units(
-                        fid,
-                        parts,
-                        src.x,
-                        src.y,
-                        src.radius,
-                        dst.x,
-                        dst.y,
-                        non_target_planets=obstacles,
-                    )
-                    self.fleets[fid] = Fleet(
-                        id=fid,
-                        owner=pid,
-                        ships=send_ships,
-                        x=cx,
-                        y=cy,
-                        source=src.id,
-                        target=dst.id,
-                        radius=fl_radius,
-                        num_units=parts,
-                        units=units,
-                        unit_headings=unit_headings,
-                    )
-                elif isinstance(order, RedirOrder) and self.allow_redirect:
-                    fl = self.fleets.get(order.fleet_id)
-                    dst = self.planets.get(order.dst_id)
-                    if fl is not None and dst is not None and fl.owner == pid and fl.target != dst.id:
-                        fl.target = dst.id
+                    if self.use_g3_fleet_spawn:
+                        units, unit_headings, u_px_out, u_py_out, cx, cy, fl_radius = spawn_fleet_units_g3(
+                            parts,
+                            pid,
+                            fid,
+                            src.id,
+                            dst.id,
+                            src.x,
+                            src.y,
+                            src.radius,
+                            dst.x,
+                            dst.y,
+                            fleet_speed=self.fleet_speed,
+                            fleet_radius_base=self.fleet_radius_base,
+                        )
+                        fl_obj = Fleet(
+                            id=fid,
+                            owner=pid,
+                            ships=send_ships,
+                            x=cx,
+                            y=cy,
+                            source=src.id,
+                            target=dst.id,
+                            radius=fl_radius,
+                            num_units=parts,
+                            units=units,
+                            unit_headings=unit_headings,
+                            region=src.region,
+                        )
+                        next_uid = int(getattr(self, "_next_uid", 0))
+                        fl_obj._u_px = u_px_out
+                        fl_obj._u_py = u_py_out
+                        fl_obj._u_age = [0] * parts
+                        fl_obj._u_uid = list(range(next_uid, next_uid + parts))
+                        self._next_uid = next_uid + parts
+                        fl_obj._u_tr = [SHIP_TURN_RATE] * parts
+                        fl_obj._u_tc = [0.0] * parts
+                        fl_obj._u_slide_planet = [-1] * parts
+                        fl_obj._u_collide_planet = [-1] * parts
+                        self.fleets[fid] = fl_obj
+                    else:
+                        obstacles = self._non_target_planet_obstacles(dst.id) if SPAWN_SETTLE_ITERS > 0 else None
+                        units, unit_headings, cx, cy, fl_radius = spawn_fleet_units(
+                            fid,
+                            parts,
+                            src.x,
+                            src.y,
+                            src.radius,
+                            dst.x,
+                            dst.y,
+                            non_target_planets=obstacles,
+                        )
+                        if self.fleet_radius_base != 0.0:
+                            fl_radius += self.fleet_radius_base
+                        self.fleets[fid] = Fleet(
+                            id=fid,
+                            owner=pid,
+                            ships=send_ships,
+                            x=cx,
+                            y=cy,
+                            source=src.id,
+                            target=dst.id,
+                            radius=fl_radius,
+                            num_units=parts,
+                            units=units,
+                            unit_headings=unit_headings,
+                            region=src.region,
+                        )
+                elif isinstance(order, RedirOrder):
+                    if self.can_redirect(pid, order.fleet_id, order.dst_id):
+                        self.fleets[order.fleet_id].target = order.dst_id
 
     def step(self, orders_by_player: Dict[int, Sequence[Order]]) -> None:
         """Advance the Galcon world by one tick (orders -> 20 Hz substeps of production, movement, collisions, combat)."""
@@ -1832,7 +2400,11 @@ class GalconSim:
             self._step_physics_python()
 
         self.tick += 1
-        self._check_terminal()
+        mode_handled = False
+        if self.mode_state is not None:
+            mode_handled = self.mode_state.step_mode(self, self.tick_dt)
+        if not mode_handled:
+            self._check_terminal()
 
     def total_ships(self, player: int) -> float:
         s = sum(p.ships for p in self.planets.values() if p.owner == player)
@@ -1842,15 +2414,27 @@ class GalconSim:
     def total_production(self, player: int) -> float:
         return sum(p.production for p in self.planets.values() if p.owner == player)
 
-    def _score_by_prod_then_ships(self, alive: Sequence[int]) -> int:
+    def total_ships_team(self, team: int) -> float:
+        team_of = self.team_of
+        s = sum(p.ships for p in self.planets.values() if team_of(p.owner) == team)
+        s += sum(f.ships for f in self.fleets.values() if team_of(f.owner) == team)
+        return s
+
+    def total_production_team(self, team: int) -> float:
+        team_of = self.team_of
+        return sum(p.production for p in self.planets.values() if team_of(p.owner) == team)
+
+    def _score_by_prod_then_ships(self, alive: Sequence[int], by_team: bool = False) -> int:
         """Official Galcon scoring rule: highest total production wins, tiebreak: total ships (rounded to 0.01), else draw (0)."""
         best_pid = 0
         best_prod = -1.0
         best_ships = -1.0
         tie = False
         for pid in sorted(alive):
-            pr = math.floor(self.total_production(pid) * 100.0 + 0.5) / 100.0
-            sh = math.floor(self.total_ships(pid) * 100.0 + 0.5) / 100.0
+            pr_raw = self.total_production_team(pid) if by_team else self.total_production(pid)
+            sh_raw = self.total_ships_team(pid) if by_team else self.total_ships(pid)
+            pr = math.floor(pr_raw * 100.0 + 0.5) / 100.0
+            sh = math.floor(sh_raw * 100.0 + 0.5) / 100.0
             if pr > best_prod or (pr == best_prod and sh > best_ships):
                 best_pid = pid
                 best_prod = pr
@@ -1861,11 +2445,20 @@ class GalconSim:
         return 0 if tie else best_pid
 
     def _check_terminal(self) -> None:
-        planet_owners = {p.owner for p in self.planets.values() if p.owner > 0}
+        by_team = self.has_shared_teams()
+        team_of = self.team_of
+        planet_owners = {
+            (team_of(p.owner) if by_team else p.owner)
+            for p in self.planets.values()
+            if p.owner > 0
+        }
+        planet_owners.discard(0)
         alive = set(planet_owners)
         for f in self.fleets.values():
             if f.owner > 0 and f.ships > 0.0:
-                alive.add(f.owner)
+                eid = team_of(f.owner) if by_team else f.owner
+                if eid > 0:
+                    alive.add(eid)
 
         if len(alive) == 1:
             self.done = True
@@ -1876,23 +2469,22 @@ class GalconSim:
             self._winner = 0
             return
 
-        # Traditional Galcon rule (generalized to 2+ players): if all planets are owned
-        # by at most 1 non-neutral player (and/or neutral) for 3.0 continuous seconds,
-        # end the match and score by highest production (tiebreak: total ships).
+        # Traditional Galcon rule (generalized to 2+ players/teams): if all planets are owned
+        # by at most 1 non-neutral player/team for single_owner_end_seconds, end and score.
         if len(planet_owners) <= 1:
             self.single_owner_seconds += self.tick_dt
         else:
             self.single_owner_seconds = 0.0
-        if self.single_owner_seconds >= SINGLE_OWNER_END_SECONDS - 1e-9:
+        if self.single_owner_seconds >= self.single_owner_end_seconds - 1e-9:
             self.done = True
-            self._winner = self._score_by_prod_then_ships(alive)
+            self._winner = self._score_by_prod_then_ships(alive, by_team=by_team)
             return
 
         # Official Galcon timeout rule (matches Galcon 2 / Galcon 3 / MiniZero):
         # highest total production wins, tiebreak: total ships (planets + in-flight fleets), else draw.
         if self.tick >= self.max_ticks:
             self.done = True
-            self._winner = self._score_by_prod_then_ships(alive)
+            self._winner = self._score_by_prod_then_ships(alive, by_team=by_team)
 
     def winner(self) -> int:
         return self._winner
