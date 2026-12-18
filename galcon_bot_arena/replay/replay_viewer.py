@@ -134,7 +134,7 @@ G2_PLAYER_RGB: Tuple[Tuple[str, Tuple[int, int, int]], ...] = (
     ("p2", (255, 92, 92)),
     ("p3", (52, 211, 153)),
     ("p4", (251, 191, 36)),
-    ("p_cyan", (56, 189, 248)),
+    ("p_purple", (168, 85, 247)),
     ("p_orange", (251, 146, 60)),
 )
 
@@ -894,7 +894,7 @@ _FFA_PALETTE: Tuple[Tuple[str, str, str], ...] = (
 )
 
 _TEAM_PALETTE: Dict[int, Tuple[Tuple[str, str, str], ...]] = {
-    1: (("#4A9EFF", "p1", "Blue"), ("#38BDF8", "p_cyan", "Cyan")),
+    1: (("#4A9EFF", "p1", "Blue"), ("#A855F7", "p_purple", "Purple")),
     2: (("#FF5C5C", "p2", "Red"), ("#FB923C", "p_orange", "Orange")),
 }
 

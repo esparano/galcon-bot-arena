@@ -15,7 +15,7 @@ def test_load_g2_sprites_includes_multiplayer_and_team_skins() -> None:
     assets = load_g2_sprites(find_g2_data_dir())
     assert "classic" in assets["ships"]
     pack = assets["ships"]["classic"]
-    for key in ("p1", "p2", "p3", "p4", "p_cyan", "p_orange"):
+    for key in ("p1", "p2", "p3", "p4", "p_purple", "p_orange"):
         assert key in pack and pack[key].startswith("data:image/png;base64,")
 
 
@@ -38,7 +38,9 @@ def test_record_g3_map_generators_and_render() -> None:
     html = render_replay_html(replays, g2_data_dir=find_g2_data_dir())
     assert "EMPIRES AREA" in html
     assert "DIVIDE WALL" in html
-    assert "p_cyan" in html
+    assert "p_purple" in html
+    assert "PALETTE_BY_SPRITE" in html
+    assert "winnerColor" in html
 
 
 def test_record_g3_all_7_official_modes_metadata_and_events() -> None:
@@ -94,6 +96,11 @@ def test_record_g3_all_7_official_modes_metadata_and_events() -> None:
     )
     assert r_teams["mode_info"]["shared_teams"] is True
     assert r_teams["mode_info"]["player_teams"] == {"1": 1, "2": 1, "3": 2, "4": 2}
+    t_players = {p["id"]: p for p in r_teams["mode_info"]["players"]}
+    assert (t_players[1]["team"], t_players[1]["color"], t_players[1]["sprite"]) == (1, "#4A9EFF", "p1")
+    assert (t_players[2]["team"], t_players[2]["color"], t_players[2]["sprite"]) == (1, "#A855F7", "p_purple")
+    assert (t_players[3]["team"], t_players[3]["color"], t_players[3]["sprite"]) == (2, "#FF5C5C", "p2")
+    assert (t_players[4]["team"], t_players[4]["color"], t_players[4]["sprite"]) == (2, "#FB923C", "p_orange")
 
     # 6. Empires (2v2 Delaunay triangles + shields + dynamic prod)
     r_emp = record_g3_match_20hz(

@@ -260,7 +260,7 @@
     Object.keys(G2_ASSETS.ships || {}).forEach(key => {
       const e = G2_ASSETS.ships[key];
       const pack = {};
-      ['p1', 'p2', 'p3', 'p4', 'p_cyan', 'p_orange'].forEach(pk => {
+      ['p1', 'p2', 'p3', 'p4', 'p_purple', 'p_orange', 'p_cyan'].forEach(pk => {
         if (e[pk]) {
           const img = new Image();
           img.src = e[pk];
@@ -337,17 +337,23 @@
       4: { color: '#FBBF24', glow: 'rgba(251, 191, 36, 0.30)', dark: '#855f12', redir: '#fde68a', spriteKey: 'p4' },
     };
 
-    const SPRITE_PALETTE_EXTRA = {
-      p_cyan: { color: '#38BDF8', glow: 'rgba(56, 189, 248, 0.30)', dark: '#1a5d7c', redir: '#7dd3fc', spriteKey: 'p_cyan' },
+    const PALETTE_BY_SPRITE = {
+      p1: DEFAULT_PLAYER_PALETTES[1],
+      p2: DEFAULT_PLAYER_PALETTES[2],
+      p3: DEFAULT_PLAYER_PALETTES[3],
+      p4: DEFAULT_PLAYER_PALETTES[4],
+      p_purple: { color: '#A855F7', glow: 'rgba(168, 85, 247, 0.30)', dark: '#581c87', redir: '#d8b4fe', spriteKey: 'p_purple' },
       p_orange: { color: '#FB923C', glow: 'rgba(251, 146, 60, 0.30)', dark: '#7c4316', redir: '#fdba74', spriteKey: 'p_orange' },
+      p_cyan: { color: '#38BDF8', glow: 'rgba(56, 189, 248, 0.30)', dark: '#1a5d7c', redir: '#7dd3fc', spriteKey: 'p_cyan' },
     };
 
     function playerPalette(r, owner) {
       if (owner > 0 && r && r.mode_info && Array.isArray(r.mode_info.players)) {
         const meta = r.mode_info.players.find(p => p.id === owner);
         if (meta) {
-          if (SPRITE_PALETTE_EXTRA[meta.sprite]) return SPRITE_PALETTE_EXTRA[meta.sprite];
-          const base = DEFAULT_PLAYER_PALETTES[owner] || DEFAULT_PLAYER_PALETTES[1];
+          const base = (meta.sprite && PALETTE_BY_SPRITE[meta.sprite])
+            || DEFAULT_PLAYER_PALETTES[owner]
+            || DEFAULT_PLAYER_PALETTES[1];
           return {
             color: meta.color || base.color,
             glow: base.glow,
@@ -382,6 +388,14 @@
         if (pm && pm.color) return pm.color;
       }
       return (DEFAULT_PLAYER_PALETTES[teamId] || {}).color || COLOR_NEUTRAL;
+    }
+
+    function winnerColor(r) {
+      if (!r || !(r.winner > 0)) return null;
+      if (r.mode_info && r.mode_info.shared_teams) {
+        return teamColor(r, r.winner);
+      }
+      return playerPalette(r, r.winner).color;
     }
 
     function getLatestModeState(r, f0Idx) {
@@ -426,9 +440,9 @@
       REPLAYS.forEach((r, idx) => {
         const btn = document.createElement('button');
         const active = idx === currentIdx;
-        const wPal = r.winner > 0 ? playerPalette(r, r.winner) : null;
-        const winBadgeColor = wPal
-          ? `background:${hexToRgba(wPal.color, 0.18)};color:${wPal.color}`
+        const wCol = winnerColor(r);
+        const winBadgeColor = wCol
+          ? `background:${hexToRgba(wCol, 0.18)};color:${wCol}`
           : 'background:rgba(124,134,152,0.2);color:#9aa4b5';
         const lastTick = r.frames[r.frames.length - 1].k;
         btn.className = active
@@ -1996,8 +2010,8 @@
       if (f0Idx >= maxIdx) {
         bannerEl.classList.remove('hidden');
         if (r.winner > 0) {
-          const wPal = playerPalette(r, r.winner);
-          bannerEl.style.background = hexToRgba(wPal.color, 0.88);
+          const wCol = winnerColor(r) || COLOR_P1;
+          bannerEl.style.background = hexToRgba(wCol, 0.88);
           bannerEl.style.borderColor = '#ffffff';
           bannerEl.style.color = '#ffffff';
           bannerEl.textContent = `Winner: ${winnerLabel(r)}`;
