@@ -177,6 +177,9 @@ func wpByteSlot(slot, idx int) int {
 }
 
 func UnloadModel(slot int) {
+	if PP_BIAS_MODEL == slot {
+		PP_BIAS_MODEL = -1
+	}
 	if activeModel == slot {
 		Cancel()
 		WLIN = [][]float{}
@@ -287,6 +290,8 @@ func Unload() {
 	OBS_CACHE_PX = []float{}
 	OBS_CACHE_PY = []float{}
 	OBS_CACHE_PR = []float{}
+	PP_CACHE_INV_DIAM = 0.0
+	PP_BIAS_MODEL = -1
 	TopKRes = []Result{}
 	Res = Result{}
 	fPx, fPy, fPr, fPMine, fPShips, fPFeat = []float{}, []float{}, []float{}, []float{}, []float{}, []float{}
@@ -583,15 +588,19 @@ var MSSELBASE []float
 var VALHBUF []float
 var VALOUT []float
 
-// Static per-map cache for v4/v5 9th planet-planet obstacle detour edge feature
+// Static per-map cache for planet-planet geometry (EPP, DPP, invDiam, OBS_EDGE_CACHE)
+// and per-model projected edge embeddings/biases (EPPH, BPP).
+// Keyed strictly by static (P, px, py, pr) + activeModel — never includes owner, ships, fleets, or POV.
 var OBS_EDGE_CACHE []float
 var OBS_CACHE_P int
 var OBS_CACHE_PX []float
 var OBS_CACHE_PY []float
 var OBS_CACHE_PR []float
+var PP_CACHE_INV_DIAM float
+var PP_BIAS_MODEL = -1
 
-func obsEdgeCacheValid(P int, px, py, pr []float) bool {
-	if OBS_CACHE_P != P || len(OBS_EDGE_CACHE) < P*P {
+func ppGeomCacheValid(P int, px, py, pr []float) bool {
+	if OBS_CACHE_P != P || len(OBS_CACHE_PX) < P || len(OBS_CACHE_PY) < P || len(OBS_CACHE_PR) < P {
 		return false
 	}
 	for i := 0; i < P; i++ {
@@ -602,9 +611,7 @@ func obsEdgeCacheValid(P int, px, py, pr []float) bool {
 	return true
 }
 
-func buildObsEdgeCache(P int, px, py, pr, distP []float) {
-	totP := P * P
-	OBS_EDGE_CACHE = grow(OBS_EDGE_CACHE, totP)
+func savePPGeomKey(P int, px, py, pr []float) {
 	OBS_CACHE_PX = grow(OBS_CACHE_PX, P)
 	OBS_CACHE_PY = grow(OBS_CACHE_PY, P)
 	OBS_CACHE_PR = grow(OBS_CACHE_PR, P)
@@ -614,6 +621,12 @@ func buildObsEdgeCache(P int, px, py, pr, distP []float) {
 		OBS_CACHE_PY[i] = py[i]
 		OBS_CACHE_PR[i] = pr[i]
 	}
+}
+
+func buildObsEdgeCache(P int, px, py, pr, distP []float) {
+	totP := P * P
+	OBS_EDGE_CACHE = grow(OBS_EDGE_CACHE, totP)
+	savePPGeomKey(P, px, py, pr)
 	obsScale := 0.25 / 3.0
 	if FEAT_VER == 6 {
 		obsScale = 1.0
@@ -804,67 +817,75 @@ func fwdPrep() {
 	gelu(hpn)
 	linear(1, hp, hpn, P)
 
-	// Pairwise planet-planet edge features e_pp (P x P x PP_EDGE)
+	// Pairwise planet-planet edge features e_pp (P x P x PP_EDGE) & biases BPP:
+	// purely static functions of (P, px, py, pr) and activeModel weights — cached across moves & MCTS passes.
 	totP := P * P
 	lh := LAYERS * HEADS
-	EPP = grow(EPP, totP*PP_EDGE)
-	EPPH = grow(EPPH, totP*EH)
-	DPP = grow(DPP, totP)
-	BPP = grow(BPP, totP*lh)
-	SOAPP = grow(SOAPP, PP_EDGE*totP)
-	TMPP1 = grow(TMPP1, totP)
-	TMPP2 = grow(TMPP2, totP)
-	epp := EPP[0 : totP*PP_EDGE]
-	dpp := DPP[0:totP]
-	soaP := SOAPP[0 : PP_EDGE*totP]
-	xm := TMPP1[0:totP]
-	rm := TMPP2[0:totP]
+	geomHit := ppGeomCacheValid(P, fPx, fPy, fPr) && len(DPP) >= totP && len(EPP) >= totP*PP_EDGE && PP_CACHE_INV_DIAM > 0.0
+	if !geomHit {
+		EPP = grow(EPP, totP*PP_EDGE)
+		DPP = grow(DPP, totP)
+		SOAPP = grow(SOAPP, PP_EDGE*totP)
+		TMPP1 = grow(TMPP1, totP)
+		TMPP2 = grow(TMPP2, totP)
+		epp := EPP[0 : totP*PP_EDGE]
+		dpp := DPP[0:totP]
+		soaP := SOAPP[0 : PP_EDGE*totP]
+		xm := TMPP1[0:totP]
+		rm := TMPP2[0:totP]
 
-	copy(xm, matmul(fPx[0:P], ONES[0:P], P, 1, P))
-	copy(soaP[0:totP], transpose(xm, P, P)-xm)
-	copy(xm, matmul(fPy[0:P], ONES[0:P], P, 1, P))
-	copy(soaP[totP:2*totP], transpose(xm, P, P)-xm)
-	distP := soaP[2*totP : 3*totP]
-	copy(distP, sqrt(soaP[0:totP]*soaP[0:totP]+soaP[totP:2*totP]*soaP[totP:2*totP]+1e-8))
+		copy(xm, matmul(fPx[0:P], ONES[0:P], P, 1, P))
+		copy(soaP[0:totP], transpose(xm, P, P)-xm)
+		copy(xm, matmul(fPy[0:P], ONES[0:P], P, 1, P))
+		copy(soaP[totP:2*totP], transpose(xm, P, P)-xm)
+		distP := soaP[2*totP : 3*totP]
+		copy(distP, sqrt(soaP[0:totP]*soaP[0:totP]+soaP[totP:2*totP]*soaP[totP:2*totP]+1e-8))
 
-	mapDiam := 0.001
-	for idx := 0; idx < totP; idx++ {
-		if distP[idx] > mapDiam {
-			mapDiam = distP[idx]
+		mapDiam := 0.001
+		for idx := 0; idx < totP; idx++ {
+			if distP[idx] > mapDiam {
+				mapDiam = distP[idx]
+			}
 		}
-	}
-	invDiam := 1.0 / mapDiam
+		PP_CACHE_INV_DIAM = 1.0 / mapDiam
 
-	copy(rm, matmul(fPr[0:P], ONES[0:P], P, 1, P))
-	flP := TMPP1[0:totP]
-	copy(flP, max(4.0*distP-rm-transpose(rm, P, P), 0.0))
-	copy(soaP[3*totP:4*totP], log(1.0+flP)/3.0)
-	copy(soaP[4*totP:5*totP], 1.0+0.5*flP)
-	copy(soaP[4*totP:5*totP], 1.0/soaP[4*totP:5*totP])
-	copy(TMPP2[0:totP], distP*invDiam)
-	copy(soaP[5*totP:6*totP], TMPP2[0:totP])
-	eyeP := soaP[6*totP : 7*totP]
-	clear(eyeP)
-	for i := 0; i < P; i++ {
-		eyeP[i*P+i] = 1.0
-	}
-	fill(soaP[7*totP:8*totP], 1.0)
-	if PP_EDGE >= 9 {
-		// 9th edge feature (v4/v5): corridor obstacle detour estimate in seconds, cached per static map
-		obsDst := soaP[8*totP : 9*totP]
-		if !obsEdgeCacheValid(P, fPx, fPy, fPr) {
+		copy(rm, matmul(fPr[0:P], ONES[0:P], P, 1, P))
+		flP := TMPP1[0:totP]
+		copy(flP, max(4.0*distP-rm-transpose(rm, P, P), 0.0))
+		copy(soaP[3*totP:4*totP], log(1.0+flP)/3.0)
+		copy(soaP[4*totP:5*totP], 1.0+0.5*flP)
+		copy(soaP[4*totP:5*totP], 1.0/soaP[4*totP:5*totP])
+		copy(TMPP2[0:totP], distP*PP_CACHE_INV_DIAM)
+		copy(soaP[5*totP:6*totP], TMPP2[0:totP])
+		eyeP := soaP[6*totP : 7*totP]
+		clear(eyeP)
+		for i := 0; i < P; i++ {
+			eyeP[i*P+i] = 1.0
+		}
+		fill(soaP[7*totP:8*totP], 1.0)
+		if PP_EDGE >= 9 {
+			// 9th edge feature (v4/v5/v6): corridor obstacle detour estimate in seconds, cached per static map
 			buildObsEdgeCache(P, fPx, fPy, fPr, distP)
+			copy(soaP[8*totP:9*totP], OBS_EDGE_CACHE[0:totP])
+		} else {
+			savePPGeomKey(P, fPx, fPy, fPr)
 		}
-		copy(obsDst, OBS_EDGE_CACHE[0:totP])
+		copy(dpp, 0.25*flP)
+		copy(epp, transpose(soaP, PP_EDGE, totP))
+		PP_BIAS_MODEL = -1
 	}
-	copy(dpp, 0.25*flP)
-	copy(epp, transpose(soaP, PP_EDGE, totP))
+	invDiam := PP_CACHE_INV_DIAM
 
-	epph := EPPH[0 : totP*EH]
-	linear(4, epph, epp, totP)
-	silu(epph)
-	// Precompute all L x H planet-planet edge attention biases: [L*H, P*P]
-	copy(BPP[0:totP*lh], transpose(matmul(epph, WPPBIAS, totP, EH, lh), totP, lh))
+	if PP_BIAS_MODEL != activeModel || activeModel < 0 || len(EPPH) < totP*EH || len(BPP) < totP*lh {
+		EPPH = grow(EPPH, totP*EH)
+		BPP = grow(BPP, totP*lh)
+		epph := EPPH[0 : totP*EH]
+		linear(4, epph, EPP[0:totP*PP_EDGE], totP)
+		silu(epph)
+		// Precompute all L x H planet-planet edge attention biases: [L*H, P*P]
+		copy(BPP[0:totP*lh], transpose(matmul(epph, WPPBIAS, totP, EH, lh), totP, lh))
+		PP_BIAS_MODEL = activeModel
+	}
 
 	if F > 0 {
 		HF = grow(HF, F*D)

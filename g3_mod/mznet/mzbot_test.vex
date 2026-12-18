@@ -68,9 +68,8 @@ func testRerank20pEndToEnd() {
 	resRR := Res
 	println("20p rerank (K=4, opp=greedy, pw=0.05) Act: kind=", resRR.Kind, "dst=", resRR.Dst, "pct=", resRR.Pct, "applied=", appRR, "ms=", dtRR)
 	println("  opp greedy: kind=", rrOppRes.Kind, "dst=", rrOppRes.Dst, "pct=", rrOppRes.Pct, "srcP=", rrOppRes.SrcPlanets, "srcF=", rrOppRes.SrcFleets)
-	for i := 0; i < len(rrCands); i++ {
-		c := rrCands[i]
-		println("  cand", i, ": kind=", c.Kind, "dst=", c.Dst, "pct=", c.Pct, "srcP=", c.SrcPlanets, "srcF=", c.SrcFleets, "logit=", c.BestLogit, "V_child=", rrCandVal[i], "score=", rrCandVal[i]+RerankPriorW*c.BestLogit)
+	if len(rrCands) != 0 || len(rrCandVal) != 0 {
+		panic("expected rrCands/rrCandVal cleared after rerank completion")
 	}
 
 	// 3. Same board via staged Start() + Advance(150) (nnarcade MoveBudget)
@@ -151,14 +150,15 @@ func testPureAndMcts50ms20pEndToEnd() {
 	dtMcts := millis() - t1
 	resMcts := Res
 	simsRun := mctsSimsDone
-	println("20p ModeMcts50ms (S=14, K=4, c=0.5) ActMode: kind=", resMcts.Kind, "dst=", resMcts.Dst, "pct=", resMcts.Pct, "applied=", appMcts, "sims=", simsRun, "nodes=", len(mctsNodes), "ms=", dtMcts)
+	println("20p ModeMcts50ms (S=14, K=4, c=0.5) ActMode: kind=", resMcts.Kind, "dst=", resMcts.Dst, "pct=", resMcts.Pct, "applied=", appMcts, "sims=", simsRun, "nodes=", mctsLastNodes, "valOnly=", mctsValOnlyLeaves, "ms=", dtMcts)
 	if simsRun != MctsSims {
 		panic("expected " + str(MctsSims) + " sims, got " + str(simsRun))
 	}
-	for i := 0; i < len(mctsNodes[0].ChildIdx); i++ {
-		ci := mctsNodes[0].ChildIdx[i]
-		ch := mctsNodes[ci]
-		println("  root child", i, ": kind=", ch.Act.Kind, "dst=", ch.Act.Dst, "pct=", ch.Act.Pct, "visits=", ch.Visits, "logit=", ch.PriorLogit, "q_root=", -mctsQVal(ci, -mctsNodes[0].ValEval))
+	if len(mctsNodes) != 0 || len(mctsActive) != 0 || len(mctsCurPath) != 0 {
+		panic("expected MCTS tree buffers cleared in mctsFinish()")
+	}
+	if mctsValOnlyLeaves <= 0 {
+		panic("expected guaranteed-final-visit value-only leaf skip to trigger")
 	}
 
 	// 3. Same board via staged StartMode + Advance(450)
@@ -208,9 +208,12 @@ func testPureAndMcts50ms20pEndToEnd() {
 	t2 := millis()
 	appM50 := ActModelMode(p1, 15.0, Model100, ModeMcts50)
 	dtM50 := millis() - t2
-	println("20p Model100 ModeMcts50 (S=50, K=8, c=1.0): kind=", Res.Kind, "dst=", Res.Dst, "pct=", Res.Pct, "applied=", appM50, "sims=", mctsSimsDone, "nodes=", len(mctsNodes), "ms=", dtM50)
+	println("20p Model100 ModeMcts50 (S=50, K=8, c=1.0): kind=", Res.Kind, "dst=", Res.Dst, "pct=", Res.Pct, "applied=", appM50, "sims=", mctsSimsDone, "nodes=", mctsLastNodes, "valOnly=", mctsValOnlyLeaves, "ms=", dtM50)
 	if mctsSimsDone != Mcts50Sims {
 		panic("expected " + str(Mcts50Sims) + " sims for ModeMcts50, got " + str(mctsSimsDone))
+	}
+	if len(mctsNodes) != 0 {
+		panic("expected mctsNodes cleared after ModeMcts50")
 	}
 
 	// 6. Multi-model switching: Model080W (0.8.0-waffle) Pure, 50ms, and Mcts50 alongside Model100
@@ -241,4 +244,80 @@ func testPureAndMcts50ms20pEndToEnd() {
 			panic("expected " + str(Mcts50Sims) + " sims for Model080W Mcts50, got " + str(mctsSimsDone))
 		}
 	}
+}
+
+func testPPCacheInvarianceAndMemCleanup() {
+	for !Init(50000) {
+	}
+	if HasModel(Model080W) {
+		for !InitModel(Model080W, 50000) {
+		}
+	}
+
+	// 1. Prime cache on initial 20p board for Model100
+	UseModel(Model100)
+	p1, p2 := buildTest20pBoard()
+	Observe(p1, 15.0)
+	_ = Forward(obsP, obsFown, obsFene, obsPx, obsPy, obsPr, obsPMine, obsPShips, obsPFeat,
+		obsFx, obsFy, obsFvx, obsFvy, obsFtgt, obsFFeat)
+
+	// 2. Mutate owners, ship counts, and fleets on the SAME static map + flip POV to p2:
+	//    cached forward must match cold-cache forward bit-for-bit (0.0 diff).
+	for id, o := range galcon.Items {
+		if o.Type == galcon.TypePlanet {
+			if o.Owner == galcon.ID(p1) {
+				o.Owner = galcon.ID(p2)
+				o.Ships += 17.5
+			} else if o.Owner == galcon.ID(p2) {
+				o.Owner = galcon.ID(p1)
+				o.Ships = max(1.0, o.Ships-9.0)
+			} else {
+				o.Ships += 5.0
+			}
+			galcon.Items[id] = o
+		} else if o.Type == galcon.TypeFleet {
+			o.Ships += 7.0
+			o.X += 11.0
+			o.Y -= 8.0
+			galcon.Items[id] = o
+		}
+	}
+	Observe(p2, 27.5)
+	resCached := Forward(obsP, obsFown, obsFene, obsPx, obsPy, obsPr, obsPMine, obsPShips, obsPFeat,
+		obsFx, obsFy, obsFvx, obsFvy, obsFtgt, obsFFeat)
+	// Force cold recompute and verify exact equality
+	OBS_CACHE_P = 0
+	PP_BIAS_MODEL = -1
+	resCold := Forward(obsP, obsFown, obsFene, obsPx, obsPy, obsPr, obsPMine, obsPShips, obsPFeat,
+		obsFx, obsFy, obsFvx, obsFvy, obsFtgt, obsFFeat)
+	if resCached.Kind != resCold.Kind || resCached.Dst != resCold.Dst || resCached.Pct != resCold.Pct ||
+		abs(resCached.BestLogit-resCold.BestLogit) > 1e-12 || abs(resCached.Value-resCold.Value) > 1e-12 {
+		panic("PP cache leaked dynamic state or diverged from cold recompute")
+	}
+
+	// 3. Switch to Model080W on the SAME static map -> PP_BIAS_MODEL must recompute BPP/EPPH
+	if HasModel(Model080W) {
+		UseModel(Model080W)
+		resW_Cached := Forward(obsP, obsFown, obsFene, obsPx, obsPy, obsPr, obsPMine, obsPShips, obsPFeat,
+			obsFx, obsFy, obsFvx, obsFvy, obsFtgt, obsFFeat)
+		OBS_CACHE_P = 0
+		PP_BIAS_MODEL = -1
+		resW_Cold := Forward(obsP, obsFown, obsFene, obsPx, obsPy, obsPr, obsPMine, obsPShips, obsPFeat,
+			obsFx, obsFy, obsFvx, obsFvy, obsFtgt, obsFFeat)
+		if resW_Cached.Kind != resW_Cold.Kind || resW_Cached.Dst != resW_Cold.Dst || resW_Cached.Pct != resW_Cold.Pct ||
+			abs(resW_Cached.BestLogit-resW_Cold.BestLogit) > 1e-12 || abs(resW_Cached.Value-resW_Cold.Value) > 1e-12 {
+			panic("PP cache failed to invalidate BPP/EPPH on Model080W switch")
+		}
+		UseModel(Model100)
+	}
+
+	// 4. Repeated MCTS50ms moves verify memory stays bounded and tree buffers clear every move
+	for m := 0; m < 6; m++ {
+		p1, _ = buildTest20pBoard()
+		ActMode(p1, 15.0+float(m)*0.25, ModeMcts50ms)
+		if len(mctsNodes) != 0 || len(mctsActive) != 0 || len(mctsCurPath) != 0 {
+			panic("MCTS buffers not cleared on move " + str(m))
+		}
+	}
+	println("PP cache invariance (0.0 diff across owner/ship/fleet/POV/model changes) + MCTS memory cleanup OK")
 }

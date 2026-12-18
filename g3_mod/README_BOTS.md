@@ -2,21 +2,15 @@
 
 Based on Waffle's `galcon_nn_mod` (`ce1b` neural net, two-tab PLAYERS/MAP menu, mod v0.0.54+), extended with:
 
-1. **Standalone Pure-VEX `GalconZero v1.0.0` & `v0.8.0-waffle` (All 6 Release Bots Right in the Menu — Zero Bridge!)**
+1. **Standalone Pure-VEX `GalconZero v1.0.0` & `v0.8.0-waffle` (1-Frame 0-Sim Pure Policy — Zero Bridge!)**
    - Package: `mznet/` (`mznet.vex`, `mzbot.vex`, `mzw.vex`, `mzw_080w.vex`) — see `galconzero_versions.json` for the full version-to-checkpoint mapping.
-   - Architecture: `4L × 80d` Fast Bipartite Entity Transformer (`v6` 76ch schema, `~294K` params), target-first multi-select (`P(d) · Subset(S | d) · P(q | S, d)`), joint planet+fleet selection, 20-bucket (`5%..100%`) send-percentage head + value head. Compact Base-85 int8 weight packs (`const WP` + `const WSC_P`, `1036 KiB` each, `<= 9.85e-4` parity vs PyTorch, `12/12 PASS`).
-   - **GalconZero `1.0.0`** (100% pure self-play, `iter 388,800` + `MCTS200` distill):
-     - **`GZ 1.0 PURE`** (`ModePure`): 0-sim raw policy (`~2–4 ms/move`, `2247.5` Elo on `20p`, `2515.6` on `26p`).
-     - **`GZ 1.0 50MS`** (`ModeMcts50ms`): 14-sim Sampled Gumbel MCTS (`S=14, K=4, m=4, c_scale=0.5`, `~45–60 ms/move`, `2434.7` Elo on `20p`, `2603.6` on `26p`).
-     - **`GZ 1.0 MCTS50`** (`ModeMcts50`): 50-sim Sampled Gumbel MCTS (`S=50, K=8, m=8, c_scale=1.0`, `~180–220 ms/move` staged across frames; **#1 overall** on `16p` `2173.8`, `20p` **`2637.9`**, `26p` **`2760.4`**).
-   - **GalconZero `0.8.0-waffle`** (WaffleNN-bootstrapped, `iter 257,300` + `MCTS200` distill):
-     - **`GZ 0.8W PURE`** (`ModePure`): 0-sim raw policy (`~2–4 ms/move`, `2277.5` Elo on `20p`, `2779.9` on `48p`).
-     - **`GZ 0.8W 50MS`** (`ModeMcts50ms`): 14-sim Sampled Gumbel MCTS (`~45–62 ms/move`, `2387.4` Elo on `20p`, `2825.2` on `48p`).
-     - **`GZ 0.8W MCTS50`** (`ModeMcts50`): 50-sim Sampled Gumbel MCTS (`~180–220 ms/move`; **#1 overall** on `6p` **`1557.4`** & `48p` **`2908.5`**, `#2` on `20p` `2488.0`).
-2. **Standalone Pure-VEX `AClaybrook Gen 8.7d Soup3 / Hydra` (`HYDRA 8.7D PURE` & `HYDRA 8.7D BEAM`) — Directly Inside `g3_mod/nnarcade/`**
+   - Architecture: `4L × 80d` Fast Bipartite Entity Transformer (`v6` 76ch schema, `~294K` params), target-first multi-select (`P(d) · Subset(S | d) · P(q | S, d)`), joint planet+fleet selection, 20-bucket (`5%..100%`) send-percentage head + value head. Compact Base-85 int8 weight packs (`const WP` + `const WSC_P`, `1036 KiB` each, `<= 9.85e-4` parity vs PyTorch, `13/13 PASS`).
+   - **`GZ 1.0 PURE`** (`ModePure`, pure self-play `iter 388,800` + `MCTS200` distill): 1-frame 0-sim raw policy (`~2–4 ms/move`, `2247.5` Elo on `20p`, `2515.6` on `26p`).
+   - **`GZ 0.8W PURE`** (`ModePure`, WaffleNN-bootstrapped `iter 257,300` + `MCTS200` distill): 1-frame 0-sim raw policy (`~2–4 ms/move`, `2277.5` Elo on `20p`, `2779.9` on `48p`).
+   - *(For full multi-ship MCTS search — `gz_1.0.0_50ms`, `gz_1.0.0_mcts50`, `gz_0.8.0_waffle_50ms`, `gz_0.8.0_waffle_mcts50` — use `GZ BRIDGE` or `ARENA BOT` via `start_bridge.ps1`; multi-frame pure-VEX MCTS seats were removed from the standalone menu because staging delay + simplified VEX physics degrade live strength relative to 1-frame `PURE`.)*
+2. **Standalone Pure-VEX `AClaybrook Gen 8.7d Soup3 / Hydra` (`HYDRA 8.7D PURE`) — Directly Inside `g3_mod/nnarcade/`**
    - **`HYDRA 8.7D PURE`** (`gen87dsoup3/`): frozen `AClaybrook/galcon@7ceeeb0` (`g87d_b5+b6+b7` 3-checkpoint soup, 6L × 128d 1.38M SwiGLU Relational Transformer, `~25–54 ms/move` on `<=32` planets, `2230.1` Elo on `20p`).
-   - **`HYDRA 8.7D BEAM`** (`gen87dsoup3beam/` + `gen87dsoup3search/`): frozen `AClaybrook/galcon@f76fa7f` Progressive 4-Ply Reactive Beam Search (`beam_k=4, root_op_k=2`, `<=32` planets, `2300.1` Elo on `20p` / `2580.5` Elo on `26p`).
-   - Uses Base-85 compact string-packed weights+scales + automatic `SetLowMem` streaming whenever paired with another neural net OR running 4-ply beam search + on-demand load/unload so every 1v1 pairing (including Watch matches like `GZ 1.0 50MS vs GZ 0.8W 50MS`, `GZ 1.0 50MS vs HYDRA 8.7D BEAM`, and `WAFFLENN CE1B vs HYDRA 8.7D PURE`) fits cleanly inside VEX's 16 MB live-heap limit (`9/9 PASS` in `vexigo test nnarcade`).
+   - Uses Base-85 compact string-packed weights+scales + automatic `SetLowMem` streaming whenever paired with another neural net + on-demand load/unload so every 1v1 pairing (including Watch matches like `GZ 1.0 PURE vs GZ 0.8W PURE`, `GZ 1.0 PURE vs HYDRA 8.7D PURE`, and `WAFFLENN CE1B vs HYDRA 8.7D PURE`) fits cleanly inside VEX's 16 MB live-heap limit (`9/9 PASS` in `vexigo test nnarcade`). *(For 4-ply reactive beam search `hydra_beam` with exact multi-ship rollouts, use `ARENA BOT` via `start_bridge.ps1`.)*
 3. **External SQLite IPC Bridge (`bridge/` + `galcon_bot_arena.g3_bridge`)**
    - **`GZ BRIDGE`**: Defaults to `GalconZero v1.0.0` (`gz_1.0.0_iter388800_distill.pt`) with calibrated `<= 50 ms` Sampled Gumbel MCTS defaults (`S=14, K=4, m=4, c_scale=0.5`); hot-swappable checkpoints & sim budgets via `--mz-model`, `--mz-sims`, `--mz-sample-k`, and `--mz-c-scale`.
    - **`HIVEMIND`**: `galcon-bot-arena` HiveMind bot.
@@ -35,7 +29,7 @@ Based on Waffle's `galcon_nn_mod` (`ce1b` neural net, two-tab PLAYERS/MAP menu, 
      ```powershell
      Start-Process "C:\Program Files (x86)\Steam\steam.exe" -ArgumentList @("-applaunch", "5155210", "-mod", "C:\Users\Evan\Documents\GitHub\galcon-bot-arena\g3_mod\nnarcade")
      ```
-2. **Play standalone right away (no bridge required):** `WAFFLENN CE1B`, `GZ 1.0 PURE/50MS/MCTS50`, `GZ 0.8W PURE/50MS/MCTS50`, `HYDRA 8.7D PURE/BEAM`, `WAFFLE`, `SPARKY`, and `SPARKY+` all work out of the box with no background process.
+2. **Play standalone right away (no bridge required):** `WAFFLENN CE1B`, `GZ 1.0 PURE`, `GZ 0.8W PURE`, `HYDRA 8.7D PURE`, `WAFFLE`, `SPARKY`, and `SPARKY+` all work out of the box with no background process.
 3. **Enable bridge bots (`GZ BRIDGE`, `HIVEMIND`, `ARENA BOT`):**
    ```powershell
    .\g3_mod\start_bridge.ps1

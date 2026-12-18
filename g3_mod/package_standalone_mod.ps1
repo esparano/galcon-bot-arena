@@ -44,8 +44,6 @@ try {
         "gen87dsoup3/gen87dsoup3.vex",
         "gen87dsoup3/gen87dsoup3bot.vex",
         "gen87dsoup3/gen87dsoup3w.vex",
-        "gen87dsoup3search/gen87dsoup3search.vex",
-        "gen87dsoup3beam/gen87dsoup3beam.vex",
         "nnarcade/nnarcade.vex",
         "nnarcade/record.vex",
         "nnarcade/README.txt"
@@ -146,14 +144,13 @@ func testStandalonePackageMenuAndWaffle() {
 }
 
 func testStandalonePackageGalconZero() {
-	for _, side := range []int{SideMzPure, SideMz50ms, SideMzMcts50, SideMzWafflePure, SideMzWaffle50ms, SideMzWaffleMcts50} {
+	for _, side := range []int{SideMzPure, SideMzWafflePure} {
 		verifyStandaloneSide(side, 30, 0.05)
 	}
 }
 
 func testStandalonePackageHydra() {
 	verifyStandaloneSide(SideHydra, 30, 0.05)
-	verifyStandaloneSide(SideHydraBeam, 50, 0.05)
 }
 '@
         [System.IO.File]::WriteAllText($tmpTest, $testSrc, (New-Object System.Text.UTF8Encoding($false)))

@@ -1831,6 +1831,8 @@ var mctsCurLeaf int
 var mctsCurOppNode int
 var mctsRetrySim bool
 var mctsSimsDone int
+var mctsLastNodes int
+var mctsValOnlyLeaves int
 
 func mctsSigma(q float, maxN int) float {
 	return (MctsCVisit + float(maxN)) * mctsRunCScale * q
@@ -1990,6 +1992,11 @@ func mctsFinish() bool {
 	obsOwnFleetN = rootOwnFleetN
 	Res = mctsNodes[bestIdx].Act
 	ResValue = rootVal
+	mctsLastNodes = len(mctsNodes)
+	mctsNodes = []mctsNode{}
+	mctsActive = []int{}
+	mctsCurPath = []int{}
+	TopKRes = []Result{}
 	moving = false
 	rrPhase = 0
 	Applied = apply(moveMe, Res)
@@ -2098,8 +2105,18 @@ func mctsStartNextSim() bool {
 				if !mctsNodes[cur].Expanded {
 					encodeBoard(mctsNodes[cur].Player, simT, snapP, simPOwn, simPShips, simLiveF,
 						simFID, simFOwn, simFTgt, simFX, simFY, simFR, simFShips)
-					mctsNodes[cur].OwnFleetIdx = copyIntSlice(obsOwnFleetIdx, obsFown)
 					mctsCurLeaf = cur
+					// On a branch's guaranteed final visit (final halving phase's last round or last sim overall),
+					// this leaf will never be revisited: skip policy heads and unused child allocations completely.
+					finalBranchVisit := mctsSimsLeft <= 0 || (mctsPhase >= mctsNumPhases-1 && (mctsRound+1 >= mctsPerCand || mctsSimsLeft <= len(mctsActive)-mctsCandPos))
+					if finalBranchVisit {
+						mctsValOnlyLeaves++
+						rrPhase = 7
+						BeginValue(obsP, obsFown, obsFene, obsPx, obsPy, obsPr, obsPMine, obsPShips, obsPFeat,
+							obsFx, obsFy, obsFvx, obsFvy, obsFtgt, obsFFeat)
+						return false
+					}
+					mctsNodes[cur].OwnFleetIdx = copyIntSlice(obsOwnFleetIdx, obsFown)
 					rrPhase = 5
 					BeginTopK(mctsRunK, obsP, obsFown, obsFene, obsPx, obsPy, obsPr, obsPMine, obsPShips, obsPFeat,
 						obsFx, obsFy, obsFvx, obsFvy, obsFtgt, obsFFeat)
@@ -2153,6 +2170,7 @@ var Applied int
 //   4 = MCTS root top-K expand pass
 //   5 = MCTS full-ply leaf top-K expand pass
 //   6 = MCTS lazy opponent policy cache pass (0-sim overhead)
+//   7 = MCTS guaranteed-final-visit leaf value-only pass (skips unused policy heads)
 var rrPhase int
 var rrCands []Result
 var rrCandVal []float
@@ -2171,6 +2189,9 @@ func Cancel() {
 	mctsNodes = []mctsNode{}
 	mctsActive = []int{}
 	mctsCurPath = []int{}
+	rrCands = []Result{}
+	rrCandVal = []float{}
+	TopKRes = []Result{}
 }
 
 func unloadBot() {
@@ -2270,6 +2291,8 @@ func StartModelMode(me int, t float, modelSlot int, mode int) bool {
 		if mctsRunSims > 0 {
 			mctsNodes = []mctsNode{{Player: 1, IsHalfPly: false}}
 			mctsSimsDone = 0
+			mctsLastNodes = 0
+			mctsValOnlyLeaves = 0
 			mctsRetrySim = false
 			rrPhase = 4
 			BeginTopK(mctsRunK, obsP, obsFown, obsFene, obsPx, obsPy, obsPr, obsPMine, obsPShips, obsPFeat,
@@ -2318,6 +2341,9 @@ func startNextChild() bool {
 	obsFown = len(rootOwnFleetN)
 	obsOwnFleetN = rootOwnFleetN
 	Res = rrCands[bestIdx]
+	rrCands = []Result{}
+	rrCandVal = []float{}
+	TopKRes = []Result{}
 	moving = false
 	rrPhase = 0
 	Applied = apply(moveMe, Res)
@@ -2338,10 +2364,17 @@ func finishPhase() bool {
 			obsP = snapP
 			obsFown = len(rootOwnFleetN)
 			obsOwnFleetN = rootOwnFleetN
+			mctsLastNodes = len(mctsNodes)
+			if len(children) == 1 {
+				Res = mctsNodes[children[0]].Act
+			}
+			mctsNodes = []mctsNode{}
+			mctsActive = []int{}
+			mctsCurPath = []int{}
+			TopKRes = []Result{}
 			moving = false
 			rrPhase = 0
 			if len(children) == 1 {
-				Res = mctsNodes[children[0]].Act
 				Applied = apply(moveMe, Res)
 			} else {
 				Applied = 0
@@ -2380,6 +2413,12 @@ func finishPhase() bool {
 		}
 		return mctsStartNextSim()
 	}
+	if rrPhase == 7 {
+		// MCTS guaranteed-final-visit leaf value-only evaluation finished
+		mctsNodes[mctsCurLeaf].ValEval = ResValue
+		mctsBackprop(mctsCurPath, ResValue)
+		return mctsStartNextSim()
+	}
 	if rrPhase == 5 {
 		// MCTS full-ply leaf expansion finished
 		mctsExpandNode(mctsCurLeaf, TopKRes, ResValue, mctsNodes[mctsCurLeaf].OwnFleetIdx, true)
@@ -2393,8 +2432,12 @@ func finishPhase() bool {
 			rrPhase = 0
 			if len(rrCands) == 1 {
 				Res = rrCands[0]
+				rrCands = []Result{}
+				TopKRes = []Result{}
 				Applied = apply(moveMe, Res)
 			} else {
+				rrCands = []Result{}
+				TopKRes = []Result{}
 				Applied = 0
 			}
 			return true
@@ -2525,10 +2568,13 @@ func apply(me int, r Result) int {
 			}
 			pn := obsSlotN[si]
 			p, ok := galcon.Items[galcon.ID(pn)]
-			if !ok || p.Owner != galcon.ID(me) {
+			if !ok || p.Owner != galcon.ID(me) || p.Ships < 1.0 {
 				continue
 			}
-			ships := floor(p.Ships * float(r.Pct) / 100.0)
+			ships := floor(p.Ships*float(r.Pct)/100.0 + 0.5)
+			if ships > p.Ships {
+				ships = p.Ships
+			}
 			if ships <= 0 {
 				continue
 			}

@@ -110,7 +110,7 @@ func testCountdownFreezesProduction() {
 
 	// Bot vs bot (Watch) caps countdown at 1s without changing R.Countdown
 	initTestRoom()
-	R.Blue = SideMz50ms
+	R.Blue = SideMzPure
 	R.Red = SideNet
 	R.Countdown = 3
 	R.NextSeed, R.HasNextSeed = 12345, true
@@ -188,7 +188,7 @@ func testParseSeedAndFlows() {
 	R.State = StateMenu
 	Handle(galcon.Message{
 		Action: "/galcon",
-		Value:  "sym=1&planets=20&limit=3&speed=100&countdown=3&prodmin=15&prodmax=100&costmin=0&costmax=50&homeships=100&redhome=100&apm=240&spacing=100&size=100&wide=100&blue=you&red=mz50ms&seed=777",
+		Value:  "sym=1&planets=20&limit=3&speed=100&countdown=3&prodmin=15&prodmax=100&costmin=0&costmax=50&homeships=100&redhome=100&apm=240&spacing=100&size=100&wide=100&blue=you&red=mzpure&seed=777",
 	})
 	if R.LastSeed != 777 {
 		panic("expected LastSeed=777 from menu, got " + str(R.LastSeed))
@@ -236,23 +236,23 @@ func testParseSeedAndFlows() {
 	R.State = StateMenu
 	Handle(galcon.Message{
 		Action: "/tab-map",
-		Value:  "blue=you&red=mzmcts50&blueapm=240&redapm=240&homeships=100&redhome=100&limit=3&speed=100&countdown=3&seed=777&arenabot=counter",
+		Value:  "blue=you&red=mzwafflepure&blueapm=240&redapm=240&homeships=100&redhome=100&limit=3&speed=100&countdown=3&seed=777&arenabot=counter",
 	})
-	if R.Tab != TabMap || R.Red != SideMzMcts50 || R.SeedInput != "777" || R.ArenaBot != "counter" {
+	if R.Tab != TabMap || R.Red != SideMzWafflePure || R.SeedInput != "777" || R.ArenaBot != "counter" {
 		panic("tab switch to MAP lost PLAYERS state")
 	}
 	Handle(galcon.Message{
 		Action: "/galcon",
 		Value:  "planets=20&prodmin=15&prodmax=100&costmin=0&costmax=50&sym=1&spacing=100&size=100&wide=100&seed=777",
 	})
-	if R.LastSeed != 777 || R.Red != SideMzMcts50 {
-		panic("expected LastSeed=777 and Red=SideMzMcts50 from MAP tab PLAY, got " + str(R.LastSeed))
+	if R.LastSeed != 777 || R.Red != SideMzWafflePure {
+		panic("expected LastSeed=777 and Red=SideMzWafflePure from MAP tab PLAY, got " + str(R.LastSeed))
 	}
 
-	// Verify MenuGrid (both tabs), pauseGrid, and GalconResultsGrid have editable seed inputs and all new seats
+	// Verify MenuGrid (both tabs), pauseGrid, and GalconResultsGrid have editable seed inputs and Pure VEX seats
 	R.Tab = TabPlayers
 	mgPlayers := MenuGrid(0)
-	foundPlayersSeed, foundMzMcts50, foundMzWaffle, foundHydraBeam := false, false, false, false
+	foundPlayersSeed, foundMzPure, foundMzWafflePure, foundHydra := false, false, false, false
 	for _, c := range collectChoices(mgPlayers) {
 		if c.Type == grid.Input && c.Length <= 0 {
 			panic("MenuGrid(players) input " + c.Name + " must set Length > 0")
@@ -260,18 +260,21 @@ func testParseSeedAndFlows() {
 		if c.Type == grid.Input && c.Name == "seed" {
 			foundPlayersSeed = true
 		}
-		if c.Type == grid.RadioButton && c.Value == "mzmcts50" {
-			foundMzMcts50 = true
+		if c.Type == grid.RadioButton && c.Value == "mzpure" {
+			foundMzPure = true
 		}
-		if c.Type == grid.RadioButton && c.Value == "mzwafflemcts50" {
-			foundMzWaffle = true
+		if c.Type == grid.RadioButton && c.Value == "mzwafflepure" {
+			foundMzWafflePure = true
 		}
-		if c.Type == grid.RadioButton && c.Value == "hydrabeam" {
-			foundHydraBeam = true
+		if c.Type == grid.RadioButton && c.Value == "hydra" {
+			foundHydra = true
+		}
+		if c.Type == grid.RadioButton && (c.Value == "mz50ms" || c.Value == "mzmcts50" || c.Value == "mzwaffle50ms" || c.Value == "mzwafflemcts50" || c.Value == "hydrabeam") {
+			panic("removed pure-VEX search seat should not appear in MenuGrid: " + c.Value)
 		}
 	}
-	if !foundPlayersSeed || !foundMzMcts50 || !foundMzWaffle || !foundHydraBeam {
-		panic("MenuGrid(players) missing seed input or new GZ 1.0 / GZ 0.8W / Hydra Beam radios")
+	if !foundPlayersSeed || !foundMzPure || !foundMzWafflePure || !foundHydra {
+		panic("MenuGrid(players) missing seed input or GZ 1.0 / GZ 0.8W / Hydra Pure radios")
 	}
 
 	R.Tab = TabMap
@@ -424,16 +427,26 @@ func countFleets() int {
 }
 
 func testStandaloneVexBots() {
-	// Verify menu round-trip for all 8 standalone pure-VEX sides (6 GalconZero + Hydra Pure + Hydra Beam)
+	// Verify menu round-trip for all 3 extra standalone pure-VEX sides (2 GalconZero Pure + Hydra Pure)
 	allSides := []int{
-		SideMzPure, SideMz50ms, SideMzMcts50,
-		SideMzWafflePure, SideMzWaffle50ms, SideMzWaffleMcts50,
-		SideHydra, SideHydraBeam,
+		SideMzPure,
+		SideMzWafflePure,
+		SideHydra,
 	}
 	for _, s := range allSides {
 		if sideOf(SideKey(s), SideNet) != s {
 			panic("sideOf round-trip failed for " + SideKey(s))
 		}
+	}
+	// Legacy pure-VEX search keys fall back cleanly to their 0-sim Pure equivalents
+	if sideOf("mz50ms", SideNet) != SideMzPure || sideOf("mzmcts50", SideNet) != SideMzPure {
+		panic("legacy GZ 1.0 MCTS keys should fall back to SideMzPure")
+	}
+	if sideOf("mzwaffle50ms", SideNet) != SideMzWafflePure || sideOf("mzwafflemcts50", SideNet) != SideMzWafflePure {
+		panic("legacy GZ 0.8W MCTS keys should fall back to SideMzWafflePure")
+	}
+	if sideOf("hydrabeam", SideNet) != SideHydra {
+		panic("legacy hydrabeam key should fall back to SideHydra")
 	}
 
 	// Simulate real gameplay: WaffleNN default net is unpacked on startup,
@@ -504,7 +517,7 @@ func runWatchPairing(blueSide, redSide int) {
 
 func testGz100VsGz080wLive() {
 	// Both GalconZero 1.0.0 and 0.8.0-waffle unpacked simultaneously in Watch mode!
-	runWatchPairing(SideMz50ms, SideMzWaffle50ms)
+	runWatchPairing(SideMzPure, SideMzWafflePure)
 	// Switch back to You vs Neural Net after GZ vs GZ to verify nn reloads cleanly
 	initTestRoom()
 	R.Blue = SideYou
@@ -534,10 +547,10 @@ func testHydraVsWaffleNNLive() {
 	}
 }
 
-func testHydraBeamVsGz100Live() {
-	runWatchPairing(SideMz50ms, SideHydraBeam)
+func testHydraVsGz100Live() {
+	runWatchPairing(SideMzPure, SideHydra)
 	if !gen87dsoup3.LowMem() {
-		panic("expected Hydra Beam LowMem=true when paired with GalconZero 1.0.0")
+		panic("expected Hydra LowMem=true when paired with GalconZero 1.0.0")
 	}
 	// Switching to You vs Hydra Pure must restore full-speed mode (LowMem=false)
 	initTestRoom()
@@ -561,31 +574,4 @@ func testHydraBeamVsGz100Live() {
 		panic("expected You vs Hydra Pure full-speed mode to launch fleets")
 	}
 	println("nnarcade You vs Hydra Pure full-speed OK: fleets=", countFleets())
-
-	// Switching to You vs Hydra Beam keeps LowMem=true so real 4-ply beam search (t >= 2.0s) has ample heap
-	initTestRoom()
-	R.Blue = SideYou
-	R.Red = SideHydraBeam
-	R.Countdown = 0
-	R.NextSeed, R.HasNextSeed = 4242, true
-	startGalcon()
-	if !gen87dsoup3.LowMem() {
-		panic("expected You vs Hydra Beam to use LowMem=true for 4-ply beam search headroom")
-	}
-	for HydraWanted && !HydraReady {
-		HydraReady = gen87dsoup3.Init(50000)
-	}
-	R.T = R.Start + BotDelay
-	for f := 0; f < 20; f++ {
-		tickGalcon()
-		R.T += 0.016
-	}
-	// Advance past SEARCH_START_T (2.0s) so 4-ply reactive beam search executes live
-	R.T = R.Start + 2.5
-	R.BotT = R.T
-	tickGalcon()
-	if countFleets() == 0 {
-		panic("expected You vs Hydra Beam live 4-ply search to launch fleets")
-	}
-	println("nnarcade You vs Hydra Beam 4-ply search OK: fleets=", countFleets())
 }
