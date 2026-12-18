@@ -41,6 +41,7 @@ def test_record_g3_map_generators_and_render() -> None:
     assert "p_purple" in html
     assert "PALETTE_BY_SPRITE" in html
     assert "winnerColor" in html
+    assert "playerTeamColor" in html
 
 
 def test_record_g3_all_7_official_modes_metadata_and_events() -> None:

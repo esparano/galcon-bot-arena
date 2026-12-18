@@ -390,6 +390,15 @@
       return (DEFAULT_PLAYER_PALETTES[teamId] || {}).color || COLOR_NEUTRAL;
     }
 
+    function playerTeamColor(r, owner) {
+      if (!(owner > 0) || !r || !r.mode_info || !r.mode_info.shared_teams || !Array.isArray(r.mode_info.players)) {
+        return null;
+      }
+      const meta = r.mode_info.players.find(p => p.id === owner);
+      if (!meta || !(meta.team > 0)) return null;
+      return teamColor(r, meta.team);
+    }
+
     function winnerColor(r) {
       if (!r || !(r.winner > 0)) return null;
       if (r.mode_info && r.mode_info.shared_teams) {
@@ -1578,15 +1587,37 @@
         const rad = pStatic[4] * scale;
         const pal = playerPalette(r, owner);
         const col = pal.color;
+        const tCol = owner > 0 ? playerTeamColor(r, owner) : null;
         const isHill = (i === hillIdx);
 
         if (owner > 0) {
           ctx.save();
-          ctx.beginPath();
-          const glowPad = isMobileCanvas ? Math.max(2 * dpr, 3.0 * scale) : 5 * dpr;
-          ctx.arc(px, py, rad + glowPad, 0, Math.PI * 2);
-          ctx.fillStyle = hexToRgba(col, 0.30);
-          ctx.fill();
+          if (tCol) {
+            const haloPad = isMobileCanvas ? Math.max(4.5 * dpr, 6.0 * scale) : 10 * dpr;
+            const tGrad = ctx.createRadialGradient(px, py, rad * 0.90, px, py, rad + haloPad);
+            tGrad.addColorStop(0, hexToRgba(tCol, 0.58));
+            tGrad.addColorStop(0.55, hexToRgba(tCol, 0.25));
+            tGrad.addColorStop(1, hexToRgba(tCol, 0.0));
+            ctx.beginPath();
+            ctx.arc(px, py, rad + haloPad, 0, Math.PI * 2);
+            ctx.fillStyle = tGrad;
+            ctx.fill();
+
+            const ringPad = isMobileCanvas ? Math.max(1.5 * dpr, 2.2 * scale) : 3.0 * dpr;
+            ctx.beginPath();
+            ctx.arc(px, py, rad + ringPad, 0, Math.PI * 2);
+            ctx.strokeStyle = hexToRgba(tCol, 0.90);
+            ctx.shadowColor = tCol;
+            ctx.shadowBlur = (isMobileCanvas ? 4 : 8) * dpr;
+            ctx.lineWidth = (isMobileCanvas ? 1.3 : 2.1) * dpr;
+            ctx.stroke();
+          } else {
+            ctx.beginPath();
+            const glowPad = isMobileCanvas ? Math.max(2 * dpr, 3.0 * scale) : 5 * dpr;
+            ctx.arc(px, py, rad + glowPad, 0, Math.PI * 2);
+            ctx.fillStyle = hexToRgba(col, 0.30);
+            ctx.fill();
+          }
           ctx.restore();
         }
 
@@ -1617,7 +1648,7 @@
         // Empires shielded base ring (FLAG_SHIELD = 1024)
         if ((pFlags & 1024) !== 0) {
           ctx.save();
-          const sr = rad + 3.8 * dpr;
+          const sr = rad + (tCol ? 5.4 : 3.8) * dpr;
           ctx.strokeStyle = 'rgba(56, 189, 248, 0.92)';
           ctx.shadowColor = '#38bdf8';
           ctx.shadowBlur = 7 * dpr;
@@ -1743,6 +1774,19 @@
           const bh = isMobileCanvas ? Math.max(8.5 * dpr, badgeFont + 3.5 * dpr) : 14 * dpr;
           const bx = wx(cx) - bw * 0.5;
           const by = wy(cy) - bh * 0.5;
+          const flTeamCol = playerTeamColor(r, fl0[1]);
+          if (flTeamCol) {
+            ctx.save();
+            ctx.strokeStyle = hexToRgba(flTeamCol, 0.85);
+            ctx.shadowColor = flTeamCol;
+            ctx.shadowBlur = 6 * dpr;
+            ctx.lineWidth = (isMobileCanvas ? 1.0 : 1.4) * dpr;
+            ctx.beginPath();
+            ctx.roundRect(bx - 1.4 * dpr, by - 1.4 * dpr, bw + 2.8 * dpr, bh + 2.8 * dpr, (isMobileCanvas ? 3.2 : 5.0) * dpr);
+            ctx.stroke();
+            ctx.restore();
+          }
+          ctx.shadowBlur = 0;
           ctx.fillStyle = 'rgba(11, 16, 29, 0.78)';
           ctx.strokeStyle = col;
           ctx.lineWidth = (isMobileCanvas ? 0.8 : 1) * dpr;
@@ -2042,11 +2086,23 @@
       document.getElementById('hudP1Stats').textContent = `${s0[0]} ships • +${s0[2]}`;
       document.getElementById('hudP2Stats').textContent = `${s0[1]} ships • +${s0[3]}`;
       if (elHudMultiPlayers && r.mode_info && Array.isArray(r.mode_info.players) && r.mode_info.players.length > 2 && Array.isArray(f0.ps)) {
+        const isSharedTeams = Boolean(r.mode_info.shared_teams);
         elHudMultiPlayers.innerHTML = r.mode_info.players.map((pm, idx) => {
           const st = f0.ps[idx] || [0, 0];
           const col = pm.color || ownerColor(pm.id, r);
-          return `<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--background,#0b0f19)] border border-[var(--border,#1e293b)]">` +
-            `<span class="w-2 h-2 rounded-full" style="background:${col}"></span>` +
+          const tCol = (isSharedTeams && pm.team > 0) ? teamColor(r, pm.team) : null;
+          const pillStyle = tCol
+            ? ` style="border-color:${hexToRgba(tCol, 0.72)};box-shadow:0 0 8px ${hexToRgba(tCol, 0.35)}"`
+            : '';
+          const dotStyle = tCol
+            ? `background:${col};box-shadow:0 0 0 2px ${hexToRgba(tCol, 0.80)}, 0 0 6px ${tCol}`
+            : `background:${col}`;
+          const teamTag = tCol
+            ? `<span class="text-[10px] font-mono font-bold" style="color:${tCol}">T${pm.team}</span>`
+            : '';
+          return `<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--background,#0b0f19)] border border-[var(--border,#1e293b)]"${pillStyle}>` +
+            `<span class="w-2 h-2 rounded-full" style="${dotStyle}"></span>` +
+            `${teamTag}` +
             `<span class="text-[var(--foreground,#e2e8f0)] font-semibold">${escapeHtml(pm.name)}</span>` +
             `<span class="text-[var(--muted-foreground,#94a3b8)]">${st[0]}s/+${st[1]}</span></span>`;
         }).join('');
