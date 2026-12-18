@@ -17,8 +17,8 @@ import (
 	"bridge"
 	"classic"
 	"galcon"
-	"gen86soup4"
 	"gen87dsoup3"
+	"gen87dsoup3beam"
 	"grid"
 	"hello"
 	"mznet"
@@ -82,15 +82,18 @@ const (
 	// (nn.PlayerNoCounts, nn/nnwns.vex): not on planets, not in fleets, only
 	// both sides' totals. It plays with free hands, as the full net does.
 	SideNoCounts = 6
-	// GalconZero & external bridge bots
-	SideMzVex    = 7  // GalconZero v0.7.4 K4 (pure VEX 1-tick K=4 value reranker, standalone)
-	SideMzMcts   = 8  // GalconZero v0.7.4 (MCTS via bridge)
-	SideHiveMind = 11 // galcon-bot-arena HiveMind (via bridge)
-	SideArena    = 12 // Any galcon-bot-arena bot named in ARENA BOT (via bridge)
-	SideMzPure   = 13 // GalconZero v0.7.4 Pure (0-sim raw policy, pure VEX standalone)
-	SideMz50ms   = 14 // GalconZero v0.7.4 50ms (14-sim Sampled Gumbel MCTS, pure VEX standalone)
-	SideSoup4    = 15 // AClaybrook Gen 8.6 Soup4 Pure (pure VEX standalone, <=32 planets)
-	SideHydra    = 16 // AClaybrook Gen 8.7d Soup3 Pure / Hydra (pure VEX standalone, <=32 planets)
+	// GalconZero 1.0.0 & 0.8.0-waffle (pure VEX standalone), Hydra 8.7d, & external bridge bots
+	SideMzPure         = 13 // GalconZero 1.0.0 Pure (0-sim raw policy, pure VEX standalone)
+	SideMz50ms         = 14 // GalconZero 1.0.0 50ms (14-sim Sampled Gumbel MCTS, pure VEX standalone)
+	SideMzMcts50       = 17 // GalconZero 1.0.0 MCTS50 (50-sim Sampled Gumbel MCTS, pure VEX standalone)
+	SideMzWafflePure   = 18 // GalconZero 0.8.0-waffle Pure (0-sim raw policy, pure VEX standalone)
+	SideMzWaffle50ms   = 19 // GalconZero 0.8.0-waffle 50ms (14-sim Sampled Gumbel MCTS, pure VEX standalone)
+	SideMzWaffleMcts50 = 20 // GalconZero 0.8.0-waffle MCTS50 (50-sim Sampled Gumbel MCTS, pure VEX standalone)
+	SideHydra          = 16 // AClaybrook Gen 8.7d Soup3 Pure / Hydra (pure VEX standalone, <=32 planets)
+	SideHydraBeam      = 21 // AClaybrook Gen 8.7d Soup3 Beam / Hydra Beam Search (pure VEX standalone, <=32 planets)
+	SideMzMcts         = 8  // GalconZero (MCTS via external bridge)
+	SideHiveMind       = 11 // galcon-bot-arena HiveMind (via bridge)
+	SideArena          = 12 // Any galcon-bot-arena bot named in ARENA BOT (via bridge)
 )
 
 // LimitedText is what the menu says about the limited net, and LimitedTip the
@@ -113,14 +116,17 @@ const (
 	EnableBridgeUI = true
 )
 
-const NetTip = "WaffleNN ce1b (expert iteration, TF=73/GF=33, D=96, 2L, 322K): standalone pure-VEX neural net (~2233 Elo on 20p, +109 Elo over av1_s5; #1 on 48p at 3012 Elo)."
-const MzText = "PURE VEX (NO BRIDGE): WAFFLENN CE1B, GALCONZERO PURE / K4 / 50MS, GEN 8.6 S4 PURE, & HYDRA 8.7D PURE"
-const MzPureTip = "GalconZero v0.7.4 Pure (0-sim raw policy): fastest standalone pure-VEX v6 Entity Transformer (~2-4 ms/move, no bridge)."
-const MzVexTip = "GalconZero v0.7.4 K4: standalone pure-VEX v6 Entity Transformer + 1-tick K=4 value-head reranker + opponent reply (~7-14 ms/move, no bridge)."
-const Mz50msTip = "GalconZero v0.7.4 50ms (S=14 MCTS): standalone pure-VEX simultaneous 14-sim Sampled Gumbel MCTS (K=4, m=4, c_scale=0.5, ~35-49 ms/move staged across frames, ~2308 Elo on 20p, no bridge)."
-const Soup4Tip = "AClaybrook Gen 8.6 Soup4 Pure (92bbc26, 4L/128d 1.08M): standalone pure-VEX Relational Transformer (~16-54 ms/move, <=32 planets, no bridge)."
-const HydraTip = "AClaybrook Gen 8.7d Soup3 Pure / Hydra (7ceeeb0, 6L/128d 1.38M): standalone pure-VEX Relational Transformer (~25-54 ms/move, <=32 planets, ~2259 Elo on 20p, no bridge)."
-const MzMctsTip = "GalconZero v0.7.4 via Bridge: external Python/C++ MCTS (requires g3_mod/start_bridge.ps1)."
+const NetTip = "WaffleNN ce1b (expert iteration, TF=73/GF=33, D=96, 2L, 322K): standalone pure-VEX neural net (~2241 Elo on 20p, ~2830 Elo on 48p)."
+const MzText = "PURE VEX (NO BRIDGE): WAFFLENN CE1B, GZ 1.0 & GZ 0.8W (PURE / 50MS / MCTS50), HYDRA 8.7D (PURE / BEAM)"
+const MzPureTip = "GalconZero 1.0.0 Pure (0-sim raw policy): pure self-play v6 Entity Transformer + MCTS200 distillation (~2-4 ms/move; ~2248 Elo on 20p, ~2516 on 26p)."
+const Mz50msTip = "GalconZero 1.0.0 50ms (S=14 MCTS): pure self-play 14-sim Sampled Gumbel MCTS (K=4, m=4, c_scale=0.5, ~45-60 ms/move; ~2435 Elo on 20p, ~2604 on 26p)."
+const MzMcts50Tip = "GalconZero 1.0.0 MCTS50 (S=50 MCTS): #1 overall on 16p/20p/26p! Pure self-play 50-sim Sampled Gumbel MCTS (~180-220 ms/move; ~2638 Elo on 20p, ~2760 on 26p)."
+const MzWafflePureTip = "GalconZero 0.8.0-waffle Pure (0-sim raw policy): WaffleNN-bootstrapped v6 Entity Transformer + MCTS200 distillation (~2-4 ms/move; ~2278 Elo on 20p, ~2780 on 48p)."
+const MzWaffle50msTip = "GalconZero 0.8.0-waffle 50ms (S=14 MCTS): WaffleNN-bootstrapped 14-sim Sampled Gumbel MCTS (K=4, m=4, c_scale=0.5, ~45-62 ms/move; ~2387 Elo on 20p, ~2825 on 48p)."
+const MzWaffleMcts50Tip = "GalconZero 0.8.0-waffle MCTS50 (S=50 MCTS): #1 on 6p & 48p / #2 on 20p! WaffleNN-bootstrapped 50-sim Gumbel MCTS (~180-220 ms/move; ~2488 Elo on 20p, ~2909 on 48p)."
+const HydraTip = "AClaybrook Gen 8.7d Soup3 Pure / Hydra (7ceeeb0, 6L/128d 1.38M): standalone pure-VEX Relational Transformer (~25-54 ms/move; ~2230 Elo on 20p, <=32 planets)."
+const HydraBeamTip = "AClaybrook Gen 8.7d Soup3 Beam / Hydra Beam (f76fa7f/7ceeeb0, 6L/128d): 4-ply reactive beam search (~2300 Elo on 20p / ~2581 Elo on 26p, <=32 planets, no bridge)."
+const MzMctsTip = "GalconZero 1.0.0 via Bridge: external Python/C++ MCTS (requires g3_mod/start_bridge.ps1)."
 const HiveMindTip = "galcon-bot-arena HiveMind heuristic bot (requires g3_mod/start_bridge.ps1)."
 const ArenaTip = "Any galcon-bot-arena bot named in the ARENA BOT box below (requires g3_mod/start_bridge.ps1)."
 
@@ -130,18 +136,37 @@ func isNet(side int) bool {
 	return side == SideNet || side == SideLimited || side == SideNoCounts
 }
 
+func isMz100Side(side int) bool {
+	return side == SideMzPure || side == SideMz50ms || side == SideMzMcts50
+}
+
+func isMz080wSide(side int) bool {
+	return side == SideMzWafflePure || side == SideMzWaffle50ms || side == SideMzWaffleMcts50
+}
+
 func isMzVexSide(side int) bool {
-	return side == SideMzPure || side == SideMzVex || side == SideMz50ms
+	return isMz100Side(side) || isMz080wSide(side)
+}
+
+func mzModelForSide(side int) int {
+	if isMz080wSide(side) {
+		return mznet.Model080W
+	}
+	return mznet.Model100
 }
 
 func mzModeForSide(side int) int {
-	if side == SideMzPure {
+	if side == SideMzPure || side == SideMzWafflePure {
 		return mznet.ModePure
 	}
-	if side == SideMz50ms {
-		return mznet.ModeMcts50ms
+	if side == SideMzMcts50 || side == SideMzWaffleMcts50 {
+		return mznet.ModeMcts50
 	}
-	return mznet.ModeRerank
+	return mznet.ModeMcts50ms
+}
+
+func isHydraSide(side int) bool {
+	return side == SideHydra || side == SideHydraBeam
 }
 
 func isBridgeSide(side int) bool {
@@ -149,7 +174,7 @@ func isBridgeSide(side int) bool {
 }
 
 func isRateLimitedSide(side int) bool {
-	return isNet(side) || isMzVexSide(side) || side == SideSoup4 || side == SideHydra || isBridgeSide(side)
+	return isNet(side) || isMzVexSide(side) || isHydraSide(side) || isBridgeSide(side)
 }
 
 func bridgeKey(side int) string {
@@ -192,7 +217,9 @@ func menuSides(blue bool) []int {
 		sides = append(sides, SideNoCounts)
 	}
 	sides = append(sides,
-		SideMzPure, SideMzVex, SideMz50ms, SideSoup4, SideHydra,
+		SideMzPure, SideMz50ms, SideMzMcts50,
+		SideMzWafflePure, SideMzWaffle50ms, SideMzWaffleMcts50,
+		SideHydra, SideHydraBeam,
 		SideWaffle, SideSparky, SideSparkyN,
 	)
 	if EnableBridgeUI {
@@ -217,15 +244,21 @@ func SideName(side int) string {
 	case SideNoCounts:
 		return "no-counts net"
 	case SideMzPure:
-		return "galconzero pure"
-	case SideMzVex:
-		return "galconzero k4"
+		return "gz 1.0 pure"
 	case SideMz50ms:
-		return "galconzero 50ms"
-	case SideSoup4:
-		return "gen 8.6 s4 pure"
+		return "gz 1.0 50ms"
+	case SideMzMcts50:
+		return "gz 1.0 mcts50"
+	case SideMzWafflePure:
+		return "gz 0.8w pure"
+	case SideMzWaffle50ms:
+		return "gz 0.8w 50ms"
+	case SideMzWaffleMcts50:
+		return "gz 0.8w mcts50"
 	case SideHydra:
 		return "hydra 8.7d pure"
+	case SideHydraBeam:
+		return "hydra 8.7d beam"
 	case SideMzMcts:
 		return "gz bridge"
 	case SideHiveMind:
@@ -255,15 +288,21 @@ func SideLabel(side int) string {
 	case SideNoCounts:
 		return "NO-COUNTS NET"
 	case SideMzPure:
-		return "GALCONZERO PURE"
-	case SideMzVex:
-		return "GALCONZERO K4"
+		return "GZ 1.0 PURE"
 	case SideMz50ms:
-		return "GALCONZERO 50MS"
-	case SideSoup4:
-		return "GEN 8.6 S4 PURE"
+		return "GZ 1.0 50MS"
+	case SideMzMcts50:
+		return "GZ 1.0 MCTS50"
+	case SideMzWafflePure:
+		return "GZ 0.8W PURE"
+	case SideMzWaffle50ms:
+		return "GZ 0.8W 50MS"
+	case SideMzWaffleMcts50:
+		return "GZ 0.8W MCTS50"
 	case SideHydra:
 		return "HYDRA 8.7D PURE"
+	case SideHydraBeam:
+		return "HYDRA 8.7D BEAM"
 	case SideMzMcts:
 		return "GZ BRIDGE"
 	case SideHiveMind:
@@ -291,14 +330,20 @@ func SideKey(side int) string {
 		return "netns"
 	case SideMzPure:
 		return "mzpure"
-	case SideMzVex:
-		return "mzvex"
 	case SideMz50ms:
 		return "mz50ms"
-	case SideSoup4:
-		return "soup4"
+	case SideMzMcts50:
+		return "mzmcts50"
+	case SideMzWafflePure:
+		return "mzwafflepure"
+	case SideMzWaffle50ms:
+		return "mzwaffle50ms"
+	case SideMzWaffleMcts50:
+		return "mzwafflemcts50"
 	case SideHydra:
 		return "hydra"
+	case SideHydraBeam:
+		return "hydrabeam"
 	case SideMzMcts:
 		return "mzmcts"
 	case SideHiveMind:
@@ -333,14 +378,20 @@ func sideOf(key string, fallback int) int {
 		return SideNet
 	case "mzpure":
 		return SideMzPure
-	case "mzvex":
-		return SideMzVex
-	case "mz50ms":
+	case "mz50ms", "mzvex":
 		return SideMz50ms
-	case "soup4":
-		return SideSoup4
-	case "hydra":
+	case "mzmcts50":
+		return SideMzMcts50
+	case "mzwafflepure":
+		return SideMzWafflePure
+	case "mzwaffle50ms":
+		return SideMzWaffle50ms
+	case "mzwafflemcts50":
+		return SideMzWaffleMcts50
+	case "hydra", "soup4":
 		return SideHydra
+	case "hydrabeam":
+		return SideHydraBeam
 	case "mzmcts":
 		if EnableBridgeUI {
 			return SideMzMcts
@@ -443,13 +494,11 @@ var BluePlayer, RedPlayer classic.Player
 var NNReady bool
 var NNWanted = true
 
-// MZReady is true once MiniZero's Entity Transformer weights are unpacked (loaded on demand).
-var MZReady bool
-var MZWanted bool
-
-// Soup4Ready is true once Gen 8.6 Soup4 Pure-VEX weights are unpacked (loaded on demand).
-var Soup4Ready bool
-var Soup4Wanted bool
+// MZ100Ready / MZ080WReady track on-demand unpacking of GalconZero 1.0.0 and 0.8.0-waffle weights.
+var MZ100Ready bool
+var MZ100Wanted bool
+var MZ080WReady bool
+var MZ080WWanted bool
 
 // HydraReady is true once Gen 8.7d Soup3 (Hydra) Pure-VEX weights are unpacked (loaded on demand).
 var HydraReady bool
@@ -586,16 +635,16 @@ func Tick(dt float) {
 	if R.State == StateGalcon && !R.Paused {
 		nn.TrackOwners()
 	}
-	if !MZReady && MZWanted {
-		MZReady = mznet.Init(2000)
-		if MZReady {
-			println("nnarcade: mznet ready (" + mznet.MODEL_LABEL + ")")
+	if !MZ100Ready && MZ100Wanted {
+		MZ100Ready = mznet.InitModel(mznet.Model100, 2000)
+		if MZ100Ready {
+			println("nnarcade: mznet 1.0.0 ready (" + mznet.ModelLabel(mznet.Model100) + ")")
 		}
 	}
-	if !Soup4Ready && Soup4Wanted {
-		Soup4Ready = gen86soup4.Init(2000)
-		if Soup4Ready {
-			println("nnarcade: gen86soup4 ready (" + gen86soup4.MODEL_LABEL + ")")
+	if !MZ080WReady && MZ080WWanted {
+		MZ080WReady = mznet.InitModel(mznet.Model080W, 2000)
+		if MZ080WReady {
+			println("nnarcade: mznet 0.8.0-waffle ready (" + mznet.ModelLabel(mznet.Model080W) + ")")
 		}
 	}
 	if !HydraReady && HydraWanted {
@@ -960,14 +1009,20 @@ func sideChoice(name string, side, x, y int, checked bool, accent int) []grid.Ch
 		tip = NoCountsTip
 	case SideMzPure:
 		tip = MzPureTip
-	case SideMzVex:
-		tip = MzVexTip
 	case SideMz50ms:
 		tip = Mz50msTip
-	case SideSoup4:
-		tip = Soup4Tip
+	case SideMzMcts50:
+		tip = MzMcts50Tip
+	case SideMzWafflePure:
+		tip = MzWafflePureTip
+	case SideMzWaffle50ms:
+		tip = MzWaffle50msTip
+	case SideMzWaffleMcts50:
+		tip = MzWaffleMcts50Tip
 	case SideHydra:
 		tip = HydraTip
+	case SideHydraBeam:
+		tip = HydraBeamTip
 	case SideMzMcts:
 		tip = MzMctsTip
 	case SideHiveMind:
@@ -1536,47 +1591,55 @@ func startGalcon() {
 	nn.NewMatch()
 	nn.SetClock(LimitSecs())
 	mznet.Cancel()
-	gen86soup4.Reset()
 	gen87dsoup3.Reset()
+	gen87dsoup3beam.Reset()
 	bridge.CancelAll()
 	// the nets this match seats: the limited and the no-counts net are
 	// unpacked the first time a match needs them, over the next ticks (Tick),
 	// which the countdown usually covers; until then that side waits
 	needsNet := false
-	needsMz := false
-	needsSoup4 := false
+	needsMz100 := false
+	needsMz080w := false
 	needsHydra := false
+	needsHydraBeam := false
 	for _, side := range []int{R.Blue, R.Red} {
 		if isNet(side) {
 			needsNet = true
 		}
-		if isMzVexSide(side) {
-			needsMz = true
+		if isMz100Side(side) {
+			needsMz100 = true
 		}
-		if side == SideSoup4 {
-			needsSoup4 = true
+		if isMz080wSide(side) {
+			needsMz080w = true
 		}
-		if side == SideHydra {
+		if isHydraSide(side) {
 			needsHydra = true
+		}
+		if side == SideHydraBeam {
+			needsHydraBeam = true
 		}
 	}
 	// Unload any unseated large networks BEFORE enabling newly seated ones so
-	// every 1v1 pairing (including Watch matches like GZ-50ms vs Hydra) stays
-	// comfortably within VEX's 16 MB live-heap allowance.
-	if !needsNet && (needsMz || needsSoup4 || needsHydra) && (NNReady || NNWanted) {
+	// every 1v1 pairing (including Watch matches like GZ 1.0 MCTS50 vs Hydra Beam)
+	// stays comfortably within VEX's 16 MB live-heap allowance.
+	if !needsNet && (needsMz100 || needsMz080w || needsHydra) && (NNReady || NNWanted) {
 		nn.Unload()
 		NNReady = false
 		NNWanted = false
 	}
-	if !needsMz && (MZReady || MZWanted) {
+	if !needsMz100 && !needsMz080w && (MZ100Ready || MZ100Wanted || MZ080WReady || MZ080WWanted) {
 		mznet.Unload()
-		MZReady = false
-		MZWanted = false
-	}
-	if !needsSoup4 && (Soup4Ready || Soup4Wanted) {
-		gen86soup4.Unload()
-		Soup4Ready = false
-		Soup4Wanted = false
+		MZ100Ready, MZ100Wanted = false, false
+		MZ080WReady, MZ080WWanted = false, false
+	} else {
+		if !needsMz100 && (MZ100Ready || MZ100Wanted) {
+			mznet.UnloadModel(mznet.Model100)
+			MZ100Ready, MZ100Wanted = false, false
+		}
+		if !needsMz080w && (MZ080WReady || MZ080WWanted) {
+			mznet.UnloadModel(mznet.Model080W)
+			MZ080WReady, MZ080WWanted = false, false
+		}
 	}
 	if !needsHydra && (HydraReady || HydraWanted) {
 		gen87dsoup3.Unload()
@@ -1591,25 +1654,18 @@ func startGalcon() {
 			}
 		}
 	}
-	if needsMz {
-		MZWanted = true
+	if needsMz100 {
+		MZ100Wanted = true
 	}
-	if needsSoup4 {
-		// Stream Soup4's 4 transformer layers (~5.2 MB saved) only in Watch pairings with another neural net,
-		// keeping You vs Soup4 / Soup4 vs classic / Soup4 vs Soup4 at full unpacked speed.
-		wantSoup4LowMem := needsNet || needsMz || needsHydra
-		if gen86soup4.LowMem() != wantSoup4LowMem {
-			gen86soup4.SetLowMem(wantSoup4LowMem)
-			Soup4Ready = false
-		}
-		Soup4Wanted = true
+	if needsMz080w {
+		MZ080WWanted = true
 	}
 	if needsHydra {
-		// In 1v1 Watch matches pairing Hydra (6L/128d, 1.38M params) with another neural net
-		// (WaffleNN, GalconZero 50ms MCTS, or Soup4), stream Hydra's 6 transformer layers on demand
-		// (~3.1 MB resident vs ~11.0 MB full) so every Watch pairing stays well under VEX's 16 MB heap.
-		// Playing You vs Hydra (or Hydra vs classic / Hydra vs Hydra) runs full-speed unpacked (~20-47 ms/move).
-		wantLowMem := needsNet || needsMz || needsSoup4
+		// Stream Hydra's 6 transformer layers on demand (~3.1 MB resident vs ~11.0 MB full)
+		// whenever paired with another neural net OR running 4-ply beam search (which allocates
+		// rollout scratch states), keeping every matchup well under VEX's 16 MB heap limit.
+		// Playing You vs HYDRA 8.7D PURE runs full-speed unpacked.
+		wantLowMem := needsNet || needsMz100 || needsMz080w || needsHydraBeam
 		if gen87dsoup3.LowMem() != wantLowMem {
 			gen87dsoup3.SetLowMem(wantLowMem)
 			HydraReady = false
@@ -1699,8 +1755,8 @@ func Deal(xid galcon.XID, name string) {
 	nn.SetMap(w, h)
 	nn.SetMapScale(sx, sy)
 	mznet.SetMap(w, h, LimitSecs())
-	gen86soup4.SetMap(w, h, 40.0, int(LimitSecs()/0.25+0.5), true)
 	gen87dsoup3.SetMap(w, h, 40.0, int(LimitSecs()/0.25+0.5), true)
+	gen87dsoup3beam.SetMap(w, h, 40.0, int(LimitSecs()/0.25+0.5), true)
 	recW, recH = w, h
 	var px []float
 	var py []float
@@ -1786,8 +1842,8 @@ func dealClassic(n int) {
 		nn.SetMap(w, h)
 		nn.SetMapScale(sx, sy)
 		mznet.SetMap(w, h, LimitSecs())
-		gen86soup4.SetMap(w, h, 40.0, int(LimitSecs()/0.25+0.5), true)
-	gen87dsoup3.SetMap(w, h, 40.0, int(LimitSecs()/0.25+0.5), true)
+		gen87dsoup3.SetMap(w, h, 40.0, int(LimitSecs()/0.25+0.5), true)
+		gen87dsoup3beam.SetMap(w, h, 40.0, int(LimitSecs()/0.25+0.5), true)
 		recW, recH = w, h
 		frenzyMirror()
 		return
@@ -1813,8 +1869,8 @@ func dealClassic(n int) {
 	nn.SetMap(w, h)
 	nn.SetMapScale(sx, sy)
 	mznet.SetMap(w, h, LimitSecs())
-	gen86soup4.SetMap(w, h, 40.0, int(LimitSecs()/0.25+0.5), true)
 	gen87dsoup3.SetMap(w, h, 40.0, int(LimitSecs()/0.25+0.5), true)
+	gen87dsoup3beam.SetMap(w, h, 40.0, int(LimitSecs()/0.25+0.5), true)
 	recW, recH = w, h
 	MirrorBot = homeX(Bot) > 0
 	MirrorPlayer = homeX(Player) > 0
@@ -1989,29 +2045,29 @@ func tickGalcon() {
 		} else {
 			send(galcon.Message{Action: "/title", Value: FormatClock(max(0, LimitSecs()-elapsed))})
 		}
-		// the blue side's bot: classic, MiniZero pure-VEX, Soup4 pure-VEX, bridge bot, or Waffle net (also on takeover)
+		// the blue side's bot: classic, GalconZero pure-VEX, Hydra pure/beam, bridge bot, or Waffle net (also on takeover)
 		if (R.Watch || R.TakeOver > 0) && R.T >= R.Bot2T {
 			if R.TakeOver == 0 && classicKind(R.Blue) != 0 {
 				R.Bot2T = R.T + blueInterval()
 				classic.Move(&BluePlayer)
 			} else if R.TakeOver == 0 && isMzVexSide(R.Blue) {
 				R.Bot2T = R.T + blueInterval()
-				if MZReady {
+				if mznet.ReadyModel(mzModelForSide(R.Blue)) {
 					R.WantMzPlayer = R.T >= R.NetReadyPlayer
-				}
-			} else if R.TakeOver == 0 && R.Blue == SideSoup4 {
-				R.Bot2T = R.T + blueInterval()
-				if Soup4Ready && R.T >= R.NetReadyPlayer {
-					tickIdx := int(elapsed/BotInterval + 0.5)
-					if gen86soup4.Step(int(Player), tickIdx) > 0 && R.BlueAPM < 240 {
-						R.NetReadyPlayer = R.T + 60/float(R.BlueAPM) - BotInterval/2
-					}
 				}
 			} else if R.TakeOver == 0 && R.Blue == SideHydra {
 				R.Bot2T = R.T + blueInterval()
 				if HydraReady && R.T >= R.NetReadyPlayer {
 					tickIdx := int(elapsed/BotInterval + 0.5)
 					if gen87dsoup3.Step(int(Player), tickIdx) > 0 && R.BlueAPM < 240 {
+						R.NetReadyPlayer = R.T + 60/float(R.BlueAPM) - BotInterval/2
+					}
+				}
+			} else if R.TakeOver == 0 && R.Blue == SideHydraBeam {
+				R.Bot2T = R.T + blueInterval()
+				if HydraReady && R.T >= R.NetReadyPlayer {
+					tickIdx := int(elapsed/BotInterval + 0.5)
+					if gen87dsoup3beam.Step(int(Player), tickIdx) > 0 && R.BlueAPM < 240 {
 						R.NetReadyPlayer = R.T + 60/float(R.BlueAPM) - BotInterval/2
 					}
 				}
@@ -2028,20 +2084,20 @@ func tickGalcon() {
 			if classicKind(R.Red) != 0 {
 				classic.Move(&RedPlayer)
 			} else if isMzVexSide(R.Red) {
-				if MZReady {
+				if mznet.ReadyModel(mzModelForSide(R.Red)) {
 					R.WantMzBot = R.T >= R.NetReadyBot
-				}
-			} else if R.Red == SideSoup4 {
-				if Soup4Ready && R.T >= R.NetReadyBot {
-					tickIdx := int(elapsed/BotInterval + 0.5)
-					if gen86soup4.Step(int(Bot), tickIdx) > 0 && R.RedAPM < 240 {
-						R.NetReadyBot = R.T + 60/float(R.RedAPM) - BotInterval/2
-					}
 				}
 			} else if R.Red == SideHydra {
 				if HydraReady && R.T >= R.NetReadyBot {
 					tickIdx := int(elapsed/BotInterval + 0.5)
 					if gen87dsoup3.Step(int(Bot), tickIdx) > 0 && R.RedAPM < 240 {
+						R.NetReadyBot = R.T + 60/float(R.RedAPM) - BotInterval/2
+					}
+				}
+			} else if R.Red == SideHydraBeam {
+				if HydraReady && R.T >= R.NetReadyBot {
+					tickIdx := int(elapsed/BotInterval + 0.5)
+					if gen87dsoup3beam.Step(int(Bot), tickIdx) > 0 && R.RedAPM < 240 {
 						R.NetReadyBot = R.T + 60/float(R.RedAPM) - BotInterval/2
 					}
 				}
@@ -2090,16 +2146,16 @@ func tickGalcon() {
 				}
 			}
 		}
-		// MiniZero Entity Transformer (pure VEX: Pure 0-sim, K=4 Rerank, or 14-sim 50ms MCTS, staged over frames)
-		if MZReady {
+		// GalconZero 1.0.0 & 0.8.0-waffle Entity Transformer (pure VEX: Pure 0-sim, 14-sim 50ms, or 50-sim MCTS, staged over frames)
+		if MZ100Ready || MZ080WReady {
 			if !mznet.Busy() && R.WantMzBot {
 				R.WantMzBot = false
-				mznet.StartMode(int(Bot), R.T-R.Start, mzModeForSide(R.Red))
+				mznet.StartModelMode(int(Bot), R.T-R.Start, mzModelForSide(R.Red), mzModeForSide(R.Red))
 				mzForBot = true
 			}
 			if !mznet.Busy() && R.WantMzPlayer {
 				R.WantMzPlayer = false
-				mznet.StartMode(int(Player), R.T-R.Start, mzModeForSide(R.Blue))
+				mznet.StartModelMode(int(Player), R.T-R.Start, mzModelForSide(R.Blue), mzModeForSide(R.Blue))
 				mzForBot = false
 			}
 			mzBudget := MoveBudget
@@ -2107,6 +2163,8 @@ func tickGalcon() {
 				mzBudget = MzRerankBudget
 			} else if mznet.ActiveMode() == mznet.ModeMcts50ms {
 				mzBudget = MzMctsBudget
+			} else if mznet.ActiveMode() == mznet.ModeMcts50 {
+				mzBudget = MzMcts50Budget
 			}
 			if mznet.Advance(mzBudget) && mznet.Applied > 0 && sideAPM(mzForBot) < 240 {
 				wait := 60/float(sideAPM(mzForBot)) - BotInterval/2
@@ -2396,6 +2454,7 @@ const (
 	MoveBudget     = 150
 	MzRerankBudget = 200
 	MzMctsBudget   = 250
+	MzMcts50Budget = 450
 )
 
 // BotMove makes one move for user: from its planet with the most ships it

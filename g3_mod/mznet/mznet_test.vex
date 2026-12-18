@@ -24,9 +24,9 @@ func testParity_opening_6p_no_fleets() {
 	t0 := millis()
 	r := Forward(P, Fown, Fene, px, py, pr, pMine, pShips, pFeat, fx, fy, fvx, fvy, ftgt, fFeat)
 	dt := millis() - t0
-	passDiff := abs(r.PassLogit - (-2.678984))
-	bestDiff := abs(r.BestLogit - (0.2542008))
-	valDiff := abs(r.Value - (0.1993618))
+	passDiff := abs(r.PassLogit - (-1.57633))
+	bestDiff := abs(r.BestLogit - (2.011667))
+	valDiff := abs(r.Value - (0.08648945))
 	vOnly := ForwardValue(P, Fown, Fene, px, py, pr, pMine, pShips, pFeat, fx, fy, fvx, fvy, ftgt, fFeat)
 	vOnlyDiff := abs(vOnly - r.Value)
 	println("parity opening_6p_no_fleets: kind=", r.Kind, "dst=", r.Dst, "pct=", r.Pct, "nP=", len(r.SrcPlanets), "nF=", len(r.SrcFleets), "passDiff=", passDiff, "bestDiff=", bestDiff, "valDiff=", valDiff, "ms=", dt)
@@ -42,10 +42,10 @@ func testParity_opening_6p_no_fleets() {
 	if vOnlyDiff > 0.0001 {
 		panic("ForwardValue mismatch: " + str(vOnlyDiff))
 	}
-	if r.Kind != 3 || r.Dst != 0 {
-		panic("action mismatch: got (" + str(r.Kind) + "," + str(r.Dst) + ") want (3,0)")
+	if r.Kind != 3 || r.Dst != 5 {
+		panic("action mismatch: got (" + str(r.Kind) + "," + str(r.Dst) + ") want (3,5)")
 	}
-	wantP := []int{1}
+	wantP := []int{0,1}
 	wantF := []int{}
 	if len(r.SrcPlanets) != len(wantP) {
 		panic("selected planets len mismatch: got " + str(len(r.SrcPlanets)) + " want " + str(len(wantP)))
@@ -63,8 +63,8 @@ func testParity_opening_6p_no_fleets() {
 			panic("selected fleet mismatch at " + str(i))
 		}
 	}
-	if len(wantP) > 0 && r.Pct != 60 {
-		panic("pct mismatch: got " + str(r.Pct) + " want 60")
+	if len(wantP) > 0 && r.Pct != 100 {
+		panic("pct mismatch: got " + str(r.Pct) + " want 100")
 	}
 }
 
@@ -90,9 +90,9 @@ func testParity_midgame_6p_fleets() {
 	t0 := millis()
 	r := Forward(P, Fown, Fene, px, py, pr, pMine, pShips, pFeat, fx, fy, fvx, fvy, ftgt, fFeat)
 	dt := millis() - t0
-	passDiff := abs(r.PassLogit - (-0.9419928))
-	bestDiff := abs(r.BestLogit - (0.2326373))
-	valDiff := abs(r.Value - (-0.4230815))
+	passDiff := abs(r.PassLogit - (-4.867622))
+	bestDiff := abs(r.BestLogit - (1.353293))
+	valDiff := abs(r.Value - (0.02804235))
 	vOnly := ForwardValue(P, Fown, Fene, px, py, pr, pMine, pShips, pFeat, fx, fy, fvx, fvy, ftgt, fFeat)
 	vOnlyDiff := abs(vOnly - r.Value)
 	println("parity midgame_6p_fleets: kind=", r.Kind, "dst=", r.Dst, "pct=", r.Pct, "nP=", len(r.SrcPlanets), "nF=", len(r.SrcFleets), "passDiff=", passDiff, "bestDiff=", bestDiff, "valDiff=", valDiff, "ms=", dt)
@@ -108,8 +108,8 @@ func testParity_midgame_6p_fleets() {
 	if vOnlyDiff > 0.0001 {
 		panic("ForwardValue mismatch: " + str(vOnlyDiff))
 	}
-	if r.Kind != 3 || r.Dst != 0 {
-		panic("action mismatch: got (" + str(r.Kind) + "," + str(r.Dst) + ") want (3,0)")
+	if r.Kind != 3 || r.Dst != 1 {
+		panic("action mismatch: got (" + str(r.Kind) + "," + str(r.Dst) + ") want (3,1)")
 	}
 	wantP := []int{}
 	wantF := []int{0,1}
@@ -156,9 +156,9 @@ func testParity_midgame_10p_joint_ms() {
 	t0 := millis()
 	r := Forward(P, Fown, Fene, px, py, pr, pMine, pShips, pFeat, fx, fy, fvx, fvy, ftgt, fFeat)
 	dt := millis() - t0
-	passDiff := abs(r.PassLogit - (-1.293229))
-	bestDiff := abs(r.BestLogit - (1.022597))
-	valDiff := abs(r.Value - (-0.2795655))
+	passDiff := abs(r.PassLogit - (-4.197423))
+	bestDiff := abs(r.BestLogit - (1.219495))
+	valDiff := abs(r.Value - (0.2691256))
 	vOnly := ForwardValue(P, Fown, Fene, px, py, pr, pMine, pShips, pFeat, fx, fy, fvx, fvy, ftgt, fFeat)
 	vOnlyDiff := abs(vOnly - r.Value)
 	println("parity midgame_10p_joint_ms: kind=", r.Kind, "dst=", r.Dst, "pct=", r.Pct, "nP=", len(r.SrcPlanets), "nF=", len(r.SrcFleets), "passDiff=", passDiff, "bestDiff=", bestDiff, "valDiff=", valDiff, "ms=", dt)
@@ -174,11 +174,11 @@ func testParity_midgame_10p_joint_ms() {
 	if vOnlyDiff > 0.0001 {
 		panic("ForwardValue mismatch: " + str(vOnlyDiff))
 	}
-	if r.Kind != 3 || r.Dst != 4 {
-		panic("action mismatch: got (" + str(r.Kind) + "," + str(r.Dst) + ") want (3,4)")
+	if r.Kind != 3 || r.Dst != 3 {
+		panic("action mismatch: got (" + str(r.Kind) + "," + str(r.Dst) + ") want (3,3)")
 	}
-	wantP := []int{0}
-	wantF := []int{1,2,3}
+	wantP := []int{2}
+	wantF := []int{0,1,2,3,4}
 	if len(r.SrcPlanets) != len(wantP) {
 		panic("selected planets len mismatch: got " + str(len(r.SrcPlanets)) + " want " + str(len(wantP)))
 	}
@@ -222,9 +222,9 @@ func testParity_midgame_12p_fleets() {
 	t0 := millis()
 	r := Forward(P, Fown, Fene, px, py, pr, pMine, pShips, pFeat, fx, fy, fvx, fvy, ftgt, fFeat)
 	dt := millis() - t0
-	passDiff := abs(r.PassLogit - (-0.423375))
-	bestDiff := abs(r.BestLogit - (-0.2641644))
-	valDiff := abs(r.Value - (-0.1414656))
+	passDiff := abs(r.PassLogit - (-0.8110284))
+	bestDiff := abs(r.BestLogit - (-0.8110284))
+	valDiff := abs(r.Value - (0.6338597))
 	vOnly := ForwardValue(P, Fown, Fene, px, py, pr, pMine, pShips, pFeat, fx, fy, fvx, fvy, ftgt, fFeat)
 	vOnlyDiff := abs(vOnly - r.Value)
 	println("parity midgame_12p_fleets: kind=", r.Kind, "dst=", r.Dst, "pct=", r.Pct, "nP=", len(r.SrcPlanets), "nF=", len(r.SrcFleets), "passDiff=", passDiff, "bestDiff=", bestDiff, "valDiff=", valDiff, "ms=", dt)
@@ -240,11 +240,11 @@ func testParity_midgame_12p_fleets() {
 	if vOnlyDiff > 0.0001 {
 		panic("ForwardValue mismatch: " + str(vOnlyDiff))
 	}
-	if r.Kind != 3 || r.Dst != 5 {
-		panic("action mismatch: got (" + str(r.Kind) + "," + str(r.Dst) + ") want (3,5)")
+	if r.Kind != 0 || r.Dst != -1 {
+		panic("action mismatch: got (" + str(r.Kind) + "," + str(r.Dst) + ") want (0,-1)")
 	}
 	wantP := []int{}
-	wantF := []int{3}
+	wantF := []int{}
 	if len(r.SrcPlanets) != len(wantP) {
 		panic("selected planets len mismatch: got " + str(len(r.SrcPlanets)) + " want " + str(len(wantP)))
 	}
@@ -288,9 +288,9 @@ func testParity_midgame_20p_fleets() {
 	t0 := millis()
 	r := Forward(P, Fown, Fene, px, py, pr, pMine, pShips, pFeat, fx, fy, fvx, fvy, ftgt, fFeat)
 	dt := millis() - t0
-	passDiff := abs(r.PassLogit - (-0.7843616))
-	bestDiff := abs(r.BestLogit - (2.707967))
-	valDiff := abs(r.Value - (-0.2386691))
+	passDiff := abs(r.PassLogit - (-4.523852))
+	bestDiff := abs(r.BestLogit - (5.477413))
+	valDiff := abs(r.Value - (0.04048155))
 	vOnly := ForwardValue(P, Fown, Fene, px, py, pr, pMine, pShips, pFeat, fx, fy, fvx, fvy, ftgt, fFeat)
 	vOnlyDiff := abs(vOnly - r.Value)
 	println("parity midgame_20p_fleets: kind=", r.Kind, "dst=", r.Dst, "pct=", r.Pct, "nP=", len(r.SrcPlanets), "nF=", len(r.SrcFleets), "passDiff=", passDiff, "bestDiff=", bestDiff, "valDiff=", valDiff, "ms=", dt)
@@ -309,8 +309,8 @@ func testParity_midgame_20p_fleets() {
 	if r.Kind != 3 || r.Dst != 9 {
 		panic("action mismatch: got (" + str(r.Kind) + "," + str(r.Dst) + ") want (3,9)")
 	}
-	wantP := []int{1,5}
-	wantF := []int{0,1,3,5}
+	wantP := []int{}
+	wantF := []int{0,1,2,3,4,5}
 	if len(r.SrcPlanets) != len(wantP) {
 		panic("selected planets len mismatch: got " + str(len(r.SrcPlanets)) + " want " + str(len(wantP)))
 	}
@@ -327,7 +327,7 @@ func testParity_midgame_20p_fleets() {
 			panic("selected fleet mismatch at " + str(i))
 		}
 	}
-	if len(wantP) > 0 && r.Pct != 100 {
-		panic("pct mismatch: got " + str(r.Pct) + " want 100")
+	if len(wantP) > 0 && r.Pct != 50 {
+		panic("pct mismatch: got " + str(r.Pct) + " want 50")
 	}
 }

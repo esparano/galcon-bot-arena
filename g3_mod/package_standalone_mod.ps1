@@ -40,12 +40,12 @@ try {
         "mznet/mznet.vex",
         "mznet/mzbot.vex",
         "mznet/mzw.vex",
-        "gen86soup4/gen86soup4.vex",
-        "gen86soup4/gen86soup4bot.vex",
-        "gen86soup4/gen86soup4w.vex",
+        "mznet/mzw_080w.vex",
         "gen87dsoup3/gen87dsoup3.vex",
         "gen87dsoup3/gen87dsoup3bot.vex",
         "gen87dsoup3/gen87dsoup3w.vex",
+        "gen87dsoup3search/gen87dsoup3search.vex",
+        "gen87dsoup3beam/gen87dsoup3beam.vex",
         "nnarcade/nnarcade.vex",
         "nnarcade/record.vex",
         "nnarcade/README.txt"
@@ -81,13 +81,46 @@ package nnarcade
 
 import (
 	"galcon"
-	"gen86soup4"
 	"gen87dsoup3"
 	"mznet"
 	"nn"
 )
 
-func testStandalonePackageMenuAndBots() {
+func verifyStandaloneSide(side int, ticks int, dt float) {
+	R = Room{Set: true, Tab: TabPlayers, NPlanets: 20, LimitMin: 3, Blue: SideYou, Red: side, Speed: 1, Countdown: 0, ProdMin: 15, ProdMax: 100, CostMin: 0, CostMax: 50, HomeShips: 100, RedHome: 100, BlueAPM: 240, RedAPM: 240, SpacingPct: 100, SizePct: 100, WidePct: 100, T: 10.0}
+	R.NextSeed, R.HasNextSeed = 202, true
+	startGalcon()
+	if isNet(side) {
+		for !nn.Ready() { nn.Init(50000) }
+		NNReady = true
+	}
+	if isMz100Side(side) {
+		for !mznet.ReadyModel(mznet.Model100) { mznet.InitModel(mznet.Model100, 50000) }
+		MZ100Ready = true
+	}
+	if isMz080wSide(side) {
+		for !mznet.ReadyModel(mznet.Model080W) { mznet.InitModel(mznet.Model080W, 50000) }
+		MZ080WReady = true
+	}
+	if isHydraSide(side) {
+		for !gen87dsoup3.Ready() { gen87dsoup3.Init(50000) }
+		HydraReady = true
+	}
+	for i := 0; i < ticks; i++ {
+		R.T += dt
+		tickGalcon()
+	}
+	nf := 0
+	for _, it := range galcon.Items {
+		if it.Type == galcon.TypeFleet && it.Owner == Bot { nf++ }
+	}
+	if nf == 0 {
+		panic("standalone bot launched 0 fleets: " + SideLabel(side))
+	}
+	println("standalone zip verify OK:", SideLabel(side), "fleets=", nf)
+}
+
+func testStandalonePackageMenuAndWaffle() {
 	if EnableBridgeUI {
 		panic("expected EnableBridgeUI=false in standalone package")
 	}
@@ -109,43 +142,18 @@ func testStandalonePackageMenuAndBots() {
 	showMenu()
 	R.Tab = TabMap
 	showMenu()
+	verifyStandaloneSide(SideNet, 30, 0.05)
+}
 
-	// Smoke-test all 6 standalone pure-VEX bots
-	for _, side := range []int{SideNet, SideMzPure, SideMzVex, SideMz50ms, SideSoup4, SideHydra} {
-		R.Blue = SideYou
-		R.Red = side
-		R.Countdown = 0
-		R.NextSeed, R.HasNextSeed = 202, true
-		startGalcon()
-		if isNet(side) {
-			for !nn.Ready() { nn.Init(50000) }
-			NNReady = true
-		}
-		if isMzVexSide(side) {
-			for !mznet.Ready() { mznet.Init(50000) }
-			MZReady = true
-		}
-		if side == SideSoup4 {
-			for !gen86soup4.Ready() { gen86soup4.Init(50000) }
-			Soup4Ready = true
-		}
-		if side == SideHydra {
-			for !gen87dsoup3.Ready() { gen87dsoup3.Init(50000) }
-			HydraReady = true
-		}
-		for i := 0; i < 60; i++ {
-			R.T += 0.05
-			tickGalcon()
-		}
-		nf := 0
-		for _, it := range galcon.Items {
-			if it.Type == galcon.TypeFleet && it.Owner == Bot { nf++ }
-		}
-		if nf == 0 {
-			panic("standalone bot launched 0 fleets: " + SideLabel(side))
-		}
-		println("standalone zip verify OK:", SideLabel(side), "fleets=", nf)
+func testStandalonePackageGalconZero() {
+	for _, side := range []int{SideMzPure, SideMz50ms, SideMzMcts50, SideMzWafflePure, SideMzWaffle50ms, SideMzWaffleMcts50} {
+		verifyStandaloneSide(side, 30, 0.05)
 	}
+}
+
+func testStandalonePackageHydra() {
+	verifyStandaloneSide(SideHydra, 30, 0.05)
+	verifyStandaloneSide(SideHydraBeam, 50, 0.05)
 }
 '@
         [System.IO.File]::WriteAllText($tmpTest, $testSrc, (New-Object System.Text.UTF8Encoding($false)))

@@ -2,7 +2,6 @@ package nnarcade
 
 import (
 	"galcon"
-	"gen86soup4"
 	"gen87dsoup3"
 	"grid"
 	"mznet"
@@ -111,7 +110,7 @@ func testCountdownFreezesProduction() {
 
 	// Bot vs bot (Watch) caps countdown at 1s without changing R.Countdown
 	initTestRoom()
-	R.Blue = SideMzVex
+	R.Blue = SideMz50ms
 	R.Red = SideNet
 	R.Countdown = 3
 	R.NextSeed, R.HasNextSeed = 12345, true
@@ -189,7 +188,7 @@ func testParseSeedAndFlows() {
 	R.State = StateMenu
 	Handle(galcon.Message{
 		Action: "/galcon",
-		Value:  "sym=1&planets=20&limit=3&speed=100&countdown=3&prodmin=15&prodmax=100&costmin=0&costmax=50&homeships=100&redhome=100&apm=240&spacing=100&size=100&wide=100&blue=you&red=mzvex&seed=777",
+		Value:  "sym=1&planets=20&limit=3&speed=100&countdown=3&prodmin=15&prodmax=100&costmin=0&costmax=50&homeships=100&redhome=100&apm=240&spacing=100&size=100&wide=100&blue=you&red=mz50ms&seed=777",
 	})
 	if R.LastSeed != 777 {
 		panic("expected LastSeed=777 from menu, got " + str(R.LastSeed))
@@ -237,23 +236,23 @@ func testParseSeedAndFlows() {
 	R.State = StateMenu
 	Handle(galcon.Message{
 		Action: "/tab-map",
-		Value:  "blue=you&red=mzvex&blueapm=240&redapm=240&homeships=100&redhome=100&limit=3&speed=100&countdown=3&seed=777&arenabot=counter",
+		Value:  "blue=you&red=mzmcts50&blueapm=240&redapm=240&homeships=100&redhome=100&limit=3&speed=100&countdown=3&seed=777&arenabot=counter",
 	})
-	if R.Tab != TabMap || R.Red != SideMzVex || R.SeedInput != "777" || R.ArenaBot != "counter" {
+	if R.Tab != TabMap || R.Red != SideMzMcts50 || R.SeedInput != "777" || R.ArenaBot != "counter" {
 		panic("tab switch to MAP lost PLAYERS state")
 	}
 	Handle(galcon.Message{
 		Action: "/galcon",
 		Value:  "planets=20&prodmin=15&prodmax=100&costmin=0&costmax=50&sym=1&spacing=100&size=100&wide=100&seed=777",
 	})
-	if R.LastSeed != 777 || R.Red != SideMzVex {
-		panic("expected LastSeed=777 and Red=SideMzVex from MAP tab PLAY, got " + str(R.LastSeed))
+	if R.LastSeed != 777 || R.Red != SideMzMcts50 {
+		panic("expected LastSeed=777 and Red=SideMzMcts50 from MAP tab PLAY, got " + str(R.LastSeed))
 	}
 
-	// Verify MenuGrid (both tabs), pauseGrid, and GalconResultsGrid have editable seed inputs and no "PLAYS SEED ABOVE" footer
+	// Verify MenuGrid (both tabs), pauseGrid, and GalconResultsGrid have editable seed inputs and all new seats
 	R.Tab = TabPlayers
 	mgPlayers := MenuGrid(0)
-	foundPlayersSeed, foundMzVex := false, false
+	foundPlayersSeed, foundMzMcts50, foundMzWaffle, foundHydraBeam := false, false, false, false
 	for _, c := range collectChoices(mgPlayers) {
 		if c.Type == grid.Input && c.Length <= 0 {
 			panic("MenuGrid(players) input " + c.Name + " must set Length > 0")
@@ -261,12 +260,18 @@ func testParseSeedAndFlows() {
 		if c.Type == grid.Input && c.Name == "seed" {
 			foundPlayersSeed = true
 		}
-		if c.Type == grid.RadioButton && c.Value == "mzvex" {
-			foundMzVex = true
+		if c.Type == grid.RadioButton && c.Value == "mzmcts50" {
+			foundMzMcts50 = true
+		}
+		if c.Type == grid.RadioButton && c.Value == "mzwafflemcts50" {
+			foundMzWaffle = true
+		}
+		if c.Type == grid.RadioButton && c.Value == "hydrabeam" {
+			foundHydraBeam = true
 		}
 	}
-	if !foundPlayersSeed || !foundMzVex {
-		panic("MenuGrid(players) missing seed input or mzvex radio")
+	if !foundPlayersSeed || !foundMzMcts50 || !foundMzWaffle || !foundHydraBeam {
+		panic("MenuGrid(players) missing seed input or new GZ 1.0 / GZ 0.8W / Hydra Beam radios")
 	}
 
 	R.Tab = TabMap
@@ -419,40 +424,43 @@ func countFleets() int {
 }
 
 func testStandaloneVexBots() {
-	// Verify menu round-trip for all standalone pure-VEX sides (GalconZero + Gen 8.6 Soup4 + Hydra 8.7d)
-	for _, pair := range [][]int{{SideMzPure, 1}, {SideMzVex, 1}, {SideMz50ms, 1}, {SideSoup4, 1}, {SideHydra, 1}} {
-		s := pair[0]
+	// Verify menu round-trip for all 8 standalone pure-VEX sides (6 GalconZero + Hydra Pure + Hydra Beam)
+	allSides := []int{
+		SideMzPure, SideMz50ms, SideMzMcts50,
+		SideMzWafflePure, SideMzWaffle50ms, SideMzWaffleMcts50,
+		SideHydra, SideHydraBeam,
+	}
+	for _, s := range allSides {
 		if sideOf(SideKey(s), SideNet) != s {
 			panic("sideOf round-trip failed for " + SideKey(s))
 		}
 	}
 
 	// Simulate real gameplay: WaffleNN default net is unpacked on startup,
-	// then the player switches through GalconZero Pure, K=4 Rerank, 50ms MCTS,
-	// Gen 8.6 Soup4 Pure, Hydra 8.7d Pure — and back to GalconZero 50ms — via on-demand load/unload.
+	// then the player switches through all 6 GalconZero bots + Hydra Pure + Hydra Beam via on-demand load/unload.
 	for !nn.Ready() {
 		nn.Init(50000)
 	}
 	NNReady = true
 
-	for _, redSide := range []int{SideMzPure, SideMzVex, SideMz50ms, SideSoup4, SideHydra, SideMz50ms} {
+	for _, redSide := range allSides {
 		initTestRoom()
 		R.Blue = SideYou
 		R.Red = redSide
 		R.Countdown = 0
 		R.NextSeed, R.HasNextSeed = 4242, true
 		startGalcon()
-		for MZWanted && !MZReady {
-			MZReady = mznet.Init(50000)
+		for MZ100Wanted && !MZ100Ready {
+			MZ100Ready = mznet.InitModel(mznet.Model100, 50000)
 		}
-		for Soup4Wanted && !Soup4Ready {
-			Soup4Ready = gen86soup4.Init(50000)
+		for MZ080WWanted && !MZ080WReady {
+			MZ080WReady = mznet.InitModel(mznet.Model080W, 50000)
 		}
 		for HydraWanted && !HydraReady {
 			HydraReady = gen87dsoup3.Init(50000)
 		}
 		R.T = R.Start + BotDelay
-		for f := 0; f < 20; f++ {
+		for f := 0; f < 40; f++ {
 			tickGalcon()
 			R.T += 0.016
 		}
@@ -463,46 +471,41 @@ func testStandaloneVexBots() {
 	}
 }
 
-func testNeuralNetVsSoup4Live() {
-	// Test Neural Net vs Gen 8.6 Soup4 (WaffleNN re-loaded after Unload + Soup4 both active!)
-	runWatchPairing(SideNet, SideSoup4)
-	if !gen86soup4.LowMem() {
-		panic("expected Soup4 LowMem=true when paired with WaffleNN")
-	}
-}
-
-func testMzVsSoup4Live() {
-	// Worst-case real gameplay: WaffleNN default net already unpacked on menu startup,
-	// THEN user launches Watch mode: GalconZero 50ms vs Gen 8.6 Soup4 simultaneously,
-	// THEN switches back to You vs Neural Net!
-	for !nn.Ready() {
-		nn.Init(50000)
-	}
-	NNReady = true
-	NNWanted = true
+func runWatchPairing(blueSide, redSide int) {
 	initTestRoom()
-	R.Blue = SideMz50ms
-	R.Red = SideSoup4
+	R.Blue = blueSide
+	R.Red = redSide
 	R.Countdown = 0
 	R.NextSeed, R.HasNextSeed = 4242, true
 	startGalcon()
-	for MZWanted && !MZReady {
-		MZReady = mznet.Init(50000)
+	for NNWanted && !NNReady {
+		nn.Init(50000)
+		NNReady = nn.Ready()
 	}
-	for Soup4Wanted && !Soup4Ready {
-		Soup4Ready = gen86soup4.Init(50000)
+	for MZ100Wanted && !MZ100Ready {
+		MZ100Ready = mznet.InitModel(mznet.Model100, 50000)
+	}
+	for MZ080WWanted && !MZ080WReady {
+		MZ080WReady = mznet.InitModel(mznet.Model080W, 50000)
+	}
+	for HydraWanted && !HydraReady {
+		HydraReady = gen87dsoup3.Init(50000)
 	}
 	R.T = R.Start + BotDelay
-	for f := 0; f < 25; f++ {
+	for f := 0; f < 45; f++ {
 		tickGalcon()
 		R.T += 0.016
 	}
 	if countFleets() < 2 {
-		panic("expected both GalconZero 50ms and Soup4 to launch fleets in the same match")
+		panic("expected both " + SideName(blueSide) + " and " + SideName(redSide) + " to launch fleets")
 	}
-	println("nnarcade GZ-50ms vs Soup4 live VEX OK: fleets=", countFleets())
+	println("nnarcade Watch live VEX OK:", SideName(blueSide), "vs", SideName(redSide), "fleets=", countFleets())
+}
 
-	// Switch back to You vs Neural Net after GZ-50ms vs Soup4 to verify nn reloads cleanly
+func testGz100VsGz080wLive() {
+	// Both GalconZero 1.0.0 and 0.8.0-waffle unpacked simultaneously in Watch mode!
+	runWatchPairing(SideMz50ms, SideMzWaffle50ms)
+	// Switch back to You vs Neural Net after GZ vs GZ to verify nn reloads cleanly
 	initTestRoom()
 	R.Blue = SideYou
 	R.Red = SideNet
@@ -519,40 +522,9 @@ func testMzVsSoup4Live() {
 		R.T += 0.016
 	}
 	if countFleets() == 0 {
-		panic("expected Neural Net to reload and launch fleets after GZ vs Soup4")
+		panic("expected Neural Net to reload and launch fleets after GZ 1.0 vs GZ 0.8W")
 	}
-	println("nnarcade reload NeuralNet after GZ vs Soup4 OK: fleets=", countFleets())
-}
-
-func runWatchPairing(blueSide, redSide int) {
-	initTestRoom()
-	R.Blue = blueSide
-	R.Red = redSide
-	R.Countdown = 0
-	R.NextSeed, R.HasNextSeed = 4242, true
-	startGalcon()
-	for NNWanted && !NNReady {
-		nn.Init(50000)
-		NNReady = nn.Ready()
-	}
-	for MZWanted && !MZReady {
-		MZReady = mznet.Init(50000)
-	}
-	for Soup4Wanted && !Soup4Ready {
-		Soup4Ready = gen86soup4.Init(50000)
-	}
-	for HydraWanted && !HydraReady {
-		HydraReady = gen87dsoup3.Init(50000)
-	}
-	R.T = R.Start + BotDelay
-	for f := 0; f < 30; f++ {
-		tickGalcon()
-		R.T += 0.016
-	}
-	if countFleets() < 2 {
-		panic("expected both " + SideName(blueSide) + " and " + SideName(redSide) + " to launch fleets")
-	}
-	println("nnarcade Watch live VEX OK:", SideName(blueSide), "vs", SideName(redSide), "fleets=", countFleets())
+	println("nnarcade reload NeuralNet after GZ 1.0 vs GZ 0.8W OK: fleets=", countFleets())
 }
 
 func testHydraVsWaffleNNLive() {
@@ -562,20 +534,12 @@ func testHydraVsWaffleNNLive() {
 	}
 }
 
-func testHydraVsMz50msLive() {
-	runWatchPairing(SideMz50ms, SideHydra)
+func testHydraBeamVsGz100Live() {
+	runWatchPairing(SideMz50ms, SideHydraBeam)
 	if !gen87dsoup3.LowMem() {
-		panic("expected Hydra LowMem=true when paired with GalconZero 50ms")
+		panic("expected Hydra Beam LowMem=true when paired with GalconZero 1.0.0")
 	}
-}
-
-func testHydraVsSoup4Live() {
-	// Heaviest two models simultaneously: Soup4 (4L/128d) + Hydra (6L/128d, automatic LowMem)
-	runWatchPairing(SideSoup4, SideHydra)
-	if !gen87dsoup3.LowMem() || !gen86soup4.LowMem() {
-		panic("expected Hydra and Soup4 LowMem=true when paired together")
-	}
-	// Switching back to You vs Hydra must restore full-speed mode (LowMem=false)
+	// Switching to You vs Hydra Pure must restore full-speed mode (LowMem=false)
 	initTestRoom()
 	R.Blue = SideYou
 	R.Red = SideHydra
@@ -583,7 +547,7 @@ func testHydraVsSoup4Live() {
 	R.NextSeed, R.HasNextSeed = 4242, true
 	startGalcon()
 	if gen87dsoup3.LowMem() {
-		panic("expected You vs Hydra to restore full-speed mode (LowMem=false)")
+		panic("expected You vs Hydra Pure to restore full-speed mode (LowMem=false)")
 	}
 	for HydraWanted && !HydraReady {
 		HydraReady = gen87dsoup3.Init(50000)
@@ -594,7 +558,34 @@ func testHydraVsSoup4Live() {
 		R.T += 0.016
 	}
 	if countFleets() == 0 {
-		panic("expected You vs Hydra full-speed mode to launch fleets")
+		panic("expected You vs Hydra Pure full-speed mode to launch fleets")
 	}
-	println("nnarcade You vs Hydra full-speed OK: fleets=", countFleets())
+	println("nnarcade You vs Hydra Pure full-speed OK: fleets=", countFleets())
+
+	// Switching to You vs Hydra Beam keeps LowMem=true so real 4-ply beam search (t >= 2.0s) has ample heap
+	initTestRoom()
+	R.Blue = SideYou
+	R.Red = SideHydraBeam
+	R.Countdown = 0
+	R.NextSeed, R.HasNextSeed = 4242, true
+	startGalcon()
+	if !gen87dsoup3.LowMem() {
+		panic("expected You vs Hydra Beam to use LowMem=true for 4-ply beam search headroom")
+	}
+	for HydraWanted && !HydraReady {
+		HydraReady = gen87dsoup3.Init(50000)
+	}
+	R.T = R.Start + BotDelay
+	for f := 0; f < 20; f++ {
+		tickGalcon()
+		R.T += 0.016
+	}
+	// Advance past SEARCH_START_T (2.0s) so 4-ply reactive beam search executes live
+	R.T = R.Start + 2.5
+	R.BotT = R.T
+	tickGalcon()
+	if countFleets() == 0 {
+		panic("expected You vs Hydra Beam live 4-ply search to launch fleets")
+	}
+	println("nnarcade You vs Hydra Beam 4-ply search OK: fleets=", countFleets())
 }

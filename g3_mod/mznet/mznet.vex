@@ -6,18 +6,139 @@ package mznet
 // Uses VEX's native neural-net builtins (matmul, transpose, layernorm, softmax, erf)
 // and zero-allocation scratch buffers so moves run smoothly in real time.
 
+const (
+	Model100  = 0 // Primary model (mzw.vex: GalconZero 1.0.0)
+	Model080W = 1 // Secondary model (mzw_080w.vex: GalconZero 0.8.0-waffle)
+)
+
+// Active model pointers bound by UseModel(slot) (zero-copy slice header switches)
 var WLIN [][]float  // per-linear unpacked weights (empty for QKV & edge-bias layers stored in WQKV/WPPBIAS/WFPBIAS)
 var WQKV []float    // per-layer, per-attn (0=f2p, 1=p2p, 2=p2f), per-part (0=q,1=k,2=v), per-head [D][dh]
 var WPPBIAS []float // fused p2p edge bias weights [EH][LAYERS*HEADS]
 var WFPBIAS []float // fused p2f + f2p edge bias weights [EH][2*LAYERS*HEADS]
-var ONES []float
-var ready bool
-var initStarted bool
-var initLin int
-var initLinGrp int
-var initGlobalGrp int
+var curWB []float
+var curWLN []float
+var curWSLOPE []float
+var curFleetBias float
+var activeModel = -1
 
-func Ready() bool { return ready }
+// Per-model unpacked weight storage (loaded strictly on demand, unloaded when unseated)
+var wlin0 [][]float
+var wqkv0 []float
+var wpp0 []float
+var wfp0 []float
+var ready0, initStarted0 bool
+var initLin0, initLinGrp0, initGlobalGrp0 int
+
+var wlin1 [][]float
+var wqkv1 []float
+var wpp1 []float
+var wfp1 []float
+var ready1, initStarted1 bool
+var initLin1, initLinGrp1, initGlobalGrp1 int
+
+var ONES []float
+var POW2 []float
+
+func ensurePow2() {
+	if len(POW2) == 64 {
+		return
+	}
+	POW2 = make([]float, 64)
+	v := 1.0
+	for i := 48; i < 64; i++ {
+		POW2[i] = v
+		v *= 2.0
+	}
+	v = 0.5
+	for i := 47; i >= 0; i-- {
+		POW2[i] = v
+		v *= 0.5
+	}
+}
+
+func wscCharSlot(slot, pos int) int {
+	c := 0
+	if slot == Model080W {
+		c = int(WSC_P_080W[pos])
+	} else {
+		c = int(WSC_P[pos])
+	}
+	if c > 92 {
+		c--
+	}
+	return c - 35
+}
+
+func wscValSlot(slot, g int) float {
+	q := int(g / 2)
+	p := q * 5
+	v := (((wscCharSlot(slot, p)*85+wscCharSlot(slot, p+1))*85+wscCharSlot(slot, p+2))*85+wscCharSlot(slot, p+3))*85 + wscCharSlot(slot, p+4)
+	u16 := v & 65535
+	if (g & 1) != 0 {
+		u16 = (v >> 16) & 65535
+	}
+	return float(u16&1023) * POW2[(u16>>10)&63]
+}
+
+func HasModel(slot int) bool {
+	if slot == Model100 {
+		return true
+	}
+	if slot == Model080W {
+		return HAS_080W
+	}
+	return false
+}
+
+func ModelLabel(slot int) string {
+	if slot == Model080W && HAS_080W {
+		return MODEL_LABEL_080W
+	}
+	return MODEL_LABEL
+}
+
+func ReadyModel(slot int) bool {
+	if slot == Model080W {
+		return ready1
+	}
+	return ready0
+}
+
+func Ready() bool { return ready0 }
+
+func ActiveModel() int { return activeModel }
+
+func UseModel(slot int) bool {
+	if slot == Model080W {
+		if !ready1 {
+			return false
+		}
+		WLIN = wlin1
+		WQKV = wqkv1
+		WPPBIAS = wpp1
+		WFPBIAS = wfp1
+		curWB = WB_080W
+		curWLN = WLN_080W
+		curWSLOPE = WSLOPE_080W
+		curFleetBias = MS_FLEET_BIAS_080W
+		activeModel = Model080W
+		return true
+	}
+	if !ready0 {
+		return false
+	}
+	WLIN = wlin0
+	WQKV = wqkv0
+	WPPBIAS = wpp0
+	WFPBIAS = wfp0
+	curWB = WB
+	curWLN = WLN
+	curWSLOPE = WSLOPE
+	curFleetBias = MS_FLEET_BIAS
+	activeModel = Model100
+	return true
+}
 
 func nLinear() int { return len(WLT) / 4 }
 func nIn(k int) int { return int(WLT[k*4]) }
@@ -25,35 +146,70 @@ func nOut(k int) int { return int(WLT[k*4+1]) }
 func wOff(k int) int { return int(WLT[k*4+2]) }
 func bOff(k int) int { return int(WLT[k*4+3]) }
 
-func wpChar(pos int) int {
-	c := int(WP[pos])
+func wpCharSlot(slot, pos int) int {
+	c := 0
+	if slot == Model080W {
+		c = int(WP_080W[pos])
+	} else {
+		c = int(WP[pos])
+	}
 	if c > 92 {
 		c--
 	}
 	return c - 35
 }
 
-func wpByte(idx int) int {
+func wpByteSlot(slot, idx int) int {
 	t := int(idx / 3)
 	r := idx % 3
 	p := t * 4
-	c0 := wpChar(p)
-	c1 := wpChar(p + 1)
+	c0 := wpCharSlot(slot, p)
+	c1 := wpCharSlot(slot, p+1)
 	if r == 0 {
 		return c0 | ((c1 & 3) << 6)
 	}
-	c2 := wpChar(p + 2)
+	c2 := wpCharSlot(slot, p+2)
 	if r == 1 {
 		return (c1 >> 2) | ((c2 & 15) << 4)
 	}
-	c3 := wpChar(p + 3)
+	c3 := wpCharSlot(slot, p+3)
 	return (c2 >> 4) | (c3 << 2)
 }
 
+func UnloadModel(slot int) {
+	if activeModel == slot {
+		Cancel()
+		WLIN = [][]float{}
+		WQKV = []float{}
+		WPPBIAS = []float{}
+		WFPBIAS = []float{}
+		activeModel = -1
+	}
+	if slot == Model080W {
+		wlin1 = [][]float{}
+		wqkv1 = []float{}
+		wpp1 = []float{}
+		wfp1 = []float{}
+		ready1 = false
+		initStarted1 = false
+		initLin1, initLinGrp1, initGlobalGrp1 = 0, 0, 0
+	} else {
+		wlin0 = [][]float{}
+		wqkv0 = []float{}
+		wpp0 = []float{}
+		wfp0 = []float{}
+		ready0 = false
+		initStarted0 = false
+		initLin0, initLinGrp0, initGlobalGrp0 = 0, 0, 0
+	}
+}
+
 // Unload frees all unpacked weight and scratch buffers so another model can use
-// the VEX VM heap; calling Init() later unpacks cleanly from const WP again.
+// the VEX VM heap; calling Init() / InitModel() later unpacks cleanly from const WP again.
 func Unload() {
 	Cancel()
+	UnloadModel(Model100)
+	UnloadModel(Model080W)
 	WLIN = [][]float{}
 	WQKV = []float{}
 	WPPBIAS = []float{}
@@ -136,35 +292,64 @@ func Unload() {
 	fPx, fPy, fPr, fPMine, fPShips, fPFeat = []float{}, []float{}, []float{}, []float{}, []float{}, []float{}
 	fFx, fFy, fFvx, fFvy, fFtgt, fFFeat = []float{}, []float{}, []float{}, []float{}, []float{}, []float{}
 	unloadBot()
-	ready = false
-	initStarted = false
-	initLin = 0
-	initLinGrp = 0
-	initGlobalGrp = 0
 }
 
-// Init unpacks up to `budget` 16-weight quantization groups per call directly into
-// WQKV/WPPBIAS/WFPBIAS/WLIN (avoiding duplicate QKV storage); returns true when ready.
+// Init unpacks the primary model (Model100) and activates it when ready.
 func Init(budget int) bool {
-	if ready {
+	if InitModel(Model100, budget) {
+		UseModel(Model100)
 		return true
 	}
+	return false
+}
+
+// InitModel unpacks up to `budget` 16-weight quantization groups per call directly into
+// the slot's WQKV/WPPBIAS/WFPBIAS/WLIN (avoiding duplicate QKV storage); returns true when ready.
+func InitModel(slot, budget int) bool {
+	if !HasModel(slot) {
+		return false
+	}
+	if slot == Model080W && ready1 {
+		return true
+	}
+	if slot == Model100 && ready0 {
+		return true
+	}
+	ensurePow2()
 	nLayers := nLinear()
 	dh := int(D / HEADS)
 	lh := LAYERS * HEADS
-	if !initStarted {
-		WQKV = make([]float, LAYERS*3*3*HEADS*D*dh)
-		WPPBIAS = make([]float, EH*lh)
-		WFPBIAS = make([]float, EH*2*lh)
-		WLIN = make([][]float, nLayers)
-		initStarted = true
-		initLin = 0
-		initLinGrp = 0
-		initGlobalGrp = 0
+
+	var tWLIN [][]float
+	var tWQKV, tWPP, tWFP []float
+	var iLin, iLinGrp, iGlobalGrp int
+	if slot == Model080W {
+		if !initStarted1 {
+			wqkv1 = make([]float, LAYERS*3*3*HEADS*D*dh)
+			wpp1 = make([]float, EH*lh)
+			wfp1 = make([]float, EH*2*lh)
+			wlin1 = make([][]float, nLayers)
+			initStarted1 = true
+			initLin1, initLinGrp1, initGlobalGrp1 = 0, 0, 0
+		}
+		tWLIN, tWQKV, tWPP, tWFP = wlin1, wqkv1, wpp1, wfp1
+		iLin, iLinGrp, iGlobalGrp = initLin1, initLinGrp1, initGlobalGrp1
+	} else {
+		if !initStarted0 {
+			wqkv0 = make([]float, LAYERS*3*3*HEADS*D*dh)
+			wpp0 = make([]float, EH*lh)
+			wfp0 = make([]float, EH*2*lh)
+			wlin0 = make([][]float, nLayers)
+			initStarted0 = true
+			initLin0, initLinGrp0, initGlobalGrp0 = 0, 0, 0
+		}
+		tWLIN, tWQKV, tWPP, tWFP = wlin0, wqkv0, wpp0, wfp0
+		iLin, iLinGrp, iGlobalGrp = initLin0, initLinGrp0, initGlobalGrp0
 	}
+
 	done := 0
-	for initLin < nLayers && done < budget {
-		k := initLin
+	for iLin < nLayers && done < budget {
+		k := iLin
 		ni, no := nIn(k), nOut(k)
 		cnt := ni * no
 		wo := wOff(k)
@@ -194,22 +379,22 @@ func Init(budget int) bool {
 				kind = 3
 			}
 		}
-		if kind == 0 && len(WLIN[k]) == 0 {
-			WLIN[k] = make([]float, cnt)
+		if kind == 0 && len(tWLIN[k]) == 0 {
+			tWLIN[k] = make([]float, cnt)
 		}
 
-		for initLinGrp < ng && done < budget {
-			sc := WSC[initGlobalGrp]
-			off0 := initLinGrp * GSIZE
+		for iLinGrp < ng && done < budget {
+			sc := wscValSlot(slot, iGlobalGrp)
+			off0 := iLinGrp * GSIZE
 			rem := cnt - off0
 			if rem > GSIZE {
 				rem = GSIZE
 			}
 			for e := 0; e < rem; e++ {
 				off := off0 + e
-				val := (float(wpByte(wo+off)) - 128.0) * sc
+				val := (float(wpByteSlot(slot, wo+off)) - 128.0) * sc
 				if kind == 0 {
-					WLIN[k][off] = val
+					tWLIN[k][off] = val
 				} else if kind == 1 {
 					i := int(off / no)
 					col := off % no
@@ -217,34 +402,50 @@ func Init(budget int) bool {
 					inP := col % D
 					hd := int(inP / dh)
 					j := inP % dh
-					WQKV[qkvOff(lIdx, attnKind, partBase+p, hd)+i*dh+j] = val
+					tWQKV[qkvOff(lIdx, attnKind, partBase+p, hd)+i*dh+j] = val
 				} else if kind == 2 {
 					r := int(off / HEADS)
 					c := off % HEADS
-					WPPBIAS[r*lh+lIdx*HEADS+c] = val
+					tWPP[r*lh+lIdx*HEADS+c] = val
 				} else if kind == 3 {
 					r := int(off / HEADS)
 					c := off % HEADS
-					WFPBIAS[r*2*lh+lIdx*HEADS+c] = val
+					tWFP[r*2*lh+lIdx*HEADS+c] = val
 				} else {
 					r := int(off / HEADS)
 					c := off % HEADS
-					WFPBIAS[r*2*lh+(LAYERS+lIdx)*HEADS+c] = val
+					tWFP[r*2*lh+(LAYERS+lIdx)*HEADS+c] = val
 				}
 			}
-			initLinGrp++
-			initGlobalGrp++
+			iLinGrp++
+			iGlobalGrp++
 			done++
 		}
-		if initLinGrp >= ng {
-			initLin++
-			initLinGrp = 0
+		if iLinGrp >= ng {
+			iLin++
+			iLinGrp = 0
 		}
 	}
-	if initLin >= nLayers {
-		ready = true
+
+	isReady := iLin >= nLayers
+	if slot == Model080W {
+		initLin1, initLinGrp1, initGlobalGrp1 = iLin, iLinGrp, iGlobalGrp
+		if isReady {
+			ready1 = true
+			if activeModel < 0 {
+				UseModel(Model080W)
+			}
+		}
+		return ready1
 	}
-	return ready
+	initLin0, initLinGrp0, initGlobalGrp0 = iLin, iLinGrp, iGlobalGrp
+	if isReady {
+		ready0 = true
+		if activeModel < 0 {
+			UseModel(Model100)
+		}
+	}
+	return ready0
 }
 
 func qkvOff(l, attnKind, part, hd int) int {
@@ -270,7 +471,7 @@ func ones(n int) {
 
 func linear(k int, y, x []float, n int) {
 	ni, no := nIn(k), nOut(k)
-	copy(y, matmul(x, WLIN[k], n, ni, no)+matmul(ONES[0:n], WB[bOff(k):bOff(k)+no], n, 1, no))
+	copy(y, matmul(x, WLIN[k], n, ni, no)+matmul(ONES[0:n], curWB[bOff(k):bOff(k)+no], n, 1, no))
 }
 
 func linearNoBias(k int, y, x []float, n int) {
@@ -281,7 +482,7 @@ func linearNoBias(k int, y, x []float, n int) {
 func layernormInto(lnIdx int, y, x []float, rows int) {
 	dim := int(LNT[lnIdx*2])
 	off := int(LNT[lnIdx*2+1])
-	copy(y, layernorm(x, WLN[off:off+dim], WLN[off+dim:off+2*dim], rows, dim, 0.00001))
+	copy(y, layernorm(x, curWLN[off:off+dim], curWLN[off+dim:off+2*dim], rows, dim, 0.00001))
 }
 
 func gelu(x []float) {
@@ -740,7 +941,7 @@ func runAttn(l, attnKind, outLinIdx, nq, nk int, qIn, kvIn, biasHeads, dist []fl
 	s := SBUF[0:tot]
 
 	// Start with out_proj bias broadcast across nq rows
-	copy(att, matmul(ONES[0:nq], WB[bOff(outLinIdx):bOff(outLinIdx)+D], nq, 1, D))
+	copy(att, matmul(ONES[0:nq], curWB[bOff(outLinIdx):bOff(outLinIdx)+D], nq, 1, D))
 	wOut := WLIN[outLinIdx]
 	slopeBase := (l*3 + attnKind) * HEADS
 
@@ -752,7 +953,7 @@ func runAttn(l, attnKind, outLinIdx, nq, nk int, qIn, kvIn, biasHeads, dist []fl
 		copy(k, matmul(kvIn, WQKV[ak:ak+D*dh], nk, D, dh))
 		copy(v, matmul(kvIn, WQKV[av:av+D*dh], nk, D, dh))
 
-		sl := WSLOPE[slopeBase+hd]
+		sl := curWSLOPE[slopeBase+hd]
 		ebH := biasHeads[hd*tot : (hd+1)*tot]
 		if transposeEdge {
 			// ebH is [nk, nq], dist is already transposed [nq, nk] (DPF)
@@ -1309,7 +1510,7 @@ func fwdHeadsMSTopK(maxK int) []Result {
 				if int(fFtgt[s]+0.5) == t {
 					continue
 				}
-				v := selL[P+s] + MS_FLEET_BIAS
+				v := selL[P+s] + curFleetBias
 				if v > 0.0 {
 					selF = append(selF, s)
 					if v > bestFVal {

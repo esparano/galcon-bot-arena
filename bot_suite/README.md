@@ -6,7 +6,9 @@ Unified repository of the top 10 Galcon bots, organized under one root with **co
 
 | Folder / Full Bot ID | Author / Provenance | Architecture | `cpp/` | `python/` | `vex/` |
 |---|---|---|---|---|---|
-| `minizero_exp_20p_v6_pcr_deep_boot_wafflenn_iter78400` | Our #1 Best MiniZero Checkpoint (`GalconZero v0.7.4`, **2371.4 ± 21.3 Elo** on `standard20` 50-sim MCTS, `85.0%` vs `wafflenn_av1_s5` across 40 games) | 4L × 80d Fast Bipartite Entity Transformer (`v6` 76ch schema: `v2_core` + `PlanetTimeline` + safe surplus), multi-select + 20-bucket pct + value | Official LibTorch C++ (`minizero_galcon` + `.cfg`, default `<=50ms`: `S=14, K=4, m=4, c_scale=0.5`) | `MiniZeroEntityMCTSPlayer` (simultaneous 2-half-ply + pessimistic FPU, `sims=14, K=4, c_scale=0.5` default `<=50ms` / `sims=50, K=8, c_scale=1.0` / `sims=0` raw) | Pure-VEX `mznet` (`mznet.vex`, `mzbot.vex`, `mzw.vex`, `mznet_test.vex`, `7/7 PASS`, supports `ModePure` ~2–4 ms, `ModeRerank` K=4 ~10–15 ms, and simultaneous `ModeMcts50ms` S=14 ~48 ms) |
+| `galconzero_1.0.0` | **#1 Overall Champion (`GalconZero v1.0.0`)** — Pure self-play + LR cooldown + `MCTS200` distill (`iter 388,800`; **`2637.9` Elo** `20p` 50-sim, **`2760.4`** `26p`, **`2173.8`** `16p`; **`2682.0`** @ `200`-sim) | 4L × 80d Fast Bipartite Entity Transformer (`v6` 76ch schema: `v2_core` + `PlanetTimeline` + safe surplus), multi-select + 20-bucket pct + value | Official LibTorch C++ (`minizero_galcon` + `.cfg`; `pure` / `50ms` / `mcts50` / `mcts200`) | `GalconZeroBot(version="1.0.0")` (`pure`, `50ms`, `mcts50`, `mcts200`) | Pure-VEX `mznet` (`7/7 PASS`, Base-85 compact `1036 KiB`, `ModePure` ~2–4 ms, `ModeMcts50ms` S=14 ~45–60 ms, `ModeMcts50` S=50 ~180–220 ms, live in `g3_mod/nnarcade`) |
+| `galconzero_0.8.0_waffle` | **#1 on `6p` (`1557.4`) & `48p` (`2908.5`) / #2 on `16p/20p/26p` (`GalconZero v0.8.0-waffle`)** — WaffleNN-bootstrapped + LR cooldown + `MCTS200` distill (`iter 257,300`; **`2488.0` Elo** `20p` 50-sim, **`2585.4`** @ `200`-sim) | 4L × 80d Fast Bipartite Entity Transformer (`v6` 76ch schema), multi-select + 20-bucket pct + value | Official LibTorch C++ (`minizero_galcon` + `.cfg`; `pure` / `50ms` / `mcts50` / `mcts200`) | `GalconZeroBot(version="0.8.0-waffle")` (`pure`, `50ms`, `mcts50`, `mcts200`) | Pure-VEX `mznet` (`7/7 PASS`, Base-85 compact `1037 KiB`, `ModePure` / `ModeMcts50ms` / `ModeMcts50`, live in `g3_mod/nnarcade`) |
+| `minizero_exp_20p_v6_pcr_deep_boot_wafflenn_iter78400` | Historical MiniZero v0.7.4 Checkpoint (**2349.0 ± 47.3 Elo** on `20p` 50-sim MCTS) | 4L × 80d Fast Bipartite Entity Transformer (`v6` 76ch schema: `v2_core` + `PlanetTimeline` + safe surplus), multi-select + 20-bucket pct + value | Official LibTorch C++ (`minizero_galcon` + `.cfg`, default `<=50ms`: `S=14, K=4, m=4, c_scale=0.5`) | `MiniZeroEntityMCTSPlayer` (simultaneous 2-half-ply + pessimistic FPU, `sims=14, K=4, c_scale=0.5` default `<=50ms` / `sims=50, K=8, c_scale=1.0` / `sims=0` raw) | Pure-VEX `mznet` (`mznet.vex`, `mzbot.vex`, `mzw.vex`, `mznet_test.vex`, `7/7 PASS`) |
 | `minizero_exp_20p_ms_explore_v2_pct_iter346500` | Historical MiniZero v0.5.3 Reference (`2038.22 Elo` on `standard20` MCTS) | 4L × 80d Entity Transformer (`v1` 38ch schema, ~240K params), multi-select + 20-bucket pct + value | Official LibTorch C++ (`minizero_galcon` + `.cfg`) | `MiniZeroEntityMCTSPlayer` (`sims=0` raw / `sims=50` MCTS) | Pure-VEX `mznet` (`mznet.vex`, `mzbot.vex`, `mzw.vex`, `mznet_test.vex`) |
 | `wafflenn_ce1b` | Waffle (`ce1b`, mod `v0.0.54`, expert iteration + wide/multi-size/clock-aware) | 2L × 96d Transformer (`TF=73, GF=33, H=4`), `growCols` 81-pt grid + `Track()` + 12 wide/clock/rate globals + `fleetsByRelevance` | Standalone C++17 (`wafflenn_core.hpp` + `wafflenn_obs.hpp`, 1.01 ms/tick) | `WaffleNNBot` (`weights_ce1b.npz`) | Official VEX (`nn.vex`, `nnbot.vex`, `nnw.vex`, live in `g3_mod/nnarcade`) |
 | `wafflenn_av1_s5` | Waffle (`av1_s5`, mod `v0.0.53-126`, 5-copy model soup) | 2L × 96d Transformer (`TF=73, GF=21, H=4`), `growCols` 81-pt grid + `Track()` | Standalone C++17 (`wafflenn_core.hpp` + `wafflenn_obs.hpp`, 0.95 ms/tick) | `WaffleNNBot` (`weights_av1_s5.npz`) | Official VEX (`nn.vex`, `nnbot.vex`, `nnw.vex`) |
@@ -51,6 +53,8 @@ Modes:
 
 | Full Bot ID | C++17 ↔ Python Parity | VEX ↔ Python Parity | Python 1T CPU | C++17 1T CPU | Speedup | Paired Game Parity (vs `waffle`) |
 |---|---|---|---:|---:|---:|---|
+| `galconzero_1.0.0` | `10/10` exact (`minizero_galcon` ↔ Python) | `mznet_test.vex`: `7/7 PASS` (`max_diff=9.85e-4`) | — | ~3 ms (0-sim) / ~45 ms (14-sim) / ~645 ms (200-sim) | — | Verified exact in C++, Python & VEX |
+| `galconzero_0.8.0_waffle` | `10/10` exact (`minizero_galcon` ↔ Python) | `mznet_test.vex`: `7/7 PASS` (`max_diff=5.43e-4`) | — | ~3 ms (0-sim) / ~45 ms (14-sim) / ~707 ms (200-sim) | — | Verified exact in C++, Python & VEX |
 | `minizero_exp_20p_v6_pcr_deep_boot_wafflenn_iter78400` | `minizero_galcon` (`S=14, K=4, c=0.5`) | `mznet_test.vex`: `6/6 PASS` | — | ~45 ms (14-sim) | — | Verified exact in C++ & VEX |
 | `wafflenn_ce1b` | `max_logit_diff = 1.05e-5`, `0` mismatches | `max_logit_diff = 9.54e-6` | 4.56 ms | **1.01 ms** | **4.51×** | **0/358** diverged (`wins py=5/5, cpp=5/5`) |
 | `wafflenn_av1_s5` | `max_logit_diff = 1.62e-5`, `0` mismatches | `max_logit_diff = 5.48e-6` | 4.03 ms | **0.95 ms** | **4.22×** | **0/155** diverged (`wins py=3/3, cpp=3/3`) |
@@ -71,32 +75,20 @@ Modes:
 
 > Note: Gen 8.5, Gen 8.6, and Gen 8.7d C++17 builds use `-ffp-contract=off` and link directly against `galcon_bot_arena/sim/sim_core.cpp` so both neural feature thresholds and 20 Hz search/MCTS/beam rollouts match Python bit-for-bit (`100.0%` exact state parity and `0` diverged ticks across every bot).
 
-## Canonical Fixed-Anchor Bradley-Terry Elo Snapshot (`ladders/*_redir.json`)
+## Canonical Fixed-Anchor Bradley-Terry Elo Snapshot (`ladders/*_redir.json`, Official Timeout Rule)
 
 | Full Bot ID | Canonical Ladder ID | `6p` Elo | `16p` Elo | `20p` Elo | `26p` Elo | `48p` Elo |
 |---|---|---:|---:|---:|---:|---:|
-| `aclaybrook_gen8_7d_soup3_beam` (`7ceeeb0+f76fa7f`, Hydra Beam) | `bot:gen8_7d_soup3_beam` | 1337.7 ± 24.9 | 2062.0 ± 28.4 | **2447.2 ± 27.1** | **2767.8 ± 30.2** | — |
-| `minizero_exp_20p_v6_pcr_deep_boot_wafflenn_iter78400` (50-sim MCTS) | `bot:gz_0.7.4_mcts50` | 1459.0 ± 24.8 | 1993.8 ± 31.0 | 2371.4 ± 21.3 | 2649.2 ± 32.4 | 2927.4 ± 47.5 |
-| `aclaybrook_gen8_7d_soup3_mcts_v4` (`7ceeeb0`, `b5+b6+b7` Hydra) | `bot:gen8_7d_soup3_mcts` | 1318.8 ± 22.5 | **2080.3 ± 32.5** | 2355.1 ± 21.0 | 2673.6 ± 32.9 | — |
-| `aclaybrook_gen8_7d_soup3_search_v3` (`7ceeeb0`, `b5+b6+b7` Hydra) | `bot:gen8_7d_soup3_search` | 1281.5 ± 22.5 | 2056.1 ± 31.9 | 2335.2 ± 20.7 | 2673.6 ± 32.9 | — |
-| `minizero_exp_20p_v6_pcr_deep_boot_wafflenn_iter78400` (`<=50ms` MCTS) | `bot:gz_0.7.4_50ms` | 1351.6 ± 22.7 | 1946.2 ± 30.9 | 2308.1 ± 20.4 | 2630.0 ± 32.0 | 2823.5 ± 42.4 |
-| `minizero_exp_20p_boot_wafflenn_katago_rr_expand_rb_iter99500` (50-sim MCTS) | `bot:gz_0.7.4h_mcts50` | **1489.2 ± 28.9** | 1955.0 ± 29.5 | 2266.9 ± 27.5 | 2594.3 ± 31.2 | 2828.4 ± 41.0 |
-| `aclaybrook_gen8_7d_soup3_pure` (`7ceeeb0`, `b5+b6+b7` Hydra) | `bot:gen8_7d_soup3_pure` | 1230.3 ± 22.8 | 2053.8 ± 31.8 | 2259.0 ± 20.0 | 2606.5 ± 31.8 | — |
-| `minizero_exp_20p_katago_rr_expand_rb_iter136400` (50-sim MCTS) | `bot:gz_0.7.3c_mcts50` | 1443.6 ± 27.8 | 1999.2 ± 29.9 | 2245.5 ± 27.3 | 2594.3 ± 31.2 | 2574.9 ± 37.4 |
-| `wafflenn_ce1b` (`v0.0.54`, expert iteration) | `bot:wafflenn_ce1b` | 1358.5 ± 23.4 | 1982.0 ± 23.6 | 2233.2 ± 23.9 | 2623.3 ± 24.0 | **3012.1 ± 38.5** |
-| `minizero_exp_20p_v6_pcr_deep_boot_wafflenn_iter78400` (0-sim pure) | `bot:gz_0.7.4_pure` | 1275.9 ± 25.3 | 1991.5 ± 29.9 | 2214.1 ± 30.4 | 2557.5 ± 31.1 | 2492.1 ± 42.0 |
-| `minizero_exp_20p_boot_wafflenn_katago_rr_expand_rb_iter99500` (`<=50ms` MCTS) | `bot:gz_0.7.4h_50ms` | 1458.5 ± 28.1 | 1928.1 ± 29.5 | 2203.3 ± 27.3 | 2465.9 ± 30.6 | 2790.3 ± 39.7 |
-| `minizero_exp_20p_katago_rr_expand_rb_iter136400` (`<=50ms` MCTS) | `bot:gz_0.7.3c_50ms` | 1348.1 ± 27.0 | 2012.1 ± 30.1 | 2106.8 ± 28.3 | 2443.9 ± 30.8 | 2452.1 ± 40.0 |
-| `minizero_exp_20p_boot_wafflenn_katago_rr_expand_rb_iter99500` (0-sim pure) | `bot:gz_0.7.4h_pure` | 1207.2 ± 28.7 | 1821.7 ± 30.8 | 2028.2 ± 30.4 | 2394.0 ± 31.6 | 2466.5 ± 39.5 |
-| `minizero_exp_20p_katago_rr_expand_rb_iter136400` (0-sim pure) | `bot:gz_0.7.3c_pure` | 1087.8 ± 33.3 | 1798.8 ± 31.4 | 1974.7 ± 32.4 | 2309.5 ± 34.1 | 2281.0 ± 49.5 |
-| `aclaybrook_gen8_6_soup4_mcts_v4` (`92bbc26`, `b47+50+52+54`) | `bot:gen8_6_soup4_mcts` | 1290.0 ± 21.5 | 1983.7 ± 21.8 | 2238.1 ± 22.1 | 2516.5 ± 22.0 | — |
-| `aclaybrook_gen8_6_soup4_search_v3` (`92bbc26`, `b47+50+52+54`) | `bot:gen8_6_soup4_search` | 1308.9 ± 21.7 | 1952.2 ± 21.6 | 2233.5 ± 22.1 | 2516.5 ± 22.0 | — |
-| `aclaybrook_gen8_6_soup4_pure` (`92bbc26`, `b47+50+52+54`) | `bot:gen8_6_soup4_pure` | 1187.0 ± 22.0 | 1838.7 ± 22.2 | 2157.8 ± 21.7 | 2430.0 ± 22.0 | — |
-| `aclaybrook_gen8_6_search_v3` | `bot:gen8_6_search` | 1168.5 ± 24.3 | 1915.3 ± 23.9 | 2214.6 ± 25.7 | 2563.4 ± 26.7 | — |
-| `aclaybrook_gen8_6_mcts_v4` | `bot:gen8_6_mcts` | 1184.4 ± 24.1 | 1956.4 ± 24.6 | 2197.5 ± 25.3 | 2563.4 ± 26.7 | — |
-| `aclaybrook_gen8_6_pure` | `bot:gen8_6_pure` | 1074.8 ± 26.2 | 1865.3 ± 23.6 | 2157.6 ± 24.7 | 2422.4 ± 24.5 | — |
-| `wafflenn_av1_s5` | `bot:wafflenn_av1_s5` | 1325.3 | 1891.7 | 2124.5 | 2469.3 | 2836.0 |
-| `wafflenn_im7_ctl` | `bot:wafflenn_im7` | 1291.4 | 1827.7 | 2023.0 | 2323.0 | 2584.7 |
-| `wafflenn_im5_ctl` | `bot:wafflenn_im5` | 1236.7 | 1797.6 | 2007.8 | 2321.8 | 2606.1 |
-| `aclaybrook_gen8_5_lean_v3_search_v3_clean` | `bot:gen8_5_search` | 1095.0 | 1786.0 | 1976.6 | 2298.0 | — |
-| `aclaybrook_gen8_5_lean_v3_pure` | `bot:gen8_5_pure` | 1006.4 | 1668.9 | 1885.0 | 2226.3 | — |
+| `galconzero_1.0.0` (50-sim MCTS, pure self-play) | `bot:gz_1.0.0_mcts50` | 1539.3 ± 29.1 | **2173.8 ± 29.3** | **2637.9 ± 32.5** | **2760.4 ± 34.8** | 2819.5 ± 34.8 |
+| `galconzero_0.8.0_waffle` (50-sim MCTS, Waffle-boot) | `bot:gz_0.8.0_waffle_mcts50` | **1557.4 ± 29.6** | 2090.7 ± 27.1 | 2488.0 ± 26.5 | 2679.0 ± 31.6 | **2908.5 ± 36.6** |
+| `galconzero_1.0.0` (`<=50ms` MCTS, `S=14`) | `bot:gz_1.0.0_50ms` | 1419.0 ± 27.0 | 2066.8 ± 26.7 | 2434.7 ± 25.4 | 2603.6 ± 30.0 | 2694.0 ± 35.4 |
+| `galconzero_0.8.0_waffle` (`<=50ms` MCTS, `S=14`) | `bot:gz_0.8.0_waffle_50ms` | 1410.4 ± 27.0 | 2033.5 ± 26.3 | 2387.4 ± 24.8 | 2519.8 ± 29.6 | 2825.2 ± 34.9 |
+| `minizero_exp_20p_v6_pcr_deep_boot_wafflenn_iter78400` (50-sim) | `bot:gz_0.7.4_mcts50` | 1464.5 ± 38.5 | 1976.8 ± 46.0 | 2349.0 ± 47.3 | 2530.0 ± 49.3 | 2899.4 ± 65.8 |
+| `aclaybrook_gen8_7d_soup3_beam` (`7ceeeb0+f76fa7f`, Hydra Beam) | `bot:gen8_7d_soup3_beam` | 1320.3 ± 36.9 | 2008.3 ± 46.3 | 2300.1 ± 46.7 | 2580.5 ± 49.9 | — |
+| `galconzero_0.8.0_waffle` (0-sim pure) | `bot:gz_0.8.0_waffle_pure` | 1284.3 ± 27.8 | 1922.3 ± 26.8 | 2277.5 ± 24.8 | 2486.1 ± 29.9 | 2779.9 ± 34.6 |
+| `galconzero_1.0.0` (0-sim pure) | `bot:gz_1.0.0_pure` | 1252.3 ± 28.5 | 1979.3 ± 26.2 | 2247.5 ± 25.2 | 2515.6 ± 29.6 | 2717.4 ± 35.0 |
+| `wafflenn_ce1b` (`v0.0.54`, expert iteration) | `bot:wafflenn_ce1b` | 1358.3 ± 28.5 | 1930.9 ± 37.4 | 2241.1 ± 40.2 | 2487.7 ± 42.3 | 2830.4 ± 50.7 |
+| `aclaybrook_gen8_7d_soup3_pure` (`7ceeeb0`, Hydra Pure) | `bot:gen8_7d_soup3_pure` | 1221.3 | 1939.5 ± 38.4 | 2230.1 ± 40.1 | 2463.5 ± 42.2 | — |
+| `wafflenn_av1_s5` | `bot:wafflenn_av1_s5` | 1303.7 | 1848.6 | 2131.2 | 2433.1 ± 38.7 | 2693.4 ± 45.3 |
+
+> High-budget `200`-sim MCTS (`S=200, K=16, m=32`, C++ 1T CPU): `galconzero_1.0.0` reaches **`2682.0 ± 35.1` Elo** (`~645 ms/move`) and `galconzero_0.8.0_waffle` reaches **`2585.4 ± 37.2` Elo** (`~707 ms/move`) on `20p`.

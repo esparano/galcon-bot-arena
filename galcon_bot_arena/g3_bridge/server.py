@@ -67,7 +67,14 @@ def _latest_weight_in(model_dir: Path) -> Optional[Path]:
 
 
 def _default_mz_model() -> str:
+    arena_weights = Path(__file__).resolve().parents[1] / "bots" / "galconzero" / "weights"
     preferred = [
+        arena_weights / "gz_1.0.0_iter388800_distill.pt",
+        Path("/home/evan/minizero_runs/exp_20p_katago_rr_expand_rb/final_checkpoints/distilled_mcts200.pt"),
+        Path(
+            r"\\wsl.localhost\Ubuntu\home\evan\minizero_runs\exp_20p_katago_rr_expand_rb\final_checkpoints\distilled_mcts200.pt"
+        ),
+        arena_weights / "gz_0.7.4_iter78400.pt",
         Path("/home/evan/minizero_runs/exp_20p_v6_pcr_deep_boot_wafflenn/model/weight_iter_78400.pt"),
         Path(
             r"\\wsl.localhost\Ubuntu\home\evan\minizero_runs\exp_20p_v6_pcr_deep_boot_wafflenn\model\weight_iter_78400.pt"

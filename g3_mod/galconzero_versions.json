@@ -1,7 +1,7 @@
 {
   "schema": "galconzero_versions_v2",
-  "versioning": "0.X.Y — X = main feature/architecture experiment family, Y = run/variant within that family (pre-1.0).",
-  "current": "0.7.4",
+  "versioning": "Semantic release versions (0.X.Y pre-1.0 experiment families; 0.8.0-waffle WaffleNN-bootstrapped release; 1.0.0 first pure self-play champion release).",
+  "current": "1.0.0",
   "series": {
     "0.1": "CNN Baselines, Capacity & Discount Sweeps (6p grid)",
     "0.2": "Fleet Redirection & 5% Send-Percentage Head (6p grid)",
@@ -9,7 +9,9 @@
     "0.4": "KataGo Auxiliary Heads & Value Loss Scaling (20p single-select)",
     "0.5": "Multi-Select Target-First Action Space (P(d) * Subset(S|d) * P(q|S,d))",
     "0.6": "Playout Cap Randomization (PCR)",
-    "0.7": "Rich Entity Feature Schemas (v2_core, v5 FullAttack, v6 PlanetTimeline+K)"
+    "0.7": "Rich Entity Feature Schemas (v2_core, v5 FullAttack, v6 PlanetTimeline+K)",
+    "0.8": "WaffleNN-Bootstrapped Full Cooldown + MCTS200 Distillation Release (0.8.0-waffle)",
+    "1.0": "Pure Self-Play Full Cooldown + MCTS200 Distillation Champion Release (1.0.0)"
   },
   "versions": {
     "0.1.0": {
@@ -243,6 +245,58 @@
         "think_batch_size": 1
       },
       "notes": "WaffleNN-bootstrapped v6 76ch Entity Transformer with KataGo replay ratio + expanding replay buffer (frozen @ iter 99,500; 2266.9 +- 27.5 Elo @ 20p 50-sim MCTS, 1489.2 @ 6p, 2828.4 @ 48p)."
+    },
+    "0.8.0-waffle": {
+      "display_name": "GalconZero v0.8.0-waffle",
+      "run_dir": "exp_20p_boot_wafflenn_katago_rr_expand_rb",
+      "tensorboard_name": "gz_v0.8.0_waffle",
+      "checkpoint": "final_checkpoints/distilled_mcts200.pt",
+      "weights_file": "galcon_bot_arena/bots/galconzero/weights/gz_0.8.0_waffle_iter257300_distill.pt",
+      "iteration": 257300,
+      "feature_version": 6,
+      "architecture": "4L x 80d Fast Bipartite Entity Transformer (v6 76ch schema, multiselect + 5%..100% pct + value head)",
+      "elo_20p_pure": 2277.5,
+      "elo_20p_50ms": 2387.4,
+      "elo_20p_mcts50": 2488.0,
+      "elo_20p_mcts200": 2585.4,
+      "elo_6p_mcts50": 1557.4,
+      "elo_16p_mcts50": 2090.7,
+      "elo_26p_mcts50": 2679.0,
+      "elo_48p_mcts50": 2908.5,
+      "mcts_50ms_defaults": {
+        "simulations": 14,
+        "sample_k": 4,
+        "gumbel_m": 4,
+        "c_scale": 0.5,
+        "think_batch_size": 1
+      },
+      "notes": "WaffleNN-bootstrapped v6 76ch Entity Transformer trained with KataGo RR + expanding RB, staged LR cooldown (3e-4->1e-4->3e-5 to iter 257,300), and noise-free MCTS200 distillation. #1 overall on 6p (1557.4) & 48p (2908.5) and #2 on 16p/20p/26p (2488.0 @ 20p 50-sim, 2585.4 @ 200-sim)."
+    },
+    "1.0.0": {
+      "display_name": "GalconZero v1.0.0",
+      "run_dir": "exp_20p_katago_rr_expand_rb",
+      "tensorboard_name": "gz_v1.0.0",
+      "checkpoint": "final_checkpoints/distilled_mcts200.pt",
+      "weights_file": "galcon_bot_arena/bots/galconzero/weights/gz_1.0.0_iter388800_distill.pt",
+      "iteration": 388800,
+      "feature_version": 6,
+      "architecture": "4L x 80d Fast Bipartite Entity Transformer (v6 76ch schema, multiselect + 5%..100% pct + value head)",
+      "elo_20p_pure": 2247.5,
+      "elo_20p_50ms": 2434.7,
+      "elo_20p_mcts50": 2637.9,
+      "elo_20p_mcts200": 2682.0,
+      "elo_6p_mcts50": 1539.3,
+      "elo_16p_mcts50": 2173.8,
+      "elo_26p_mcts50": 2760.4,
+      "elo_48p_mcts50": 2819.5,
+      "mcts_50ms_defaults": {
+        "simulations": 14,
+        "sample_k": 4,
+        "gumbel_m": 4,
+        "c_scale": 0.5,
+        "think_batch_size": 1
+      },
+      "notes": "First 1.0.0 release & #1 overall champion on 16p (2173.8), 20p (2637.9), and 26p (2760.4). Trained 100% from scratch via pure AlphaZero/KataGo self-play, staged LR cooldown (3e-4->1e-4->3e-5 to iter 388,800), and noise-free MCTS200 distillation (2682.0 Elo @ 200-sim)."
     }
   }
 }

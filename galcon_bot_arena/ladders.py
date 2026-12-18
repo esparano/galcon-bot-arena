@@ -352,6 +352,8 @@ class CanonicalLadder:
             "gen8_7d_soup3_mcts",
             "gen8_7d_soup3_beam",
             "gz_0.7.4_mcts50",
+            "gz_0.8.0_waffle_mcts50",
+            "gz_1.0.0_mcts50",
             "hivemind",
         ),
         exclude_bots: Sequence[str] = (
@@ -382,6 +384,11 @@ class CanonicalLadder:
             "gz_0.7.4h_pure",
             "gz_0.7.4h_50ms",
             "gz_0.7.4h_mcts50",
+            "gz_0.8.0_waffle_pure",
+            "gz_0.8.0_waffle_50ms",
+            "gz_0.8.0_waffle_mcts50",
+            "gz_1.0.0_pure",
+            "gz_1.0.0_50ms",
         ),
         kinds: Optional[Sequence[str]] = None,
     ) -> List[CanonicalRung]:
@@ -434,6 +441,11 @@ class CanonicalLadder:
                 ("gz_0.7.4h_pure", "gz_0.7.4h_mcts50"),
                 ("gz_0.7.4h_50ms", "gz_0.7.4h_mcts50"),
                 ("gz_0.7.4h_mcts50", "gz_0.7.4_mcts50"),
+                ("gz_0.8.0_waffle_pure", "gz_0.8.0_waffle_mcts50"),
+                ("gz_0.8.0_waffle_50ms", "gz_0.8.0_waffle_mcts50"),
+                ("gz_0.8.0_waffle_mcts50", "gz_1.0.0_mcts50"),
+                ("gz_1.0.0_pure", "gz_1.0.0_mcts50"),
+                ("gz_1.0.0_50ms", "gz_1.0.0_mcts50"),
             ):
                 if pref not in avail_types:
                     effective_excluded.discard(dup)

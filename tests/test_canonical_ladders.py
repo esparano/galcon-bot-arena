@@ -159,11 +159,31 @@ def test_curate_benchmark_rungs_deduplicates_all_canonical_ladders():
                 "gz_0.7.4h_pure",
                 "gz_0.7.4h_50ms",
                 "gz_0.7.4h_mcts50",
+                "gz_0.8.0_waffle_pure",
+                "gz_0.8.0_waffle_50ms",
+                "gz_0.8.0_waffle_mcts50",
+                "gz_1.0.0_pure",
+                "gz_1.0.0_50ms",
+                "gz_1.0.0_mcts50",
             ):
                 assert f"bot:{gz_id}" in raw_ids, f"bot:{gz_id} missing from {lpath.name}"
-            for gz_id in ("gz_0.7.4_pure", "gz_0.7.4_50ms", "gz_0.7.4_mcts50"):
+            for gz_id in (
+                "gz_0.7.4_pure",
+                "gz_0.7.4_50ms",
+                "gz_0.7.4_mcts50",
+                "gz_0.8.0_waffle_pure",
+                "gz_0.8.0_waffle_50ms",
+                "gz_0.8.0_waffle_mcts50",
+                "gz_1.0.0_pure",
+                "gz_1.0.0_50ms",
+                "gz_1.0.0_mcts50",
+            ):
                 assert gz_id in raw_ckpt_ids, f"checkpoint {gz_id} missing from {lpath.name}"
-            assert "gz_0.7.4_mcts50" in ids
+            assert "gz_0.8.0_waffle_mcts50" in ids
+            if int(canon.sim_config.get("num_planets", 0)) <= 26:
+                assert "gz_1.0.0_mcts50" in ids
+            assert "bot:gz_1.0.0_mcts50" not in ids
+            assert "bot:gz_0.8.0_waffle_mcts50" not in ids
             assert "bot:gz_0.7.4_mcts50" not in ids
             if "bot:wafflenn_ce1b" in raw_ids:
                 assert "bot:wafflenn_ce1b" in ids

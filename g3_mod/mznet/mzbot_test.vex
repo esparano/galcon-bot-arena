@@ -202,4 +202,43 @@ func testPureAndMcts50ms20pEndToEnd() {
 	if len(galcon.Items) != initCount {
 		panic("galcon.Items mutated on MCTS Cancel()")
 	}
+
+	// 5. ModeMcts50 (S=50, K=8, m=8, c_scale=1.0) on Model100 (1.0.0)
+	p1, _ = buildTest20pBoard()
+	t2 := millis()
+	appM50 := ActModelMode(p1, 15.0, Model100, ModeMcts50)
+	dtM50 := millis() - t2
+	println("20p Model100 ModeMcts50 (S=50, K=8, c=1.0): kind=", Res.Kind, "dst=", Res.Dst, "pct=", Res.Pct, "applied=", appM50, "sims=", mctsSimsDone, "nodes=", len(mctsNodes), "ms=", dtM50)
+	if mctsSimsDone != Mcts50Sims {
+		panic("expected " + str(Mcts50Sims) + " sims for ModeMcts50, got " + str(mctsSimsDone))
+	}
+
+	// 6. Multi-model switching: Model080W (0.8.0-waffle) Pure, 50ms, and Mcts50 alongside Model100
+	if HasModel(Model080W) {
+		for !InitModel(Model080W, 50000) {
+		}
+		p1, _ = buildTest20pBoard()
+		t3 := millis()
+		appW0 := ActModelMode(p1, 15.0, Model080W, ModePure)
+		dtW0 := millis() - t3
+		println("20p Model080W ModePure: kind=", Res.Kind, "dst=", Res.Dst, "pct=", Res.Pct, "applied=", appW0, "ms=", dtW0)
+
+		p1, _ = buildTest20pBoard()
+		t4 := millis()
+		appW14 := ActModelMode(p1, 15.0, Model080W, ModeMcts50ms)
+		dtW14 := millis() - t4
+		println("20p Model080W ModeMcts50ms: kind=", Res.Kind, "dst=", Res.Dst, "pct=", Res.Pct, "applied=", appW14, "sims=", mctsSimsDone, "ms=", dtW14)
+		if mctsSimsDone != MctsSims {
+			panic("expected " + str(MctsSims) + " sims for Model080W 50ms, got " + str(mctsSimsDone))
+		}
+
+		p1, _ = buildTest20pBoard()
+		t5 := millis()
+		appW50 := ActModelMode(p1, 15.0, Model080W, ModeMcts50)
+		dtW50 := millis() - t5
+		println("20p Model080W ModeMcts50: kind=", Res.Kind, "dst=", Res.Dst, "pct=", Res.Pct, "applied=", appW50, "sims=", mctsSimsDone, "ms=", dtW50)
+		if mctsSimsDone != Mcts50Sims {
+			panic("expected " + str(Mcts50Sims) + " sims for Model080W Mcts50, got " + str(mctsSimsDone))
+		}
+	}
 }

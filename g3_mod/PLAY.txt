@@ -2,13 +2,16 @@ Galcon Bot Arena -- Neural Net Arcade (standalone pure-VEX Galcon Playtest mod)
 Needs Galcon Playtest v0.0.54-1 (December 2026) or later.
 
 Included standalone pure-VEX neural nets (no external Python/bridge needed):
-- WAFFLENN CE1B   : WaffleNN ce1b (expert iteration, TF=73/GF=33, D=96, 2L, 322K; ~2233 Elo on 20p, 3012 Elo on 48p).
-- GALCONZERO PURE : GalconZero v0.7.4 (iter 78,400) 0-sim raw policy (~2-4 ms/move; ~2214 Elo on 20p).
-- GALCONZERO K4   : GalconZero v0.7.4 1-tick K=4 value-head reranker + opp reply (~6-14 ms/move).
-- GALCONZERO 50MS : GalconZero v0.7.4 simultaneous 14-sim Sampled Gumbel MCTS (K=4, m=4, c_scale=0.5, ~35-49 ms/move; ~2308 Elo on 20p).
-- GEN 8.6 S4 PURE : AClaybrook Gen 8.6 Soup4 Pure (92bbc26, 4L/128d 1.08M, <=32 planets, ~20-40 ms/move; ~2158 Elo on 20p).
-- HYDRA 8.7D PURE : AClaybrook Gen 8.7d Soup3 Pure / Hydra (7ceeeb0, b5+b6+b7, 6L/128d 1.38M, <=32 planets, ~25-54 ms/move; ~2259 Elo on 20p).
-                    Tip: Soup4 and Hydra were trained on standard 1.5:1 maps with 0-35 neutral ships; they play
+- WAFFLENN CE1B   : WaffleNN ce1b (expert iteration, TF=73/GF=33, D=96, 2L, 322K; ~2241 Elo on 20p, ~2830 on 48p).
+- GZ 1.0 PURE     : GalconZero v1.0.0 (pure self-play, iter 388,800 + MCTS200 distill) 0-sim raw policy (~2-4 ms/move; ~2248 Elo on 20p, ~2516 on 26p).
+- GZ 1.0 50MS     : GalconZero v1.0.0 14-sim Sampled Gumbel MCTS (K=4, m=4, c_scale=0.5, ~45-60 ms/move; ~2435 Elo on 20p, ~2604 on 26p).
+- GZ 1.0 MCTS50   : GalconZero v1.0.0 50-sim Sampled Gumbel MCTS (K=8, m=8, c_scale=1.0, ~180-220 ms/move; #1 overall on 16p [2174], 20p [2638], 26p [2760]).
+- GZ 0.8W PURE    : GalconZero v0.8.0-waffle (WaffleNN-boot, iter 257,300 + MCTS200 distill) 0-sim raw policy (~2-4 ms/move; ~2278 Elo on 20p, ~2780 on 48p).
+- GZ 0.8W 50MS    : GalconZero v0.8.0-waffle 14-sim Sampled Gumbel MCTS (K=4, m=4, c_scale=0.5, ~45-62 ms/move; ~2387 Elo on 20p, ~2825 on 48p).
+- GZ 0.8W MCTS50  : GalconZero v0.8.0-waffle 50-sim Sampled Gumbel MCTS (K=8, m=8, c_scale=1.0, ~180-220 ms/move; #1 on 6p [1557] & 48p [2909], #2 on 20p [2488]).
+- HYDRA 8.7D PURE : AClaybrook Gen 8.7d Soup3 Pure / Hydra (7ceeeb0, 6L/128d 1.38M, <=32 planets, ~25-54 ms/move; ~2230 Elo on 20p).
+- HYDRA 8.7D BEAM : AClaybrook Gen 8.7d Soup3 Beam / Hydra Beam (f76fa7f/7ceeeb0, 4-ply reactive beam search, <=32 planets; ~2300 Elo on 20p, ~2581 on 26p).
+                    Tip: Hydra Pure and Beam were trained on standard 1.5:1 maps with 0-35 neutral ships; they play
                     strongest if you lower COST MAX to 35 (or toggle SYMMETRIC MAPS off / WIDE % to 75).
 
 Included classic bots:
@@ -24,7 +27,7 @@ How to play:
      both sides' ship counts visible). Each side has its own APM cap (240 = full strength)
      and HOME starting ships slider, plus MINUTES, SPEED %, SEED, COUNTDOWN, FRENZY, and
      SHOW ENEMY SHIPS.
-   - MAP: set PLANETS (4-100; note GEN 8.6 S4 PURE and HYDRA 8.7D PURE support <=32 planets), neutral PROD/COST
+   - MAP: set PLANETS (4-100; note HYDRA 8.7D PURE and HYDRA 8.7D BEAM support <=32 planets), neutral PROD/COST
      ranges, COST BY PRODUCTION, SYMMETRIC MAPS vs Classic, SPACING %, MAP SIZE %, WIDE %,
      and optional fixed SEED.
    - Press Esc in-game for RESUME, NEW MAP, NET PLAYS (hand over to a bot), SURRENDER, or MENU.

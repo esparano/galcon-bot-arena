@@ -12,6 +12,8 @@ _WEIGHTS_DIR = Path(__file__).resolve().parent / "weights"
 GZ_0_7_3C_WEIGHTS_PATH = _WEIGHTS_DIR / "gz_0.7.3c_iter136400.pt"
 GZ_0_7_4_WEIGHTS_PATH = _WEIGHTS_DIR / "gz_0.7.4_iter78400.pt"
 GZ_0_7_4H_WEIGHTS_PATH = _WEIGHTS_DIR / "gz_0.7.4h_iter99500.pt"
+GZ_0_8_0_WAFFLE_WEIGHTS_PATH = _WEIGHTS_DIR / "gz_0.8.0_waffle_iter257300_distill.pt"
+GZ_1_0_0_WEIGHTS_PATH = _WEIGHTS_DIR / "gz_1.0.0_iter388800_distill.pt"
 
 GZ_0_7_3C_PURE_VERSION = "GalconZero v0.7.3c pure (v6 76ch ETF, KataGo RR + expand RB, iter 136400, 0-sim)"
 GZ_0_7_3C_50MS_VERSION = "GalconZero v0.7.3c 50ms (v6 76ch ETF, KataGo RR + expand RB, iter 136400, S=14 K=4 m=4 c=0.5)"
@@ -25,17 +27,30 @@ GZ_0_7_4H_PURE_VERSION = "GalconZero v0.7.4h pure (v6 76ch ETF, WaffleNN boot + 
 GZ_0_7_4H_50MS_VERSION = "GalconZero v0.7.4h 50ms (v6 76ch ETF, WaffleNN boot + KataGo RR + expand RB, iter 99500, S=14 K=4 m=4 c=0.5)"
 GZ_0_7_4H_MCTS50_VERSION = "GalconZero v0.7.4h mcts50 (v6 76ch ETF, WaffleNN boot + KataGo RR + expand RB, iter 99500, S=50 K=8 m=8)"
 
+GZ_0_8_0_WAFFLE_PURE_VERSION = "GalconZero v0.8.0-waffle pure (v6 76ch ETF, WaffleNN boot + LR cooldown + MCTS200 distill, iter 257300, 0-sim)"
+GZ_0_8_0_WAFFLE_50MS_VERSION = "GalconZero v0.8.0-waffle 50ms (v6 76ch ETF, WaffleNN boot + LR cooldown + MCTS200 distill, iter 257300, S=14 K=4 m=4 c=0.5)"
+GZ_0_8_0_WAFFLE_MCTS50_VERSION = "GalconZero v0.8.0-waffle mcts50 (v6 76ch ETF, WaffleNN boot + LR cooldown + MCTS200 distill, iter 257300, S=50 K=8 m=8)"
+
+GZ_1_0_0_PURE_VERSION = "GalconZero v1.0.0 pure (v6 76ch ETF, pure self-play + LR cooldown + MCTS200 distill, iter 388800, 0-sim)"
+GZ_1_0_0_50MS_VERSION = "GalconZero v1.0.0 50ms (v6 76ch ETF, pure self-play + LR cooldown + MCTS200 distill, iter 388800, S=14 K=4 m=4 c=0.5)"
+GZ_1_0_0_MCTS50_VERSION = "GalconZero v1.0.0 mcts50 (v6 76ch ETF, pure self-play + LR cooldown + MCTS200 distill, iter 388800, S=50 K=8 m=8)"
+
 _MODE_PRESETS: Dict[str, Tuple[int, int, float]] = {
     # mode -> (simulations, sample_k, c_scale)
     "pure": (0, 1, 1.0),
     "50ms": (14, 4, 0.5),
     "mcts50": (50, 8, 1.0),
+    "mcts200": (200, 16, 1.0),
 }
 
 _VERSION_WEIGHTS: Dict[str, Path] = {
     "0.7.3c": GZ_0_7_3C_WEIGHTS_PATH,
     "0.7.4": GZ_0_7_4_WEIGHTS_PATH,
     "0.7.4h": GZ_0_7_4H_WEIGHTS_PATH,
+    "0.8.0-waffle": GZ_0_8_0_WAFFLE_WEIGHTS_PATH,
+    "0.8.0_waffle": GZ_0_8_0_WAFFLE_WEIGHTS_PATH,
+    "1.0.0": GZ_1_0_0_WEIGHTS_PATH,
+    "1.0": GZ_1_0_0_WEIGHTS_PATH,
 }
 
 
@@ -45,7 +60,7 @@ class GalconZeroBot:
     def __init__(
         self,
         *,
-        version: str = "0.7.4",
+        version: str = "1.0.0",
         mode: str = "50ms",
         model_path: Optional[str | Path] = None,
         simulations: Optional[int] = None,

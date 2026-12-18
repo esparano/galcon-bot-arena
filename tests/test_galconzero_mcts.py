@@ -114,11 +114,27 @@ def test_simultaneous_mcts_half_ply_discount_is_exact() -> None:
 
 
 def test_galconzero_0_7_4_50ms_and_mcts50_smoke() -> None:
-    """Real GalconZero v0.7.3c / v0.7.4 / v0.7.4h simultaneous MCTS bots produce valid orders."""
+    """Real GalconZero v1.0.0 / v0.8.0-waffle / v0.7.x simultaneous MCTS bots produce valid orders."""
     sim = _make_20p_sim(seed=42)
-    for name in ("gz_0.7.4_50ms", "gz_0.7.3c_50ms", "gz_0.7.4h_50ms"):
+    for name in (
+        "gz_1.0.0_pure",
+        "gz_1.0.0_50ms",
+        "gz_1.0.0_mcts50",
+        "gz_0.8.0_waffle_pure",
+        "gz_0.8.0_waffle_50ms",
+        "gz_0.8.0_waffle_mcts50",
+        "gz_0.8.0-waffle_50ms",
+        "gz_0.7.4_50ms",
+        "gz_0.7.3c_50ms",
+        "gz_0.7.4h_50ms",
+    ):
         bot = make_bot(name, device="cpu")
         assert bot._player.gamma == pytest.approx(0.998)
         orders = bot.act(sim, 1)
         assert isinstance(orders, list)
         assert all(isinstance(o, Order) for o in orders)
+
+    bot_200 = make_bot("galconzero", version="1.0.0", mode="mcts200", device="cpu")
+    assert bot_200._player.simulations == 200
+    assert bot_200._player.sample_k == 16
+    assert bot_200._player.c_scale == pytest.approx(1.0)

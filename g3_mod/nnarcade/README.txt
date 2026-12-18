@@ -2,16 +2,19 @@ Galcon Bot Arena — Neural Net Arcade (Galcon Playtest / Galcon 3 mod)
 =====================================================================
 
 Standalone Pure-VEX Neural Nets (no external bridge required):
-- WAFFLENN CE1B   : WaffleNN ce1b (expert iteration, TF=73/GF=33, D=96, 2L, 322K; ~2233 Elo on 20p, 3012 Elo on 48p).
-- GALCONZERO PURE : GalconZero v0.7.4 (iter 78,400) 0-sim raw policy (~2-4 ms/move; ~2214 Elo on 20p).
-- GALCONZERO K4   : GalconZero v0.7.4 1-tick K=4 value-head reranker + opp reply (~6-14 ms/move).
-- GALCONZERO 50MS : GalconZero v0.7.4 14-sim Sampled Gumbel MCTS (K=4, m=4, c_scale=0.5, ~35-49 ms/move; ~2308 Elo on 20p).
-- GEN 8.6 S4 PURE : AClaybrook Gen 8.6 Soup4 Pure (92bbc26, 4L/128d 1.05M, <=32 planets, ~20-40 ms/move; ~2158 Elo on 20p; plays best with COST MAX = 35 / CLASSIC = ON).
-- HYDRA 8.7D PURE : AClaybrook Gen 8.7d Soup3 Pure / Hydra (7ceeeb0, 6L/128d 1.38M, <=32 planets, ~25-54 ms/move; ~2259 Elo on 20p; plays best with COST MAX = 35 / CLASSIC = ON).
+- WAFFLENN CE1B   : WaffleNN ce1b (expert iteration, TF=73/GF=33, D=96, 2L, 322K; ~2241 Elo on 20p, ~2830 on 48p).
+- GZ 1.0 PURE     : GalconZero v1.0.0 (pure self-play, iter 388,800 + MCTS200 distill) 0-sim raw policy (~2-4 ms/move; ~2248 Elo on 20p).
+- GZ 1.0 50MS     : GalconZero v1.0.0 14-sim Sampled Gumbel MCTS (K=4, m=4, c_scale=0.5, ~45-60 ms/move; ~2435 Elo on 20p).
+- GZ 1.0 MCTS50   : GalconZero v1.0.0 50-sim Sampled Gumbel MCTS (K=8, m=8, c_scale=1.0, ~180-220 ms/move; #1 on 16p [2174], 20p [2638], 26p [2760]).
+- GZ 0.8W PURE    : GalconZero v0.8.0-waffle (WaffleNN-boot, iter 257,300 + MCTS200 distill) 0-sim raw policy (~2-4 ms/move; ~2278 Elo on 20p).
+- GZ 0.8W 50MS    : GalconZero v0.8.0-waffle 14-sim Sampled Gumbel MCTS (K=4, m=4, c_scale=0.5, ~45-62 ms/move; ~2387 Elo on 20p).
+- GZ 0.8W MCTS50  : GalconZero v0.8.0-waffle 50-sim Sampled Gumbel MCTS (K=8, m=8, c_scale=1.0, ~180-220 ms/move; #1 on 6p [1557] & 48p [2909], #2 on 20p [2488]).
+- HYDRA 8.7D PURE : AClaybrook Gen 8.7d Soup3 Pure / Hydra (7ceeeb0, 6L/128d 1.38M, <=32 planets, ~25-54 ms/move; ~2230 Elo on 20p).
+- HYDRA 8.7D BEAM : AClaybrook Gen 8.7d Soup3 Beam / Hydra Beam (f76fa7f/7ceeeb0, 4-ply reactive beam search, <=32 planets; ~2300 Elo on 20p, ~2581 on 26p).
 
 Classic & Optional SQLite Bridge Bots (run g3_mod/start_bridge.ps1):
 - WAFFLE, SPARKY, SPARKY+ (classic heuristics)
-- GZ BRIDGE (external Python/C++ GalconZero MCTS), HIVEMIND, ARENA BOT (any galcon-bot-arena bot, including hydra_beam [2447 Elo on 20p / 2768 Elo on 26p])
+- GZ BRIDGE (external Python/C++ GalconZero 1.0.0 MCTS), HIVEMIND, ARENA BOT (any galcon-bot-arena bot, e.g. gz_1.0.0_mcts50, gz_0.8.0_waffle_mcts50, hydra_beam, waffleopt, etc.)
 
 --- Original Upstream nnarcade Notes ---
 

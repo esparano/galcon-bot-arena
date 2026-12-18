@@ -41,6 +41,8 @@ WAFFLE_BOTS = [
 ]
 
 ALL_BOTS = [
+    "galconzero_1.0.0",
+    "galconzero_0.8.0_waffle",
     "minizero_exp_20p_v6_pcr_deep_boot_wafflenn_iter78400",
     "minizero_exp_20p_ms_explore_v2_pct_iter346500",
     "wafflenn_im5_ctl",
@@ -59,6 +61,27 @@ ALL_BOTS = [
     "aclaybrook_gen8_7d_soup3_search_v3",
     "aclaybrook_gen8_7d_soup3_mcts_v4",
     "aclaybrook_gen8_7d_soup3_beam",
+]
+
+MINIZERO_SPECS = [
+    (
+        "galconzero_1.0.0",
+        REPO_ROOT / "galcon_bot_arena" / "bots" / "galconzero" / "weights" / "gz_1.0.0_iter388800_distill.pt",
+        SUITE_DIR / "galconzero_1.0.0" / "cpp" / "galcon_20p_katago_rr_expand_rb.cfg",
+        True,
+    ),
+    (
+        "galconzero_0.8.0_waffle",
+        REPO_ROOT / "galcon_bot_arena" / "bots" / "galconzero" / "weights" / "gz_0.8.0_waffle_iter257300_distill.pt",
+        SUITE_DIR / "galconzero_0.8.0_waffle" / "cpp" / "galcon_20p_boot_wafflenn_katago_rr_expand_rb.cfg",
+        True,
+    ),
+    (
+        "minizero_exp_20p_v6_pcr_deep_boot_wafflenn_iter78400",
+        REPO_ROOT / "galcon_bot_arena" / "bots" / "galconzero" / "weights" / "gz_0.7.4_iter78400.pt",
+        SUITE_DIR / "minizero_exp_20p_v6_pcr_deep_boot_wafflenn_iter78400" / "cpp" / "exp_20p_v6_pcr_deep_boot_wafflenn.cfg",
+        False,
+    ),
 ]
 
 ACLAYBROOK_SPECS = [
@@ -660,81 +683,94 @@ def run_parity(states: List[GalconSim], only_bots: Optional[set[str]] = None) ->
             all_ok = all_ok and v_ok
             print(f"  [{'PASS' if v_ok else 'FAIL'}] {name:46s} VEX vs Python (4 states):  {v_detail}")
 
-    # 2. MiniZero C++ vs Python AND PyTorch vs VEX parity (latest published GalconZero v0.7.4)
-    mz_bot_id = "minizero_exp_20p_v6_pcr_deep_boot_wafflenn_iter78400"
-    mz_pt = Path(
-        os.environ.get(
-            "MZ_BEST_MODEL_PT",
-            "/home/evan/minizero_runs/exp_20p_v6_pcr_deep_boot_wafflenn/model/weight_iter_78400.pt",
-        )
-    )
-    mz_cfg = SUITE_DIR / mz_bot_id / "cpp" / "exp_20p_v6_pcr_deep_boot_wafflenn.cfg"
+    # 2. MiniZero C++ vs Python AND PyTorch vs VEX parity (GalconZero 1.0.0, 0.8.0-waffle, v0.7.4)
     mz_tools = Path("/home/evan/MiniZero/tools")
     mz_build = Path("/home/evan/MiniZero/build/galcon")
-    if (not only_bots or mz_bot_id in only_bots) and mz_pt.is_file() and mz_cfg.is_file() and (mz_build / "minizero_galcon").is_file() and mz_tools.is_dir():
-        try:
-            for p_add in (str(mz_tools), str(mz_build)):
-                if p_add not in sys.path:
-                    sys.path.insert(0, p_add)
-            import eval_galcon_bots as egb
-            from galcon_bot_arena.g3_bridge.mcts_player import MiniZeroEntityMCTSPlayer
+    for mz_bot_id, mz_pt, mz_cfg, use_suite_vex in MINIZERO_SPECS:
+        if only_bots and mz_bot_id not in only_bots:
+            continue
+        if mz_pt.is_file() and mz_cfg.is_file() and (mz_build / "minizero_galcon").is_file() and mz_tools.is_dir():
+            try:
+                for p_add in (str(mz_tools), str(mz_build)):
+                    if p_add not in sys.path:
+                        sys.path.insert(0, p_add)
+                import eval_galcon_bots as egb
+                from galcon_bot_arena.g3_bridge.mcts_player import MiniZeroEntityMCTSPlayer
 
-            assert egb.mz_py.load_config_file(str(mz_cfg))
-            env = egb.mz_py.Environment()
-            spec = egb.ArenaSimSpec.from_cfg(mz_cfg)
-            cpp_con = egb.MiniZeroConsolePlayer(mz_pt, mz_cfg, simulations=1, gpu_id=-1)
-            py_ent = MiniZeroEntityMCTSPlayer(mz_pt, simulations=0, device="cpu")
-            env.reset_seed(42)
-            cpp_con.reset_seed(42)
-            mz_matches = 0
-            mz_steps = 10
-            for _ in range(mz_steps):
-                sim_snap = egb._build_arena_sim(env, sim_spec=spec)
-                tok_con = cpp_con.reg_genmove_token(1)
-                orders_py = py_ent.act(sim_snap, 1)
-                # Canonicalize C++ MS token vs Python Order list
-                if tok_con.upper() == "PASS":
-                    py_ok = len(orders_py) == 0
-                else:
-                    parts = tok_con[2:].split("_")
-                    t_slot, pct_i, pm_hex, fm_hex = int(parts[0]), int(parts[1]), int(parts[2], 16), int(parts[3], 16)
-                    pids_sorted = sorted(sim_snap.planets.keys())
-                    dst_id = pids_sorted[t_slot]
-                    send_srcs = {o.src_id for o in orders_py if isinstance(o, SendOrder) and o.dst_id == dst_id and o.percent == pct_i}
-                    exp_srcs = {pids_sorted[i] for i in range(len(pids_sorted)) if (pm_hex & (1 << i))}
-                    n_redirs = sum(1 for o in orders_py if isinstance(o, RedirOrder) and o.dst_id == dst_id)
-                    exp_redirs = bin(fm_hex).count("1")
-                    py_ok = (send_srcs == exp_srcs) and (n_redirs == exp_redirs)
-                if py_ok:
-                    mz_matches += 1
-                p1_toks = [] if tok_con.upper() == "PASS" else [tok_con]
-                cpp_con.step_simultaneous(p1_toks, [])
-                env.step_simultaneous(p1_toks, [])
-            cpp_con.close()
-            ok_mz_cpp = mz_matches == mz_steps
-            all_ok = all_ok and ok_mz_cpp
-            print(
-                f"  [{'PASS' if ok_mz_cpp else 'FAIL'}] {mz_bot_id:46s} "
-                f"C++ vs Python ({mz_steps} ticks): exact_matches={mz_matches}/{mz_steps}"
-            )
-        except Exception as exc:
-            print(f"  [SKIP] {mz_bot_id:46s} C++ vs Python ({exc})")
-    if (not only_bots or mz_bot_id in only_bots) and vexigo is not None:
-        # Run mznet_test.vex inside g3_mod/mznet (where vex.mod lives)
-        mz_vex_dir = REPO_ROOT / "g3_mod" / "mznet"
-        cmd = [str(vexigo), "test", str(mz_vex_dir)]
-        if str(vexigo).startswith("/mnt/c/"):
-            win_path = "C:\\" + str(mz_vex_dir)[len("/mnt/c/"):].replace("/", "\\")
-            cmd = [str(vexigo), "test", win_path]
-        proc = subprocess.run(cmd, capture_output=True, text=True)
-        ok = proc.returncode == 0
-        all_ok = all_ok and ok
-        status = "PASS" if ok else "FAIL"
-        summary_line = [ln for ln in (proc.stdout + "\n" + proc.stderr).splitlines() if "PASS:" in ln or "parity" in ln]
-        tail = summary_line[-1] if summary_line else f"rc={proc.returncode}"
-        print(f"  [{status}] {mz_bot_id:46s} PyTorch vs VEX (mznet_test.vex): {tail}")
-    elif (not only_bots or mz_bot_id in only_bots) and vexigo is None:
-        print("  [SKIP] vexigo not found; skipping VEX test execution.")
+                assert egb.mz_py.load_config_file(str(mz_cfg))
+                env = egb.mz_py.Environment()
+                spec = egb.ArenaSimSpec.from_cfg(mz_cfg)
+                cpp_con = egb.MiniZeroConsolePlayer(mz_pt, mz_cfg, simulations=1, gpu_id=-1)
+                py_ent = MiniZeroEntityMCTSPlayer(mz_pt, simulations=0, device="cpu")
+                env.reset_seed(42)
+                cpp_con.reset_seed(42)
+                mz_matches = 0
+                mz_steps = 10
+                for _ in range(mz_steps):
+                    sim_snap = egb._build_arena_sim(env, sim_spec=spec)
+                    tok_con = cpp_con.reg_genmove_token(1)
+                    orders_py = py_ent.act(sim_snap, 1)
+                    # Canonicalize C++ MS token vs Python Order list
+                    if tok_con.upper() == "PASS":
+                        py_ok = len(orders_py) == 0
+                    else:
+                        parts = tok_con[2:].split("_")
+                        t_slot, pct_i, pm_hex, fm_hex = int(parts[0]), int(parts[1]), int(parts[2], 16), int(parts[3], 16)
+                        pids_sorted = sorted(sim_snap.planets.keys())
+                        dst_id = pids_sorted[t_slot]
+                        send_srcs = {o.src_id for o in orders_py if isinstance(o, SendOrder) and o.dst_id == dst_id and o.percent == pct_i}
+                        exp_srcs = {pids_sorted[i] for i in range(len(pids_sorted)) if (pm_hex & (1 << i))}
+                        n_redirs = sum(1 for o in orders_py if isinstance(o, RedirOrder) and o.dst_id == dst_id)
+                        exp_redirs = bin(fm_hex).count("1")
+                        py_ok = (send_srcs == exp_srcs) and (n_redirs == exp_redirs)
+                    if py_ok:
+                        mz_matches += 1
+                    p1_toks = [] if tok_con.upper() == "PASS" else [tok_con]
+                    cpp_con.step_simultaneous(p1_toks, [])
+                    env.step_simultaneous(p1_toks, [])
+                cpp_con.close()
+                ok_mz_cpp = mz_matches == mz_steps
+                all_ok = all_ok and ok_mz_cpp
+                print(
+                    f"  [{'PASS' if ok_mz_cpp else 'FAIL'}] {mz_bot_id:46s} "
+                    f"C++ vs Python ({mz_steps} ticks): exact_matches={mz_matches}/{mz_steps}"
+                )
+            except Exception as exc:
+                print(f"  [SKIP] {mz_bot_id:46s} C++ vs Python ({exc})")
+        if vexigo is not None:
+            if use_suite_vex:
+                tmp_base = Path(tempfile.mkdtemp(prefix=f"mz_vex_{mz_bot_id}_"))
+                try:
+                    shutil.copy2(REPO_ROOT / "g3_mod" / "vex.mod", tmp_base / "vex.mod")
+                    shutil.copytree(REPO_ROOT / "g3_mod" / "galcon", tmp_base / "galcon")
+                    pkg_dir = tmp_base / "mznet"
+                    pkg_dir.mkdir(parents=True, exist_ok=True)
+                    for vf in (SUITE_DIR / mz_bot_id / "vex").glob("*.vex"):
+                        shutil.copy2(vf, pkg_dir / vf.name)
+                    if str(vexigo).startswith("/mnt/c/"):
+                        win_base = subprocess.check_output(["wslpath", "-w", str(tmp_base)], text=True).strip()
+                        proc = subprocess.run([str(vexigo), "test", "mznet"], cwd=str(tmp_base), capture_output=True, text=True)
+                        if proc.returncode != 0 and "vex.mod" in (proc.stdout + proc.stderr):
+                            proc = subprocess.run([str(vexigo), "test", win_base + "\\mznet"], capture_output=True, text=True)
+                    else:
+                        proc = subprocess.run([str(vexigo), "test", "mznet"], cwd=str(tmp_base), capture_output=True, text=True)
+                finally:
+                    shutil.rmtree(tmp_base, ignore_errors=True)
+            else:
+                mz_vex_dir = REPO_ROOT / "g3_mod" / "mznet"
+                cmd = [str(vexigo), "test", str(mz_vex_dir)]
+                if str(vexigo).startswith("/mnt/c/"):
+                    win_path = "C:\\" + str(mz_vex_dir)[len("/mnt/c/"):].replace("/", "\\")
+                    cmd = [str(vexigo), "test", win_path]
+                proc = subprocess.run(cmd, capture_output=True, text=True)
+            ok = proc.returncode == 0
+            all_ok = all_ok and ok
+            status = "PASS" if ok else "FAIL"
+            summary_line = [ln for ln in (proc.stdout + "\n" + proc.stderr).splitlines() if "PASS:" in ln or "parity" in ln]
+            tail = summary_line[-1] if summary_line else f"rc={proc.returncode}"
+            print(f"  [{status}] {mz_bot_id:46s} PyTorch vs VEX (mznet_test.vex): {tail}")
+        else:
+            print("  [SKIP] vexigo not found; skipping VEX test execution.")
 
     # 3. Austin Claybrook Gen 8.5, Gen 8.6, & Gen 8.7d (Pure, Search v3, MCTS v4): C++17 vs Python AND VEX vs Python
     for gname, ggen, gmode, vex_pkg in ACLAYBROOK_SPECS:

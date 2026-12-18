@@ -38,14 +38,16 @@ const FA_RELAY_COST_SEC = 0.15
 const FA_TICKS = 48
 const FA_BINS = 24
 
-// Bot thinking modes (selectable per-move via StartMode / ActMode):
-//   - ModePure     (0): 0-sim raw policy (~2 ms/move)
+// Bot thinking modes (selectable per-move via StartMode / StartModelMode / ActMode):
+//   - ModePure     (0): 0-sim raw policy (~2-4 ms/move)
 //   - ModeRerank   (1): 1-tick K=4 value-head reranker + opponent greedy reply (~10 ms/move)
 //   - ModeMcts50ms (2): 14-sim Sampled Gumbel MCTS (S=14, K=4, m=4, c_scale=0.5, <=50 ms/move)
+//   - ModeMcts50   (3): 50-sim Sampled Gumbel MCTS (S=50, K=8, m=8, c_scale=1.0, ~140-200 ms/move)
 const (
 	ModePure     = 0
 	ModeRerank   = 1
 	ModeMcts50ms = 2
+	ModeMcts50   = 3
 )
 
 // 1-tick root value-head reranker settings (used in ModeRerank):
@@ -53,13 +55,23 @@ var RerankK = 4
 var RerankOpp = true
 var RerankPriorW = 0.05
 
-// Calibrated <=50 ms Sampled Gumbel MCTS defaults (used in ModeMcts50ms, matching gz_0.7.4_50ms):
+// Calibrated <=50 ms Sampled Gumbel MCTS defaults (used in ModeMcts50ms):
 var MctsSims = 14
 var MctsK = 4
 var MctsCVisit = 50.0
 var MctsCScale = 0.5
 var MctsGamma = 0.998
 var MctsCPuct = 1.25
+
+// Standard 50-sim Sampled Gumbel MCTS defaults (used in ModeMcts50):
+var Mcts50Sims = 50
+var Mcts50K = 8
+var Mcts50CScale = 1.0
+
+// Active per-move MCTS parameters (set by StartModelMode)
+var mctsRunSims = 14
+var mctsRunK = 4
+var mctsRunCScale = 0.5
 
 // Map extents (half-width / half-height in world units) and time horizon, set by SetMap.
 var HalfW = 240.0
@@ -1821,7 +1833,7 @@ var mctsRetrySim bool
 var mctsSimsDone int
 
 func mctsSigma(q float, maxN int) float {
-	return (MctsCVisit + float(maxN)) * MctsCScale * q
+	return (MctsCVisit + float(maxN)) * mctsRunCScale * q
 }
 
 func mctsQVal(idx int, fallback float) float {
@@ -2089,7 +2101,7 @@ func mctsStartNextSim() bool {
 					mctsNodes[cur].OwnFleetIdx = copyIntSlice(obsOwnFleetIdx, obsFown)
 					mctsCurLeaf = cur
 					rrPhase = 5
-					BeginTopK(MctsK, obsP, obsFown, obsFene, obsPx, obsPy, obsPr, obsPMine, obsPShips, obsPFeat,
+					BeginTopK(mctsRunK, obsP, obsFown, obsFene, obsPx, obsPy, obsPr, obsPMine, obsPShips, obsPFeat,
 						obsFx, obsFy, obsFvx, obsFvy, obsFtgt, obsFFeat)
 					return false
 				}
@@ -2102,7 +2114,7 @@ func mctsStartNextSim() bool {
 					mctsCurOppNode = cur
 					mctsRetrySim = true
 					rrPhase = 6
-					BeginTopK(MctsK, obsP, obsFown, obsFene, obsPx, obsPy, obsPr, obsPMine, obsPShips, obsPFeat,
+					BeginTopK(mctsRunK, obsP, obsFown, obsFene, obsPx, obsPy, obsPr, obsPMine, obsPShips, obsPFeat,
 						obsFx, obsFy, obsFvx, obsFvy, obsFtgt, obsFFeat)
 					return false
 				}
@@ -2129,6 +2141,7 @@ func mctsStartNextSim() bool {
 var moveMe int
 var moveT float
 var moveMode int
+var moveModel int
 var moving bool
 var Applied int
 
@@ -2152,7 +2165,13 @@ var rootOppFleetIdx []int
 
 func Busy() bool       { return moving }
 func ActiveMode() int  { return moveMode }
-func Cancel()          { moving = false; rrPhase = 0 }
+func Cancel() {
+	moving = false
+	rrPhase = 0
+	mctsNodes = []mctsNode{}
+	mctsActive = []int{}
+	mctsCurPath = []int{}
+}
 
 func unloadBot() {
 	mctsNodes = []mctsNode{}
@@ -2205,11 +2224,18 @@ func copyIntSlice(src []int, n int) []int {
 }
 
 func Start(me int, t float) bool {
-	return StartMode(me, t, ModeRerank)
+	return StartModelMode(me, t, Model100, ModeRerank)
 }
 
 func StartMode(me int, t float, mode int) bool {
-	if !ready || moving {
+	return StartModelMode(me, t, Model100, mode)
+}
+
+func StartModelMode(me int, t float, modelSlot int, mode int) bool {
+	if !ReadyModel(modelSlot) || moving {
+		return false
+	}
+	if !UseModel(modelSlot) {
 		return false
 	}
 	owns := false
@@ -2226,19 +2252,32 @@ func StartMode(me int, t float, mode int) bool {
 	if obsP == 0 {
 		return false
 	}
-	moveMe, moveT, moveMode, moving = me, t, mode, true
+	moveMe, moveT, moveMode, moveModel, moving = me, t, mode, modelSlot, true
 	rootOwnFleetN = copyIntSlice(obsOwnFleetN, obsFown)
 	rootMyFleetIdx = copyIntSlice(obsOwnFleetIdx, obsFown)
 	rrHasOpp = false
 
-	if mode == ModeMcts50ms && MctsSims > 0 && VALH > 0 && MS == 1 {
-		mctsNodes = []mctsNode{{Player: 1, IsHalfPly: false}}
-		mctsSimsDone = 0
-		mctsRetrySim = false
-		rrPhase = 4
-		BeginTopK(MctsK, obsP, obsFown, obsFene, obsPx, obsPy, obsPr, obsPMine, obsPShips, obsPFeat,
-			obsFx, obsFy, obsFvx, obsFvy, obsFtgt, obsFFeat)
-	} else if mode == ModeRerank && RerankK > 1 && VALH > 0 && MS == 1 {
+	if (mode == ModeMcts50ms || mode == ModeMcts50) && VALH > 0 && MS == 1 {
+		if mode == ModeMcts50 {
+			mctsRunSims = Mcts50Sims
+			mctsRunK = Mcts50K
+			mctsRunCScale = Mcts50CScale
+		} else {
+			mctsRunSims = MctsSims
+			mctsRunK = MctsK
+			mctsRunCScale = MctsCScale
+		}
+		if mctsRunSims > 0 {
+			mctsNodes = []mctsNode{{Player: 1, IsHalfPly: false}}
+			mctsSimsDone = 0
+			mctsRetrySim = false
+			rrPhase = 4
+			BeginTopK(mctsRunK, obsP, obsFown, obsFene, obsPx, obsPy, obsPr, obsPMine, obsPShips, obsPFeat,
+				obsFx, obsFy, obsFvx, obsFvy, obsFtgt, obsFFeat)
+			return true
+		}
+	}
+	if mode == ModeRerank && RerankK > 1 && VALH > 0 && MS == 1 {
 		rrPhase = 1
 		BeginTopK(RerankK, obsP, obsFown, obsFene, obsPx, obsPy, obsPr, obsPMine, obsPShips, obsPFeat,
 			obsFx, obsFy, obsFvx, obsFvy, obsFtgt, obsFFeat)
@@ -2317,14 +2356,14 @@ func finishPhase() bool {
 			p2 *= 2
 		}
 		mctsPhase = 0
-		mctsSimsLeft = MctsSims
+		mctsSimsLeft = mctsRunSims
 		mctsSetupPhase()
 		encodeBoard(2, moveT, snapP, snapPOwn, snapPShips, snapF,
 			snapFID, snapFOwn, snapFTgt, snapFX, snapFY, snapFR, snapFShips)
 		mctsCurOppNode = 0
 		mctsRetrySim = false
 		rrPhase = 6
-		BeginTopK(MctsK, obsP, obsFown, obsFene, obsPx, obsPy, obsPr, obsPMine, obsPShips, obsPFeat,
+		BeginTopK(mctsRunK, obsP, obsFown, obsFene, obsPx, obsPy, obsPr, obsPMine, obsPShips, obsPFeat,
 			obsFx, obsFy, obsFvx, obsFvy, obsFtgt, obsFFeat)
 		return false
 	}
@@ -2392,6 +2431,9 @@ func Advance(budget int) bool {
 	if !moving {
 		return false
 	}
+	if activeModel != moveModel {
+		UseModel(moveModel)
+	}
 	used := 0
 	for {
 		c := StageCost(fStage)
@@ -2409,11 +2451,15 @@ func Advance(budget int) bool {
 }
 
 func Act(me int, t float) int {
-	return ActMode(me, t, ModeRerank)
+	return ActModelMode(me, t, Model100, ModeRerank)
 }
 
 func ActMode(me int, t float, mode int) int {
-	if !StartMode(me, t, mode) {
+	return ActModelMode(me, t, Model100, mode)
+}
+
+func ActModelMode(me int, t float, modelSlot int, mode int) int {
+	if !StartModelMode(me, t, modelSlot, mode) {
 		return 0
 	}
 	for !Advance(1 << 30) {

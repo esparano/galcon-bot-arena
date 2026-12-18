@@ -8,6 +8,8 @@ from pathlib import Path
 SUITE_DIR = Path(__file__).resolve().parent.parent / "bot_suite"
 
 EXPECTED_BOTS = [
+    "galconzero_1.0.0",
+    "galconzero_0.8.0_waffle",
     "minizero_exp_20p_v6_pcr_deep_boot_wafflenn_iter78400",
     "minizero_exp_20p_ms_explore_v2_pct_iter346500",
     "wafflenn_im5_ctl",
@@ -74,6 +76,21 @@ def test_bot_suite_wafflenn_all_languages() -> None:
 
 
 def test_bot_suite_minizero_all_languages() -> None:
+    for folder, cfg_name in (
+        ("galconzero_1.0.0", "galcon_20p_katago_rr_expand_rb.cfg"),
+        ("galconzero_0.8.0_waffle", "galcon_20p_boot_wafflenn_katago_rr_expand_rb.cfg"),
+    ):
+        bdir = SUITE_DIR / folder
+        assert (bdir / "cpp" / cfg_name).is_file()
+        assert (bdir / "python" / "bot.py").is_file()
+        for fn in ("mznet.vex", "mzbot.vex", "mzw.vex", "mzw_080w_stubs.vex", "mznet_test.vex", "mzbot_test.vex"):
+            assert (bdir / "vex" / fn).is_file(), f"Missing {folder}/vex/{fn}"
+        spec = importlib.util.spec_from_file_location(f"suite_{folder}", bdir / "python" / "bot.py")
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        assert mod.BOT_ID == folder
+
     mz_v74 = SUITE_DIR / "minizero_exp_20p_v6_pcr_deep_boot_wafflenn_iter78400"
     assert (mz_v74 / "cpp" / "exp_20p_v6_pcr_deep_boot_wafflenn.cfg").is_file()
     assert (mz_v74 / "python" / "bot.py").is_file()

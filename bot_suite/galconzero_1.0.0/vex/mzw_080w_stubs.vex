@@ -1,0 +1,12 @@
+package mznet
+
+// Stub for single-model standalone bot_suite package (secondary model slot disabled).
+const HAS_080W = false
+const MODEL_LABEL_080W = ""
+const MS_FLEET_BIAS_080W = 0.0
+
+var WSC_P_080W = ""
+var WP_080W = ""
+var WB_080W = []float{}
+var WLN_080W = []float{}
+var WSLOPE_080W = []float{}
