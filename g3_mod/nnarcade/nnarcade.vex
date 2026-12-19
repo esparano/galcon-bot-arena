@@ -1454,7 +1454,7 @@ func LimitSecs() float {
 func pauseGrid() grid.Grid {
 	m := grid.Grid{
 		Name: "pause", Effect: "zoomRow", Fade: true,
-		Quit: "\\menu", QuitResume: "\\resume", QuitKind: "back", QuitLabel: "MENU",
+		Quit: "\\menu", QuitResume: "\\resume", QuitKind: "back", QuitLabel: "MENU", NoBottomQuit: true,
 	}
 	seedVal := ""
 	if R.SeedSet {
@@ -1518,9 +1518,6 @@ func pauseGrid() grid.Grid {
 		menu.Items = append(menu.Items, grid.MenuButton(grid.SurrenderAction(), y))
 		y++
 	}
-	menu.Items = append(menu.Items, grid.MenuButton(
-		grid.ActionItem{Label: "menu", Icon: "list", Value: "\\menu", Color: grid.MenuChoiceColor}, y,
-	))
 	m.Body = menu
 	return m
 }
@@ -2751,7 +2748,7 @@ func tickReplay() {
 func replayPauseGrid() grid.Grid {
 	m := grid.Grid{
 		Name: "pause", Effect: "zoomRow", Fade: true,
-		Quit: "\\replays", QuitResume: "\\resume", QuitKind: "back", QuitLabel: "REPLAYS",
+		Quit: "\\replays", QuitResume: "\\resume", QuitKind: "back", QuitLabel: "REPLAYS", NoBottomQuit: true,
 	}
 	menu := grid.Table{RowGap: grid.MenuGap}
 	y := 0
@@ -2763,10 +2760,6 @@ func replayPauseGrid() grid.Grid {
 	y++
 	menu.Items = append(menu.Items, grid.MenuButton(
 		grid.ActionItem{Label: "restart replay", Icon: "replay", Value: "\\replay-restart", Color: grid.MenuChoiceColor}, y,
-	))
-	y++
-	menu.Items = append(menu.Items, grid.MenuButton(
-		grid.ActionItem{Label: "back to replays", Icon: "list", Value: "\\replays", Color: grid.MenuChoiceColor}, y,
 	))
 	m.Body = menu
 	return m
@@ -2792,7 +2785,7 @@ func ReplayResultsGrid() grid.Grid {
 	}
 	m := grid.Grid{
 		Name: "results", Title: title, Effect: "zoomRow",
-		Quit: "/replays", QuitKind: "back", QuitLabel: "REPLAYS",
+		Quit: "/replays", QuitKind: "back", QuitLabel: "REPLAYS", NoBottomQuit: true,
 	}
 	btns := grid.Table{
 		Layout: grid.Split, RowGap: grid.SectionGap,
