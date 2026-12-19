@@ -572,6 +572,7 @@ type Room struct {
 	// each side's bot (when the bot exposes a value head, e.g. GZ / Hydra / Bridge).
 	BotValBlue, BotValRed float
 	HasValBlue, HasValRed bool
+	LastCaption           string
 	// LastRecSaved is the saved_replays row ID if the current/last match was
 	// explicitly saved via SAVE REPLAY (0 = not yet saved).
 	LastRecSaved  int
@@ -1777,6 +1778,7 @@ func startGalcon() {
 	R.SurrenderCheckT, R.SurrenderBlueT, R.SurrenderRedT = 0, 0, 0
 	R.BotValBlue, R.BotValRed = 0, 0
 	R.HasValBlue, R.HasValRed = false, false
+	R.LastCaption = ""
 	R.LastRecSaved, R.PauseRecSaved = 0, 0
 	nn.Cancel()
 	nn.NewMatch()
@@ -1875,6 +1877,7 @@ func startGalcon() {
 	BluePlayer = classic.NewPlayer(classicKind(R.Blue), Player)
 	RedPlayer = classic.NewPlayer(classicKind(R.Red), Bot)
 	send(galcon.Message{Action: "/reset"})
+	send(galcon.Message{Action: "/caption", Value: ""})
 	send(galcon.Message{Action: "/state", Value: "play"})
 	send(galcon.Message{Action: "/simspeed", Value: str(R.Speed)})
 }
@@ -2413,6 +2416,7 @@ func tickGalcon() {
 			}
 		}
 		if R.Ending == 0 {
+			updateValueCaption()
 			checkBotSurrender(elapsed)
 			recTick(elapsed)
 		}
@@ -2435,6 +2439,8 @@ func tickGalcon() {
 		return
 	}
 	R.State = StateResults
+	R.LastCaption = ""
+	send(galcon.Message{Action: "/caption", Value: ""})
 	send(galcon.Message{Action: "/state", Value: "_"})
 	won := R.Won
 	took := R.Ending - 2 - R.Start
@@ -2603,6 +2609,7 @@ func startReplay(id int) {
 		R.ReplayPlanetID[i] = galcon.Insert(o)
 	}
 	send(galcon.Message{Action: "/reset"})
+	send(galcon.Message{Action: "/caption", Value: ""})
 	send(galcon.Message{Action: "/state", Value: "play"})
 	send(galcon.Message{Action: "/simspeed", Value: str(R.ReplaySpeed)})
 	send(galcon.Message{Action: "/caption", Value: replayCaption()})
@@ -2813,6 +2820,58 @@ func ReplayResultsGrid() grid.Grid {
 		{Type: grid.TableRef, Name: "replay-res-btns"},
 	})
 	return m
+}
+
+// FormatSigned2 formats v in [-1, +1] with sign and 2 decimal places (e.g. "+0.42", "-0.97").
+func FormatSigned2(v float) string {
+	sign := "+"
+	a := v
+	if a < 0 {
+		sign = "-"
+		a = -a
+	}
+	h := int(floor(a*100 + 0.5))
+	frac := str(h % 100)
+	if len(frac) == 1 {
+		frac = "0" + frac
+	}
+	return sign + str(int(h/100)) + "." + frac
+}
+
+// formatBotVal formats a bot's value estimate in [-1, +1] as "+0.42 (71%)".
+func formatBotVal(v float) string {
+	c := clamp(v, -1.0, 1.0)
+	pct := int(floor((c+1.0)*50.0 + 0.5))
+	return FormatSigned2(c) + " (" + str(pct) + "%)"
+}
+
+// valueCaption builds the live HUD caption showing bot value head estimates
+// during play, or "" if no seated bot exposes a value head.
+func valueCaption() string {
+	if R.Watch {
+		if R.HasValBlue && R.HasValRed {
+			return "BLUE " + SideLabel(R.Blue) + ": " + formatBotVal(R.BotValBlue) + "   |   RED " + SideLabel(R.Red) + ": " + formatBotVal(R.BotValRed)
+		}
+		if R.HasValBlue {
+			return "BLUE " + SideLabel(R.Blue) + " EVAL: " + formatBotVal(R.BotValBlue)
+		}
+		if R.HasValRed {
+			return "RED " + SideLabel(R.Red) + " EVAL: " + formatBotVal(R.BotValRed)
+		}
+		return ""
+	}
+	if R.HasValRed {
+		return SideLabel(R.Red) + " EVAL: " + formatBotVal(R.BotValRed)
+	}
+	return ""
+}
+
+func updateValueCaption() {
+	cap := valueCaption()
+	if cap != R.LastCaption {
+		R.LastCaption = cap
+		send(galcon.Message{Action: "/caption", Value: cap})
+	}
 }
 
 // SurrenderValThreshold is the bot value-head resignation threshold in [-1, +1]

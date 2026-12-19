@@ -774,6 +774,9 @@ func testBotSurrenderRedAndBlue() {
 	tickGalcon()
 	R.HasValRed = true
 	R.BotValRed = -0.95
+	if valueCaption() != "GZ 1.0 PURE EVAL: -0.95 (3%)" {
+		panic("unexpected valueCaption: " + valueCaption())
+	}
 	for i := 0; i < 8; i++ {
 		R.T += 0.5
 		tickGalcon()
