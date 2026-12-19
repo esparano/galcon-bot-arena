@@ -22,6 +22,7 @@ func initTestRoom() {
 	R.HomeShips, R.RedHome = 100, 100
 	R.BlueAPM, R.RedAPM = 240, 240
 	R.SpacingPct, R.SizePct, R.WidePct = 100, 100, 100
+	R.BotSurrender = true
 	R.Tab = TabPlayers
 	R.ArenaBot = "waffleopt"
 	R.Classic = false
@@ -588,4 +589,243 @@ func testHydraVsGz100Live() {
 		panic("expected You vs Hydra Pure full-speed mode to launch fleets")
 	}
 	println("nnarcade You vs Hydra Pure full-speed OK: fleets=", countFleets())
+}
+
+func setupHopelessBoard(loser, winner galcon.ID) {
+	// Give winner almost all planets with large ships and loser 1 tiny planet
+	givenLoser := false
+	for id, o := range galcon.Items {
+		if o.Type != galcon.TypePlanet {
+			continue
+		}
+		if !givenLoser {
+			o.Owner = loser
+			o.Production = 20
+			o.Ships = 10
+			givenLoser = true
+		} else {
+			o.Owner = winner
+			o.Production = 80
+			o.Ships = 50
+		}
+		galcon.Items[id] = o
+	}
+	removeFleets(loser)
+	removeFleets(winner)
+}
+
+func testBotSurrenderRedAndBlue() {
+	// 1. Red bot surrenders after 3s continuous hopeless state
+	initTestRoom()
+	R.Blue = SideYou
+	R.Red = SideWaffle
+	R.Countdown = 0
+	R.BotSurrender = true
+	R.NextSeed, R.HasNextSeed = 9001, true
+	startGalcon()
+	R.T = R.Start + 21.0
+	tickGalcon()
+	setupHopelessBoard(Bot, Player)
+	// First 2 seconds: should NOT have surrendered yet
+	for i := 0; i < 4; i++ {
+		R.T += 0.5
+		tickGalcon()
+	}
+	if R.Surrendered != 0 || R.Ending != 0 {
+		panic("red bot should not surrender before 3s hold")
+	}
+	// Advance past 3s hold
+	for i := 0; i < 4; i++ {
+		R.T += 0.5
+		tickGalcon()
+	}
+	if R.Surrendered != 2 || Alive(Bot) || R.Ending == 0 || !R.Won {
+		panic("expected red bot to surrender (Surrendered=2, !Alive(Bot), Won=true)")
+	}
+	// Advance past R.Ending to Results screen and check surrender note
+	R.T = R.Ending + 0.1
+	tickGalcon()
+	if R.State != StateResults {
+		panic("expected StateResults after red surrender")
+	}
+	if index(R.LastResultBest, "SURRENDERED") < 0 {
+		panic("expected SURRENDERED in results note, got: " + R.LastResultBest)
+	}
+
+	// 2. When BotSurrender is false, red bot never surrenders
+	initTestRoom()
+	R.Blue = SideYou
+	R.Red = SideWaffle
+	R.Countdown = 0
+	R.BotSurrender = false
+	R.NextSeed, R.HasNextSeed = 9002, true
+	startGalcon()
+	R.T = R.Start + 21.0
+	tickGalcon()
+	setupHopelessBoard(Bot, Player)
+	for i := 0; i < 10; i++ {
+		R.T += 0.5
+		tickGalcon()
+	}
+	if R.Surrendered != 0 || R.Ending != 0 {
+		panic("red bot should NOT surrender when BotSurrender=false")
+	}
+
+	// 3. Human (Blue=SideYou) never auto-surrenders even when hopeless
+	initTestRoom()
+	R.Blue = SideYou
+	R.Red = SideWaffle
+	R.Countdown = 0
+	R.BotSurrender = true
+	R.NextSeed, R.HasNextSeed = 9003, true
+	startGalcon()
+	R.T = R.Start + 21.0
+	tickGalcon()
+	setupHopelessBoard(Player, Bot)
+	for i := 0; i < 10; i++ {
+		R.T += 0.5
+		tickGalcon()
+	}
+	if R.Surrendered != 0 {
+		panic("human player should never auto-surrender")
+	}
+
+	// 4. Watch mode (bot vs bot): Blue bot surrenders when hopeless
+	initTestRoom()
+	R.Blue = SideWaffle
+	R.Red = SideSparky
+	R.Countdown = 0
+	R.BotSurrender = true
+	R.NextSeed, R.HasNextSeed = 9004, true
+	startGalcon()
+	R.T = R.Start + 21.0
+	tickGalcon()
+	setupHopelessBoard(Player, Bot)
+	for i := 0; i < 10; i++ {
+		R.T += 0.5
+		tickGalcon()
+	}
+	if R.Surrendered != 1 || Alive(Player) || R.Ending == 0 || R.Won {
+		panic("expected blue bot to surrender in Watch mode (Surrendered=1, Won=false)")
+	}
+
+	// 5. Menu toggle presence and form parsing
+	initTestRoom()
+	R.Tab = TabPlayers
+	mg := MenuGrid(0)
+	foundToggle := false
+	for _, c := range collectChoices(mg) {
+		if c.Type == grid.Toggle && c.Name == "botsurrender" {
+			foundToggle = true
+		}
+	}
+	if !foundToggle {
+		panic("MenuGrid(players) missing botsurrender toggle")
+	}
+	readOptions("limit=3&botsurrender=1")
+	if !R.BotSurrender {
+		panic("expected BotSurrender=true when botsurrender=1")
+	}
+	readOptions("limit=3")
+	if R.BotSurrender {
+		panic("expected BotSurrender=false when botsurrender omitted with limit present")
+	}
+	println("nnarcade bot surrender tests OK")
+}
+
+func testSaveReplayHumanAndWatch() {
+	// 1. Human vs Bot match -> results screen SAVE REPLAY persists to saved_replays
+	initTestRoom()
+	R.Blue = SideYou
+	R.Red = SideWaffle
+	R.Name = "Evan"
+	R.Countdown = 0
+	R.BotSurrender = true
+	R.NextSeed, R.HasNextSeed = 7777, true
+	startGalcon()
+	R.T = R.Start + 0.5
+	tickGalcon()
+	if !HasRecording() || Rec.Seed != 7777 || Rec.BlueName != "Evan" {
+		panic("expected active recording with seed=7777 and BlueName=Evan")
+	}
+	// Trigger human surrender so match finishes cleanly
+	Handle(galcon.Message{Action: "/surrender"})
+	R.T += 0.1
+	tickGalcon()
+	R.T = R.Ending + 0.1
+	tickGalcon()
+	if R.State != StateResults || Rec.Surrendered != "blue" {
+		panic("expected StateResults and Rec.Surrendered=blue")
+	}
+	rgBefore := GalconResultsGrid(R.LastResultTitle, R.LastResultBody, R.LastResultBest, R.LastSeed)
+	foundSaveBtn := false
+	for _, c := range collectChoices(rgBefore) {
+		if c.Type == grid.Button && c.Value == "/savereplay" && !c.Disabled {
+			foundSaveBtn = true
+		}
+	}
+	if !foundSaveBtn {
+		panic("GalconResultsGrid missing active /savereplay button")
+	}
+	beforeCount := SavedReplayCount()
+	Handle(galcon.Message{Action: "/savereplay"})
+	if R.LastRecSaved <= 0 || SavedReplayCount() != beforeCount+1 {
+		panic("expected /savereplay on results to persist replay and increment count")
+	}
+	rgAfter := GalconResultsGrid(R.LastResultTitle, R.LastResultBody, R.LastResultBest, R.LastSeed)
+	foundDisabled := false
+	for _, c := range collectChoices(rgAfter) {
+		if c.Type == grid.Button && c.Value == "/savereplay" && c.Disabled {
+			foundDisabled = true
+		}
+	}
+	if !foundDisabled {
+		panic("GalconResultsGrid should disable /savereplay after saving")
+	}
+
+	// Clean up test rows from saved_replays so running tests does not pollute local.sqlite
+	id1 := R.LastRecSaved
+	// 2. Watch (Bot vs Bot) match -> mid-match pause SAVE REPLAY works
+	initTestRoom()
+	R.Blue = SideWaffle
+	R.Red = SideSparky
+	R.Countdown = 0
+	R.NextSeed, R.HasNextSeed = 8888, true
+	startGalcon()
+	R.T = R.Start + 0.5
+	tickGalcon()
+	if !R.Watch || !HasRecording() || !Rec.Watch {
+		panic("expected Watch match to record in memory")
+	}
+	Handle(galcon.Message{Action: "/pause"})
+	pgBefore := pauseGrid()
+	foundPauseSave := false
+	for _, c := range collectChoices(pgBefore) {
+		if c.Type == grid.Button && c.Value == "\\savereplay" && !c.Disabled {
+			foundPauseSave = true
+		}
+	}
+	if !foundPauseSave {
+		panic("pauseGrid missing active \\savereplay button")
+	}
+	beforeWatchCount := SavedReplayCount()
+	Handle(galcon.Message{Action: "/savereplay"})
+	id2 := R.PauseRecSaved
+	if id2 <= 0 || SavedReplayCount() != beforeWatchCount+1 {
+		panic("expected mid-match /savereplay to save Watch replay")
+	}
+	// Resuming clears PauseRecSaved so user can save again later
+	Handle(galcon.Message{Action: "/resume"})
+	if R.PauseRecSaved != 0 {
+		panic("expected /resume to clear PauseRecSaved")
+	}
+	_, derr := exec(`DELETE FROM saved_replays WHERE id IN (?, ?)`, id1, id2)
+	if !isempty(derr) {
+		panic("cleanup saved_replays failed")
+	}
+	_, derr2 := exec(`DELETE FROM nn_recordings WHERE data LIKE '%"seed":7777%'`)
+	if !isempty(derr2) {
+		panic("cleanup nn_recordings failed")
+	}
+	println("nnarcade save replay tests OK")
 }

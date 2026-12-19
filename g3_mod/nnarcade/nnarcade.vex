@@ -555,6 +555,25 @@ type Room struct {
 	// ShowShips shows the net's planet ship counts to the player (as the net
 	// always sees the player's); watching shows both sides' regardless.
 	ShowShips bool
+	// BotSurrender allows bots to surrender once a match is clearly lost.
+	BotSurrender bool
+	// Surrendered records who surrendered in the current/last match:
+	// 0 = none, 1 = blue, 2 = red.
+	Surrendered int
+	// SurrenderCheckT is the last elapsed time checked by checkBotSurrender;
+	// SurrenderBlueT / SurrenderRedT track continuous hopeless duration (s).
+	SurrenderCheckT float
+	SurrenderBlueT  float
+	SurrenderRedT   float
+	// LastRecSaved is the saved_replays row ID if the current/last match was
+	// explicitly saved via SAVE REPLAY (0 = not yet saved).
+	LastRecSaved  int
+	PauseRecSaved int
+	// Cached results-screen text so SAVE REPLAY can re-render the screen with
+	// confirmation without losing title/body/note.
+	LastResultTitle string
+	LastResultBody  string
+	LastResultBest  string
 	// Draw and TimedOut describe how the last match ended.
 	Draw, TimedOut bool
 	// ProdP and ProdB are the production totals when a match timed out.
@@ -650,6 +669,7 @@ func Handle(msg galcon.Message) {
 			R.RedHome = 100
 			R.BlueAPM, R.RedAPM = 240, 240
 			R.SpacingPct, R.SizePct, R.WidePct = 100, 100, 100
+			R.BotSurrender = true
 			R.Tab = TabPlayers
 			R.ArenaBot = "waffleopt"
 		}
@@ -769,9 +789,27 @@ func Handle(msg galcon.Message) {
 			// land and take a planet back: you are out on the next tick (no
 			// planets and no fleets, tickGalcon), and the match ends as any lost
 			// match does, with its results screen and its recording
+			R.Surrendered = 1
 			giveAll(Player, Bot)
 			giveAll(HoldPlayer, Bot)
 			removeFleets(Player)
+		}
+	case "/savereplay":
+		if R.State == StateResults && HasRecording() {
+			if R.LastRecSaved == 0 {
+				R.LastRecSaved = SaveReplay(Rec.Seconds, true)
+			}
+			send(galcon.Message{Action: "/grid", Value: jsonenc(GalconResultsGrid(R.LastResultTitle, R.LastResultBody, R.LastResultBest, R.LastSeed))})
+		} else if R.State == StateGalcon && HasRecording() {
+			elapsed := max(0, R.T-R.Start)
+			id := SaveReplay(elapsed, R.Ending > 0)
+			if id > 0 {
+				R.LastRecSaved = id
+				R.PauseRecSaved = id
+			}
+			if R.Paused {
+				send(galcon.Message{Action: "/grid", Value: jsonenc(pauseGrid())})
+			}
 		}
 	case "/menu":
 		showMenu()
@@ -842,8 +880,9 @@ const (
 	HomeTip      = "The ships this side's home planet starts with. Unequal homes are a handicap. Frenzy has no homes."
 	LimitTip     = "The time limit in minutes. At 0:00 the side with more production wins. 0 = no limit: play until one side is out."
 	CountdownTip = "Seconds the map shows before the clock starts."
-	FrenzyTip    = "No neutrals and no homes: every planet starts owned, half each."
-	ShipsTip     = "Shows the ship counts on red's planets. Watching always shows both sides' counts."
+	FrenzyTip       = "No neutrals and no homes: every planet starts owned, half each."
+	ShipsTip        = "Shows the ship counts on red's planets. Watching always shows both sides' counts."
+	BotSurrenderTip = "Allows bots to surrender once a match is clearly lost."
 	SymTip       = "On: the mirrored maps the nets trained on. Off: Galcon 2's classic maps."
 	CostProdTip  = "Scales each neutral's cost by its production, so big planets cost more."
 	ShapeTip     = "Percent of the training maps: 100 is as trained."
@@ -911,6 +950,9 @@ func playersTab(m *grid.Grid, bestTime float) {
 	}
 	if bestTime > 0 {
 		notes = append(notes, menuNote("BEST WIN AGAINST WAFFLENN CE1B: "+FormatSeconds(bestTime)))
+	}
+	if nSaved := SavedReplayCount(); nSaved > 0 {
+		notes = append(notes, menuNote("SAVED REPLAYS: "+str(nSaved)+" (RUN g3_mod/export_replays.ps1 TO EXPORT 20HZ HTML)"))
 	}
 	if len(notes) > 0 {
 		for i := range notes {
@@ -1035,6 +1077,7 @@ func gamePanels(m *grid.Grid) {
 	grid.AddTable(m, "clock", grid.Table{ExpandX: true, Pad: grid.PanelPad, RowGap: grid.StackGap, Items: clock})
 	boxes := toggleCell("FRENZY", "frenzy", R.Frenzy, 0, MenuAccent, FrenzyTip)
 	boxes = append(boxes, toggleCell("SHOW ENEMY SHIPS", "ships", R.ShowShips, 2, MenuAccent, ShipsTip)...)
+	boxes = append(boxes, toggleCell("BOT SURRENDER", "botsurrender", R.BotSurrender, 4, MenuAccent, BotSurrenderTip)...)
 	grid.AddTable(m, "boxes", grid.Table{Items: boxes})
 	rules := sliderRow("COUNTDOWN", "countdown", R.Countdown, 0, 5, 1, 0, MenuAccent, CountdownTip)
 	rules = append(rules, grid.Choice{Type: grid.TableRef, Name: "boxes", Y: 1, Cols: 2, CellAlign: -1})
@@ -1203,6 +1246,7 @@ func readOptions(form string) {
 	if f["limit"] != "" {
 		R.Frenzy = f["frenzy"] != ""
 		R.ShowShips = f["ships"] != ""
+		R.BotSurrender = f["botsurrender"] != ""
 		if ab := trimSpaces(f["arenabot"]); len(ab) > 0 {
 			R.ArenaBot = ab
 		}
@@ -1299,6 +1343,20 @@ func pauseGrid() grid.Grid {
 		grid.ActionItem{Label: "new seed", Icon: "play", Value: "\\newseed", Color: grid.MenuChoiceColor}, y,
 	))
 	y++
+	if HasRecording() {
+		saveLbl := "save replay"
+		saveColor := grid.MenuChoiceColor
+		saveDisabled := false
+		if R.PauseRecSaved > 0 {
+			saveLbl = "saved replay #" + str(R.PauseRecSaved)
+			saveColor = grid.MutedColor
+			saveDisabled = true
+		}
+		menu.Items = append(menu.Items, grid.MenuButton(
+			grid.ActionItem{Label: saveLbl, Icon: "star", Value: "\\savereplay", Color: saveColor, Disabled: saveDisabled}, y,
+		))
+		y++
+	}
 	if !R.Watch {
 		taken := R.TakeOver > 0
 		color := grid.MenuChoiceColor
@@ -1377,12 +1435,28 @@ func GalconResultsGrid(title, body, best string, seed int) grid.Grid {
 		},
 	}
 	grid.AddTable(&m, "results-btns", btns)
-	menuPage(&m, []grid.Choice{
+	rows := []grid.Choice{
 		{Type: grid.Label, Body: body, Size: 48},
 		Caption(best, 0),
 		{Type: grid.TableRef, Name: "results-seed", MinWidth: grid.MenuButtonWidth},
 		{Type: grid.TableRef, Name: "results-btns"},
-	})
+	}
+	if HasRecording() {
+		saveBody := "SAVE REPLAY"
+		saveColor := grid.ColorGamma
+		saveDisabled := false
+		if R.LastRecSaved > 0 {
+			saveBody = "REPLAY SAVED #" + str(R.LastRecSaved)
+			saveColor = grid.MutedColor
+			saveDisabled = true
+		}
+		rows = append(rows, grid.Choice{
+			Type: grid.Button, Name: "action", Value: "/savereplay", Body: saveBody, Icon: "star",
+			Color: saveColor, Border: true, Disabled: saveDisabled,
+			Size: grid.MenuButtonSize, MinWidth: grid.MenuButtonWidth, MinHeight: grid.MenuButtonHeight,
+		})
+	}
+	menuPage(&m, rows)
 	return m
 }
 
@@ -1549,6 +1623,9 @@ func startGalcon() {
 	R.WantMzBot, R.WantMzPlayer = false, false
 	R.WantBrBot, R.WantBrPlayer = false, false
 	R.TakeOver = 0
+	R.Surrendered = 0
+	R.SurrenderCheckT, R.SurrenderBlueT, R.SurrenderRedT = 0, 0, 0
+	R.LastRecSaved, R.PauseRecSaved = 0, 0
 	nn.Cancel()
 	nn.NewMatch()
 	nn.SetClock(LimitSecs())
@@ -2133,6 +2210,7 @@ func tickGalcon() {
 			R.NetReadyPlayer = R.T + 60/float(R.BlueAPM) - BotInterval/2
 		}
 		if R.Ending == 0 {
+			checkBotSurrender(elapsed)
 			recTick(elapsed)
 		}
 		// as in Galcon 2, a side is out once it has no planets and no fleets
@@ -2174,6 +2252,20 @@ func tickGalcon() {
 		if R.Watch {
 			note = "PRODUCTION: BLUE " + str(R.ProdP) + ", RED " + str(R.ProdB)
 		}
+	} else if R.Surrendered == 2 {
+		if R.Watch {
+			note = "RED " + SideLabel(R.Red) + " SURRENDERED"
+		} else {
+			note = SideLabel(R.Red) + " SURRENDERED"
+		}
+	} else if R.Surrendered == 1 {
+		if R.Watch {
+			note = "BLUE " + SideLabel(R.Blue) + " SURRENDERED"
+		} else if R.TakeOver > 0 {
+			note = "NET SURRENDERED"
+		} else {
+			note = "YOU SURRENDERED"
+		}
 	}
 	if R.Watch {
 		title := "RED " + SideLabel(R.Red) + " WON"
@@ -2182,6 +2274,7 @@ func tickGalcon() {
 		} else if won {
 			title = "BLUE " + SideLabel(R.Blue) + " WON"
 		}
+		R.LastResultTitle, R.LastResultBody, R.LastResultBest = title, body, note
 		send(galcon.Message{Action: "/grid", Value: jsonenc(GalconResultsGrid(title, body, note, R.LastSeed))})
 		return
 	}
@@ -2201,7 +2294,98 @@ func tickGalcon() {
 	if best == "" && BestTime() > 0 {
 		best = "BEST " + FormatSeconds(BestTime())
 	}
+	R.LastResultTitle, R.LastResultBody, R.LastResultBest = title, body, best
 	send(galcon.Message{Action: "/grid", Value: jsonenc(GalconResultsGrid(title, body, best, R.LastSeed))})
+}
+
+// isBotHopeless reports whether loser is in a clearly unwinnable position
+// against winner, along with how many continuous seconds the condition must
+// hold before the bot surrenders.
+func isBotHopeless(loser, winner galcon.ID, elapsed float) (bool, float) {
+	if elapsed < 15.0 || !Alive(loser) || !Alive(winner) {
+		return false, 0
+	}
+	lPl, wPl := Planets(loser), Planets(winner)
+	lShips, wShips := float(Ships(loser)), float(Ships(winner))
+	lProd, wProd := float(Prod(loser)), float(Prod(winner))
+	if wPl == 0 {
+		return false, 0
+	}
+	// No planets left and remaining fleets are too small to recover
+	if lPl == 0 && wProd >= 100 && wShips >= 50 && lShips <= wShips*0.20 {
+		return true, 2.0
+	}
+	if elapsed < 20.0 {
+		return false, 0
+	}
+	// Crushing ship and production deficit
+	if wProd >= 250 && wShips >= 100 && lShips <= wShips*0.15 && lProd <= wProd*0.25 {
+		return true, 3.0
+	}
+	// Small-map / endgame hopeless deficit
+	if wProd >= 150 && wShips >= 120 && lPl <= 1 && lProd <= wProd*0.20 && lShips <= wShips*0.12 {
+		return true, 3.0
+	}
+	return false, 0
+}
+
+// botSurrender hands loser's remaining planets to winner, removes loser's
+// fleets, records who surrendered, and announces it with a banner.
+func botSurrender(loser, winner galcon.ID, sideCode int) {
+	R.Surrendered = sideCode
+	giveAll(loser, winner)
+	if loser == Player {
+		giveAll(HoldPlayer, Bot)
+	} else {
+		giveAll(HoldBot, Player)
+	}
+	removeFleets(loser)
+	if sideCode == 2 {
+		send(galcon.Message{Action: "/banner", Value: "5599FF " + SideLabel(R.Red) + " SURRENDERED"})
+	} else {
+		lbl := SideLabel(R.Blue)
+		if R.TakeOver > 0 && !R.Watch {
+			lbl = "NET"
+		}
+		send(galcon.Message{Action: "/banner", Value: "FF5544 " + lbl + " SURRENDERED"})
+	}
+}
+
+// checkBotSurrender evaluates whether any bot-controlled side should resign.
+func checkBotSurrender(elapsed float) {
+	if !R.BotSurrender || R.Ending != 0 || elapsed < 15.0 {
+		R.SurrenderCheckT = elapsed
+		return
+	}
+	step := elapsed - R.SurrenderCheckT
+	if step < 0 {
+		step = 0
+	}
+	R.SurrenderCheckT = elapsed
+	// Red is always a bot
+	if bad, hold := isBotHopeless(Bot, Player, elapsed); bad {
+		R.SurrenderRedT += step
+		if R.SurrenderRedT >= hold {
+			botSurrender(Bot, Player, 2)
+			return
+		}
+	} else {
+		R.SurrenderRedT = 0
+	}
+	// Blue is a bot only in Watch mode or after NET PLAYS takeover
+	if R.Watch || R.TakeOver > 0 {
+		if bad, hold := isBotHopeless(Player, Bot, elapsed); bad {
+			R.SurrenderBlueT += step
+			if R.SurrenderBlueT >= hold {
+				botSurrender(Player, Bot, 1)
+				return
+			}
+		} else {
+			R.SurrenderBlueT = 0
+		}
+	} else {
+		R.SurrenderBlueT = 0
+	}
 }
 
 // Planets counts the planets a user owns.
@@ -2296,6 +2480,7 @@ func setPaused(on bool) {
 		setUserSpeed(HoldBot, 0)
 		send(galcon.Message{Action: "/simspeed", Value: "0"})
 	} else {
+		R.PauseRecSaved = 0
 		setUserSpeed(Player, 1)
 		setUserSpeed(Bot, 1)
 		setUserSpeed(HoldPlayer, 1)

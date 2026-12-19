@@ -30,9 +30,16 @@ type Recording struct {
 	Prod      []int       `json:"prod"` // human, net production at the end
 	TakeOver  float       `json:"takeover"` // second the human handed their side to a net (0: never)
 	Gen       []int       `json:"gen"`      // map generator: neutral production min, max, cost min, max, blue home ships, then red home ships, RED APM (the most moves a minute of red's net; before the per-side rates of 2026-12-08 this was NN APM, one rate for red's net and for the net that takes over the human's side), frenzy 0/1, spacing %, map size %, wide %, cost by production 0/1, opening net 0/1 (always 0 since the one-net build of 2026-12-05; 1 = an older two-net build with its OPENING NET box on), BLUE APM (the rate of the net that takes over the human's side, see takeover; blue itself is the human in every recording) (missing: 15, 100, 0, 50, 100, = blue, 240, 0, 100, 100, 100, 0, 0, = the APM earlier in the list)
-	Opponent  string      `json:"opponent"` // who played red (SideKey): "net" the full net, "netlim" the limited net, "netns" the no-counts net, "waffle", "sparky" or "sparkyn" (older recordings: missing = net)
-	Net       string      `json:"net"`      // the net that played red: FullNet for "net" ("im7_ctl"; "im5_ctl" in recordings made on 2026-12-08 before im7_ctl went in), nn.LimitedName() ("tun2") for "netlim", nn.NoCountsName() ("ns1") for "netns", missing for a classic bot (jsonenc leaves out empty values) and in recordings before 2026-12-08
-	Rules     int         `json:"rules"`    // red's hand restrictions as a bit mask: 0 none; 7 for the limited net = 1 no redirects + 2 one source planet per command + 4 tunnel only (missing = 0; the no-counts net plays with free hands, 0: what it does not read is in its name, "net":"ns1")
+	Opponent    string `json:"opponent"`    // who played red (SideKey)
+	Blue        string `json:"blue"`        // who played blue (SideKey)
+	BlueName    string `json:"blue_name"`   // display name for blue
+	RedName     string `json:"red_name"`    // display name for red
+	Watch       bool   `json:"watch"`       // true for bot-vs-bot watch matches
+	Seed        int    `json:"seed"`        // integer map seed used to deal the board
+	G3R         bool   `json:"g3r"`         // true when Galcon 3 planet radii were used
+	Surrendered string `json:"surrendered"` // "", "blue", or "red"
+	Net         string `json:"net"`         // the net that played red: FullNet for "net" ("im7_ctl"; "im5_ctl" in recordings made on 2026-12-08 before im7_ctl went in), nn.LimitedName() ("tun2") for "netlim", nn.NoCountsName() ("ns1") for "netns", missing for a classic bot (jsonenc leaves out empty values) and in recordings before 2026-12-08
+	Rules       int    `json:"rules"`       // red's hand restrictions as a bit mask: 0 none; 7 for the limited net = 1 no redirects + 2 one source planet per command + 4 tunnel only (missing = 0; the no-counts net plays with free hands, 0: what it does not read is in its name, "net":"ns1")
 }
 
 // FullNet names the net in nn/nnw.vex for the recordings (the exporter does
@@ -96,11 +103,11 @@ func recPlanet(id galcon.ID) float {
 }
 
 // recStart begins a recording at the clock start (homes handed over).
+// Both human-vs-bot and bot-vs-bot (Watch) matches are recorded in memory so
+// SAVE REPLAY works in every mode; only human matches auto-insert into
+// nn_recordings for trainer data collection.
 func recStart() {
-	recOn = !R.Watch
-	if !recOn {
-		return
-	}
+	recOn = true
 	var ns []int
 	for id, o := range galcon.Items {
 		if o.Type == galcon.TypePlanet {
@@ -116,11 +123,20 @@ func recStart() {
 	if R.Classic {
 		maps = "classic"
 	}
-	Rec = Recording{V: 1, Maps: maps, NPlanets: R.NPlanets,
-		LimitMin: R.LimitMin, ShowShips: R.ShowShips, W: recW, H: recH, Opponent: SideKey(R.Red),
+	blueName := SideLabel(R.Blue)
+	if !R.Watch && len(R.Name) > 0 {
+		blueName = R.Name
+	}
+	Rec = Recording{
+		V: 2, Maps: maps, NPlanets: R.NPlanets,
+		LimitMin: R.LimitMin, ShowShips: R.ShowShips, W: recW, H: recH,
+		Opponent: SideKey(R.Red), Blue: SideKey(R.Blue),
+		BlueName: blueName, RedName: SideLabel(R.Red),
+		Watch: R.Watch, Seed: R.LastSeed, G3R: nn.G3R == 1,
 		Net: recNet(R.Red), Rules: recRules(R.Red),
 		Gen: []int{R.ProdMin, R.ProdMax, R.CostMin, R.CostMax, R.HomeShips, R.RedHome, R.RedAPM, b2i(R.Frenzy),
-		R.SpacingPct, R.SizePct, R.WidePct, b2i(R.CostByProd), 0, R.BlueAPM}}
+			R.SpacingPct, R.SizePct, R.WidePct, b2i(R.CostByProd), 0, R.BlueAPM},
+	}
 	recIdx = make(map[galcon.ID]int)
 	recSeen = make(map[galcon.ID]galcon.ID)
 	for i := 0; i < len(ns); i++ {
@@ -129,6 +145,22 @@ func recStart() {
 		Rec.Start = append(Rec.Start, []float{o.X + recW/2, o.Y + recH/2, o.Production, o.Ships, recSide(o.Owner)})
 	}
 	recNext = 0
+}
+
+// recCaptureSnap builds a board snapshot at time t.
+func recCaptureSnap(t float) RecSnap {
+	s := RecSnap{T: t}
+	s.P = make([][]float, len(Rec.Start))
+	for id, i := range recIdx {
+		o := galcon.Items[id]
+		s.P[i] = []float{recSide(o.Owner), o.Ships}
+	}
+	for _, o := range galcon.Items {
+		if o.Type == galcon.TypeFleet {
+			s.F = append(s.F, []float{recSide(o.Owner), o.Ships, o.X + recW/2, o.Y + recH/2, recPlanet(o.Target), recPlanet(o.Source), o.Radius})
+		}
+	}
+	return s
 }
 
 // recTick logs new fleets (sends) and changed targets (redirects), and a
@@ -143,9 +175,9 @@ func recTick(t float) {
 		}
 		prev, seen := recSeen[id]
 		if !seen {
-			Rec.Events = append(Rec.Events, []float{t, recSide(o.Owner), 0, recPlanet(o.Source), recPlanet(o.Target), o.Ships})
+			Rec.Events = append(Rec.Events, []float{t, recSide(o.Owner), 0, recPlanet(o.Source), recPlanet(o.Target), o.Ships, float(id)})
 		} else if prev != o.Target {
-			Rec.Events = append(Rec.Events, []float{t, recSide(o.Owner), 1, -1, recPlanet(o.Target), o.Ships})
+			Rec.Events = append(Rec.Events, []float{t, recSide(o.Owner), 1, -1, recPlanet(o.Target), o.Ships, float(id)})
 		}
 		recSeen[id] = o.Target
 	}
@@ -153,18 +185,7 @@ func recTick(t float) {
 		return
 	}
 	recNext = t + RecEvery
-	s := RecSnap{T: t}
-	s.P = make([][]float, len(Rec.Start))
-	for id, i := range recIdx {
-		o := galcon.Items[id]
-		s.P[i] = []float{recSide(o.Owner), o.Ships}
-	}
-	for _, o := range galcon.Items {
-		if o.Type == galcon.TypeFleet {
-			s.F = append(s.F, []float{recSide(o.Owner), o.Ships, o.X + recW/2, o.Y + recH/2, recPlanet(o.Target), recPlanet(o.Source), o.Radius})
-		}
-	}
-	Rec.Snaps = append(Rec.Snaps, s)
+	Rec.Snaps = append(Rec.Snaps, recCaptureSnap(t))
 }
 
 // recTakeOver notes when the human handed their side to a net.
@@ -174,7 +195,23 @@ func recTakeOver(t float) {
 	}
 }
 
-// recFinish saves the recording with the match's result.
+func recSurrenderedStr() string {
+	if R.Surrendered == 1 {
+		return "blue"
+	}
+	if R.Surrendered == 2 {
+		return "red"
+	}
+	return ""
+}
+
+// HasRecording reports whether a match recording is currently available to save.
+func HasRecording() bool {
+	return len(Rec.Start) > 0
+}
+
+// recFinish finalizes the recording with the match's result and auto-saves
+// human matches into nn_recordings.
 func recFinish(seconds float) {
 	if !recOn {
 		return
@@ -186,10 +223,17 @@ func recFinish(seconds float) {
 	} else if R.Won {
 		Rec.Result = "human"
 	}
+	Rec.Surrendered = recSurrenderedStr()
 	Rec.TimedOut, Rec.Seconds = R.TimedOut, seconds
 	Rec.Prod = []int{Prod(Player), Prod(Bot)}
 	if R.TimedOut {
 		Rec.Prod = []int{R.ProdP, R.ProdB}
+	}
+	if len(Rec.Snaps) == 0 || seconds > Rec.Snaps[len(Rec.Snaps)-1].T+0.01 {
+		Rec.Snaps = append(Rec.Snaps, recCaptureSnap(seconds))
+	}
+	if R.Watch || Auto {
+		return
 	}
 	_, err := exec(`CREATE TABLE IF NOT EXISTS nn_recordings (id INTEGER PRIMARY KEY AUTOINCREMENT,
 		result TEXT, seconds REAL, maps TEXT, nplanets INTEGER, data TEXT)`)
@@ -200,6 +244,82 @@ func recFinish(seconds float) {
 	if !isempty(err) {
 		println("nnarcade: save recording -", err)
 	}
+}
+
+type savedReplayIDRow struct {
+	ID int
+}
+
+type savedReplayCountRow struct {
+	Count int
+}
+
+func ensureSavedReplaysTable() error {
+	_, err := exec(`CREATE TABLE IF NOT EXISTS saved_replays (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		saved_at_ms INTEGER,
+		blue TEXT,
+		red TEXT,
+		result TEXT,
+		surrendered TEXT,
+		seconds REAL,
+		seed INTEGER,
+		maps TEXT,
+		nplanets INTEGER,
+		data TEXT
+	)`)
+	return err
+}
+
+// SaveReplay persists the current/last match recording into saved_replays in
+// local.sqlite and returns the new row ID (or 0 on failure).
+func SaveReplay(seconds float, finished bool) int {
+	if !HasRecording() {
+		return 0
+	}
+	snap := Rec
+	if !finished {
+		snap.Result = "in_progress"
+		snap.Seconds = seconds
+		snap.Surrendered = recSurrenderedStr()
+		snap.Prod = []int{Prod(Player), Prod(Bot)}
+		snap.Snaps = append(snap.Snaps, recCaptureSnap(seconds))
+	}
+	err := ensureSavedReplaysTable()
+	if !isempty(err) {
+		println("nnarcade: create saved_replays -", err)
+		return 0
+	}
+	_, err = exec(`INSERT INTO saved_replays
+		(saved_at_ms, blue, red, result, surrendered, seconds, seed, maps, nplanets, data)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		millis(), snap.Blue, snap.Opponent, snap.Result, snap.Surrendered,
+		snap.Seconds, snap.Seed, snap.Maps, snap.NPlanets, jsonenc(snap))
+	if !isempty(err) {
+		println("nnarcade: save replay -", err)
+		return 0
+	}
+	var row savedReplayIDRow
+	err = queryrow(&row, `SELECT COALESCE(MAX(id), 0) AS ID FROM saved_replays`)
+	if !isempty(err) {
+		println("nnarcade: read saved_replays id -", err)
+		return 0
+	}
+	println("nnarcade: saved replay #" + str(row.ID) + " (" + snap.BlueName + " vs " + snap.RedName + ", seed=" + str(snap.Seed) + ")")
+	return row.ID
+}
+
+// SavedReplayCount returns the number of replays explicitly saved in local.sqlite.
+func SavedReplayCount() int {
+	if !isempty(ensureSavedReplaysTable()) {
+		return 0
+	}
+	var row savedReplayCountRow
+	err := queryrow(&row, `SELECT COUNT(*) AS Count FROM saved_replays`)
+	if !isempty(err) {
+		return 0
+	}
+	return row.Count
 }
 
 func b2i(b bool) int {
