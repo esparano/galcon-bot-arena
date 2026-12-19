@@ -118,7 +118,7 @@ const MzPureTip = "GalconZero 1.0.0 Pure (0-sim raw policy): pure self-play v6 E
 const MzRerankTip = "GalconZero 1.0.0 1-Ply (Shadow K=12, K=4, opp=1): stateful O(12*F) shadow-particle 1-tick search (~14-16 ms on 20p, ~22 ms on 28p; +97 Elo over Pure, beats WaffleNN 58% on G3)."
 const Mz50msTip = "GalconZero 1.0.0 MCTS14 (Shadow K=8, S=14, K=4, c=0.5): multi-ply Sampled Gumbel MCTS with stateful shadow-particle physics (~52-85 ms staged across 4-5 frames, 0 frame drops; +221 Elo over Pure, beats WaffleNN 75% on G3)."
 const MzWafflePureTip = "GalconZero 0.8.0-waffle Pure (0-sim raw policy): WaffleNN-bootstrapped v6 Entity Transformer + MCTS200 distillation (1-frame ~2-4 ms/move)."
-const HydraTip = "AClaybrook Gen 8.7d Soup3 Pure / Hydra (7ceeeb0, 6L/128d 1.38M): standalone pure-VEX Relational Transformer (~25-54 ms/move; ~2230 Elo on 20p, <=32 planets)."
+const HydraTip = "AClaybrook Gen 8.7d Soup3 Pure / Hydra (7ceeeb0, 6L/128d 1.38M): standalone pure-VEX Relational Transformer (multi-frame staged, <=14 ms/frame; ~2230 Elo on 20p, <=32 planets)."
 const MzMctsTip = "GalconZero 1.0.0 via Bridge: external Python/C++ MCTS (requires g3_mod/start_bridge.ps1)."
 const HiveMindTip = "galcon-bot-arena HiveMind heuristic bot (requires g3_mod/start_bridge.ps1)."
 const ArenaTip = "Any galcon-bot-arena bot named in the ARENA BOT box below (requires g3_mod/start_bridge.ps1)."
@@ -544,6 +544,8 @@ type Room struct {
 	WantBot, WantPlayer bool
 	// WantMzBot / WantMzPlayer are MiniZero pure-VEX moves due.
 	WantMzBot, WantMzPlayer bool
+	// WantHydraBot / WantHydraPlayer are Hydra (gen87dsoup3) pure-VEX moves due.
+	WantHydraBot, WantHydraPlayer bool
 	// WantBrBot / WantBrPlayer are external SQLite bridge moves due.
 	WantBrBot, WantBrPlayer bool
 	// Menu options: Classic maps (Galcon 2's generator, not symmetric)
@@ -565,6 +567,10 @@ type Room struct {
 	SurrenderCheckT float
 	SurrenderBlueT  float
 	SurrenderRedT   float
+	// BotValBlue / BotValRed hold the latest value estimate in [-1, +1] from
+	// each side's bot (when the bot exposes a value head, e.g. GZ / Hydra / Bridge).
+	BotValBlue, BotValRed float
+	HasValBlue, HasValRed bool
 	// LastRecSaved is the saved_replays row ID if the current/last match was
 	// explicitly saved via SAVE REPLAY (0 = not yet saved).
 	LastRecSaved  int
@@ -1621,10 +1627,13 @@ func startGalcon() {
 	R.BotT = R.Start + BotDelay
 	R.WantBot, R.WantPlayer = false, false
 	R.WantMzBot, R.WantMzPlayer = false, false
+	R.WantHydraBot, R.WantHydraPlayer = false, false
 	R.WantBrBot, R.WantBrPlayer = false, false
 	R.TakeOver = 0
 	R.Surrendered = 0
 	R.SurrenderCheckT, R.SurrenderBlueT, R.SurrenderRedT = 0, 0, 0
+	R.BotValBlue, R.BotValRed = 0, 0
+	R.HasValBlue, R.HasValRed = false, false
 	R.LastRecSaved, R.PauseRecSaved = 0, 0
 	nn.Cancel()
 	nn.NewMatch()
@@ -2091,11 +2100,8 @@ func tickGalcon() {
 				}
 			} else if R.TakeOver == 0 && R.Blue == SideHydra {
 				R.Bot2T = R.T + blueInterval()
-				if HydraReady && R.T >= R.NetReadyPlayer {
-					tickIdx := int(elapsed/BotInterval + 0.5)
-					if gen87dsoup3.Step(int(Player), tickIdx) > 0 && R.BlueAPM < 240 {
-						R.NetReadyPlayer = R.T + 60/float(R.BlueAPM) - BotInterval/2
-					}
+				if HydraReady {
+					R.WantHydraPlayer = R.T >= R.NetReadyPlayer
 				}
 			} else if R.TakeOver == 0 && isBridgeSide(R.Blue) {
 				R.Bot2T = R.T + blueInterval()
@@ -2114,11 +2120,8 @@ func tickGalcon() {
 					R.WantMzBot = R.T >= R.NetReadyBot
 				}
 			} else if R.Red == SideHydra {
-				if HydraReady && R.T >= R.NetReadyBot {
-					tickIdx := int(elapsed/BotInterval + 0.5)
-					if gen87dsoup3.Step(int(Bot), tickIdx) > 0 && R.RedAPM < 240 {
-						R.NetReadyBot = R.T + 60/float(R.RedAPM) - BotInterval/2
-					}
+				if HydraReady {
+					R.WantHydraBot = R.T >= R.NetReadyBot
 				}
 			} else if isBridgeSide(R.Red) {
 				R.WantBrBot = R.T >= R.NetReadyBot
@@ -2166,6 +2169,7 @@ func tickGalcon() {
 			}
 		}
 		// GalconZero 1.0.0 & 0.8.0-waffle Entity Transformer (pure VEX: Pure 0-sim, Shadow 1-Ply, or Shadow MCTS14, staged over frames)
+		mzHeavyFrame := false
 		if MZ100Ready || MZ080WReady {
 			if !mznet.Busy() && R.WantMzBot {
 				R.WantMzBot = false
@@ -2185,12 +2189,58 @@ func tickGalcon() {
 			} else if mznet.ActiveMode() == mznet.ModeMcts50 {
 				mzBudget = MzMcts50Budget
 			}
-			if mznet.Advance(mzBudget) && mznet.Applied > 0 && sideAPM(mzForBot) < 240 {
-				wait := 60/float(sideAPM(mzForBot)) - BotInterval/2
-				if mzForBot {
-					R.NetReadyBot = R.T + wait
-				} else {
-					R.NetReadyPlayer = R.T + wait
+			if mznet.Busy() && mznet.ActiveMode() != mznet.ModePure {
+				mzHeavyFrame = true
+			}
+			if mznet.Advance(mzBudget) {
+				if v, ok := mznet.LastValue(); ok {
+					if mzForBot {
+						R.BotValRed, R.HasValRed = v, true
+					} else {
+						R.BotValBlue, R.HasValBlue = v, true
+					}
+				}
+				if mznet.Applied > 0 && sideAPM(mzForBot) < 240 {
+					wait := 60/float(sideAPM(mzForBot)) - BotInterval/2
+					if mzForBot {
+						R.NetReadyBot = R.T + wait
+					} else {
+						R.NetReadyPlayer = R.T + wait
+					}
+				}
+			}
+		}
+		// AClaybrook Gen 8.7d Soup3 / Hydra (pure VEX Relational Transformer, staged over frames)
+		if HydraReady && !mzHeavyFrame {
+			if !gen87dsoup3.Busy() && R.WantHydraBot {
+				R.WantHydraBot = false
+				gen87dsoup3.Start(int(Bot), int(elapsed/BotInterval+0.5))
+				hydraForBot = true
+			}
+			if !gen87dsoup3.Busy() && R.WantHydraPlayer {
+				R.WantHydraPlayer = false
+				gen87dsoup3.Start(int(Player), int(elapsed/BotInterval+0.5))
+				hydraForBot = false
+			}
+			hydraBudget := HydraBudget
+			if gen87dsoup3.LowMem() {
+				hydraBudget = HydraLowMemBudget
+			}
+			if gen87dsoup3.Advance(hydraBudget) {
+				if v, ok := gen87dsoup3.LastValue(); ok {
+					if hydraForBot {
+						R.BotValRed, R.HasValRed = v, true
+					} else {
+						R.BotValBlue, R.HasValBlue = v, true
+					}
+				}
+				if gen87dsoup3.Applied > 0 && sideAPM(hydraForBot) < 240 {
+					wait := 60/float(sideAPM(hydraForBot)) - BotInterval/2
+					if hydraForBot {
+						R.NetReadyBot = R.T + wait
+					} else {
+						R.NetReadyPlayer = R.T + wait
+					}
 				}
 			}
 		}
@@ -2203,11 +2253,21 @@ func tickGalcon() {
 			R.WantBrPlayer = false
 			bridge.Request(1, bridgeKey(R.Blue), int(Player), R.T-R.Start, recW, recH, LimitSecs(), true)
 		}
-		if done0, app0 := bridge.Poll(0); done0 && app0 > 0 && R.RedAPM < 240 {
-			R.NetReadyBot = R.T + 60/float(R.RedAPM) - BotInterval/2
+		if done0, app0 := bridge.Poll(0); done0 {
+			if v, ok := bridge.LastValue(0); ok {
+				R.BotValRed, R.HasValRed = v, true
+			}
+			if app0 > 0 && R.RedAPM < 240 {
+				R.NetReadyBot = R.T + 60/float(R.RedAPM) - BotInterval/2
+			}
 		}
-		if done1, app1 := bridge.Poll(1); done1 && app1 > 0 && R.BlueAPM < 240 {
-			R.NetReadyPlayer = R.T + 60/float(R.BlueAPM) - BotInterval/2
+		if done1, app1 := bridge.Poll(1); done1 {
+			if v, ok := bridge.LastValue(1); ok {
+				R.BotValBlue, R.HasValBlue = v, true
+			}
+			if app1 > 0 && R.BlueAPM < 240 {
+				R.NetReadyPlayer = R.T + 60/float(R.BlueAPM) - BotInterval/2
+			}
 		}
 		if R.Ending == 0 {
 			checkBotSurrender(elapsed)
@@ -2298,12 +2358,26 @@ func tickGalcon() {
 	send(galcon.Message{Action: "/grid", Value: jsonenc(GalconResultsGrid(title, body, best, R.LastSeed))})
 }
 
+// SurrenderValThreshold is the bot value-head resignation threshold in [-1, +1]
+// (from the bot's own perspective: -0.97 means >97% confidence of losing).
+// SurrenderValHold is how many continuous seconds the value must stay below the
+// threshold before resigning.
+const (
+	SurrenderValThreshold = -0.97
+	SurrenderValHold      = 2.0
+)
+
 // isBotHopeless reports whether loser is in a clearly unwinnable position
-// against winner, along with how many continuous seconds the condition must
-// hold before the bot surrenders.
-func isBotHopeless(loser, winner galcon.ID, elapsed float) (bool, float) {
+// against winner (either by the bot's own value estimation <= -0.97, or by
+// universal board-state material/production dominance), along with how many
+// continuous seconds the condition must hold before the bot surrenders.
+func isBotHopeless(loser, winner galcon.ID, elapsed float, hasVal bool, val float) (bool, float) {
 	if elapsed < 15.0 || !Alive(loser) || !Alive(winner) {
 		return false, 0
+	}
+	// Bot's own value head says position is lost with >0.97 confidence
+	if hasVal && val <= SurrenderValThreshold {
+		return true, SurrenderValHold
 	}
 	lPl, wPl := Planets(loser), Planets(winner)
 	lShips, wShips := float(Ships(loser)), float(Ships(winner))
@@ -2363,7 +2437,7 @@ func checkBotSurrender(elapsed float) {
 	}
 	R.SurrenderCheckT = elapsed
 	// Red is always a bot
-	if bad, hold := isBotHopeless(Bot, Player, elapsed); bad {
+	if bad, hold := isBotHopeless(Bot, Player, elapsed, R.HasValRed, R.BotValRed); bad {
 		R.SurrenderRedT += step
 		if R.SurrenderRedT >= hold {
 			botSurrender(Bot, Player, 2)
@@ -2374,7 +2448,7 @@ func checkBotSurrender(elapsed float) {
 	}
 	// Blue is a bot only in Watch mode or after NET PLAYS takeover
 	if R.Watch || R.TakeOver > 0 {
-		if bad, hold := isBotHopeless(Player, Bot, elapsed); bad {
+		if bad, hold := isBotHopeless(Player, Bot, elapsed, R.HasValBlue, R.BotValBlue); bad {
 			R.SurrenderBlueT += step
 			if R.SurrenderBlueT >= hold {
 				botSurrender(Player, Bot, 1)
@@ -2455,6 +2529,9 @@ var netForBot bool
 
 // mzForBot: the MiniZero pure-VEX move in progress is the red bot's (else blue's).
 var mzForBot bool
+
+// hydraForBot: the Hydra pure-VEX move in progress is the red bot's (else blue's).
+var hydraForBot bool
 
 // setUserSpeed scales a user's fleet movement speed (0 while paused, 1 in play).
 func setUserSpeed(id galcon.ID, v float) {
@@ -2578,10 +2655,12 @@ const (
 	// ~1 us each): a move's ~40 ms forward pass then runs as ~5 frames of
 	// ~8 ms instead of stalling one frame, and its command lands ~5 frames
 	// (~80 ms) after the board it saw, checked against the board then.
-	MoveBudget     = 150
-	MzRerankBudget = 260
-	MzMctsBudget   = 160
-	MzMcts50Budget = 450
+	MoveBudget        = 150
+	MzRerankBudget    = 260
+	MzMctsBudget      = 160
+	MzMcts50Budget    = 450
+	HydraBudget       = 180
+	HydraLowMemBudget = 150
 )
 
 // BotMove makes one move for user: from its planet with the most ships it

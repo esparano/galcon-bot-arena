@@ -153,6 +153,7 @@ func wscVal(g int) float {
 }
 
 func Unload() {
+	CancelPure()
 	WLIN = [][]float{}
 	WGRP_OFF = []int{}
 	WQKV = []float{}
@@ -169,14 +170,20 @@ func Unload() {
 	initGlobalGrp = 0
 }
 
-func unpackInto(k int, out []float) []float {
+// unpackChunk decodes up to maxGrps quantization groups of linear k starting at startGrp into out.
+// Returns (nextGrp, done).
+func unpackChunk(k int, out []float, startGrp, maxGrps int) (int, bool) {
 	cnt := nIn(k) * nOut(k)
 	wo := wOff(k)
 	gBase := WGRP_OFF[k]
 	ng := (cnt + GSIZE - 1) / GSIZE
+	endGrp := startGrp + maxGrps
+	if endGrp > ng {
+		endGrp = ng
+	}
 	lastQ := -1
 	qv := 0
-	for g := 0; g < ng; g++ {
+	for g := startGrp; g < endGrp; g++ {
 		sc := wscVal(gBase + g)
 		relBase := g * GSIZE
 		rem := cnt - relBase
@@ -221,6 +228,12 @@ func unpackInto(k int, out []float) []float {
 			out[relBase+e] = float(bv-128) * sc
 		}
 	}
+	return endGrp, endGrp >= ng
+}
+
+func unpackInto(k int, out []float) []float {
+	cnt := nIn(k) * nOut(k)
+	unpackChunk(k, out, 0, 1000000000)
 	return out[0:cnt]
 }
 
@@ -437,6 +450,13 @@ func siluVec(x []float) []float {
 	return x
 }
 
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+
 func clampF(v, lo, hi float) float {
 	if v < lo {
 		return lo
@@ -523,10 +543,30 @@ type DecodeRes struct {
 }
 
 // ============================================================================
-// Transformer Forward Pass
+// Transformer Forward Pass (supports both synchronous Encode and frame-staged stepping)
 // ============================================================================
 
-func Encode(aug AugState) EncodedTrunk {
+type encCtx struct {
+	T         int
+	S         int
+	dh        int
+	scale     float
+	lh        int
+	useLowMem bool
+	pairRow   int
+	layer     int
+	layerSub  int
+	unpackGrp int
+	hX        []float
+	bias      []float
+	ctx       []float
+	xn        []float
+	ffG       []float
+	layerBuf  []float
+	pairFeat  []float
+}
+
+func encInit(aug AugState) encCtx {
 	T := aug.T
 	S := T + 1
 	dh := int(D / HEADS)
@@ -550,9 +590,7 @@ func Encode(aug AugState) EncodedTrunk {
 	copy(x[0:D], clsEmb)
 	copy(x[D:S*D], entEmb)
 
-	// 3. Per-layer pairwise attention bias [LAYERS, HEADS, S, S] (Gen 8.6).
-	// Compute pair MLP one source row (T pairs) at a time instead of all T*T at once,
-	// avoiding ~2.25 MB of transient p0/p1 allocations at 64 fleets (keeps nn+Soup4 well under VEX's 16 MB heap).
+	// 3. Per-layer pairwise attention bias [LAYERS, HEADS, S, S] CLS entries
 	LH := LAYERS * HEADS
 	bias := make([]float, LH*S*S)
 	for l := 0; l < LAYERS; l++ {
@@ -569,23 +607,7 @@ func Encode(aug AugState) EncodedTrunk {
 			}
 		}
 	}
-	rowPairs := T * PAIR_DIM
-	for i := 0; i < T; i++ {
-		pfOff := i * rowPairs
-		p0 := siluVec(linear(LIN_PAIR_MLP_0, aug.PairFeat[pfOff:pfOff+rowPairs], T))
-		p1 := linear(LIN_PAIR_MLP_2, p0, T) // [T, LH]
-		for lh := 0; lh < LH; lh++ {
-			row := lh*S*S + (i+1)*S
-			for j := 0; j < T; j++ {
-				bias[row+1+j] = p1[j*LH+lh]
-			}
-		}
-	}
 
-	// 4. Transformer layers
-	ctx := make([]float, S*D)
-	sd := S * D
-	sff := S * FFN
 	var layerBuf []float
 	if lowMem {
 		maxW := D * 3 * D
@@ -594,71 +616,74 @@ func Encode(aug AugState) EncodedTrunk {
 		}
 		layerBuf = make([]float, maxW)
 	}
-	for l := 0; l < LAYERS; l++ {
-		n1 := LN_L0_N1 + l*2
-		n2 := LN_L0_N2 + l*2
-		xn := lnApply(n1, x, S)
+	return encCtx{
+		T:         T,
+		S:         S,
+		dh:        dh,
+		scale:     scale,
+		lh:        LH,
+		useLowMem: lowMem,
+		hX:        x,
+		bias:      bias,
+		ctx:       make([]float, S*D),
+		layerBuf:  layerBuf,
+		pairFeat:  aug.PairFeat,
+	}
+}
 
-		if lowMem {
-			qkvK := LIN_L0_QKV + l*4
-			qkvW := unpackInto(qkvK, layerBuf)
-			qkvAll := matmul(xn, qkvW, S, D, 3*D)
-			addBiasInPlace(qkvAll, WB, bOff(qkvK), S, 3*D)
-			Q := make([]float, S*dh)
-			K := make([]float, S*dh)
-			V := make([]float, S*dh)
-			for hd := 0; hd < HEADS; hd++ {
-				colOff := hd * dh
-				for i := 0; i < S; i++ {
-					rb := i * 3 * D
-					copy(Q[i*dh:(i+1)*dh], qkvAll[rb+colOff:rb+colOff+dh])
-					copy(K[i*dh:(i+1)*dh], qkvAll[rb+D+colOff:rb+D+colOff+dh])
-					copy(V[i*dh:(i+1)*dh], qkvAll[rb+2*D+colOff:rb+2*D+colOff+dh])
-				}
-				KT := transpose(K, S, dh)
-				bh := (l*HEADS + hd) * S * S
-				sc := matmul(Q, KT, S, dh, S)
-				ss := S * S
-				for i := 0; i < ss; i++ {
-					sc[i] = sc[i]*scale + bias[bh+i]
-				}
-				att := softmax(sc, S, S)
-				ch := matmul(att, V, S, S, dh)
-				for i := 0; i < S; i++ {
-					copy(ctx[i*D+colOff:i*D+colOff+dh], ch[i*dh:(i+1)*dh])
-				}
+// encStepPairBias computes up to maxRows source rows of the per-layer pair bias MLP.
+// Returns (rowsDone, finished).
+func encStepPairBias(c *encCtx, maxRows int) (int, bool) {
+	T := c.T
+	S := c.S
+	LH := c.lh
+	rowPairs := T * PAIR_DIM
+	endRow := c.pairRow + maxRows
+	if endRow > T {
+		endRow = T
+	}
+	done := endRow - c.pairRow
+	for i := c.pairRow; i < endRow; i++ {
+		pfOff := i * rowPairs
+		p0 := siluVec(linear(LIN_PAIR_MLP_0, c.pairFeat[pfOff:pfOff+rowPairs], T))
+		p1 := linear(LIN_PAIR_MLP_2, p0, T) // [T, LH]
+		for lh := 0; lh < LH; lh++ {
+			row := lh*S*S + (i+1)*S
+			for j := 0; j < T; j++ {
+				c.bias[row+1+j] = p1[j*LH+lh]
 			}
-			outK := LIN_L0_OUT + l*4
-			outW := unpackInto(outK, layerBuf)
-			outProj := matmul(ctx, outW, S, D, D)
-			addBiasInPlace(outProj, WB, bOff(outK), S, D)
-			for i := 0; i < sd; i++ {
-				x[i] += outProj[i]
-			}
+		}
+	}
+	c.pairRow = endRow
+	if c.pairRow >= T {
+		c.pairFeat = []float{}
+		return done, true
+	}
+	return done, false
+}
 
-			xn2 := lnApply(n2, x, S)
-			guK := LIN_L0_GATE_UP + l*4
-			guW := unpackInto(guK, layerBuf)
-			gu := matmul(xn2, guW, S, D, 2*FFN)
-			addBiasInPlace(gu, WB, bOff(guK), S, 2*FFN)
-			g := make([]float, sff)
-			for i := 0; i < S; i++ {
-				gb := i * 2 * FFN
-				ob := i * FFN
-				for j := 0; j < FFN; j++ {
-					gv := gu[gb+j]
-					g[ob+j] = (gv / (1.0 + exp(-gv))) * gu[gb+FFN+j]
-				}
+// encStepLayer advances one micro-step of the transformer layer stack.
+// Returns (workUnits, allLayersDone).
+func encStepLayer(c *encCtx, maxUnpackGrps int) (int, bool) {
+	if c.layer >= LAYERS {
+		return 0, true
+	}
+	l := c.layer
+	S := c.S
+	dh := c.dh
+	sd := S * D
+	sff := S * FFN
+	n1 := LN_L0_N1 + l*2
+	n2 := LN_L0_N2 + l*2
+
+	if !c.useLowMem {
+		if c.layerSub == 0 {
+			c.xn = lnApply(n1, c.hX, S)
+			halfH := int(HEADS / 2)
+			if halfH < 1 {
+				halfH = HEADS
 			}
-			downK := LIN_L0_DOWN + l*4
-			downW := unpackInto(downK, layerBuf)
-			ffOut := matmul(g, downW, S, FFN, D)
-			addBiasInPlace(ffOut, WB, bOff(downK), S, D)
-			for i := 0; i < sd; i++ {
-				x[i] += ffOut[i]
-			}
-		} else {
-			for hd := 0; hd < HEADS; hd++ {
+			for hd := 0; hd < halfH; hd++ {
 				wqo := qkvWOff(l, 0, hd)
 				wko := qkvWOff(l, 1, hd)
 				wvo := qkvWOff(l, 2, hd)
@@ -666,11 +691,11 @@ func Encode(aug AugState) EncodedTrunk {
 				bko := qkvBOff(l, 1, hd)
 				bvo := qkvBOff(l, 2, hd)
 
-				Q := matmul(xn, WQKV[wqo:wqo+D*dh], S, D, dh)
+				Q := matmul(c.xn, WQKV[wqo:wqo+D*dh], S, D, dh)
 				addBiasInPlace(Q, BQKV, bqo, S, dh)
-				K := matmul(xn, WQKV[wko:wko+D*dh], S, D, dh)
+				K := matmul(c.xn, WQKV[wko:wko+D*dh], S, D, dh)
 				addBiasInPlace(K, BQKV, bko, S, dh)
-				V := matmul(xn, WQKV[wvo:wvo+D*dh], S, D, dh)
+				V := matmul(c.xn, WQKV[wvo:wvo+D*dh], S, D, dh)
 				addBiasInPlace(V, BQKV, bvo, S, dh)
 
 				KT := transpose(K, S, dh)
@@ -678,44 +703,252 @@ func Encode(aug AugState) EncodedTrunk {
 				sc := matmul(Q, KT, S, dh, S)
 				ss := S * S
 				for i := 0; i < ss; i++ {
-					sc[i] = sc[i]*scale + bias[bh+i]
+					sc[i] = sc[i]*c.scale + c.bias[bh+i]
 				}
 				att := softmax(sc, S, S)
 				ch := matmul(att, V, S, S, dh)
 				colOff := hd * dh
 				for i := 0; i < S; i++ {
-					copy(ctx[i*D+colOff:i*D+colOff+dh], ch[i*dh:(i+1)*dh])
+					copy(c.ctx[i*D+colOff:i*D+colOff+dh], ch[i*dh:(i+1)*dh])
 				}
 			}
-
-			outProj := linear(LIN_L0_OUT+l*4, ctx, S)
-			for i := 0; i < sd; i++ {
-				x[i] += outProj[i]
-			}
-
-			xn2 := lnApply(n2, x, S)
-			g := matmul(xn2, WGATE[l*D*FFN:(l+1)*D*FFN], S, D, FFN)
-			addBiasInPlace(g, BGATE, l*FFN, S, FFN)
-			u := matmul(xn2, WUP[l*D*FFN:(l+1)*D*FFN], S, D, FFN)
-			addBiasInPlace(u, BUP, l*FFN, S, FFN)
-			for i := 0; i < sff; i++ {
-				gv := g[i]
-				g[i] = (gv / (1.0 + exp(-gv))) * u[i]
-			}
-			ffOut := linear(LIN_L0_DOWN+l*4, g, S)
-			for i := 0; i < sd; i++ {
-				x[i] += ffOut[i]
-			}
+			c.layerSub = 1
+			return maxInt(20, int(S*3/2)+int(S*S/60)), false
 		}
+		if c.layerSub == 1 {
+			halfH := int(HEADS / 2)
+			if halfH < 1 {
+				halfH = HEADS
+			}
+			for hd := halfH; hd < HEADS; hd++ {
+				wqo := qkvWOff(l, 0, hd)
+				wko := qkvWOff(l, 1, hd)
+				wvo := qkvWOff(l, 2, hd)
+				bqo := qkvBOff(l, 0, hd)
+				bko := qkvBOff(l, 1, hd)
+				bvo := qkvBOff(l, 2, hd)
+
+				Q := matmul(c.xn, WQKV[wqo:wqo+D*dh], S, D, dh)
+				addBiasInPlace(Q, BQKV, bqo, S, dh)
+				K := matmul(c.xn, WQKV[wko:wko+D*dh], S, D, dh)
+				addBiasInPlace(K, BQKV, bko, S, dh)
+				V := matmul(c.xn, WQKV[wvo:wvo+D*dh], S, D, dh)
+				addBiasInPlace(V, BQKV, bvo, S, dh)
+
+				KT := transpose(K, S, dh)
+				bh := (l*HEADS + hd) * S * S
+				sc := matmul(Q, KT, S, dh, S)
+				ss := S * S
+				for i := 0; i < ss; i++ {
+					sc[i] = sc[i]*c.scale + c.bias[bh+i]
+				}
+				att := softmax(sc, S, S)
+				ch := matmul(att, V, S, S, dh)
+				colOff := hd * dh
+				for i := 0; i < S; i++ {
+					copy(c.ctx[i*D+colOff:i*D+colOff+dh], ch[i*dh:(i+1)*dh])
+				}
+			}
+			c.xn = []float{}
+			outProj := linear(LIN_L0_OUT+l*4, c.ctx, S)
+			for i := 0; i < sd; i++ {
+				c.hX[i] += outProj[i]
+			}
+			c.layerSub = 2
+			return maxInt(24, int(S*3/2)+int(S*S/60)+8), false
+		}
+
+		xn2 := lnApply(n2, c.hX, S)
+		g := matmul(xn2, WGATE[l*D*FFN:(l+1)*D*FFN], S, D, FFN)
+		addBiasInPlace(g, BGATE, l*FFN, S, FFN)
+		u := matmul(xn2, WUP[l*D*FFN:(l+1)*D*FFN], S, D, FFN)
+		addBiasInPlace(u, BUP, l*FFN, S, FFN)
+		for i := 0; i < sff; i++ {
+			gv := g[i]
+			g[i] = (gv / (1.0 + exp(-gv))) * u[i]
+		}
+		ffOut := linear(LIN_L0_DOWN+l*4, g, S)
+		for i := 0; i < sd; i++ {
+			c.hX[i] += ffOut[i]
+		}
+		c.layer++
+		c.layerSub = 0
+		return maxInt(24, S*2+8), c.layer >= LAYERS
 	}
 
-	xf := lnApply(LN_FINAL, x, S)
+	// lowMem=true: incrementally unpack each layer matrix in group chunks, then apply its matmul
+	if c.layerSub == 0 {
+		qkvK := LIN_L0_QKV + l*4
+		prevG := c.unpackGrp
+		if prevG == 0 {
+			c.xn = lnApply(n1, c.hX, S)
+		}
+		nextG, done := unpackChunk(qkvK, c.layerBuf, prevG, maxUnpackGrps)
+		c.unpackGrp = nextG
+		cost := int((nextG - prevG) / 14)
+		if cost < 4 {
+			cost = 4
+		}
+		if !done {
+			return cost, false
+		}
+		c.unpackGrp = 0
+		c.layerSub = 1
+		return cost, false
+	}
+	if c.layerSub == 1 {
+		qkvK := LIN_L0_QKV + l*4
+		qkvW := c.layerBuf[0 : nIn(qkvK)*nOut(qkvK)]
+		qkvAll := matmul(c.xn, qkvW, S, D, 3*D)
+		addBiasInPlace(qkvAll, WB, bOff(qkvK), S, 3*D)
+		Q := make([]float, S*dh)
+		K := make([]float, S*dh)
+		V := make([]float, S*dh)
+		for hd := 0; hd < HEADS; hd++ {
+			colOff := hd * dh
+			for i := 0; i < S; i++ {
+				rb := i * 3 * D
+				copy(Q[i*dh:(i+1)*dh], qkvAll[rb+colOff:rb+colOff+dh])
+				copy(K[i*dh:(i+1)*dh], qkvAll[rb+D+colOff:rb+D+colOff+dh])
+				copy(V[i*dh:(i+1)*dh], qkvAll[rb+2*D+colOff:rb+2*D+colOff+dh])
+			}
+			KT := transpose(K, S, dh)
+			bh := (l*HEADS + hd) * S * S
+			sc := matmul(Q, KT, S, dh, S)
+			ss := S * S
+			for i := 0; i < ss; i++ {
+				sc[i] = sc[i]*c.scale + c.bias[bh+i]
+			}
+			att := softmax(sc, S, S)
+			ch := matmul(att, V, S, S, dh)
+			for i := 0; i < S; i++ {
+				copy(c.ctx[i*D+colOff:i*D+colOff+dh], ch[i*dh:(i+1)*dh])
+			}
+		}
+		c.xn = []float{}
+		c.layerSub = 2
+		cost := S * 2
+		if cost < 20 {
+			cost = 20
+		}
+		return cost, false
+	}
+	if c.layerSub == 2 {
+		outK := LIN_L0_OUT + l*4
+		prevG := c.unpackGrp
+		nextG, done := unpackChunk(outK, c.layerBuf, prevG, maxUnpackGrps)
+		c.unpackGrp = nextG
+		cost := int((nextG - prevG) / 14)
+		if cost < 4 {
+			cost = 4
+		}
+		if !done {
+			return cost, false
+		}
+		outW := c.layerBuf[0 : nIn(outK)*nOut(outK)]
+		outProj := matmul(c.ctx, outW, S, D, D)
+		addBiasInPlace(outProj, WB, bOff(outK), S, D)
+		for i := 0; i < sd; i++ {
+			c.hX[i] += outProj[i]
+		}
+		c.xn = lnApply(n2, c.hX, S)
+		c.unpackGrp = 0
+		c.layerSub = 3
+		return cost + maxInt(8, int(S/2)), false
+	}
+	if c.layerSub == 3 {
+		guK := LIN_L0_GATE_UP + l*4
+		prevG := c.unpackGrp
+		nextG, done := unpackChunk(guK, c.layerBuf, prevG, maxUnpackGrps)
+		c.unpackGrp = nextG
+		cost := int((nextG - prevG) / 14)
+		if cost < 4 {
+			cost = 4
+		}
+		if !done {
+			return cost, false
+		}
+		c.unpackGrp = 0
+		c.layerSub = 4
+		return cost, false
+	}
+	if c.layerSub == 4 {
+		guK := LIN_L0_GATE_UP + l*4
+		guW := c.layerBuf[0 : nIn(guK)*nOut(guK)]
+		gu := matmul(c.xn, guW, S, D, 2*FFN)
+		addBiasInPlace(gu, WB, bOff(guK), S, 2*FFN)
+		g := make([]float, sff)
+		for i := 0; i < S; i++ {
+			gb := i * 2 * FFN
+			ob := i * FFN
+			for j := 0; j < FFN; j++ {
+				gv := gu[gb+j]
+				g[ob+j] = (gv / (1.0 + exp(-gv))) * gu[gb+FFN+j]
+			}
+		}
+		c.xn = []float{}
+		c.ffG = g
+		c.layerSub = 5
+		cost := S + 10
+		if cost < 16 {
+			cost = 16
+		}
+		return cost, false
+	}
+	// c.layerSub == 5: unpack DOWN + apply residual
+	downK := LIN_L0_DOWN + l*4
+	prevG := c.unpackGrp
+	nextG, done := unpackChunk(downK, c.layerBuf, prevG, maxUnpackGrps)
+	c.unpackGrp = nextG
+	cost := int((nextG - prevG) / 14)
+	if cost < 4 {
+		cost = 4
+	}
+	if !done {
+		return cost, false
+	}
+	downW := c.layerBuf[0 : nIn(downK)*nOut(downK)]
+	ffOut := matmul(c.ffG, downW, S, FFN, D)
+	addBiasInPlace(ffOut, WB, bOff(downK), S, D)
+	for i := 0; i < sd; i++ {
+		c.hX[i] += ffOut[i]
+	}
+	c.ffG = []float{}
+	c.unpackGrp = 0
+	c.layer++
+	c.layerSub = 0
+	return cost + maxInt(8, int(S/2)), c.layer >= LAYERS
+}
+
+func encFinish(c *encCtx) EncodedTrunk {
+	T := c.T
+	S := c.S
+	xf := lnApply(LN_FINAL, c.hX, S)
 	res := EncodedTrunk{}
 	res.HCls = make([]float, D)
 	res.HEnt = make([]float, T*D)
 	copy(res.HCls, xf[0:D])
 	copy(res.HEnt, xf[D:S*D])
+	c.hX = []float{}
+	c.bias = []float{}
+	c.ctx = []float{}
+	c.xn = []float{}
+	c.ffG = []float{}
+	c.layerBuf = []float{}
+	c.pairFeat = []float{}
 	return res
+}
+
+func Encode(aug AugState) EncodedTrunk {
+	c := encInit(aug)
+	encStepPairBias(&c, c.T+1)
+	for {
+		_, done := encStepLayer(&c, 1000000000)
+		if done {
+			break
+		}
+	}
+	return encFinish(&c)
 }
 
 func MakeStepCls(hCls []float, stepK int, stepSum []float) []float {
@@ -813,13 +1046,63 @@ func reachDij(P int, gMat []float, pRel []int, pShips []float, target, side int,
 	return dist, cost
 }
 
-func ExtractGen7(
+type extractCtx struct {
+	enc        EncState
+	P          int
+	F          int
+	nf         int
+	nfIn       int
+	mapW       float
+	mapH       float
+	spd        float
+	matchT     float
+	maxTSec    float
+	allowRedir bool
+	useMx      bool
+	useMy      bool
+	glob11MaxF int
+	myShips    float
+	enShips    float
+	myProd     float
+	enProd     float
+	myN        int
+	enN        int
+	nSendable  int
+	nRedir     int
+	ks         int
+	plShips    []float
+	plProd     []float
+	pRel       []int
+	pOwnSgn    []float
+	gMat       []float
+	exPx       []float
+	exPy       []float
+	pick       []int
+	sfId       []int
+	sfTgt      []int
+	sfMine     []int
+	sfSh       []float
+	sfX        []float
+	sfY        []float
+	sfR        []float
+	sfE0       []float
+	sfEta      []float
+	sfE1       []float
+	ownFlToTgt []int
+	fGap       []float
+	hasCache   []int
+	toCache    []float
+	taCache    []float
+	caCache    []float
+}
+
+func extractInit(
 	pId, pOwner []int, pShips, pX, pY, pProd, pRad []float,
 	fId, fOwner []int, fShips, fX, fY []float, fTgtId []int, fRad []float,
 	width, height, speed float, tick int, tickDt float, maxTicks int,
 	player int, allowRedir, useMx, useMy bool,
 	glob11MaxF int,
-) EncState {
+) extractCtx {
 	enc := EncState{}
 	enc.Player = player
 	enc.AllowRedir = allowRedir
@@ -1200,10 +1483,11 @@ func ExtractGen7(
 		}
 	}
 
-	nRedir := 0
 	ownFlToTgt := make([]int, P)
+	var fGap, toCache, taCache, caCache []float
+	var hasCache []int
 	if F > 0 {
-		fGap := make([]float, nf*P)
+		fGap = make([]float, nf*P)
 		for q := 0; q < nf; q++ {
 			for u := 0; u < P; u++ {
 				dx := px[u] - sfX[q]
@@ -1214,194 +1498,265 @@ func ExtractGen7(
 				}
 			}
 		}
-		hasCache := make([]int, P)
-		toCache := make([]float, P*2*P)
-		taCache := make([]float, P*2*P)
-		caCache := make([]float, P*2*P)
+		hasCache = make([]int, P)
+		toCache = make([]float, P*2*P)
+		taCache = make([]float, P*2*P)
+		caCache = make([]float, P*2*P)
+	}
+	return extractCtx{
+		enc:        enc,
+		P:          P,
+		F:          F,
+		nf:         nf,
+		nfIn:       nfIn,
+		mapW:       w,
+		mapH:       h,
+		spd:        spd,
+		matchT:     matchT,
+		maxTSec:    maxTSec,
+		allowRedir: allowRedir,
+		useMx:      useMx,
+		useMy:      useMy,
+		glob11MaxF: glob11MaxF,
+		myShips:    myShips,
+		enShips:    enShips,
+		myProd:     myProd,
+		enProd:     enProd,
+		myN:        myN,
+		enN:        enN,
+		nSendable:  nSendable,
+		plShips:    ps,
+		plProd:     pp,
+		pRel:       pRel,
+		pOwnSgn:    pOwnSgn,
+		gMat:       gMat,
+		exPx:       exPx,
+		exPy:       exPy,
+		pick:       pick,
+		sfId:       sfId,
+		sfTgt:      sfTgt,
+		sfMine:     sfMine,
+		sfSh:       sfSh,
+		sfX:        sfX,
+		sfY:        sfY,
+		sfR:        sfR,
+		sfE0:       sfE0,
+		sfEta:      sfEta,
+		sfE1:       sfE1,
+		ownFlToTgt: ownFlToTgt,
+		fGap:       fGap,
+		hasCache:   hasCache,
+		toCache:    toCache,
+		taCache:    taCache,
+		caCache:    caCache,
+	}
+}
 
-		for ks := 0; ks < F; ks++ {
-			fIdx := pick[ks]
-			ti := sfTgt[fIdx]
-			rowIdx := P + ks
-			enc.FleetIds[ks] = sfId[fIdx]
-			exFx := sfX[fIdx]
-			if useMx {
-				exFx = w - exFx
-			}
-			exFy := sfY[fIdx]
-			if useMy {
-				exFy = h - exFy
-			}
-			mine := sfMine[fIdx]
-			r := rowIdx * 40
-			enc.Tok7[r+1] = 1.0
-			if mine == 1 {
-				enc.Tok7[r+2] = 1.0
-			} else {
-				enc.Tok7[r+3] = 1.0
-			}
-			enc.Tok7[r+5] = exFx / w
-			enc.Tok7[r+6] = exFy / h
-			enc.Tok7[r+8] = sfSh[fIdx] / 100.0
-			enc.Tok7[r+9] = log(1.0+max(0.0, sfSh[fIdx])) / 5.0
-			enc.Tok7[r+10] = sfR[fIdx] / 30.0
-			enc.Tok7[r+26] = exPx[ti] / w
-			enc.Tok7[r+27] = exPy[ti] / h
-			enc.Tok7[r+28] = min(sfEta[fIdx], 20.0) / 20.0
-			enc.Tok7[r+29] = pOwnSgn[ti]
-			enc.Tok7[r+30] = ps[ti] / 100.0
-			enc.Tok7[r+31] = pp[ti] / 100.0
-			enc.Tok7[r+32] = min(sfE0[fIdx], 20.0) / 20.0
-			enc.Tok7[r+33] = min(sfE1[fIdx], 20.0) / 20.0
+// extractStepFleets computes fleet reachability features for up to maxWork work units.
+// Returns (workDone, finished).
+func extractStepFleets(c *extractCtx, maxWork int) (int, bool) {
+	if c.ks >= c.F {
+		return 0, true
+	}
+	P := c.P
+	nf := c.nf
+	w := c.mapW
+	h := c.mapH
+	perFleetCost := int((nf * P) / 140)
+	if perFleetCost < 1 {
+		perFleetCost = 1
+	}
+	work := 0
+	for c.ks < c.F && (work == 0 || work < maxWork) {
+		ks := c.ks
+		fIdx := c.pick[ks]
+		ti := c.sfTgt[fIdx]
+		rowIdx := P + ks
+		c.enc.FleetIds[ks] = c.sfId[fIdx]
+		exFx := c.sfX[fIdx]
+		if c.useMx {
+			exFx = w - exFx
+		}
+		exFy := c.sfY[fIdx]
+		if c.useMy {
+			exFy = h - exFy
+		}
+		mine := c.sfMine[fIdx]
+		r := rowIdx * 40
+		c.enc.Tok7[r+1] = 1.0
+		if mine == 1 {
+			c.enc.Tok7[r+2] = 1.0
+		} else {
+			c.enc.Tok7[r+3] = 1.0
+		}
+		c.enc.Tok7[r+5] = exFx / w
+		c.enc.Tok7[r+6] = exFy / h
+		c.enc.Tok7[r+8] = c.sfSh[fIdx] / 100.0
+		c.enc.Tok7[r+9] = log(1.0+max(0.0, c.sfSh[fIdx])) / 5.0
+		c.enc.Tok7[r+10] = c.sfR[fIdx] / 30.0
+		c.enc.Tok7[r+26] = c.exPx[ti] / w
+		c.enc.Tok7[r+27] = c.exPy[ti] / h
+		c.enc.Tok7[r+28] = min(c.sfEta[fIdx], 20.0) / 20.0
+		c.enc.Tok7[r+29] = c.pOwnSgn[ti]
+		c.enc.Tok7[r+30] = c.plShips[ti] / 100.0
+		c.enc.Tok7[r+31] = c.plProd[ti] / 100.0
+		c.enc.Tok7[r+32] = min(c.sfE0[fIdx], 20.0) / 20.0
+		c.enc.Tok7[r+33] = min(c.sfE1[fIdx], 20.0) / 20.0
 
-			if hasCache[ti] == 0 {
-				for sd := 0; sd < 2; sd++ {
-					toP, _ := reachDij(P, gMat, pRel, ps, ti, sd, true)
-					taP, caP := reachDij(P, gMat, pRel, ps, ti, sd, false)
-					base := (ti*2 + sd) * P
-					copy(toCache[base:base+P], toP)
-					copy(taCache[base:base+P], taP)
-					copy(caCache[base:base+P], caP)
-				}
-				hasCache[ti] = 1
-			}
-
-			dls := []float{sfE0[fIdx], sfEta[fIdx], sfE1[fIdx]}
+		if c.hasCache[ti] == 0 {
 			for sd := 0; sd < 2; sd++ {
+				toP, _ := reachDij(P, c.gMat, c.pRel, c.plShips, ti, sd, true)
+				taP, caP := reachDij(P, c.gMat, c.pRel, c.plShips, ti, sd, false)
 				base := (ti*2 + sd) * P
-				rv0 := 0.0
-				rv1 := 0.0
-				rv2 := 0.0
-				for i := 0; i < P; i++ {
-					if i == ti || pRel[i] != sd {
-						continue
-					}
-					sh := ps[i]
-					netAny := max(0.0, sh-caCache[base+i])
-					toI := toCache[base+i]
-					taI := taCache[base+i]
-					for di := 0; di < 3; di++ {
-						vo := 0.0
-						if toI <= dls[di] {
-							vo = sh
-						}
-						va := 0.0
-						if taI <= dls[di] {
-							va = netAny
-						}
-						v := max(vo, va)
-						if di == 0 {
-							rv0 += v
-						} else if di == 1 {
-							rv1 += v
-						} else {
-							rv2 += v
-						}
-					}
-				}
-				for q := 0; q < nf; q++ {
-					if q == fIdx {
-						continue
-					}
-					qsd := 1
-					if sfMine[q] == 1 {
-						qsd = 0
-					}
-					if qsd != sd {
-						continue
-					}
-					bestTo := 1e9
-					bestTa := 1e9
-					bestCa := 0.0
-					qBase := q * P
-					for u := 0; u < P; u++ {
-						fg := fGap[qBase+u]
-						hopU := HOP_OVH
-						if u == ti {
-							hopU = 0.0
-						}
-						if u == ti || pRel[u] == sd {
-							cto := fg + hopU + toCache[base+u]
-							if cto < bestTo {
-								bestTo = cto
-							}
-						}
-						cta := fg + hopU + taCache[base+u]
-						if cta < bestTa {
-							bestTa = cta
-							bestCa = caCache[base+u]
-							if u != ti && pRel[u] != sd {
-								bestCa += ps[u]
-							}
-						}
-					}
-					qs := sfSh[q]
-					netAny := max(0.0, qs-bestCa)
-					for di := 0; di < 3; di++ {
-						vo := 0.0
-						if bestTo <= dls[di] {
-							vo = qs
-						}
-						va := 0.0
-						if bestTa <= dls[di] {
-							va = netAny
-						}
-						v := max(vo, va)
-						if di == 0 {
-							rv0 += v
-						} else if di == 1 {
-							rv1 += v
-						} else {
-							rv2 += v
-						}
-					}
-				}
-				enc.Tok7[r+34+sd*3+0] = rv0 / 100.0
-				enc.Tok7[r+34+sd*3+1] = rv1 / 100.0
-				enc.Tok7[r+34+sd*3+2] = rv2 / 100.0
+				copy(c.toCache[base:base+P], toP)
+				copy(c.taCache[base:base+P], taP)
+				copy(c.caCache[base:base+P], caP)
 			}
-
-			enc.Ftgt[rowIdx] = ti
-			enc.RawShips[rowIdx] = sfSh[fIdx]
-			enc.RawX[rowIdx] = sfX[fIdx]
-			enc.RawY[rowIdx] = sfY[fIdx]
-			if allowRedir && mine == 1 {
-				enc.SelMask[rowIdx] = 1
-				nRedir++
-				ownFlToTgt[ti]++
-			}
+			c.hasCache[ti] = 1
+			work += 8
 		}
-	}
 
+		dls := []float{c.sfE0[fIdx], c.sfEta[fIdx], c.sfE1[fIdx]}
+		for sd := 0; sd < 2; sd++ {
+			base := (ti*2 + sd) * P
+			rv0 := 0.0
+			rv1 := 0.0
+			rv2 := 0.0
+			for i := 0; i < P; i++ {
+				if i == ti || c.pRel[i] != sd {
+					continue
+				}
+				sh := c.plShips[i]
+				netAny := max(0.0, sh-c.caCache[base+i])
+				toI := c.toCache[base+i]
+				taI := c.taCache[base+i]
+				for di := 0; di < 3; di++ {
+					vo := 0.0
+					if toI <= dls[di] {
+						vo = sh
+					}
+					va := 0.0
+					if taI <= dls[di] {
+						va = netAny
+					}
+					v := max(vo, va)
+					if di == 0 {
+						rv0 += v
+					} else if di == 1 {
+						rv1 += v
+					} else {
+						rv2 += v
+					}
+				}
+			}
+			for q := 0; q < nf; q++ {
+				if q == fIdx {
+					continue
+				}
+				qsd := 1
+				if c.sfMine[q] == 1 {
+					qsd = 0
+				}
+				if qsd != sd {
+					continue
+				}
+				bestTo := 1e9
+				bestTa := 1e9
+				bestCa := 0.0
+				qBase := q * P
+				for u := 0; u < P; u++ {
+					fg := c.fGap[qBase+u]
+					hopU := HOP_OVH
+					if u == ti {
+						hopU = 0.0
+					}
+					if u == ti || c.pRel[u] == sd {
+						cto := fg + hopU + c.toCache[base+u]
+						if cto < bestTo {
+							bestTo = cto
+						}
+					}
+					cta := fg + hopU + c.taCache[base+u]
+					if cta < bestTa {
+						bestTa = cta
+						bestCa = c.caCache[base+u]
+						if u != ti && c.pRel[u] != sd {
+							bestCa += c.plShips[u]
+						}
+					}
+				}
+				qs := c.sfSh[q]
+				netAny := max(0.0, qs-bestCa)
+				for di := 0; di < 3; di++ {
+					vo := 0.0
+					if bestTo <= dls[di] {
+						vo = qs
+					}
+					va := 0.0
+					if bestTa <= dls[di] {
+						va = netAny
+					}
+					v := max(vo, va)
+					if di == 0 {
+						rv0 += v
+					} else if di == 1 {
+						rv1 += v
+					} else {
+						rv2 += v
+					}
+				}
+			}
+			c.enc.Tok7[r+34+sd*3+0] = rv0 / 100.0
+			c.enc.Tok7[r+34+sd*3+1] = rv1 / 100.0
+			c.enc.Tok7[r+34+sd*3+2] = rv2 / 100.0
+		}
+
+		c.enc.Ftgt[rowIdx] = ti
+		c.enc.RawShips[rowIdx] = c.sfSh[fIdx]
+		c.enc.RawX[rowIdx] = c.sfX[fIdx]
+		c.enc.RawY[rowIdx] = c.sfY[fIdx]
+		if c.allowRedir && mine == 1 {
+			c.enc.SelMask[rowIdx] = 1
+			c.nRedir++
+			c.ownFlToTgt[ti]++
+		}
+		c.ks++
+		work += perFleetCost
+	}
+	return work, c.ks >= c.F
+}
+
+func extractFinish(c *extractCtx) EncState {
+	P := c.P
 	for j := 0; j < P; j++ {
-		otherP := nSendable - enc.SelMask[j]
-		otherF := nRedir - ownFlToTgt[j]
+		otherP := c.nSendable - c.enc.SelMask[j]
+		otherF := c.nRedir - c.ownFlToTgt[j]
 		if otherP > 0 || otherF > 0 {
-			enc.LegalTgt[j] = 1
+			c.enc.LegalTgt[j] = 1
 		}
 	}
 
-	enc.Glob7[0] = min(1.0, matchT/maxTSec)
-	if matchT < OPEN_SWAP_T {
-		enc.Glob7[1] = 1.0
+	c.enc.Glob7[0] = min(1.0, c.matchT/c.maxTSec)
+	if c.matchT < OPEN_SWAP_T {
+		c.enc.Glob7[1] = 1.0
 	}
-	if allowRedir {
-		enc.Glob7[2] = 1.0
+	if c.allowRedir {
+		c.enc.Glob7[2] = 1.0
 	}
-	enc.Glob7[3] = myShips / 500.0
-	enc.Glob7[4] = enShips / 500.0
-	enc.Glob7[5] = myProd / 500.0
-	enc.Glob7[6] = enProd / 500.0
-	enc.Glob7[7] = float(myN) / 26.0
-	enc.Glob7[8] = float(enN) / 26.0
-	enc.Glob7[9] = (myShips + 1.0) / (myShips + enShips + 2.0)
-	enc.Glob7[10] = (myProd + 1.0) / (myProd + enProd + 2.0)
-	mfNorm := glob11MaxF
+	c.enc.Glob7[3] = c.myShips / 500.0
+	c.enc.Glob7[4] = c.enShips / 500.0
+	c.enc.Glob7[5] = c.myProd / 500.0
+	c.enc.Glob7[6] = c.enProd / 500.0
+	c.enc.Glob7[7] = float(c.myN) / 26.0
+	c.enc.Glob7[8] = float(c.enN) / 26.0
+	c.enc.Glob7[9] = (c.myShips + 1.0) / (c.myShips + c.enShips + 2.0)
+	c.enc.Glob7[10] = (c.myProd + 1.0) / (c.myProd + c.enProd + 2.0)
+	mfNorm := c.glob11MaxF
 	if mfNorm <= 0 {
 		if USE_V2_NORM {
 			mfNorm = MAX_F
 		} else {
-			mfNorm = nfIn
+			mfNorm = c.nfIn
 			if mfNorm < 1 {
 				mfNorm = 1
 			}
@@ -1410,11 +1765,39 @@ func ExtractGen7(
 			}
 		}
 	}
-	enc.Glob7[11] = float(F) / float(mfNorm)
-	return enc
+	c.enc.Glob7[11] = float(c.F) / float(mfNorm)
+	res := c.enc
+	*c = extractCtx{}
+	return res
 }
 
-func AugmentGen8(enc EncState) AugState {
+func ExtractGen7(
+	pId, pOwner []int, pShips, pX, pY, pProd, pRad []float,
+	fId, fOwner []int, fShips, fX, fY []float, fTgtId []int, fRad []float,
+	width, height, speed float, tick int, tickDt float, maxTicks int,
+	player int, allowRedir, useMx, useMy bool,
+	glob11MaxF int,
+) EncState {
+	c := extractInit(
+		pId, pOwner, pShips, pX, pY, pProd, pRad,
+		fId, fOwner, fShips, fX, fY, fTgtId, fRad,
+		width, height, speed, tick, tickDt, maxTicks,
+		player, allowRedir, useMx, useMy, glob11MaxF,
+	)
+	extractStepFleets(&c, 1000000000)
+	return extractFinish(&c)
+}
+
+type augCtx struct {
+	enc      EncState
+	aug      AugState
+	radAll   []float
+	minEnEta []float
+	spd      float
+	row      int
+}
+
+func augInit(enc EncState) augCtx {
 	P := enc.P
 	T := enc.T
 	aug := AugState{}
@@ -1585,63 +1968,92 @@ func AugmentGen8(enc EncState) AugState {
 			}
 		}
 	}
-	for i := 0; i < T; i++ {
+	return augCtx{
+		enc:      enc,
+		aug:      aug,
+		radAll:   radAll,
+		minEnEta: minEnEta,
+		spd:      spd,
+	}
+}
+
+func augStepPairs(c *augCtx, maxRows int) (int, bool) {
+	T := c.aug.T
+	endRow := c.row + maxRows
+	if endRow > T {
+		endRow = T
+	}
+	done := endRow - c.row
+	for i := c.row; i < endRow; i++ {
 		ri := i * 40
-		xi := enc.RawX[i]
-		yi := enc.RawY[i]
-		radi := radAll[i]
-		fti := enc.Ftgt[i]
-		mineI := enc.Tok7[ri+2]
-		enI := enc.Tok7[ri+3]
-		isFlI := enc.Tok7[ri+1]
+		xi := c.enc.RawX[i]
+		yi := c.enc.RawY[i]
+		radi := c.radAll[i]
+		fti := c.enc.Ftgt[i]
+		mineI := c.enc.Tok7[ri+2]
+		enI := c.enc.Tok7[ri+3]
+		isFlI := c.enc.Tok7[ri+1]
 		myFlI := isFlI * mineI
-		curEtaI := enc.Tok7[ri+28] * 20.0
+		curEtaI := c.enc.Tok7[ri+28] * 20.0
 		for j := 0; j < T; j++ {
 			rj := j * 40
-			dx := xi - enc.RawX[j]
-			dy := yi - enc.RawY[j]
+			dx := xi - c.enc.RawX[j]
+			dy := yi - c.enc.RawY[j]
 			d2 := dx*dx + dy*dy
 			if d2 < 1e-12 {
 				d2 = 1e-12
 			}
-			surfD := max(0.0, sqrt(d2)-radi-radAll[j])
-			surfEta := surfD / spd
-			ftj := enc.Ftgt[j]
+			surfD := max(0.0, sqrt(d2)-radi-c.radAll[j])
+			surfEta := surfD / c.spd
+			ftj := c.enc.Ftgt[j]
 			pf := (i*T + j) * PAIR_DIM
-			aug.PairFeat[pf+0] = clampF(surfEta/20.0, 0.0, 2.0)
-			aug.PairFeat[pf+1] = clampF(log(1.0+surfEta)/3.0, 0.0, 2.0)
+			c.aug.PairFeat[pf+0] = clampF(surfEta/20.0, 0.0, 2.0)
+			c.aug.PairFeat[pf+1] = clampF(log(1.0+surfEta)/3.0, 0.0, 2.0)
 			if fti == j && fti >= 0 {
-				aug.PairFeat[pf+2] = 1.0
+				c.aug.PairFeat[pf+2] = 1.0
 			}
 			if ftj == i && ftj >= 0 {
-				aug.PairFeat[pf+3] = 1.0
+				c.aug.PairFeat[pf+3] = 1.0
 			}
 			if fti >= 0 && fti == ftj && i != j {
-				aug.PairFeat[pf+4] = 1.0
+				c.aug.PairFeat[pf+4] = 1.0
 			}
-			aug.PairFeat[pf+5] = mineI*enc.Tok7[rj+2] + enI*enc.Tok7[rj+3]
-			aug.PairFeat[pf+6] = mineI*enc.Tok7[rj+3] + enI*enc.Tok7[rj+2]
-			aug.PairFeat[pf+7] = isFlI * enc.Tok7[rj+0] * clampF((curEtaI-surfEta)/10.0, -2.0, 2.0)
+			c.aug.PairFeat[pf+5] = mineI*c.enc.Tok7[rj+2] + enI*c.enc.Tok7[rj+3]
+			c.aug.PairFeat[pf+6] = mineI*c.enc.Tok7[rj+3] + enI*c.enc.Tok7[rj+2]
+			c.aug.PairFeat[pf+7] = isFlI * c.enc.Tok7[rj+0] * clampF((curEtaI-surfEta)/10.0, -2.0, 2.0)
 			if PAIR_DIM >= 10 {
-				isPlJ := enc.Tok7[rj+0]
+				isPlJ := c.enc.Tok7[rj+0]
 				hasThr := 0.0
-				if minEnEta[j] < 90.0 {
+				if c.minEnEta[j] < 90.0 {
 					hasThr = 1.0
 				}
-				aug.PairFeat[pf+8] = hasThr * isPlJ * tanh((minEnEta[j]-surfEta)/5.0)
+				c.aug.PairFeat[pf+8] = hasThr * isPlJ * tanh((c.minEnEta[j]-surfEta)/5.0)
 				divVal := 0.0
 				if hasThr > 0.5 {
-					if surfEta < minEnEta[j] {
+					if surfEta < c.minEnEta[j] {
 						divVal = 1.0
 					}
 				} else if surfEta <= 6.0 {
-					divVal = 1.0 - enc.Tok7[rj+2]
+					divVal = 1.0 - c.enc.Tok7[rj+2]
 				}
-				aug.PairFeat[pf+9] = myFlI * isPlJ * divVal
+				c.aug.PairFeat[pf+9] = myFlI * isPlJ * divVal
 			}
 		}
 	}
-	return aug
+	c.row = endRow
+	return done, c.row >= T
+}
+
+func augFinish(c *augCtx) AugState {
+	res := c.aug
+	*c = augCtx{}
+	return res
+}
+
+func AugmentGen8(enc EncState) AugState {
+	c := augInit(enc)
+	augStepPairs(&c, c.aug.T+1)
+	return augFinish(&c)
 }
 
 // ============================================================================
@@ -1763,7 +2175,24 @@ func computeSelExtra(enc EncState, aug AugState, tgtSlot int, remShips []float, 
 	return ex, leg, anyLeg
 }
 
-func DecodeAR(enc EncState, aug AugState, trunk EncodedTrunk, kMax, forceFirstTgt int) DecodeRes {
+type decCtx struct {
+	stepK         int
+	kMax          int
+	forceFirstTgt int
+	enc           EncState
+	aug           AugState
+	trunk         EncodedTrunk
+	res           DecodeRes
+	remShips      []float
+	initMy        float
+	usedTgt       []int
+	usedFl        []int
+	committed     []float
+	hOwn          []float
+	openSmooth    float
+}
+
+func decInit(enc EncState, aug AugState, trunk EncodedTrunk, kMax, forceFirstTgt int) decCtx {
 	P := enc.P
 	T := enc.T
 	res := DecodeRes{}
@@ -1784,225 +2213,264 @@ func DecodeAR(enc EncState, aug AugState, trunk EncodedTrunk, kMax, forceFirstTg
 	if initMy < 1.0 {
 		initMy = 1.0
 	}
-	usedTgt := make([]int, P)
-	usedFl := make([]int, T)
-	committed := make([]float, P)
-	hOwn := linear(LIN_SEL_OWN, trunk.HEnt, T) // [T, D]
-	openSmooth := exp(-enc.Glob7[0] * 6.0)
-
-	for k := 0; k < kMax; k++ {
-		ltK, nLt := dynLegalTargets(enc, remShips, usedTgt, usedFl)
-		if nLt == 0 {
-			break
-		}
-		remMy := 0.0
-		commSum := 0.0
-		for i := 0; i < P; i++ {
-			if enc.RawPOwnSgn[i] > 0.5 {
-				remMy += remShips[i]
-			}
-			commSum += committed[i]
-		}
-		ltDenom := float(P)
-		if USE_V2_NORM {
-			ltDenom = float(MAX_P)
-		}
-		stepSum := []float{
-			clampF(remMy/initMy, 0.0, 1.0),
-			clampF(commSum/100.0, 0.0, 5.0),
-			float(nLt) / ltDenom,
-			openSmooth,
-		}
-		hClsK := MakeStepCls(trunk.HCls, k, stepSum)
-
-		// Gate max/mean pool over legal targets
-		hpMax := make([]float, D)
-		hpMean := make([]float, D)
-		for d := 0; d < D; d++ {
-			hpMax[d] = -1e9
-		}
-		for p := 0; p < P; p++ {
-			if ltK[p] == 0 {
-				continue
-			}
-			pb := p * D
-			for d := 0; d < D; d++ {
-				v := trunk.HEnt[pb+d]
-				if v > hpMax[d] {
-					hpMax[d] = v
-				}
-				hpMean[d] += v
-			}
-		}
-		invC := 1.0 / float(nLt)
-		for d := 0; d < D; d++ {
-			hpMean[d] *= invC
-		}
-		gateIn := make([]float, 3*D)
-		copy(gateIn[0:D], hClsK)
-		copy(gateIn[D:2*D], hpMax)
-		copy(gateIn[2*D:3*D], hpMean)
-		gh := siluVec(linear(LIN_ACT_GATE_0, gateIn, 1))
-		gl := linear(LIN_ACT_GATE_2, gh, 1)
-		kIdx := k
-		if kIdx > 3 {
-			kIdx = 3
-		}
-		gateL := gl[0] + STEP_GATE_B[kIdx]
-
-		// Target logits for all P planets in one batch matmul
-		tgtIn := make([]float, P*(2*D+2))
-		for p := 0; p < P; p++ {
-			tb := p * (2*D + 2)
-			copy(tgtIn[tb:tb+D], trunk.HEnt[p*D:(p+1)*D])
-			copy(tgtIn[tb+D:tb+2*D], hClsK)
-			tgtIn[tb+2*D] = clampF(committed[p]/100.0, 0.0, 5.0)
-			if usedTgt[p] != 0 {
-				tgtIn[tb+2*D+1] = 1.0
-			}
-		}
-		th := siluVec(linear(LIN_TGT_0, tgtIn, P))
-		tlRaw := linear(LIN_TGT_2, th, P)
-		tgtL := make([]float, P)
-		for p := 0; p < P; p++ {
-			if ltK[p] != 0 {
-				tgtL[p] = tlRaw[p]
-			} else {
-				tgtL[p] = -1e9
-			}
-		}
-
-		if k == 0 {
-			res.FirstGateLogit = gateL
-			copy(res.FirstTgtLogits, tgtL)
-		}
-
-		// Argmax & log_softmax
-		tmax := -1e30
-		argT := 0
-		for p := 0; p < P; p++ {
-			if tgtL[p] > tmax {
-				tmax = tgtL[p]
-				argT = p
-			}
-		}
-		lse := 0.0
-		for p := 0; p < P; p++ {
-			lse += exp(tgtL[p] - tmax)
-		}
-		logZ := tmax + log(lse)
-
-		tgtSlot := argT
-		if forceFirstTgt >= 0 && k == 0 {
-			tgtSlot = forceFirstTgt
-			res.TotLp += logSigmoidF(gateL) + (tgtL[tgtSlot] - logZ)
-		} else {
-			if sigmoidF(gateL) < 0.50 {
-				res.TotLp += logSigmoidF(-gateL)
-				break
-			}
-			res.TotLp += logSigmoidF(gateL) + (tgtL[tgtSlot] - logZ)
-		}
-
-		selEx, legSel, anySel := computeSelExtra(enc, aug, tgtSlot, remShips, usedFl, committed)
-		if !anySel {
-			break
-		}
-
-		// Source selection (batch matmul across all T slots)
-		hTgt := trunk.HEnt[tgtSlot*D : (tgtSlot+1)*D]
-		tgtProj := linearNoBias(LIN_SEL_TGT, hTgt, 1)
-		stepProj := linearNoBias(LIN_SEL_STEP, hClsK, 1)
-		prodIn := make([]float, T*D)
-		for t := 0; t < T; t++ {
-			tb := t * D
-			for d := 0; d < D; d++ {
-				prodIn[tb+d] = trunk.HEnt[tb+d] * hTgt[d]
-			}
-		}
-		prodProj := linearNoBias(LIN_SEL_PROD, prodIn, T)
-		exProj := linearNoBias(LIN_SEL_EX, selEx, T)
-
-		pair := make([]float, T*D)
-		for t := 0; t < T; t++ {
-			tb := t * D
-			for d := 0; d < D; d++ {
-				v := hOwn[tb+d] + prodProj[tb+d] + exProj[tb+d] + tgtProj[d] + stepProj[d]
-				pair[tb+d] = v / (1.0 + exp(-v))
-			}
-		}
-
-		primH := siluVec(linear(LIN_PRIM_1, pair, T))
-		primL := linear(LIN_PRIM_3, primH, T)
-		secH := siluVec(linear(LIN_SEC_1, pair, T))
-		secL := linear(LIN_SEC_3, secH, T)
-
-		primI := 0
-		pMax := -1e30
-		for t := 0; t < T; t++ {
-			if legSel[t] != 0 && primL[t] > pMax {
-				pMax = primL[t]
-				primI = t
-			}
-		}
-
-		// Percent head
-		pctIn := make([]float, 3*D+SEL_EX_DIM)
-		copy(pctIn[0:D], hTgt)
-		copy(pctIn[D:2*D], trunk.HEnt[primI*D:(primI+1)*D])
-		copy(pctIn[2*D:3*D], hClsK)
-		copy(pctIn[3*D:3*D+SEL_EX_DIM], selEx[primI*SEL_EX_DIM:(primI+1)*SEL_EX_DIM])
-		pctH := siluVec(linear(LIN_PCT_0, pctIn, 1))
-		pctL := linear(LIN_PCT_2, pctH, 1)
-		pctB := 0
-		pctMax := -1e30
-		for b := 0; b < NPCT; b++ {
-			if pctL[b] > pctMax {
-				pctMax = pctL[b]
-				pctB = b
-			}
-		}
-
-		selBits := make([]int, T)
-		for t := 0; t < T; t++ {
-			if legSel[t] == 0 {
-				continue
-			}
-			sl := secL[t]
-			if t >= P {
-				sl += SEC_FLEET_BIAS
-			}
-			if sigmoidF(sl) >= 0.50 {
-				selBits[t] = 1
-			}
-		}
-		selBits[primI] = 1
-
-		sub := Suborder{TgtSlot: tgtSlot, PctBucket: pctB, SelBits: selBits}
-		res.Suborders = append(res.Suborders, sub)
-
-		// Dynamic state update for next AR step
-		usedTgt[tgtSlot] = 1
-		pctVal := float((pctB + 1) * 5)
-		commAdd := 0.0
-		for i := 0; i < P; i++ {
-			if selBits[i] == 0 {
-				continue
-			}
-			sent := floor(remShips[i]*(pctVal/100.0) + 0.5)
-			remShips[i] = max(0.0, remShips[i]-sent)
-			commAdd += sent
-		}
-		for t := P; t < T; t++ {
-			if selBits[t] == 0 {
-				continue
-			}
-			usedFl[t] = 1
-			commAdd += remShips[t]
-		}
-		committed[tgtSlot] += commAdd
+	return decCtx{
+		stepK:         0,
+		kMax:          kMax,
+		forceFirstTgt: forceFirstTgt,
+		enc:           enc,
+		aug:           aug,
+		trunk:         trunk,
+		res:           res,
+		remShips:      remShips,
+		initMy:        initMy,
+		usedTgt:       make([]int, P),
+		usedFl:        make([]int, T),
+		committed:     make([]float, P),
+		hOwn:          linear(LIN_SEL_OWN, trunk.HEnt, T),
+		openSmooth:    exp(-enc.Glob7[0] * 6.0),
 	}
+}
+
+// decStep decodes one autoregressive suborder step k; returns (workUnits, finished).
+func decStep(c *decCtx) (int, bool) {
+	if c.stepK >= c.kMax {
+		return 0, true
+	}
+	k := c.stepK
+	P := c.enc.P
+	T := c.enc.T
+	ltK, nLt := dynLegalTargets(c.enc, c.remShips, c.usedTgt, c.usedFl)
+	if nLt == 0 {
+		c.stepK = c.kMax
+		return 8, true
+	}
+	remMy := 0.0
+	commSum := 0.0
+	for i := 0; i < P; i++ {
+		if c.enc.RawPOwnSgn[i] > 0.5 {
+			remMy += c.remShips[i]
+		}
+		commSum += c.committed[i]
+	}
+	ltDenom := float(P)
+	if USE_V2_NORM {
+		ltDenom = float(MAX_P)
+	}
+	stepSum := []float{
+		clampF(remMy/c.initMy, 0.0, 1.0),
+		clampF(commSum/100.0, 0.0, 5.0),
+		float(nLt) / ltDenom,
+		c.openSmooth,
+	}
+	hClsK := MakeStepCls(c.trunk.HCls, k, stepSum)
+
+	// Gate max/mean pool over legal targets
+	hpMax := make([]float, D)
+	hpMean := make([]float, D)
+	for d := 0; d < D; d++ {
+		hpMax[d] = -1e9
+	}
+	for p := 0; p < P; p++ {
+		if ltK[p] == 0 {
+			continue
+		}
+		pb := p * D
+		for d := 0; d < D; d++ {
+			v := c.trunk.HEnt[pb+d]
+			if v > hpMax[d] {
+				hpMax[d] = v
+			}
+			hpMean[d] += v
+		}
+	}
+	invC := 1.0 / float(nLt)
+	for d := 0; d < D; d++ {
+		hpMean[d] *= invC
+	}
+	gateIn := make([]float, 3*D)
+	copy(gateIn[0:D], hClsK)
+	copy(gateIn[D:2*D], hpMax)
+	copy(gateIn[2*D:3*D], hpMean)
+	gh := siluVec(linear(LIN_ACT_GATE_0, gateIn, 1))
+	gl := linear(LIN_ACT_GATE_2, gh, 1)
+	kIdx := k
+	if kIdx > 3 {
+		kIdx = 3
+	}
+	gateL := gl[0] + STEP_GATE_B[kIdx]
+
+	// Target logits for all P planets in one batch matmul
+	tgtIn := make([]float, P*(2*D+2))
+	for p := 0; p < P; p++ {
+		tb := p * (2*D + 2)
+		copy(tgtIn[tb:tb+D], c.trunk.HEnt[p*D:(p+1)*D])
+		copy(tgtIn[tb+D:tb+2*D], hClsK)
+		tgtIn[tb+2*D] = clampF(c.committed[p]/100.0, 0.0, 5.0)
+		if c.usedTgt[p] != 0 {
+			tgtIn[tb+2*D+1] = 1.0
+		}
+	}
+	th := siluVec(linear(LIN_TGT_0, tgtIn, P))
+	tlRaw := linear(LIN_TGT_2, th, P)
+	tgtL := make([]float, P)
+	for p := 0; p < P; p++ {
+		if ltK[p] != 0 {
+			tgtL[p] = tlRaw[p]
+		} else {
+			tgtL[p] = -1e9
+		}
+	}
+
+	if k == 0 {
+		c.res.FirstGateLogit = gateL
+		copy(c.res.FirstTgtLogits, tgtL)
+	}
+
+	// Argmax & log_softmax
+	tmax := -1e30
+	argT := 0
+	for p := 0; p < P; p++ {
+		if tgtL[p] > tmax {
+			tmax = tgtL[p]
+			argT = p
+		}
+	}
+	lse := 0.0
+	for p := 0; p < P; p++ {
+		lse += exp(tgtL[p] - tmax)
+	}
+	logZ := tmax + log(lse)
+
+	tgtSlot := argT
+	if c.forceFirstTgt >= 0 && k == 0 {
+		tgtSlot = c.forceFirstTgt
+		c.res.TotLp += logSigmoidF(gateL) + (tgtL[tgtSlot] - logZ)
+	} else {
+		if sigmoidF(gateL) < 0.50 {
+			c.res.TotLp += logSigmoidF(-gateL)
+			c.stepK = c.kMax
+			return maxInt(16, P), true
+		}
+		c.res.TotLp += logSigmoidF(gateL) + (tgtL[tgtSlot] - logZ)
+	}
+
+	selEx, legSel, anySel := computeSelExtra(c.enc, c.aug, tgtSlot, c.remShips, c.usedFl, c.committed)
+	if !anySel {
+		c.stepK = c.kMax
+		return maxInt(16, P), true
+	}
+
+	// Source selection (batch matmul across all T slots)
+	hTgt := c.trunk.HEnt[tgtSlot*D : (tgtSlot+1)*D]
+	tgtProj := linearNoBias(LIN_SEL_TGT, hTgt, 1)
+	stepProj := linearNoBias(LIN_SEL_STEP, hClsK, 1)
+	prodIn := make([]float, T*D)
+	for t := 0; t < T; t++ {
+		tb := t * D
+		for d := 0; d < D; d++ {
+			prodIn[tb+d] = c.trunk.HEnt[tb+d] * hTgt[d]
+		}
+	}
+	prodProj := linearNoBias(LIN_SEL_PROD, prodIn, T)
+	exProj := linearNoBias(LIN_SEL_EX, selEx, T)
+
+	pair := make([]float, T*D)
+	for t := 0; t < T; t++ {
+		tb := t * D
+		for d := 0; d < D; d++ {
+			v := c.hOwn[tb+d] + prodProj[tb+d] + exProj[tb+d] + tgtProj[d] + stepProj[d]
+			pair[tb+d] = v / (1.0 + exp(-v))
+		}
+	}
+
+	primH := siluVec(linear(LIN_PRIM_1, pair, T))
+	primL := linear(LIN_PRIM_3, primH, T)
+	secH := siluVec(linear(LIN_SEC_1, pair, T))
+	secL := linear(LIN_SEC_3, secH, T)
+
+	primI := 0
+	pMax := -1e30
+	for t := 0; t < T; t++ {
+		if legSel[t] != 0 && primL[t] > pMax {
+			pMax = primL[t]
+			primI = t
+		}
+	}
+
+	// Percent head
+	pctIn := make([]float, 3*D+SEL_EX_DIM)
+	copy(pctIn[0:D], hTgt)
+	copy(pctIn[D:2*D], c.trunk.HEnt[primI*D:(primI+1)*D])
+	copy(pctIn[2*D:3*D], hClsK)
+	copy(pctIn[3*D:3*D+SEL_EX_DIM], selEx[primI*SEL_EX_DIM:(primI+1)*SEL_EX_DIM])
+	pctH := siluVec(linear(LIN_PCT_0, pctIn, 1))
+	pctL := linear(LIN_PCT_2, pctH, 1)
+	pctB := 0
+	pctMax := -1e30
+	for b := 0; b < NPCT; b++ {
+		if pctL[b] > pctMax {
+			pctMax = pctL[b]
+			pctB = b
+		}
+	}
+
+	selBits := make([]int, T)
+	for t := 0; t < T; t++ {
+		if legSel[t] == 0 {
+			continue
+		}
+		sl := secL[t]
+		if t >= P {
+			sl += SEC_FLEET_BIAS
+		}
+		if sigmoidF(sl) >= 0.50 {
+			selBits[t] = 1
+		}
+	}
+	selBits[primI] = 1
+
+	sub := Suborder{TgtSlot: tgtSlot, PctBucket: pctB, SelBits: selBits}
+	c.res.Suborders = append(c.res.Suborders, sub)
+
+	// Dynamic state update for next AR step
+	c.usedTgt[tgtSlot] = 1
+	pctVal := float((pctB + 1) * 5)
+	commAdd := 0.0
+	for i := 0; i < P; i++ {
+		if selBits[i] == 0 {
+			continue
+		}
+		sent := floor(c.remShips[i]*(pctVal/100.0) + 0.5)
+		c.remShips[i] = max(0.0, c.remShips[i]-sent)
+		commAdd += sent
+	}
+	for t := P; t < T; t++ {
+		if selBits[t] == 0 {
+			continue
+		}
+		c.usedFl[t] = 1
+		commAdd += c.remShips[t]
+	}
+	c.committed[tgtSlot] += commAdd
+	c.stepK++
+	return maxInt(24, T*2), c.stepK >= c.kMax
+}
+
+func decFinish(c *decCtx) DecodeRes {
+	res := c.res
+	*c = decCtx{}
 	return res
+}
+
+func DecodeAR(enc EncState, aug AugState, trunk EncodedTrunk, kMax, forceFirstTgt int) DecodeRes {
+	c := decInit(enc, aug, trunk, kMax, forceFirstTgt)
+	for {
+		_, done := decStep(&c)
+		if done {
+			break
+		}
+	}
+	return decFinish(&c)
 }
 
 func SubordersToOrders(enc EncState, subs []Suborder, fId, fOwner, fTgtId []int) []Order {
@@ -2077,4 +2545,157 @@ func ActPure(
 	dec := DecodeAR(enc, aug, trunk, kMax, -1)
 	ords := SubordersToOrders(enc, dec.Suborders, fId, fOwner, fTgtId)
 	return ords, val, dec.FirstGateLogit, dec.FirstTgtLogits
+}
+
+// ============================================================================
+// Frame-Staged Pure Inference (BeginPure / StepPure / PureBusy / CancelPure)
+// ============================================================================
+
+type pureJob struct {
+	stage int // 0=idle, 1=extract, 2=augPairs, 3=pairBias, 4=layers, 5=decInit, 6=decAR
+	kMax  int
+	fId   []int
+	fOwn  []int
+	fTgt  []int
+	ext   extractCtx
+	enc   EncState
+	augC  augCtx
+	aug   AugState
+	encC  encCtx
+	decC  decCtx
+}
+
+var stPure pureJob
+var PureOrders []Order
+var PureValue float
+
+func PureBusy() bool { return stPure.stage != 0 }
+
+func CancelPure() {
+	stPure = pureJob{}
+	PureOrders = []Order{}
+}
+
+func BeginPure(
+	pId, pOwner []int, pShips, pX, pY, pProd, pRad []float,
+	fId, fOwner []int, fShips, fX, fY []float, fTgtId []int, fRad []float,
+	width, height, speed float, tick int, tickDt float, maxTicks int,
+	player int, allowRedir, mx, my bool,
+) {
+	CancelPure()
+	matchT := float(tick) * tickDt
+	kMax := MIDGAME_K_MAX
+	if matchT < OPEN_SWAP_T {
+		kMax = 3
+	}
+	stPure.kMax = kMax
+	stPure.fId = fId
+	stPure.fOwn = fOwner
+	stPure.fTgt = fTgtId
+	stPure.ext = extractInit(
+		pId, pOwner, pShips, pX, pY, pProd, pRad,
+		fId, fOwner, fShips, fX, fY, fTgtId, fRad,
+		width, height, speed, tick, tickDt, maxTicks,
+		player, allowRedir, mx, my, 0,
+	)
+	stPure.stage = 1
+}
+
+// StepPure advances up to `budget` work units of the active staged forward pass.
+// Always performs at least one atomic micro-step; returns true on the frame it completes
+// (with resulting orders stored in PureOrders; skips unused DecodeValueOnly).
+func StepPure(budget int) bool {
+	if stPure.stage == 0 {
+		return false
+	}
+	if budget < 1 {
+		budget = 1
+	}
+	spent := 0
+	for stPure.stage != 0 && (spent == 0 || spent < budget) {
+		rem := budget - spent
+		if rem < 1 {
+			rem = 1
+		}
+		if stPure.stage == 1 {
+			w, done := extractStepFleets(&stPure.ext, rem)
+			spent += w
+			if done {
+				stPure.enc = extractFinish(&stPure.ext)
+				stPure.augC = augInit(stPure.enc)
+				stPure.stage = 2
+				spent += 10
+			}
+			continue
+		}
+		if stPure.stage == 2 {
+			T := stPure.augC.aug.T
+			perRow := int(T / 10)
+			if perRow < 1 {
+				perRow = 1
+			}
+			maxRows := int(rem / perRow)
+			if maxRows < 1 {
+				maxRows = 1
+			}
+			rowsDone, done := augStepPairs(&stPure.augC, maxRows)
+			spent += rowsDone * perRow
+			if done {
+				stPure.aug = augFinish(&stPure.augC)
+				stPure.encC = encInit(stPure.aug)
+				stPure.aug.PairFeat = []float{}
+				stPure.stage = 3
+				spent += maxInt(8, int(T/3))
+			}
+			continue
+		}
+		if stPure.stage == 3 {
+			T := stPure.encC.T
+			perRow := int(T / 6)
+			if perRow < 2 {
+				perRow = 2
+			}
+			maxRows := int(rem / perRow)
+			if maxRows < 1 {
+				maxRows = 1
+			}
+			rowsDone, done := encStepPairBias(&stPure.encC, maxRows)
+			spent += rowsDone * perRow
+			if done {
+				stPure.stage = 4
+			}
+			continue
+		}
+		if stPure.stage == 4 {
+			maxGrps := rem * 14
+			if maxGrps < 256 {
+				maxGrps = 256
+			}
+			w, done := encStepLayer(&stPure.encC, maxGrps)
+			spent += w
+			if done {
+				stPure.stage = 5
+			}
+			continue
+		}
+		if stPure.stage == 5 {
+			trunk := encFinish(&stPure.encC)
+			PureValue = DecodeValueOnly(trunk, stPure.enc.T, 1.0)
+			stPure.decC = decInit(stPure.enc, stPure.aug, trunk, stPure.kMax, -1)
+			stPure.stage = 6
+			spent += maxInt(16, stPure.enc.T)
+			continue
+		}
+		// stPure.stage == 6: DecodeAR one suborder k per step + SubordersToOrders (skip unused DecodeValueOnly)
+		w, done := decStep(&stPure.decC)
+		spent += w
+		if done {
+			dec := decFinish(&stPure.decC)
+			ords := SubordersToOrders(stPure.enc, dec.Suborders, stPure.fId, stPure.fOwn, stPure.fTgt)
+			stPure = pureJob{}
+			PureOrders = ords
+			return true
+		}
+	}
+	return false
 }

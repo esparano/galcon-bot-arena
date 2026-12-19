@@ -3134,6 +3134,7 @@ func startNextChild() bool {
 	obsFown = len(rootOwnFleetN)
 	obsOwnFleetN = rootOwnFleetN
 	Res = rrCands[bestIdx]
+	ResValue = rrCandVal[bestIdx]
 	rrCands = []Result{}
 	rrCandVal = []float{}
 	TopKRes = []Result{}
@@ -3161,6 +3162,7 @@ func finishPhase() bool {
 			if len(children) == 1 {
 				Res = mctsNodes[children[0]].Act
 			}
+			ResValue = mctsNodes[0].ValEval
 			mctsNodes = []mctsNode{}
 			mctsActive = []int{}
 			mctsCurPath = []int{}
@@ -3225,6 +3227,7 @@ func finishPhase() bool {
 			rrPhase = 0
 			if len(rrCands) == 1 {
 				Res = rrCands[0]
+				ResValue = rrCands[0].Value
 				rrCands = []Result{}
 				TopKRes = []Result{}
 				Applied = apply(moveMe, Res)
@@ -3301,6 +3304,15 @@ func ActModelMode(me int, t float, modelSlot int, mode int) int {
 	for !Advance(1 << 30) {
 	}
 	return Applied
+}
+
+// LastValue returns the bot's most recent value estimate in [-1, +1]
+// (from the moving bot's perspective) and whether the active model has a value head.
+func LastValue() (float, bool) {
+	if VALH <= 0 {
+		return 0.0, false
+	}
+	return ResValue, true
 }
 
 func apply(me int, r Result) int {

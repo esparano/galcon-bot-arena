@@ -345,11 +345,11 @@ class G3BotDispatcher:
             sim = self._build_arena_sim(state)
             limit_s = float(state.get("limit_s", 0.0))
             orders = impl.act(sim, 1, horizon_s=limit_s if limit_s > 0 else None)
-            return self._encode_orders(orders)
+            return self._encode_orders(orders, self._extract_last_value(impl))
         if kind == "ac":
             sim = self._build_aclaybrook_sim(state)
             orders = impl(sim, 1)
-            return self._encode_orders(orders)
+            return self._encode_orders(orders, self._extract_last_value(impl))
         # arena bot: reset seat instance when a new match starts (t went backwards)
         t_cur = float(state.get("t", 0.0))
         seat_key = (bot_key, seat)
@@ -359,10 +359,28 @@ class G3BotDispatcher:
         self._last_t[seat_key] = t_cur
         sim = self._build_arena_sim(state)
         orders = impl.act(sim, 1)
-        return self._encode_orders(orders)
+        return self._encode_orders(orders, self._extract_last_value(impl))
 
     @staticmethod
-    def _encode_orders(orders: Sequence[Any]) -> List[Dict[str, Any]]:
+    def _extract_last_value(impl: Any) -> Optional[float]:
+        v = getattr(impl, "last_value", None)
+        if v is None and hasattr(impl, "__self__"):
+            v = getattr(impl.__self__, "last_value", None)
+        if v is None:
+            return None
+        try:
+            fv = float(v)
+        except (TypeError, ValueError):
+            return None
+        if not (-1.5 <= fv <= 1.5):
+            return None
+        return max(-1.0, min(1.0, fv))
+
+    @staticmethod
+    def _encode_orders(
+        orders: Sequence[Any],
+        last_value: Optional[float] = None,
+    ) -> List[Dict[str, Any]]:
         out: List[Dict[str, Any]] = []
         for o in orders or []:
             cls = type(o).__name__
@@ -371,6 +389,8 @@ class G3BotDispatcher:
                 out.append({"k": "S", "s": int(o.src_id), "d": int(o.dst_id), "p": pct})
             elif cls == "RedirOrder":
                 out.append({"k": "R", "f": int(o.fleet_id), "d": int(o.dst_id)})
+        if last_value is not None:
+            out.append({"k": "V", "v": round(float(last_value), 5)})
         return out
 
 

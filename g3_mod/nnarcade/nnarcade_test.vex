@@ -517,14 +517,30 @@ func runWatchPairing(blueSide, redSide int) {
 		HydraReady = gen87dsoup3.Init(50000)
 	}
 	R.T = R.Start + BotDelay
-	for f := 0; f < 45; f++ {
+	maxFrameMs := 0
+	for f := 0; f < 65; f++ {
+		t0 := millis()
 		tickGalcon()
+		dt := millis() - t0
+		if dt > maxFrameMs {
+			maxFrameMs = dt
+		}
 		R.T += 0.016
 	}
-	if countFleets() < 2 {
-		panic("expected both " + SideName(blueSide) + " and " + SideName(redSide) + " to launch fleets")
+	blueF, redF := 0, 0
+	for _, o := range galcon.Items {
+		if o.Type == galcon.TypeFleet {
+			if o.Owner == Player {
+				blueF++
+			} else if o.Owner == Bot {
+				redF++
+			}
+		}
 	}
-	println("nnarcade Watch live VEX OK:", SideName(blueSide), "vs", SideName(redSide), "fleets=", countFleets())
+	if blueF == 0 || redF == 0 {
+		panic("expected both " + SideName(blueSide) + " (" + str(blueF) + ") and " + SideName(redSide) + " (" + str(redF) + ") to launch fleets")
+	}
+	println("nnarcade Watch live VEX OK:", SideName(blueSide), "vs", SideName(redSide), "blueF=", blueF, "redF=", redF, "maxFrameMs=", maxFrameMs)
 }
 
 func testGz100VsGz080wLive() {
@@ -567,6 +583,14 @@ func testHydraVsGz100Live() {
 	if !gen87dsoup3.LowMem() {
 		panic("expected Hydra LowMem=true when paired with GalconZero 1.0.0")
 	}
+	runWatchPairing(SideMz50ms, SideHydra)
+	if !gen87dsoup3.LowMem() {
+		panic("expected Hydra LowMem=true when paired with GZ 1.0 MCTS14")
+	}
+	runWatchPairing(SideHydra, SideHydra)
+	if gen87dsoup3.LowMem() {
+		panic("expected Hydra vs Hydra mirror to stay in full-speed mode (LowMem=false)")
+	}
 	// Switching to You vs Hydra Pure must restore full-speed mode (LowMem=false)
 	initTestRoom()
 	R.Blue = SideYou
@@ -581,14 +605,20 @@ func testHydraVsGz100Live() {
 		HydraReady = gen87dsoup3.Init(50000)
 	}
 	R.T = R.Start + BotDelay
+	maxFrameMs := 0
 	for f := 0; f < 20; f++ {
+		t0 := millis()
 		tickGalcon()
+		dt := millis() - t0
+		if dt > maxFrameMs {
+			maxFrameMs = dt
+		}
 		R.T += 0.016
 	}
 	if countFleets() == 0 {
 		panic("expected You vs Hydra Pure full-speed mode to launch fleets")
 	}
-	println("nnarcade You vs Hydra Pure full-speed OK: fleets=", countFleets())
+	println("nnarcade You vs Hydra Pure full-speed OK: fleets=", countFleets(), "maxFrameMs=", maxFrameMs)
 }
 
 func setupHopelessBoard(loser, winner galcon.ID) {
@@ -729,6 +759,38 @@ func testBotSurrenderRedAndBlue() {
 	readOptions("limit=3")
 	if R.BotSurrender {
 		panic("expected BotSurrender=false when botsurrender omitted with limit present")
+	}
+
+	// 6. Value-head resignation: bot with value <= -0.97 resigns after 2s hold
+	// even on an otherwise balanced board; value -0.95 does NOT resign.
+	initTestRoom()
+	R.Blue = SideYou
+	R.Red = SideMzPure
+	R.Countdown = 0
+	R.BotSurrender = true
+	R.NextSeed, R.HasNextSeed = 9005, true
+	startGalcon()
+	R.T = R.Start + 16.0
+	tickGalcon()
+	R.HasValRed = true
+	R.BotValRed = -0.95
+	for i := 0; i < 8; i++ {
+		R.T += 0.5
+		tickGalcon()
+	}
+	if R.Surrendered != 0 || R.Ending != 0 {
+		panic("bot should NOT resign when value is -0.95 (above -0.97 threshold)")
+	}
+	R.BotValRed = -0.98
+	R.T += 1.0
+	tickGalcon()
+	if R.Surrendered != 0 {
+		panic("bot should NOT resign before 2s continuous value <= -0.97")
+	}
+	R.T += 1.2
+	tickGalcon()
+	if R.Surrendered != 2 || Alive(Bot) || R.Ending == 0 || !R.Won {
+		panic("expected bot with value -0.98 held >= 2s to surrender")
 	}
 	println("nnarcade bot surrender tests OK")
 }
