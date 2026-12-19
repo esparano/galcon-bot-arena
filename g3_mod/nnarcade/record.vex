@@ -322,6 +322,82 @@ func SavedReplayCount() int {
 	return row.Count
 }
 
+// SavedReplayInfo holds lightweight metadata for one row of saved_replays.
+type SavedReplayInfo struct {
+	ID          int
+	Blue        string
+	Red         string
+	Result      string
+	Surrendered string
+	Seconds     float
+	Seed        int
+	Maps        string
+	NPlanets    int
+}
+
+type savedReplayDataRow struct {
+	Data string
+}
+
+// ListSavedReplays returns up to limit saved replays, newest first.
+func ListSavedReplays(limit int) []SavedReplayInfo {
+	var out []SavedReplayInfo
+	if !isempty(ensureSavedReplaysTable()) {
+		return out
+	}
+	for i := 0; i < limit; i++ {
+		var row SavedReplayInfo
+		err := queryrow(&row, `SELECT
+			id AS ID,
+			COALESCE(blue, '') AS Blue,
+			COALESCE(red, '') AS Red,
+			COALESCE(result, '') AS Result,
+			COALESCE(surrendered, '') AS Surrendered,
+			COALESCE(seconds, 0) AS Seconds,
+			COALESCE(seed, 0) AS Seed,
+			COALESCE(maps, 'sym') AS Maps,
+			COALESCE(nplanets, 0) AS NPlanets
+			FROM saved_replays ORDER BY id DESC LIMIT 1 OFFSET ?`, i)
+		if !isempty(err) {
+			break
+		}
+		out = append(out, row)
+	}
+	return out
+}
+
+// LoadSavedReplay loads and decodes a saved replay Recording by row ID.
+func LoadSavedReplay(id int) (Recording, bool) {
+	var rec Recording
+	if id <= 0 || !isempty(ensureSavedReplaysTable()) {
+		return rec, false
+	}
+	var row savedReplayDataRow
+	err := queryrow(&row, `SELECT data AS Data FROM saved_replays WHERE id = ?`, id)
+	if !isempty(err) || len(row.Data) == 0 {
+		return rec, false
+	}
+	derr := jsondec(row.Data, &rec)
+	if !isempty(derr) || len(rec.Start) == 0 {
+		println("nnarcade: decode replay #", id, "-", derr)
+		return rec, false
+	}
+	return rec, true
+}
+
+// DeleteSavedReplay removes a saved replay row by ID.
+func DeleteSavedReplay(id int) bool {
+	if id <= 0 || !isempty(ensureSavedReplaysTable()) {
+		return false
+	}
+	_, err := exec(`DELETE FROM saved_replays WHERE id = ?`, id)
+	if !isempty(err) {
+		println("nnarcade: delete replay #", id, "-", err)
+		return false
+	}
+	return true
+}
+
 func b2i(b bool) int {
 	if b {
 		return 1

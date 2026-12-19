@@ -891,3 +891,105 @@ func testSaveReplayHumanAndWatch() {
 	}
 	println("nnarcade save replay tests OK")
 }
+
+func testReplaysTabAndPlayback() {
+	// 1. Play a short Watch match (Waffle vs Sparky) so fleets are launched, then save it
+	initTestRoom()
+	R.Blue = SideWaffle
+	R.Red = SideSparky
+	R.Countdown = 0
+	R.BotSurrender = false
+	R.NextSeed, R.HasNextSeed = 6543, true
+	startGalcon()
+	for i := 0; i < 12; i++ {
+		R.T += 0.25
+		tickGalcon()
+	}
+	if !HasRecording() || len(Rec.Events) == 0 {
+		panic("expected recorded events in short Watch match")
+	}
+	// Mark red surrender and save replay
+	R.Surrendered = 2
+	id := SaveReplay(R.T-R.Start, false)
+	if id <= 0 {
+		panic("SaveReplay failed to return positive ID")
+	}
+
+	// 2. Open menu on REPLAYS tab and verify tab + WATCH / DEL buttons appear
+	R.State = StateMenu
+	Handle(galcon.Message{Action: "/tab-replays"})
+	if R.Tab != TabReplays {
+		panic("expected R.Tab == TabReplays")
+	}
+	mg := MenuGrid(0)
+	if len(mg.Tabs) != 3 || mg.Tabs[2].Label != "REPLAYS" {
+		panic("expected 3 menu tabs ending with REPLAYS")
+	}
+	foundWatch, foundDel := false, false
+	for _, c := range collectChoices(mg) {
+		if c.Type == grid.Button && c.Value == "/watchreplay "+str(id) {
+			foundWatch = true
+		}
+		if c.Type == grid.Button && c.Value == "/delreplay "+str(id) {
+			foundDel = true
+		}
+	}
+	if !foundWatch || !foundDel {
+		panic("REPLAYS tab missing WATCH or DEL button for replay #" + str(id))
+	}
+
+	// 3. Start replay playback via /watchreplay
+	Handle(galcon.Message{Action: "/watchreplay", Value: str(id)})
+	if R.State != StateReplay || R.ReplayID != id || len(R.ReplayPlanetID) != len(Rec.Start) {
+		panic("failed to enter StateReplay for replay #" + str(id))
+	}
+	// Pause & cycle speed
+	Handle(galcon.Message{Action: "/pause"})
+	if !R.Paused {
+		panic("expected R.Paused=true in StateReplay")
+	}
+	Handle(galcon.Message{Action: "/replay-speed"})
+	if abs(R.ReplaySpeed-2.0) > 1e-6 {
+		panic("expected ReplaySpeed=2.0 after speed toggle, got " + str(R.ReplaySpeed))
+	}
+	pg := replayPauseGrid()
+	if len(pg.Body.Items) == 0 {
+		panic("replayPauseGrid body must be non-empty")
+	}
+	Handle(galcon.Message{Action: "/resume"})
+	if R.Paused {
+		panic("expected R.Paused=false after /resume in StateReplay")
+	}
+
+	// 4. Advance playback through events until end + surrender + results
+	sawFleet := false
+	for i := 0; i < 40; i++ {
+		Tick(0.25)
+		if countFleets() > 0 {
+			sawFleet = true
+		}
+		if R.State == StateResults {
+			break
+		}
+	}
+	if !sawFleet {
+		panic("expected replay playback to spawn recorded fleets on the board")
+	}
+	if R.State != StateResults {
+		panic("expected replay playback to finish in StateResults, got state=" + str(R.State))
+	}
+	if Alive(Bot) {
+		panic("expected red surrender flip at end of replay playback")
+	}
+
+	// 5. Return to REPLAYS tab and delete the test replay
+	Handle(galcon.Message{Action: "/replays"})
+	if R.State != StateMenu || R.Tab != TabReplays {
+		panic("expected /replays to return to StateMenu on TabReplays")
+	}
+	Handle(galcon.Message{Action: "/delreplay", Value: str(id)})
+	if _, ok := LoadSavedReplay(id); ok {
+		panic("expected /delreplay to remove replay #" + str(id))
+	}
+	println("nnarcade replays tab & live playback tests OK")
+}
