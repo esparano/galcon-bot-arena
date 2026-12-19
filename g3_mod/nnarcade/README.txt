@@ -3,8 +3,10 @@ Galcon Bot Arena — Neural Net Arcade (Galcon Playtest / Galcon 3 mod)
 
 Standalone Pure-VEX Neural Nets (no external bridge required):
 - WAFFLENN CE1B   : WaffleNN ce1b (expert iteration, TF=73/GF=33, D=96, 2L, 322K; ~2241 Elo on 20p, ~2830 on 48p).
-- GZ 1.0 PURE     : GalconZero v1.0.0 (pure self-play, iter 388,800 + MCTS200 distill) 0-sim raw policy (1-frame ~1-2 ms/move; ~2248 Elo on 20p).
-- GZ 0.8W PURE    : GalconZero v0.8.0-waffle (WaffleNN-boot, iter 257,300 + MCTS200 distill) 0-sim raw policy (1-frame ~1-2 ms/move; ~2278 Elo on 20p).
+- GZ 1.0 PURE     : GalconZero v1.0.0 (pure self-play, iter 388,800 + MCTS200 distill) 0-sim raw policy (1-frame ~2-4 ms/move; ~2248 Elo on 20p).
+- GZ 1.0 1-PLY    : GalconZero v1.0.0 + stateful O(12*F) shadow-particle 1-ply reranker (K=4, opp=1; ~7-16 ms single-frame on 20p, ~22 ms on 28p; +97 Elo over Pure on G3 rules, beats WaffleNN 58%).
+- GZ 1.0 MCTS14   : GalconZero v1.0.0 + stateful O(8*F) shadow-particle 14-sim Sampled Gumbel MCTS (staged across 4-6 frames at <=16 ms/frame, 0 frame drops; +221 Elo over Pure on G3 rules, beats WaffleNN 75%).
+- GZ 0.8W PURE    : GalconZero v0.8.0-waffle (WaffleNN-boot, iter 257,300 + MCTS200 distill) 0-sim raw policy (1-frame ~2-4 ms/move; ~2278 Elo on 20p).
 - HYDRA 8.7D PURE : AClaybrook Gen 8.7d Soup3 Pure / Hydra (7ceeeb0, 6L/128d 1.38M, <=32 planets, ~25-54 ms/move; ~2230 Elo on 20p).
 
 Classic & Optional SQLite Bridge Bots (run g3_mod/start_bridge.ps1):

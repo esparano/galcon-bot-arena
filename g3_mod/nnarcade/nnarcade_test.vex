@@ -252,7 +252,7 @@ func testParseSeedAndFlows() {
 	// Verify MenuGrid (both tabs), pauseGrid, and GalconResultsGrid have editable seed inputs and Pure VEX seats
 	R.Tab = TabPlayers
 	mgPlayers := MenuGrid(0)
-	foundPlayersSeed, foundMzPure, foundMzWafflePure, foundHydra := false, false, false, false
+	foundPlayersSeed, foundMzPure, foundMzRerank, foundMz50ms, foundMzWafflePure, foundHydra := false, false, false, false, false, false
 	for _, c := range collectChoices(mgPlayers) {
 		if c.Type == grid.Input && c.Length <= 0 {
 			panic("MenuGrid(players) input " + c.Name + " must set Length > 0")
@@ -263,18 +263,24 @@ func testParseSeedAndFlows() {
 		if c.Type == grid.RadioButton && c.Value == "mzpure" {
 			foundMzPure = true
 		}
+		if c.Type == grid.RadioButton && c.Value == "mz1ply" {
+			foundMzRerank = true
+		}
+		if c.Type == grid.RadioButton && c.Value == "mz50ms" {
+			foundMz50ms = true
+		}
 		if c.Type == grid.RadioButton && c.Value == "mzwafflepure" {
 			foundMzWafflePure = true
 		}
 		if c.Type == grid.RadioButton && c.Value == "hydra" {
 			foundHydra = true
 		}
-		if c.Type == grid.RadioButton && (c.Value == "mz50ms" || c.Value == "mzmcts50" || c.Value == "mzwaffle50ms" || c.Value == "mzwafflemcts50" || c.Value == "hydrabeam") {
+		if c.Type == grid.RadioButton && (c.Value == "mzmcts50" || c.Value == "mzwaffle50ms" || c.Value == "mzwafflemcts50" || c.Value == "hydrabeam") {
 			panic("removed pure-VEX search seat should not appear in MenuGrid: " + c.Value)
 		}
 	}
-	if !foundPlayersSeed || !foundMzPure || !foundMzWafflePure || !foundHydra {
-		panic("MenuGrid(players) missing seed input or GZ 1.0 / GZ 0.8W / Hydra Pure radios")
+	if !foundPlayersSeed || !foundMzPure || !foundMzRerank || !foundMz50ms || !foundMzWafflePure || !foundHydra {
+		panic("MenuGrid(players) missing seed input or GZ 1.0 (Pure/1-Ply/MCTS14) / GZ 0.8W / Hydra radios")
 	}
 
 	R.Tab = TabMap
@@ -427,9 +433,11 @@ func countFleets() int {
 }
 
 func testStandaloneVexBots() {
-	// Verify menu round-trip for all 3 extra standalone pure-VEX sides (2 GalconZero Pure + Hydra Pure)
+	// Verify menu round-trip for all 5 extra standalone pure-VEX sides (3 GZ 1.0 + GZ 0.8W Pure + Hydra Pure)
 	allSides := []int{
 		SideMzPure,
+		SideMzRerank,
+		SideMz50ms,
 		SideMzWafflePure,
 		SideHydra,
 	}
@@ -438,9 +446,12 @@ func testStandaloneVexBots() {
 			panic("sideOf round-trip failed for " + SideKey(s))
 		}
 	}
-	// Legacy pure-VEX search keys fall back cleanly to their 0-sim Pure equivalents
-	if sideOf("mz50ms", SideNet) != SideMzPure || sideOf("mzmcts50", SideNet) != SideMzPure {
-		panic("legacy GZ 1.0 MCTS keys should fall back to SideMzPure")
+	// Verify aliases & legacy keys
+	if sideOf("mzrerank", SideNet) != SideMzRerank || sideOf("mz1ply", SideNet) != SideMzRerank {
+		panic("GZ 1.0 1-ply keys should map to SideMzRerank")
+	}
+	if sideOf("mz50ms", SideNet) != SideMz50ms || sideOf("mzmcts14", SideNet) != SideMz50ms || sideOf("mzmcts50", SideNet) != SideMz50ms {
+		panic("GZ 1.0 MCTS14 keys should map to SideMz50ms")
 	}
 	if sideOf("mzwaffle50ms", SideNet) != SideMzWafflePure || sideOf("mzwafflemcts50", SideNet) != SideMzWafflePure {
 		panic("legacy GZ 0.8W MCTS keys should fall back to SideMzWafflePure")
@@ -518,6 +529,9 @@ func runWatchPairing(blueSide, redSide int) {
 func testGz100VsGz080wLive() {
 	// Both GalconZero 1.0.0 and 0.8.0-waffle unpacked simultaneously in Watch mode!
 	runWatchPairing(SideMzPure, SideMzWafflePure)
+	// Shadow 1-Ply and Shadow MCTS14 live Watch mode vs WaffleNN CE1B (verifies 16 MB heap & staged frames!)
+	runWatchPairing(SideMzRerank, SideNet)
+	runWatchPairing(SideMz50ms, SideNet)
 	// Switch back to You vs Neural Net after GZ vs GZ to verify nn reloads cleanly
 	initTestRoom()
 	R.Blue = SideYou

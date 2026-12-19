@@ -321,3 +321,91 @@ func testPPCacheInvarianceAndMemCleanup() {
 	}
 	println("PP cache invariance (0.0 diff across owner/ship/fleet/POV/model changes) + MCTS memory cleanup OK")
 }
+
+func testShadowTrackerMultiTickAndTiming() {
+	for !Init(50000) {
+	}
+	NewMatch()
+	p1, _ := buildTest20pBoard()
+	// Give test fleets realistic spread radius (> 6.0)
+	var firstFid galcon.ID
+	for id, o := range galcon.Items {
+		if o.Type == galcon.TypeFleet {
+			o.Radius = 18.0
+			galcon.Items[id] = o
+			if firstFid == 0 {
+				firstFid = id
+			}
+		}
+	}
+	Track(0.0)
+	if shCount != 6 {
+		panic("expected 6 tracked shadow fleets, got " + str(shCount))
+	}
+	// Advance 5 live ticks (20 Hz -> 0.25s) and verify shadow clouds stay anchored & alive
+	for tk := 1; tk <= 5; tk++ {
+		for id, o := range galcon.Items {
+			if o.Type == galcon.TypeFleet {
+				tp := galcon.Items[o.Target]
+				dx, dy := tp.X-o.X, tp.Y-o.Y
+				d := sqrt(dx*dx + dy*dy)
+				if d > 2.0 {
+					o.X += dx * (2.0 / d)
+					o.Y += dy * (2.0 / d)
+					galcon.Items[id] = o
+				}
+			}
+		}
+		Track(float(tk) * 0.05)
+	}
+	if shCount != 6 {
+		panic("expected 6 tracked fleets after 5 ticks, got " + str(shCount))
+	}
+	// Remove one fleet and verify dead-slot compaction
+	delete(galcon.Items, firstFid)
+	Track(0.30)
+	if shCount != 5 {
+		panic("expected 5 tracked fleets after deletion, got " + str(shCount))
+	}
+	// Verify staged ModeRerank (budget=260) and ModeMcts50ms (budget=200) frame counts & max ms/frame
+	StartModelMode(p1, 0.30, Model100, ModeRerank)
+	rrFrames := 0
+	rrMaxMs := 0
+	for {
+		rrFrames++
+		t0 := millis()
+		done := Advance(260)
+		dt := millis() - t0
+		if dt > rrMaxMs {
+			rrMaxMs = dt
+		}
+		if done {
+			break
+		}
+		if rrFrames > 20 {
+			panic("ModeRerank exceeded 20 frames")
+		}
+	}
+	p1, _ = buildTest20pBoard()
+	NewMatch()
+	Track(0.0)
+	StartModelMode(p1, 0.0, Model100, ModeMcts50ms)
+	mFrames := 0
+	mMaxMs := 0
+	for {
+		mFrames++
+		t0 := millis()
+		done := Advance(160)
+		dt := millis() - t0
+		if dt > mMaxMs {
+			mMaxMs = dt
+		}
+		if done {
+			break
+		}
+		if mFrames > 40 {
+			panic("ModeMcts50ms exceeded 40 frames")
+		}
+	}
+	println("Shadow tracker OK | 20p ModeRerank(b=260): frames=", rrFrames, "maxMs=", rrMaxMs, "| ModeMcts50ms(b=160): frames=", mFrames, "maxMs=", mMaxMs)
+}

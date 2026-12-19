@@ -18,6 +18,10 @@ const SIM_SUBSTEPS = 5
 const PROD_DIVISOR = 50.0
 const PI = 3.14159265358979323846
 const SHIP_TURN_RATE = PI * 40.0 / 32.0
+const GOLDEN_ANGLE = 2.399963229728653
+const G3_FLEET_RADIUS_BASE = 6.0
+const SHADOW_MAX_K = 12
+const SHADOW_NEAR_MAX = 8
 
 // Calibrated DiscreteFlow FullAttack constants (matching GalconEnv::getEntityFeatures v3..v5)
 const FA_SIZE_LAG_SU = 0.15
@@ -54,6 +58,7 @@ const (
 var RerankK = 4
 var RerankOpp = true
 var RerankPriorW = 0.05
+var RerankShadowK = 12
 
 // Calibrated <=50 ms Sampled Gumbel MCTS defaults (used in ModeMcts50ms):
 var MctsSims = 14
@@ -62,16 +67,18 @@ var MctsCVisit = 50.0
 var MctsCScale = 0.5
 var MctsGamma = 0.998
 var MctsCPuct = 1.25
+var MctsShadowK = 8
 
 // Standard 50-sim Sampled Gumbel MCTS defaults (used in ModeMcts50):
 var Mcts50Sims = 50
 var Mcts50K = 8
 var Mcts50CScale = 1.0
 
-// Active per-move MCTS parameters (set by StartModelMode)
+// Active per-move MCTS / shadow parameters (set by StartModelMode)
 var mctsRunSims = 14
 var mctsRunK = 4
 var mctsRunCScale = 0.5
+var simShadowK = 12
 
 // Map extents (half-width / half-height in world units) and time horizon, set by SetMap.
 var HalfW = 240.0
@@ -188,13 +195,34 @@ var snapPRawX, snapPRawY, snapPRawR, snapPProd, snapPShips []float
 var snapPOwn []int
 var snapFID, snapFOwn, snapFTgt []int
 var snapFX, snapFY, snapFR, snapFShips []float
+var snapFK []int
+var snapFUX, snapFUY, snapFHX, snapFHY []float
 
-// 1-tick preview buffers
+// Live stateful O(K*F) shadow-particle tracker (strictly public G3 fields only)
+var shLastT = -1.0
+var shCount int
+var shFID, shK []int
+var shUX, shUY, shHX, shHY []float
+var shSlotOf map[int]int
+var shSeen []int
+var shPLX, shPLY, shPLR []float
+var shPLSlotOf map[int]int
+var shNear []int
+var shAlive []int
+
+// 1-tick & multi-ply shadow-particle preview buffers
 var simPOwn []int
 var simPShips []float
 var simLiveF int
 var simFID, simFOwn, simFTgt []int
 var simFX, simFY, simFR, simFShips []float
+var simFK []int
+var simFSPU []float
+var simFUX, simFUY, simFHX, simFHY []float
+var simFAlive []int
+var simNearP, simNearCnt []int
+var simArr0, simArr1, simArr2 []float
+var simArrHit []int
 
 // Per-observation buffers (reused across passes to keep encoding allocation-light)
 var obsP, obsFown, obsFene int
@@ -1533,6 +1561,584 @@ func encodeV2Plus(
 
 // ------------------------------------------------------------------ 1-tick preview sim
 
+// ------------------------------------------------------------------ O(K*F) Stateful Shadow-Particle Tracker & Simulator
+
+func g3EffectiveDt(subDt float) float {
+	x := 60.0 * subDt
+	if x < 1.0 {
+		x = 1.0
+	}
+	y := 0.9402128 + (1.016817-0.9402128)/(1.0+exp(1.120355*log(x/3.109748)))
+	return subDt * y
+}
+
+func shadowPartsForShips(ships float, kCap int) int {
+	if ships < 1.0 {
+		return 1
+	}
+	p1 := int(floor(ships))
+	p2 := int(floor(sqrt(17.0 * ships)))
+	parts := p1
+	if p2 < parts {
+		parts = p2
+	}
+	if parts < 1 {
+		parts = 1
+	}
+	if parts > kCap {
+		parts = kCap
+	}
+	return parts
+}
+
+func initShadowDisk(
+	base int, kCap int,
+	cx, cy, flRadius, flShips float,
+	tx, ty float, tgtIdx int,
+	nP int, plX, plY, plR []float,
+	dstUX, dstUY, dstHX, dstHY []float,
+) int {
+	k := shadowPartsForShips(flShips, kCap)
+	rEff := flRadius - G3_FLEET_RADIUS_BASE
+	if rEff < 0.0 {
+		rEff = 0.0
+	}
+	rDisk := 0.0
+	if k > 1 && rEff > 1e-3 {
+		rDisk = rEff / 0.8
+	}
+	dx := tx - cx
+	dy := ty - cy
+	d := sqrt(dx*dx + dy*dy)
+	hx, hy := 1.0, 0.0
+	if d > 1e-6 {
+		hx, hy = dx/d, dy/d
+	}
+	kf := float(k)
+	for j := 0; j < k; j++ {
+		ux, uy := cx, cy
+		if k > 1 && rDisk > 1e-3 {
+			rr := rDisk * sqrt((float(j)+0.5)/kf)
+			ang := float(j) * GOLDEN_ANGLE
+			ux = cx + rr*cos(ang)
+			uy = cy + rr*sin(ang)
+		}
+		for pi := 0; pi < nP; pi++ {
+			if pi == tgtIdx {
+				continue
+			}
+			mr := plR[pi] + SHIP_RADIUS
+			odx := ux - plX[pi]
+			ody := uy - plY[pi]
+			od2 := odx*odx + ody*ody
+			if od2 < mr*mr {
+				od := 1.0
+				nx, ny := 1.0, 0.0
+				if od2 > 1e-12 {
+					od = sqrt(od2)
+					nx, ny = odx/od, ody/od
+				}
+				ux = plX[pi] + nx*mr
+				uy = plY[pi] + ny*mr
+			}
+		}
+		dstUX[base+j] = ux
+		dstUY[base+j] = uy
+		dstHX[base+j] = hx
+		dstHY[base+j] = hy
+	}
+	return k
+}
+
+// NewMatch resets persistent per-match shadow-particle state (call when starting a fresh match).
+func NewMatch() {
+	shCount = 0
+	shLastT = -1.0
+	if len(shSlotOf) > 0 {
+		clear(shSlotOf)
+	}
+}
+
+// Track updates the O(K*F) shadow-particle clouds from live galcon.Items using strictly public G3 fields.
+// Call once per server frame in nnarcade (automatically throttled to ~20 Hz substeps).
+func Track(t float) {
+	resetNow := shLastT < 0.0 || t < shLastT
+	if !resetNow && t-shLastT < 0.048 {
+		return
+	}
+
+	// Collect live planets
+	nP := 0
+	if len(shPLSlotOf) == 0 {
+		shPLSlotOf = make(map[int]int, 32)
+	} else {
+		clear(shPLSlotOf)
+	}
+	for _, o := range galcon.Items {
+		if o.Type == galcon.TypePlanet {
+			shPLX = grow(shPLX, nP+1)
+			shPLY = grow(shPLY, nP+1)
+			shPLR = grow(shPLR, nP+1)
+			shPLX[nP] = o.X
+			shPLY[nP] = o.Y
+			r := o.Radius
+			if r <= 0 {
+				r = (o.Production + 70.0) * 12.0 / 85.0
+			}
+			shPLR[nP] = r
+			shPLSlotOf[int(o.N)] = nP + 1
+			nP++
+		}
+	}
+	if nP == 0 {
+		shCount = 0
+		shLastT = t
+		if len(shSlotOf) > 0 {
+			clear(shSlotOf)
+		}
+		return
+	}
+
+	if resetNow {
+		shCount = 0
+		if len(shSlotOf) == 0 {
+			shSlotOf = make(map[int]int, 64)
+		} else {
+			clear(shSlotOf)
+		}
+		for _, o := range galcon.Items {
+			if o.Type != galcon.TypeFleet || o.Ships <= 0 {
+				continue
+			}
+			ts := shPLSlotOf[int(o.Target)]
+			if ts == 0 {
+				continue
+			}
+			ti := ts - 1
+			s := shCount
+			shFID = growInt(shFID, s+1)
+			shK = growInt(shK, s+1)
+			shUX = grow(shUX, (s+1)*SHADOW_MAX_K)
+			shUY = grow(shUY, (s+1)*SHADOW_MAX_K)
+			shHX = grow(shHX, (s+1)*SHADOW_MAX_K)
+			shHY = grow(shHY, (s+1)*SHADOW_MAX_K)
+			shFID[s] = int(o.N)
+			shK[s] = initShadowDisk(
+				s*SHADOW_MAX_K, SHADOW_MAX_K,
+				o.X, o.Y, max(0.0, o.Radius), o.Ships,
+				shPLX[ti], shPLY[ti], ti,
+				nP, shPLX, shPLY, shPLR,
+				shUX, shUY, shHX, shHY,
+			)
+			shSlotOf[int(o.N)] = s + 1
+			shCount++
+		}
+		shLastT = t
+		return
+	}
+
+	dt := t - shLastT
+	if dt > 0.30 {
+		dt = 0.30
+	}
+	nSub := int(floor(dt/0.05 + 0.5))
+	if nSub < 1 {
+		nSub = 1
+	} else if nSub > 5 {
+		nSub = 5
+	}
+	subDt := g3EffectiveDt(dt / float(nSub))
+	stepDist := SPEED * subDt
+	cosMax := cos(SHIP_TURN_RATE * subDt)
+	sinMax := sin(SHIP_TURN_RATE * subDt)
+
+	if len(shSlotOf) == 0 {
+		shSlotOf = make(map[int]int, 64)
+	}
+	shSeen = growInt(shSeen, shCount+64)
+	for s := 0; s < shCount; s++ {
+		shSeen[s] = 0
+	}
+	shNear = growInt(shNear, SHADOW_NEAR_MAX)
+	shAlive = growInt(shAlive, SHADOW_MAX_K)
+
+	for _, o := range galcon.Items {
+		if o.Type != galcon.TypeFleet || o.Ships <= 0 {
+			continue
+		}
+		ts := shPLSlotOf[int(o.Target)]
+		if ts == 0 {
+			continue
+		}
+		ti := ts - 1
+		fid := int(o.N)
+		rad := max(0.0, o.Radius)
+		slot1 := shSlotOf[fid]
+		if slot1 == 0 {
+			s := shCount
+			shFID = growInt(shFID, s+1)
+			shK = growInt(shK, s+1)
+			shSeen = growInt(shSeen, s+1)
+			shUX = grow(shUX, (s+1)*SHADOW_MAX_K)
+			shUY = grow(shUY, (s+1)*SHADOW_MAX_K)
+			shHX = grow(shHX, (s+1)*SHADOW_MAX_K)
+			shHY = grow(shHY, (s+1)*SHADOW_MAX_K)
+			shFID[s] = fid
+			shSeen[s] = 1
+			shK[s] = initShadowDisk(
+				s*SHADOW_MAX_K, SHADOW_MAX_K,
+				o.X, o.Y, rad, o.Ships,
+				shPLX[ti], shPLY[ti], ti,
+				nP, shPLX, shPLY, shPLR,
+				shUX, shUY, shHX, shHY,
+			)
+			shSlotOf[fid] = s + 1
+			shCount++
+			continue
+		}
+
+		s := slot1 - 1
+		shSeen[s] = 1
+		base := s * SHADOW_MAX_K
+		k := shK[s]
+		tx, ty := shPLX[ti], shPLY[ti]
+		landR := shPLR[ti] + SHIP_RADIUS
+		landR2 := landR * landR
+
+		// Pre-filter nearby non-target obstacles once per fleet
+		nNear := 0
+		pad := max(rad, G3_FLEET_RADIUS_BASE)*1.6 + SPEED*dt + 16.0
+		for pi := 0; pi < nP; pi++ {
+			if pi == ti {
+				continue
+			}
+			lim := pad + shPLR[pi] + SHIP_RADIUS
+			ddx := o.X - shPLX[pi]
+			ddy := o.Y - shPLY[pi]
+			if ddx*ddx+ddy*ddy <= lim*lim {
+				shNear[nNear] = pi
+				nNear++
+				if nNear >= SHADOW_NEAR_MAX {
+					break
+				}
+			}
+		}
+
+		for j := 0; j < k; j++ {
+			shAlive[j] = 1
+		}
+		for sub := 0; sub < nSub; sub++ {
+			for j := 0; j < k; j++ {
+				if shAlive[j] == 0 {
+					continue
+				}
+				idx := base + j
+				ux, uy := shUX[idx], shUY[idx]
+				dx, dy := tx-ux, ty-uy
+				d2 := dx*dx + dy*dy
+				if d2 <= landR2 {
+					shAlive[j] = 0
+					continue
+				}
+				d := sqrt(d2)
+				desX, desY := dx/d, dy/d
+				hx, hy := shHX[idx], shHY[idx]
+				dot := hx*desX + hy*desY
+				if dot >= cosMax {
+					hx, hy = desX, desY
+				} else {
+					cross := hx*desY - hy*desX
+					sr := sinMax
+					if cross < 0.0 {
+						sr = -sinMax
+					}
+					nhx := hx*cosMax - hy*sr
+					nhy := hx*sr + hy*cosMax
+					hn := sqrt(nhx*nhx + nhy*nhy)
+					if hn > 1e-9 {
+						hx, hy = nhx/hn, nhy/hn
+					}
+				}
+				shHX[idx], shHY[idx] = hx, hy
+				ux += hx * stepDist
+				uy += hy * stepDist
+				ndx, ndy := tx-ux, ty-uy
+				if ndx*ndx+ndy*ndy <= landR2 {
+					shAlive[j] = 0
+					continue
+				}
+				for ni := 0; ni < nNear; ni++ {
+					pi := shNear[ni]
+					mr := shPLR[pi] + SHIP_RADIUS
+					odx := ux - shPLX[pi]
+					ody := uy - shPLY[pi]
+					od2 := odx*odx + ody*ody
+					if od2 < mr*mr {
+						nx, ny := 1.0, 0.0
+						if od2 > 1e-12 {
+							od := sqrt(od2)
+							nx, ny = odx/od, ody/od
+						}
+						ux = shPLX[pi] + nx*mr
+						uy = shPLY[pi] + ny*mr
+					}
+				}
+				shUX[idx], shUY[idx] = ux, uy
+			}
+		}
+
+		kept := 0
+		for j := 0; j < k; j++ {
+			if shAlive[j] != 0 {
+				if kept != j {
+					shUX[base+kept] = shUX[base+j]
+					shUY[base+kept] = shUY[base+j]
+					shHX[base+kept] = shHX[base+j]
+					shHY[base+kept] = shHY[base+j]
+				}
+				kept++
+			}
+		}
+
+		rEff := rad - G3_FLEET_RADIUS_BASE
+		if rEff < 0.0 {
+			rEff = 0.0
+		}
+		if kept == 0 || (kept <= 1 && rEff > 3.0 && o.Ships >= 3.0) {
+			shK[s] = initShadowDisk(
+				base, SHADOW_MAX_K,
+				o.X, o.Y, rad, o.Ships,
+				tx, ty, ti,
+				nP, shPLX, shPLY, shPLR,
+				shUX, shUY, shHX, shHY,
+			)
+		} else {
+			shK[s] = kept
+			sumX, sumY := 0.0, 0.0
+			for j := 0; j < kept; j++ {
+				sumX += shUX[base+j]
+				sumY += shUY[base+j]
+			}
+			cx := sumX / float(kept)
+			cy := sumY / float(kept)
+			shx := o.X - cx
+			shy := o.Y - cy
+			minX, maxX := 1e30, -1e30
+			minY, maxY := 1e30, -1e30
+			for j := 0; j < kept; j++ {
+				px := shUX[base+j] + shx
+				py := shUY[base+j] + shy
+				shUX[base+j] = px
+				shUY[base+j] = py
+				if px < minX {
+					minX = px
+				}
+				if px > maxX {
+					maxX = px
+				}
+				if py < minY {
+					minY = py
+				}
+				if py > maxY {
+					maxY = py
+				}
+			}
+			if kept > 1 && rEff > 1.0 {
+				curR := ((maxX - minX) + (maxY - minY)) / 5.0
+				if curR > 1.0 {
+					sc := rEff / curR
+					if sc < 0.7 {
+						sc = 0.7
+					} else if sc > 1.4 {
+						sc = 1.4
+					}
+					for j := 0; j < kept; j++ {
+						shUX[base+j] = o.X + (shUX[base+j]-o.X)*sc
+						shUY[base+j] = o.Y + (shUY[base+j]-o.Y)*sc
+					}
+				}
+			}
+		}
+	}
+
+	// Compact dead fleet slots in-place
+	live := 0
+	clear(shSlotOf)
+	for s := 0; s < shCount; s++ {
+		if shSeen[s] == 0 {
+			continue
+		}
+		if live != s {
+			shFID[live] = shFID[s]
+			k := shK[s]
+			shK[live] = k
+			srcB := s * SHADOW_MAX_K
+			dstB := live * SHADOW_MAX_K
+			for j := 0; j < k; j++ {
+				shUX[dstB+j] = shUX[srcB+j]
+				shUY[dstB+j] = shUY[srcB+j]
+				shHX[dstB+j] = shHX[srcB+j]
+				shHY[dstB+j] = shHY[srcB+j]
+			}
+		}
+		shSlotOf[shFID[live]] = live + 1
+		live++
+	}
+	shCount = live
+	shLastT = t
+}
+
+func syncSnapShadow(t float) {
+	if shLastT < 0.0 || t > shLastT+0.048 {
+		Track(t)
+	}
+	F := snapF
+	snapFK = growInt(snapFK, F)
+	snapFUX = grow(snapFUX, F*SHADOW_MAX_K)
+	snapFUY = grow(snapFUY, F*SHADOW_MAX_K)
+	snapFHX = grow(snapFHX, F*SHADOW_MAX_K)
+	snapFHY = grow(snapFHY, F*SHADOW_MAX_K)
+	for f := 0; f < F; f++ {
+		dstB := f * SHADOW_MAX_K
+		slot1 := 0
+		if len(shSlotOf) > 0 {
+			slot1 = shSlotOf[snapFID[f]]
+		}
+		if slot1 > 0 {
+			s := slot1 - 1
+			k := shK[s]
+			if k > SHADOW_MAX_K {
+				k = SHADOW_MAX_K
+			}
+			snapFK[f] = k
+			srcB := s * SHADOW_MAX_K
+			for j := 0; j < k; j++ {
+				snapFUX[dstB+j] = shUX[srcB+j]
+				snapFUY[dstB+j] = shUY[srcB+j]
+				snapFHX[dstB+j] = shHX[srcB+j]
+				snapFHY[dstB+j] = shHY[srcB+j]
+			}
+		} else {
+			ti := snapFTgt[f]
+			snapFK[f] = initShadowDisk(
+				dstB, SHADOW_MAX_K,
+				snapFX[f], snapFY[f], snapFR[f], snapFShips[f],
+				snapPRawX[ti], snapPRawY[ti], ti,
+				snapP, snapPRawX, snapPRawY, snapPRawR,
+				snapFUX, snapFUY, snapFHX, snapFHY,
+			)
+		}
+	}
+}
+
+func spawnSimFleet(side, si, dst int, ships float, curF, nextFID int) (int, int) {
+	simPShips[si] -= ships
+	if simPShips[si] < 0.0 {
+		simPShips[si] = 0.0
+	}
+	simFID = growInt(simFID, curF+1)
+	simFOwn = growInt(simFOwn, curF+1)
+	simFTgt = growInt(simFTgt, curF+1)
+	simFX = grow(simFX, curF+1)
+	simFY = grow(simFY, curF+1)
+	simFR = grow(simFR, curF+1)
+	simFShips = grow(simFShips, curF+1)
+	simFK = growInt(simFK, curF+1)
+	simFSPU = grow(simFSPU, curF+1)
+	simFUX = grow(simFUX, (curF+1)*SHADOW_MAX_K)
+	simFUY = grow(simFUY, (curF+1)*SHADOW_MAX_K)
+	simFHX = grow(simFHX, (curF+1)*SHADOW_MAX_K)
+	simFHY = grow(simFHY, (curF+1)*SHADOW_MAX_K)
+
+	srcX, srcY, srcR := snapPRawX[si], snapPRawY[si], snapPRawR[si]
+	dstX, dstY := snapPRawX[dst], snapPRawY[dst]
+	dx, dy := dstX-srcX, dstY-srcY
+	dist := sqrt(dx*dx + dy*dy)
+	hx0, hy0 := 1.0, 0.0
+	if dist > 1e-6 {
+		hx0, hy0 = dx/dist, dy/dist
+	}
+	partsTrue := shadowPartsForShips(ships, 2000000000)
+	k := partsTrue
+	if k > simShadowK {
+		k = simShadowK
+	}
+	blast := 0.0
+	if partsTrue > 1 {
+		blast = SHIP_RADIUS * sqrt(float(partsTrue))
+	}
+	lx := srcX + hx0*srcR
+	ly := srcY + hy0*srcR
+	srcClear := srcR + SHIP_RADIUS + 1.0
+	srcClear2 := srcClear * srcClear
+	base := curF * SHADOW_MAX_K
+	kf := float(k)
+	sumX, sumY := 0.0, 0.0
+	minX, maxX := 1e30, -1e30
+	minY, maxY := 1e30, -1e30
+	for j := 0; j < k; j++ {
+		px, py := lx, ly
+		if k > 1 {
+			rr := blast * sqrt((float(j)+0.5)/kf)
+			ang := float(j) * GOLDEN_ANGLE
+			px = lx + rr*cos(ang)
+			py = ly + rr*sin(ang)
+			sdx := px - srcX
+			sdy := py - srcY
+			sd2 := sdx*sdx + sdy*sdy
+			if sd2 < srcClear2 {
+				nx, ny := hx0, hy0
+				if sd2 > 1e-12 {
+					sd := sqrt(sd2)
+					nx, ny = sdx/sd, sdy/sd
+				}
+				px = srcX + nx*srcClear
+				py = srcY + ny*srcClear
+			}
+		}
+		hdx, hdy := dstX-px, dstY-py
+		hd := sqrt(hdx*hdx + hdy*hdy)
+		chx, chy := hx0, hy0
+		if hd > 1e-6 {
+			chx, chy = hdx/hd, hdy/hd
+		}
+		ux := px + chx*6.0
+		uy := py + chy*6.0
+		simFUX[base+j] = ux
+		simFUY[base+j] = uy
+		simFHX[base+j] = chx
+		simFHY[base+j] = chy
+		sumX += ux
+		sumY += uy
+		if ux < minX {
+			minX = ux
+		}
+		if ux > maxX {
+			maxX = ux
+		}
+		if uy < minY {
+			minY = uy
+		}
+		if uy > maxY {
+			maxY = uy
+		}
+	}
+	rad := G3_FLEET_RADIUS_BASE
+	if k > 1 {
+		rad += ((maxX - minX) + (maxY - minY)) / 5.0
+	}
+	simFID[curF] = nextFID
+	simFOwn[curF] = side
+	simFTgt[curF] = dst
+	simFX[curF] = sumX / kf
+	simFY[curF] = sumY / kf
+	simFR[curF] = rad
+	simFShips[curF] = ships
+	simFK[curF] = k
+	simFSPU[curF] = ships / kf
+	return curF + 1, nextFID + 1
+}
+
 func applySimAction(side int, r Result, ownFleetIdx []int, prevF int, curF int, nextFID int) (int, int) {
 	if r.Kind == 0 || r.Dst < 0 || r.Dst >= snapP {
 		return curF, nextFID
@@ -1544,36 +2150,11 @@ func applySimAction(side int, r Result, ownFleetIdx []int, prevF int, curF int, 
 			if si < 0 || si >= snapP || si == dst || simPOwn[si] != side {
 				continue
 			}
-			ships := floor(simPShips[si] * float(r.Pct) / 100.0)
+			ships := simPShips[si] * float(r.Pct) / 100.0
 			if ships < 1.0 {
 				continue
 			}
-			simPShips[si] -= ships
-			sx, sy := snapPRawX[si], snapPRawY[si]
-			dx := snapPRawX[dst] - sx
-			dy := snapPRawY[dst] - sy
-			dist := sqrt(dx*dx + dy*dy)
-			spawnOff := snapPRawR[si] + SHIP_RADIUS
-			if dist > spawnOff {
-				sx += dx * (spawnOff / dist)
-				sy += dy * (spawnOff / dist)
-			}
-			simFID = growInt(simFID, curF+1)
-			simFOwn = growInt(simFOwn, curF+1)
-			simFTgt = growInt(simFTgt, curF+1)
-			simFX = grow(simFX, curF+1)
-			simFY = grow(simFY, curF+1)
-			simFR = grow(simFR, curF+1)
-			simFShips = grow(simFShips, curF+1)
-			simFID[curF] = nextFID
-			simFOwn[curF] = side
-			simFTgt[curF] = dst
-			simFX[curF] = sx
-			simFY[curF] = sy
-			simFR[curF] = SHIP_RADIUS
-			simFShips[curF] = ships
-			curF++
-			nextFID++
+			curF, nextFID = spawnSimFleet(side, si, dst, ships, curF, nextFID)
 		}
 		for i := 0; i < len(r.SrcFleets); i++ {
 			s := r.SrcFleets[i]
@@ -1588,34 +2169,9 @@ func applySimAction(side int, r Result, ownFleetIdx []int, prevF int, curF int, 
 		return curF, nextFID
 	}
 	if r.Kind == 1 && r.Src >= 0 && r.Src < snapP && r.Src != dst && simPOwn[r.Src] == side {
-		ships := floor(simPShips[r.Src]*float(r.Pct)/100.0 + 0.5)
+		ships := simPShips[r.Src] * float(r.Pct) / 100.0
 		if ships >= 1.0 {
-			simPShips[r.Src] -= ships
-			sx, sy := snapPRawX[r.Src], snapPRawY[r.Src]
-			dx := snapPRawX[dst] - sx
-			dy := snapPRawY[dst] - sy
-			dist := sqrt(dx*dx + dy*dy)
-			spawnOff := snapPRawR[r.Src] + SHIP_RADIUS
-			if dist > spawnOff {
-				sx += dx * (spawnOff / dist)
-				sy += dy * (spawnOff / dist)
-			}
-			simFID = growInt(simFID, curF+1)
-			simFOwn = growInt(simFOwn, curF+1)
-			simFTgt = growInt(simFTgt, curF+1)
-			simFX = grow(simFX, curF+1)
-			simFY = grow(simFY, curF+1)
-			simFR = grow(simFR, curF+1)
-			simFShips = grow(simFShips, curF+1)
-			simFID[curF] = nextFID
-			simFOwn[curF] = side
-			simFTgt[curF] = dst
-			simFX[curF] = sx
-			simFY[curF] = sy
-			simFR[curF] = SHIP_RADIUS
-			simFShips[curF] = ships
-			curF++
-			nextFID++
+			curF, nextFID = spawnSimFleet(side, r.Src, dst, ships, curF, nextFID)
 		}
 	} else if r.Kind == 2 && r.Src >= 0 && r.Src < len(ownFleetIdx) {
 		fi := ownFleetIdx[r.Src]
@@ -1626,7 +2182,7 @@ func applySimAction(side int, r Result, ownFleetIdx []int, prevF int, curF int, 
 	return curF, nextFID
 }
 
-// resetSimFromSnap copies the root snapshot into the reusable sim* buffers (0 per-tick heap allocations).
+// resetSimFromSnap copies the root snapshot + shadow particles into reusable sim* buffers (0 per-tick heap allocs).
 func resetSimFromSnap(t float) {
 	P := snapP
 	simPOwn = growInt(simPOwn, P)
@@ -1643,6 +2199,12 @@ func resetSimFromSnap(t float) {
 	simFY = grow(simFY, initCap)
 	simFR = grow(simFR, initCap)
 	simFShips = grow(simFShips, initCap)
+	simFK = growInt(simFK, initCap)
+	simFSPU = grow(simFSPU, initCap)
+	simFUX = grow(simFUX, initCap*SHADOW_MAX_K)
+	simFUY = grow(simFUY, initCap*SHADOW_MAX_K)
+	simFHX = grow(simFHX, initCap*SHADOW_MAX_K)
+	simFHY = grow(simFHY, initCap*SHADOW_MAX_K)
 	for f := 0; f < snapF; f++ {
 		simFID[f] = snapFID[f]
 		simFOwn[f] = snapFOwn[f]
@@ -1651,13 +2213,41 @@ func resetSimFromSnap(t float) {
 		simFY[f] = snapFY[f]
 		simFR[f] = snapFR[f]
 		simFShips[f] = snapFShips[f]
+		k0 := snapFK[f]
+		if k0 < 1 {
+			k0 = 1
+		}
+		k := k0
+		if k > simShadowK {
+			k = simShadowK
+		}
+		simFK[f] = k
+		simFSPU[f] = snapFShips[f] / float(k)
+		base := f * SHADOW_MAX_K
+		if k == k0 {
+			for j := 0; j < k; j++ {
+				simFUX[base+j] = snapFUX[base+j]
+				simFUY[base+j] = snapFUY[base+j]
+				simFHX[base+j] = snapFHX[base+j]
+				simFHY[base+j] = snapFHY[base+j]
+			}
+		} else {
+			for j := 0; j < k; j++ {
+				srcJ := (j * k0) / k
+				simFUX[base+j] = snapFUX[base+srcJ]
+				simFUY[base+j] = snapFUY[base+srcJ]
+				simFHX[base+j] = snapFHX[base+srcJ]
+				simFHY[base+j] = snapFHY[base+srcJ]
+			}
+		}
 	}
 	simLiveF = snapF
 	simT = t
 	simNextFID = snapMaxFID + 1
 }
 
-// stepSimSimultaneous applies BOTH players' actions simultaneously in-place to sim* and advances 1 tick (0.25s).
+// stepSimSimultaneous applies BOTH players' actions simultaneously in-place to sim* and advances 1 tick (0.25s)
+// using O(K*F) shadow-particle physics (5 substeps, G3 effective dt, turn limit, nearby-planet pushout, simultaneous combat).
 // Returns term: 0=ongoing, 1=side1(me) wins, 2=side2(opp) wins, 3=draw.
 func stepSimSimultaneous(
 	side1 int, act1 Result, fleetIdx1 []int,
@@ -1674,39 +2264,190 @@ func stepSimSimultaneous(
 	}
 	simNextFID = nextFID
 
-	subDt := SIM_TICK_DT / float(SIM_SUBSTEPS)
+	subDt := g3EffectiveDt(SIM_TICK_DT / float(SIM_SUBSTEPS))
 	stepDist := SPEED * subDt
+	cosMax := cos(SHIP_TURN_RATE * subDt)
+	sinMax := sin(SHIP_TURN_RATE * subDt)
+
+	simFAlive = growInt(simFAlive, curF*SHADOW_MAX_K)
+	simNearP = growInt(simNearP, curF*SHADOW_NEAR_MAX)
+	simNearCnt = growInt(simNearCnt, curF)
+	simArr0 = grow(simArr0, P)
+	simArr1 = grow(simArr1, P)
+	simArr2 = grow(simArr2, P)
+	simArrHit = growInt(simArrHit, P)
+
+	// Pre-filter nearby non-target planets once per fleet for the entire tick
+	for f := 0; f < curF; f++ {
+		base := f * SHADOW_MAX_K
+		k := simFK[f]
+		for j := 0; j < k; j++ {
+			simFAlive[base+j] = 1
+		}
+		ti := simFTgt[f]
+		nNear := 0
+		nBase := f * SHADOW_NEAR_MAX
+		pad := max(simFR[f], G3_FLEET_RADIUS_BASE)*1.6 + 22.0
+		fx, fy := simFX[f], simFY[f]
+		for pi := 0; pi < P; pi++ {
+			if pi == ti {
+				continue
+			}
+			lim := pad + snapPRawR[pi] + SHIP_RADIUS
+			ddx := fx - snapPRawX[pi]
+			ddy := fy - snapPRawY[pi]
+			if ddx*ddx+ddy*ddy <= lim*lim {
+				simNearP[nBase+nNear] = pi
+				nNear++
+				if nNear >= SHADOW_NEAR_MAX {
+					break
+				}
+			}
+		}
+		simNearCnt[f] = nNear
+	}
+
 	for sub := 0; sub < SIM_SUBSTEPS; sub++ {
 		for i := 0; i < P; i++ {
 			if simPOwn[i] != 0 {
 				simPShips[i] += snapPProd[i] * subDt / PROD_DIVISOR
 			}
+			simArrHit[i] = 0
+			simArr0[i] = 0.0
+			simArr1[i] = 0.0
+			simArr2[i] = 0.0
 		}
+		anyHit := false
 		for f := 0; f < curF; f++ {
-			sh := simFShips[f]
-			if sh <= 0 {
+			k := simFK[f]
+			if k <= 0 {
 				continue
 			}
 			ti := simFTgt[f]
-			dx := snapPRawX[ti] - simFX[f]
-			dy := snapPRawY[ti] - simFY[f]
-			dist := sqrt(dx*dx + dy*dy)
+			tx, ty := snapPRawX[ti], snapPRawY[ti]
 			landR := snapPRawR[ti] + SHIP_RADIUS
-			if dist <= landR+stepDist {
-				if simFOwn[f] == simPOwn[ti] {
-					simPShips[ti] += sh
+			landR2 := landR * landR
+			own := simFOwn[f]
+			spu := simFSPU[f]
+			base := f * SHADOW_MAX_K
+			nBase := f * SHADOW_NEAR_MAX
+			nNear := simNearCnt[f]
+			for j := 0; j < k; j++ {
+				idx := base + j
+				if simFAlive[idx] == 0 {
+					continue
+				}
+				ux, uy := simFUX[idx], simFUY[idx]
+				dx, dy := tx-ux, ty-uy
+				d2 := dx*dx + dy*dy
+				if d2 <= landR2 {
+					simFAlive[idx] = 0
+					simArrHit[ti] = 1
+					anyHit = true
+					if own == 1 {
+						simArr1[ti] += spu
+					} else {
+						simArr2[ti] += spu
+					}
+					continue
+				}
+				d := sqrt(d2)
+				desX, desY := dx/d, dy/d
+				hx, hy := simFHX[idx], simFHY[idx]
+				dot := hx*desX + hy*desY
+				if dot >= cosMax {
+					hx, hy = desX, desY
 				} else {
-					simPShips[ti] -= sh
-					if simPShips[ti] < 0 {
-						simPShips[ti] = -simPShips[ti]
-						simPOwn[ti] = simFOwn[f]
+					cross := hx*desY - hy*desX
+					sr := sinMax
+					if cross < 0.0 {
+						sr = -sinMax
+					}
+					nhx := hx*cosMax - hy*sr
+					nhy := hx*sr + hy*cosMax
+					hn := sqrt(nhx*nhx + nhy*nhy)
+					if hn > 1e-9 {
+						hx, hy = nhx/hn, nhy/hn
 					}
 				}
-				simFShips[f] = 0
-			} else if dist > 1e-9 {
-				s := stepDist / dist
-				simFX[f] += dx * s
-				simFY[f] += dy * s
+				simFHX[idx], simFHY[idx] = hx, hy
+				if d <= stepDist && dot >= cosMax {
+					ux, uy = tx, ty
+				} else {
+					ux += hx * stepDist
+					uy += hy * stepDist
+				}
+				ndx, ndy := tx-ux, ty-uy
+				if ndx*ndx+ndy*ndy <= landR2 {
+					simFAlive[idx] = 0
+					simArrHit[ti] = 1
+					anyHit = true
+					if own == 1 {
+						simArr1[ti] += spu
+					} else {
+						simArr2[ti] += spu
+					}
+					continue
+				}
+				for ni := 0; ni < nNear; ni++ {
+					pi := simNearP[nBase+ni]
+					mr := snapPRawR[pi] + SHIP_RADIUS
+					odx := ux - snapPRawX[pi]
+					ody := uy - snapPRawY[pi]
+					od2 := odx*odx + ody*ody
+					if od2 < mr*mr {
+						nx, ny := 1.0, 0.0
+						if od2 > 1e-12 {
+							od := sqrt(od2)
+							nx, ny = odx/od, ody/od
+						}
+						ux = snapPRawX[pi] + nx*mr
+						uy = snapPRawY[pi] + ny*mr
+					}
+				}
+				simFUX[idx], simFUY[idx] = ux, uy
+			}
+		}
+		if anyHit {
+			for i := 0; i < P; i++ {
+				if simArrHit[i] == 0 {
+					continue
+				}
+				if simPShips[i] > 0.0 {
+					if simPOwn[i] == 0 {
+						simArr0[i] += simPShips[i]
+					} else if simPOwn[i] == 1 {
+						simArr1[i] += simPShips[i]
+					} else {
+						simArr2[i] += simPShips[i]
+					}
+				}
+				// Find top two among (0, 1, 2)
+				topV, secV := simArr0[i], -1.0
+				topO := 0
+				if simArr1[i] > topV {
+					secV = topV
+					topV = simArr1[i]
+					topO = 1
+				} else if simArr1[i] > secV {
+					secV = simArr1[i]
+				}
+				if simArr2[i] > topV {
+					secV = topV
+					topV = simArr2[i]
+					topO = 2
+				} else if simArr2[i] > secV {
+					secV = simArr2[i]
+				}
+				if secV < 0.0 {
+					secV = 0.0
+				}
+				if abs(topV-secV) <= 1e-9 {
+					simPShips[i] = 0.0
+				} else {
+					simPOwn[i] = topO
+					simPShips[i] = topV - secV
+				}
 			}
 		}
 	}
@@ -1722,21 +2463,57 @@ func stepSimSimultaneous(
 		}
 	}
 	for f := 0; f < curF; f++ {
-		if simFShips[f] > 0 {
+		k := simFK[f]
+		base := f * SHADOW_MAX_K
+		kept := 0
+		sumX, sumY := 0.0, 0.0
+		minX, maxX := 1e30, -1e30
+		minY, maxY := 1e30, -1e30
+		dstB := live * SHADOW_MAX_K
+		for j := 0; j < k; j++ {
+			if simFAlive[base+j] != 0 {
+				ux := simFUX[base+j]
+				uy := simFUY[base+j]
+				simFUX[dstB+kept] = ux
+				simFUY[dstB+kept] = uy
+				simFHX[dstB+kept] = simFHX[base+j]
+				simFHY[dstB+kept] = simFHY[base+j]
+				sumX += ux
+				sumY += uy
+				if ux < minX {
+					minX = ux
+				}
+				if ux > maxX {
+					maxX = ux
+				}
+				if uy < minY {
+					minY = uy
+				}
+				if uy > maxY {
+					maxY = uy
+				}
+				kept++
+			}
+		}
+		if kept > 0 {
 			if simFOwn[f] == 1 {
 				meAlive = true
 			} else if simFOwn[f] == 2 {
 				oppAlive = true
 			}
-			if live != f {
-				simFID[live] = simFID[f]
-				simFOwn[live] = simFOwn[f]
-				simFTgt[live] = simFTgt[f]
-				simFX[live] = simFX[f]
-				simFY[live] = simFY[f]
-				simFR[live] = simFR[f]
-				simFShips[live] = simFShips[f]
+			simFID[live] = simFID[f]
+			simFOwn[live] = simFOwn[f]
+			simFTgt[live] = simFTgt[f]
+			simFK[live] = kept
+			simFSPU[live] = simFSPU[f]
+			simFShips[live] = float(kept) * simFSPU[f]
+			simFX[live] = sumX / float(kept)
+			simFY[live] = sumY / float(kept)
+			rad := G3_FLEET_RADIUS_BASE
+			if kept > 1 {
+				rad += ((maxX - minX) + (maxY - minY)) / 5.0
 			}
+			simFR[live] = rad
 			live++
 		}
 	}
@@ -2212,10 +2989,22 @@ func unloadBot() {
 	snapPOwn = []int{}
 	snapFID, snapFOwn, snapFTgt = []int{}, []int{}, []int{}
 	snapFX, snapFY, snapFR, snapFShips = []float{}, []float{}, []float{}, []float{}
+	snapFK = []int{}
+	snapFUX, snapFUY, snapFHX, snapFHY = []float{}, []float{}, []float{}, []float{}
+	shCount = 0
+	shLastT = -1.0
+	shFID, shK, shSeen, shNear, shAlive = []int{}, []int{}, []int{}, []int{}, []int{}
+	shUX, shUY, shHX, shHY = []float{}, []float{}, []float{}, []float{}
+	shPLX, shPLY, shPLR = []float{}, []float{}, []float{}
+	shSlotOf = map[int]int{}
+	shPLSlotOf = map[int]int{}
 	simPOwn = []int{}
 	simPShips = []float{}
 	simFID, simFOwn, simFTgt = []int{}, []int{}, []int{}
 	simFX, simFY, simFR, simFShips = []float{}, []float{}, []float{}, []float{}
+	simFK, simFAlive, simNearP, simNearCnt, simArrHit = []int{}, []int{}, []int{}, []int{}, []int{}
+	simFSPU, simFUX, simFUY, simFHX, simFHY = []float{}, []float{}, []float{}, []float{}, []float{}
+	simArr0, simArr1, simArr2 = []float{}, []float{}, []float{}
 	obsSlotN = []int{}
 	obsOwnFleetN = []int{}
 	obsOwnFleetIdx = []int{}
@@ -2289,6 +3078,8 @@ func StartModelMode(me int, t float, modelSlot int, mode int) bool {
 			mctsRunCScale = MctsCScale
 		}
 		if mctsRunSims > 0 {
+			simShadowK = MctsShadowK
+			syncSnapShadow(t)
 			mctsNodes = []mctsNode{{Player: 1, IsHalfPly: false}}
 			mctsSimsDone = 0
 			mctsLastNodes = 0
@@ -2301,6 +3092,8 @@ func StartModelMode(me int, t float, modelSlot int, mode int) bool {
 		}
 	}
 	if mode == ModeRerank && RerankK > 1 && VALH > 0 && MS == 1 {
+		simShadowK = RerankShadowK
+		syncSnapShadow(t)
 		rrPhase = 1
 		BeginTopK(RerankK, obsP, obsFown, obsFene, obsPx, obsPy, obsPr, obsPMine, obsPShips, obsPFeat,
 			obsFx, obsFy, obsFvx, obsFvy, obsFtgt, obsFFeat)
