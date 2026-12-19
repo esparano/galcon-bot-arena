@@ -780,12 +780,10 @@ func Handle(msg galcon.Message) {
 	case "/replay-speed":
 		if R.State == StateReplay {
 			R.ReplaySpeed = nextReplaySpeed(R.ReplaySpeed)
+			setReplayPaused(false)
+			send(galcon.Message{Action: "/simspeed", Value: str(R.ReplaySpeed)})
 			send(galcon.Message{Action: "/caption", Value: replayCaption()})
-			if R.Paused {
-				send(galcon.Message{Action: "/grid", Value: jsonenc(replayPauseGrid())})
-			} else {
-				send(galcon.Message{Action: "/simspeed", Value: str(R.ReplaySpeed)})
-			}
+			send(galcon.Message{Action: "/banner", Value: "5599FF REPLAY SPEED " + formatReplaySpeed(R.ReplaySpeed)})
 		}
 	case "/newmap":
 		// the pause menu's NEW MAP: a new match at once on a fresh map, with
@@ -866,10 +864,10 @@ func Handle(msg galcon.Message) {
 			id := SaveReplay(elapsed, R.Ending > 0)
 			if id > 0 {
 				R.LastRecSaved = id
-				R.PauseRecSaved = id
 			}
-			if R.Paused {
-				send(galcon.Message{Action: "/grid", Value: jsonenc(pauseGrid())})
+			setPaused(false)
+			if id > 0 {
+				send(galcon.Message{Action: "/banner", Value: "5599FF REPLAY #" + str(id) + " SAVED"})
 			}
 		}
 	case "/menu":

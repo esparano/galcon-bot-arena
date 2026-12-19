@@ -875,14 +875,13 @@ func testSaveReplayHumanAndWatch() {
 	}
 	beforeWatchCount := SavedReplayCount()
 	Handle(galcon.Message{Action: "/savereplay"})
-	id2 := R.PauseRecSaved
+	id2 := R.LastRecSaved
 	if id2 <= 0 || SavedReplayCount() != beforeWatchCount+1 {
 		panic("expected mid-match /savereplay to save Watch replay")
 	}
-	// Resuming clears PauseRecSaved so user can save again later
-	Handle(galcon.Message{Action: "/resume"})
-	if R.PauseRecSaved != 0 {
-		panic("expected /resume to clear PauseRecSaved")
+	// Saving from pause menu immediately resumes the match so the board is not left frozen
+	if R.Paused {
+		panic("expected /savereplay from pause menu to unpause the game")
 	}
 	_, derr := exec(`DELETE FROM saved_replays WHERE id IN (?, ?)`, id1, id2)
 	if !isempty(derr) {
@@ -955,13 +954,12 @@ func testReplaysTabAndPlayback() {
 	if abs(R.ReplaySpeed-2.0) > 1e-6 {
 		panic("expected ReplaySpeed=2.0 after speed toggle, got " + str(R.ReplaySpeed))
 	}
+	if R.Paused {
+		panic("expected /replay-speed from pause menu to unpause replay playback")
+	}
 	pg := replayPauseGrid()
 	if len(pg.Body.Items) == 0 {
 		panic("replayPauseGrid body must be non-empty")
-	}
-	Handle(galcon.Message{Action: "/resume"})
-	if R.Paused {
-		panic("expected R.Paused=false after /resume in StateReplay")
 	}
 
 	// 4. Advance playback through events until end + surrender + results
