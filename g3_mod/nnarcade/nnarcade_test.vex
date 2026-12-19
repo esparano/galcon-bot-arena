@@ -950,16 +950,22 @@ func testReplaysTabAndPlayback() {
 	if !R.Paused {
 		panic("expected R.Paused=true in StateReplay")
 	}
-	Handle(galcon.Message{Action: "/replay-speed"})
+	Handle(galcon.Message{Action: "/replay-speed", Value: "2"})
 	if abs(R.ReplaySpeed-2.0) > 1e-6 {
-		panic("expected ReplaySpeed=2.0 after speed toggle, got " + str(R.ReplaySpeed))
+		panic("expected ReplaySpeed=2.0 after speed selection, got " + str(R.ReplaySpeed))
 	}
 	if R.Paused {
 		panic("expected /replay-speed from pause menu to unpause replay playback")
 	}
 	pg := replayPauseGrid()
-	if len(pg.Body.Items) == 0 {
-		panic("replayPauseGrid body must be non-empty")
+	foundSpeed2 := false
+	for _, c := range collectChoices(pg) {
+		if c.Type == grid.Button && c.Value == "\\replay-speed 2" && c.Color == grid.ColorAlpha {
+			foundSpeed2 = true
+		}
+	}
+	if !foundSpeed2 {
+		panic("replayPauseGrid should highlight active 2x speed button")
 	}
 
 	// 4. Advance playback through events until end + surrender + results
