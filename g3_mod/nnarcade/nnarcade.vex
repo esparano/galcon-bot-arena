@@ -119,7 +119,7 @@ const MzPureTip = "GalconZero 1.0.0 Pure (0-sim raw policy): pure self-play v6 E
 const MzRerankTip = "GalconZero 1.0.0 1-Ply (Shadow K=12, K=4, opp=1): stateful O(12*F) shadow-particle 1-tick search (~14-16 ms on 20p, ~22 ms on 28p; +97 Elo over Pure, beats WaffleNN 58% on G3)."
 const Mz50msTip = "GalconZero 1.0.0 MCTS14 (Shadow K=8, S=14, K=4, c=0.5): multi-ply Sampled Gumbel MCTS with stateful shadow-particle physics (~52-85 ms staged across 4-5 frames, 0 frame drops; +221 Elo over Pure, beats WaffleNN 75% on G3)."
 const MzWafflePureTip = "GalconZero 0.8.0-waffle Pure (0-sim raw policy): WaffleNN-bootstrapped v6 Entity Transformer + MCTS200 distillation (1-frame ~2-4 ms/move)."
-const HydraTip = "AClaybrook Gen 8.7d Soup3 Pure / Hydra (7ceeeb0, 6L/128d 1.38M): standalone pure-VEX Relational Transformer (multi-frame staged, <=14 ms/frame; ~2230 Elo on 20p, <=32 planets)."
+const HydraTip = "AClaybrook Gen 8.7d Soup3 Pure / Hydra (7ceeeb0, 6L/128d 1.38M): standalone pure-VEX Relational Transformer (~4-8 ms on 20p, multi-frame staged <=12 ms/frame; ~2230 Elo on 20p, <=32 planets)."
 const MzMctsTip = "GalconZero 1.0.0 via Bridge: external Python/C++ MCTS (requires g3_mod/start_bridge.ps1)."
 const HiveMindTip = "galcon-bot-arena HiveMind heuristic bot (requires g3_mod/start_bridge.ps1)."
 const ArenaTip = "Any galcon-bot-arena bot named in the ARENA BOT box below (requires g3_mod/start_bridge.ps1)."
@@ -2885,11 +2885,13 @@ func updateValueCaption() {
 }
 
 // SurrenderValThreshold is the bot value-head resignation threshold in [-1, +1]
-// (from the bot's own perspective: -0.97 means >97% confidence of losing).
+// (from the bot's own perspective: -0.90 corresponds to >=95% opponent win prob /
+// <=5% bot win prob, calibrated for GZ 1.0's gamma=0.998 discounted value head;
+// once the 21-bin HL-Gauss head is exported we can threshold undiscounted Z).
 // SurrenderValHold is how many continuous seconds the value must stay below the
 // threshold before resigning.
 const (
-	SurrenderValThreshold = -0.97
+	SurrenderValThreshold = -0.90
 	SurrenderValHold      = 2.0
 )
 
@@ -3185,8 +3187,8 @@ const (
 	MzRerankBudget    = 260
 	MzMctsBudget      = 160
 	MzMcts50Budget    = 450
-	HydraBudget       = 180
-	HydraLowMemBudget = 150
+	HydraBudget       = 300
+	HydraLowMemBudget = 160
 )
 
 // BotMove makes one move for user: from its planet with the most ships it
