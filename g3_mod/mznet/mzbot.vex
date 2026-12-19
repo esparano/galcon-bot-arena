@@ -20,7 +20,7 @@ const PI = 3.14159265358979323846
 const SHIP_TURN_RATE = PI * 40.0 / 32.0
 const GOLDEN_ANGLE = 2.399963229728653
 const G3_FLEET_RADIUS_BASE = 6.0
-const SHADOW_MAX_K = 12
+const SHADOW_MAX_K = 8
 const SHADOW_NEAR_MAX = 8
 
 // Calibrated DiscreteFlow FullAttack constants (matching GalconEnv::getEntityFeatures v3..v5)
@@ -58,7 +58,7 @@ const (
 var RerankK = 4
 var RerankOpp = true
 var RerankPriorW = 0.05
-var RerankShadowK = 12
+var RerankShadowK = 8
 
 // Calibrated <=50 ms Sampled Gumbel MCTS defaults (used in ModeMcts50ms):
 var MctsSims = 14
@@ -67,7 +67,7 @@ var MctsCVisit = 50.0
 var MctsCScale = 0.5
 var MctsGamma = 0.998
 var MctsCPuct = 1.25
-var MctsShadowK = 8
+var MctsShadowK = 6
 
 // Standard 50-sim Sampled Gumbel MCTS defaults (used in ModeMcts50):
 var Mcts50Sims = 50
@@ -78,7 +78,7 @@ var Mcts50CScale = 1.0
 var mctsRunSims = 14
 var mctsRunK = 4
 var mctsRunCScale = 0.5
-var simShadowK = 12
+var simShadowK = 8
 
 // Map extents (half-width / half-height in world units) and time horizon, set by SetMap.
 var HalfW = 240.0

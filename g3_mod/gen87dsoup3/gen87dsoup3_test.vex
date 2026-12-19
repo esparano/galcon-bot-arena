@@ -217,3 +217,140 @@ func testParity_tick14_mid_fleets() {
 		}
 	}
 }
+
+func runStagedCheck(
+	label string, budget int,
+	pId, pOw []int, pSh, pX, pY, pPr, pRd []float,
+	fId, fOw []int, fSh, fX, fY []float, fTg []int, fRd []float,
+	w, h float, tick, player int, mx, my bool,
+) (int, int, int, int) {
+	refOrds, _, _, _ := ActPure(pId, pOw, pSh, pX, pY, pPr, pRd, fId, fOw, fSh, fX, fY, fTg, fRd, w, h, 40, tick, 0.25, 240, player, true, mx, my)
+
+	tBegin0 := millis()
+	BeginPure(pId, pOw, pSh, pX, pY, pPr, pRd, fId, fOw, fSh, fX, fY, fTg, fRd, w, h, 40, tick, 0.25, 240, player, true, mx, my)
+	beginMs := millis() - tBegin0
+
+	frames := 0
+	totalMs := 0
+	maxMs := 0
+	worstStage := 0
+	for PureBusy() {
+		stBefore := stPure.stage
+		t0 := millis()
+		done := StepPure(budget)
+		dt := millis() - t0
+		if frames == 0 {
+			dt += beginMs
+		}
+		frames++
+		totalMs += dt
+		if dt > maxMs {
+			maxMs = dt
+			worstStage = stBefore
+		}
+		if done {
+			break
+		}
+		if frames > 500 {
+			panic(label + ": staged execution did not terminate")
+		}
+	}
+	if PureBusy() {
+		panic(label + ": PureBusy still true after completion")
+	}
+	gotOrds := PureOrders
+	if len(gotOrds) != len(refOrds) {
+		panic(label + ": order count mismatch staged=" + str(len(gotOrds)) + " ref=" + str(len(refOrds)))
+	}
+	for i := 0; i < len(refOrds); i++ {
+		if gotOrds[i].Kind != refOrds[i].Kind || gotOrds[i].SrcId != refOrds[i].SrcId || gotOrds[i].DstId != refOrds[i].DstId || gotOrds[i].Percent != refOrds[i].Percent {
+			panic(label + ": order mismatch at " + str(i))
+		}
+	}
+	println("staged", label, "frames=", frames, "totalMs=", totalMs, "maxFrameMs=", maxMs, "worstStage=", worstStage, "orders=", len(gotOrds))
+	return frames, totalMs, maxMs, worstStage
+}
+
+func testStagedParityAndFrameTimings() {
+	SetLowMem(false)
+	for !Init(50000) {
+	}
+
+	// 1. 20p opening (0 fleets)
+	pId := []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20}
+	pOw := []int{1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+	pSh := []float{100, 100, 8, 8, 2, 2, 1, 1, 26, 26, 10, 10, 18, 18, 12, 12, 18, 18, 23, 23}
+	pX := []float{163.4492, 378.5508, 464.219, 77.78101, 42.79238, 499.2076, 300.5517, 241.4483, 136.503, 405.497, 507.835, 34.16497, 429.3847, 112.6153, 370.7487, 171.2513, 248.0593, 293.9407, 199.3679, 342.6321}
+	pY := []float{94.77939, 266.2206, 51.75713, 309.2429, 94.87064, 266.1294, 245.6332, 115.3668, 207.2889, 153.7111, 141.6813, 219.3187, 216.0347, 144.9653, 41.25087, 319.7491, 284.5412, 76.45883, 233.9246, 127.0754}
+	pPr := []float{100, 100, 43, 43, 69, 69, 79, 79, 84, 84, 15, 15, 85, 85, 61, 61, 44, 44, 35, 35}
+	pRd := []float{24, 24, 15.95294, 15.95294, 19.62353, 19.62353, 21.03529, 21.03529, 21.74118, 21.74118, 12, 12, 21.88235, 21.88235, 18.49412, 18.49412, 16.09412, 16.09412, 14.82353, 14.82353}
+
+	runStagedCheck("20p_0f_full", 300, pId, pOw, pSh, pX, pY, pPr, pRd, []int{}, []int{}, []float{}, []float{}, []float{}, []int{}, []float{}, 542, 361, 0, 1, false, false)
+
+	// 2. 20p midgame (15 fleets)
+	pOw14 := []int{1, 2, 0, 0, 1, 2, 1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0}
+	pSh14 := []float{11.66667, 1, 8, 8, 9.381, 2.208, 8.472, 35.451, 26, 26, 10, 10, 18, 12.68833, 12, 12, 18, 18, 23, 23}
+	fId14 := []int{1004, 1008, 1009, 1014, 1015, 1016, 1018, 1019, 1020, 1021, 1022, 1023, 1024, 1025, 1026}
+	fOw14 := []int{1, 2, 1, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 2, 2}
+	fSh14 := []float{4, 1, 6.666667, 11, 2, 13, 27, 12, 12, 7, 6, 1, 5, 4, 4.666667}
+	fX14 := []float{145.0555, 452.5693, 306.046, 206.6403, 307.7119, 219.7329, 235.6457, 244.1786, 252.2661, 262.3771, 431.6869, 98.41589, 100.5439, 339.1504, 343.293}
+	fY14 := []float{115.6422, 264.6435, 211.696, 140.3546, 204.7643, 163.469, 170.9822, 185.8123, 195.8042, 203.6257, 267.3361, 94.82857, 99.87124, 250.9901, 256.2638}
+	fTg14 := []int{8, 2, 7, 1, 7, 1, 7, 7, 7, 7, 2, 1, 8, 7, 7}
+	fRd14 := []float{9.655863, 0, 12.33412, 31.05091, 4.665323, 35.75289, 36.36972, 23.49063, 22.38564, 11.37808, 9.446301, 0, 8.284359, 10.17318, 10.00651}
+	runStagedCheck("20p_15f_full", 300, pId, pOw14, pSh14, pX, pY, pPr, pRd, fId14, fOw14, fSh14, fX14, fY14, fTg14, fRd14, 542, 361, 14, 1, false, false)
+
+	// 3. Heavy 28p midgame brawl (48 fleets)
+	nP28 := 28
+	pId28 := make([]int, nP28)
+	pOw28 := make([]int, nP28)
+	pSh28 := make([]float, nP28)
+	pX28 := make([]float, nP28)
+	pY28 := make([]float, nP28)
+	pPr28 := make([]float, nP28)
+	pRd28 := make([]float, nP28)
+	for i := 0; i < nP28; i++ {
+		pId28[i] = i + 1
+		if i%3 == 0 {
+			pOw28[i] = 1
+		} else if i%3 == 1 {
+			pOw28[i] = 2
+		} else {
+			pOw28[i] = 0
+		}
+		pSh28[i] = 15.0 + float((i*17)%45)
+		pX28[i] = 40.0 + float((i%7)*82)
+		pY28[i] = 40.0 + float(int(i/7)*75)
+		pPr28[i] = 25.0 + float((i*23)%75)
+		pRd28[i] = (pPr28[i] + 70.0) * 12.0 / 85.0
+	}
+	nF48 := 48
+	fId48 := make([]int, nF48)
+	fOw48 := make([]int, nF48)
+	fSh48 := make([]float, nF48)
+	fX48 := make([]float, nF48)
+	fY48 := make([]float, nF48)
+	fTg48 := make([]int, nF48)
+	fRd48 := make([]float, nF48)
+	for i := 0; i < nF48; i++ {
+		fId48[i] = 2000 + i
+		fOw48[i] = 1 + (i % 2)
+		fSh48[i] = 4.0 + float((i*11)%30)
+		fX48[i] = 60.0 + float((i*53)%500)
+		fY48[i] = 50.0 + float((i*37)%240)
+		fTg48[i] = 1 + (i % nP28)
+		fRd48[i] = 10.0 + float(i%15)
+	}
+	runStagedCheck("28p_48f_full", 300, pId28, pOw28, pSh28, pX28, pY28, pPr28, pRd28, fId48, fOw48, fSh48, fX48, fY48, fTg48, fRd48, 635, 304, 60, 1, false, false)
+
+	// 4. lowMem=true (Watch mode: Bot vs Hydra)
+	SetLowMem(true)
+	for !Init(50000) {
+	}
+	runStagedCheck("20p_15f_lowmem", 160, pId, pOw14, pSh14, pX, pY, pPr, pRd, fId14, fOw14, fSh14, fX14, fY14, fTg14, fRd14, 542, 361, 14, 1, false, false)
+	runStagedCheck("28p_48f_lowmem", 160, pId28, pOw28, pSh28, pX28, pY28, pPr28, pRd28, fId48, fOw48, fSh48, fX48, fY48, fTg48, fRd48, 635, 304, 60, 1, false, false)
+
+	// Restore full mode for any subsequent tests
+	SetLowMem(false)
+	for !Init(50000) {
+	}
+}

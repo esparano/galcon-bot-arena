@@ -51,6 +51,7 @@ const SHAPE_K = 1.75
 const HOP_OVH = 0.25
 const MAX_P = 32
 const MAX_F = 64
+const LOWMEM_KEEP_LAYERS = 3
 
 var WLIN [][]float // per-linear unpacked weights (empty for QKV/GATE_UP which live in WQKV/WGATE/WUP; empty for transformer layers when lowMem=true)
 var WGRP_OFF []int // starting WSC_P group index for each linear layer
@@ -261,14 +262,18 @@ func Init(budget int) bool {
 			gAcc += (c + GSIZE - 1) / GSIZE
 		}
 		WLIN = make([][]float, nL)
-		if !lowMem {
-			WQKV = make([]float, LAYERS*3*HEADS*D*dh)
-			BQKV = make([]float, LAYERS*3*HEADS*dh)
-			WGATE = make([]float, LAYERS*D*FFN)
-			BGATE = make([]float, LAYERS*FFN)
-			WUP = make([]float, LAYERS*D*FFN)
-			BUP = make([]float, LAYERS*FFN)
-			for l := 0; l < LAYERS; l++ {
+		keepL := LAYERS
+		if lowMem {
+			keepL = LOWMEM_KEEP_LAYERS
+		}
+		if keepL > 0 {
+			WQKV = make([]float, keepL*3*HEADS*D*dh)
+			BQKV = make([]float, keepL*3*HEADS*dh)
+			WGATE = make([]float, keepL*D*FFN)
+			BGATE = make([]float, keepL*FFN)
+			WUP = make([]float, keepL*D*FFN)
+			BUP = make([]float, keepL*FFN)
+			for l := 0; l < keepL; l++ {
 				bq := bOff(LIN_L0_QKV + l*4)
 				for part := 0; part < 3; part++ {
 					for hd := 0; hd < HEADS; hd++ {
@@ -285,6 +290,10 @@ func Init(budget int) bool {
 	}
 
 	done := 0
+	keepL := LAYERS
+	if lowMem {
+		keepL = LOWMEM_KEEP_LAYERS
+	}
 	for initLin < nL && done < budget {
 		k := initLin
 		ni := nIn(k)
@@ -293,7 +302,7 @@ func Init(budget int) bool {
 		wo := wOff(k)
 		ng := (cnt + GSIZE - 1) / GSIZE
 
-		if lowMem && k >= LIN_L0_QKV && k < LIN_L0_QKV+LAYERS*4 {
+		if lowMem && k >= LIN_L0_QKV+keepL*4 && k < LIN_L0_QKV+LAYERS*4 {
 			initGlobalGrp += ng
 			initLin++
 			initLinGrp = 0
@@ -417,19 +426,17 @@ func ensureOnes(n int) {
 }
 
 func addBiasInPlace(y []float, b []float, bOff, n, no int) {
+	bv := b[bOff : bOff+no]
 	for r := 0; r < n; r++ {
 		base := r * no
-		for j := 0; j < no; j++ {
-			y[base+j] += b[bOff+j]
-		}
+		copy(y[base:base+no], y[base:base+no]+bv)
 	}
 }
 
 func linear(k int, x []float, n int) []float {
 	ni, no := nIn(k), nOut(k)
-	bo := bOff(k)
 	y := matmul(x, WLIN[k], n, ni, no)
-	addBiasInPlace(y, WB, bo, n, no)
+	addBiasInPlace(y, WB, bOff(k), n, no)
 	return y
 }
 
@@ -444,8 +451,14 @@ func lnApply(lnIdx int, x []float, rows int) []float {
 }
 
 func siluVec(x []float) []float {
-	for i := 0; i < len(x); i++ {
-		x[i] = x[i] / (1.0 + exp(-x[i]))
+	n := len(x)
+	for off := 0; off < n; off += 1024 {
+		end := off + 1024
+		if end > n {
+			end = n
+		}
+		seg := x[off:end]
+		copy(seg, seg/(1.0+exp(seg*(-1.0))))
 	}
 	return x
 }
@@ -647,11 +660,10 @@ func encStepPairBias(c *encCtx, maxRows int) (int, bool) {
 		pfOff := i * rowPairs
 		p0 := siluVec(linear(LIN_PAIR_MLP_0, c.pairFeat[pfOff:pfOff+rowPairs], T))
 		p1 := linear(LIN_PAIR_MLP_2, p0, T) // [T, LH]
+		p1T := transpose(p1, T, LH)         // [LH, T]
 		for lh := 0; lh < LH; lh++ {
 			row := lh*S*S + (i+1)*S
-			for j := 0; j < T; j++ {
-				c.bias[row+1+j] = p1[j*LH+lh]
-			}
+			copy(c.bias[row+1:row+1+T], p1T[lh*T:(lh+1)*T])
 		}
 	}
 	c.pairRow = endRow
@@ -671,12 +683,11 @@ func encStepLayer(c *encCtx, maxUnpackGrps int) (int, bool) {
 	l := c.layer
 	S := c.S
 	dh := c.dh
-	sd := S * D
 	sff := S * FFN
 	n1 := LN_L0_N1 + l*2
 	n2 := LN_L0_N2 + l*2
 
-	if !c.useLowMem {
+	if !c.useLowMem || l < LOWMEM_KEEP_LAYERS {
 		if c.layerSub == 0 {
 			c.xn = lnApply(n1, c.hX, S)
 			halfH := int(HEADS / 2)
@@ -700,11 +711,8 @@ func encStepLayer(c *encCtx, maxUnpackGrps int) (int, bool) {
 
 				KT := transpose(K, S, dh)
 				bh := (l*HEADS + hd) * S * S
-				sc := matmul(Q, KT, S, dh, S)
 				ss := S * S
-				for i := 0; i < ss; i++ {
-					sc[i] = sc[i]*c.scale + c.bias[bh+i]
-				}
+				sc := matmul(Q, KT, S, dh, S)*c.scale + c.bias[bh:bh+ss]
 				att := softmax(sc, S, S)
 				ch := matmul(att, V, S, S, dh)
 				colOff := hd * dh
@@ -713,7 +721,7 @@ func encStepLayer(c *encCtx, maxUnpackGrps int) (int, bool) {
 				}
 			}
 			c.layerSub = 1
-			return maxInt(20, int(S*3/2)+int(S*S/60)), false
+			return maxInt(4, int(S/3)+int(S*S/220)), false
 		}
 		if c.layerSub == 1 {
 			halfH := int(HEADS / 2)
@@ -737,11 +745,8 @@ func encStepLayer(c *encCtx, maxUnpackGrps int) (int, bool) {
 
 				KT := transpose(K, S, dh)
 				bh := (l*HEADS + hd) * S * S
-				sc := matmul(Q, KT, S, dh, S)
 				ss := S * S
-				for i := 0; i < ss; i++ {
-					sc[i] = sc[i]*c.scale + c.bias[bh+i]
-				}
+				sc := matmul(Q, KT, S, dh, S)*c.scale + c.bias[bh:bh+ss]
 				att := softmax(sc, S, S)
 				ch := matmul(att, V, S, S, dh)
 				colOff := hd * dh
@@ -751,11 +756,9 @@ func encStepLayer(c *encCtx, maxUnpackGrps int) (int, bool) {
 			}
 			c.xn = []float{}
 			outProj := linear(LIN_L0_OUT+l*4, c.ctx, S)
-			for i := 0; i < sd; i++ {
-				c.hX[i] += outProj[i]
-			}
+			copy(c.hX, c.hX+outProj)
 			c.layerSub = 2
-			return maxInt(24, int(S*3/2)+int(S*S/60)+8), false
+			return maxInt(5, int(S/3)+int(S*S/220)+2), false
 		}
 
 		xn2 := lnApply(n2, c.hX, S)
@@ -763,17 +766,16 @@ func encStepLayer(c *encCtx, maxUnpackGrps int) (int, bool) {
 		addBiasInPlace(g, BGATE, l*FFN, S, FFN)
 		u := matmul(xn2, WUP[l*D*FFN:(l+1)*D*FFN], S, D, FFN)
 		addBiasInPlace(u, BUP, l*FFN, S, FFN)
-		for i := 0; i < sff; i++ {
-			gv := g[i]
-			g[i] = (gv / (1.0 + exp(-gv))) * u[i]
+		for i := 0; i < S; i++ {
+			ob := i * FFN
+			gs := g[ob : ob+FFN]
+			copy(gs, (gs/(1.0+exp(gs*(-1.0))))*u[ob:ob+FFN])
 		}
 		ffOut := linear(LIN_L0_DOWN+l*4, g, S)
-		for i := 0; i < sd; i++ {
-			c.hX[i] += ffOut[i]
-		}
+		copy(c.hX, c.hX+ffOut)
 		c.layer++
 		c.layerSub = 0
-		return maxInt(24, S*2+8), c.layer >= LAYERS
+		return maxInt(6, int(S/2)+3), c.layer >= LAYERS
 	}
 
 	// lowMem=true: incrementally unpack each layer matrix in group chunks, then apply its matmul
@@ -785,7 +787,7 @@ func encStepLayer(c *encCtx, maxUnpackGrps int) (int, bool) {
 		}
 		nextG, done := unpackChunk(qkvK, c.layerBuf, prevG, maxUnpackGrps)
 		c.unpackGrp = nextG
-		cost := int((nextG - prevG) / 14)
+		cost := int((nextG - prevG) / 26)
 		if cost < 4 {
 			cost = 4
 		}
@@ -814,11 +816,8 @@ func encStepLayer(c *encCtx, maxUnpackGrps int) (int, bool) {
 			}
 			KT := transpose(K, S, dh)
 			bh := (l*HEADS + hd) * S * S
-			sc := matmul(Q, KT, S, dh, S)
 			ss := S * S
-			for i := 0; i < ss; i++ {
-				sc[i] = sc[i]*c.scale + c.bias[bh+i]
-			}
+			sc := matmul(Q, KT, S, dh, S)*c.scale + c.bias[bh:bh+ss]
 			att := softmax(sc, S, S)
 			ch := matmul(att, V, S, S, dh)
 			for i := 0; i < S; i++ {
@@ -838,7 +837,7 @@ func encStepLayer(c *encCtx, maxUnpackGrps int) (int, bool) {
 		prevG := c.unpackGrp
 		nextG, done := unpackChunk(outK, c.layerBuf, prevG, maxUnpackGrps)
 		c.unpackGrp = nextG
-		cost := int((nextG - prevG) / 14)
+		cost := int((nextG - prevG) / 26)
 		if cost < 4 {
 			cost = 4
 		}
@@ -848,9 +847,7 @@ func encStepLayer(c *encCtx, maxUnpackGrps int) (int, bool) {
 		outW := c.layerBuf[0 : nIn(outK)*nOut(outK)]
 		outProj := matmul(c.ctx, outW, S, D, D)
 		addBiasInPlace(outProj, WB, bOff(outK), S, D)
-		for i := 0; i < sd; i++ {
-			c.hX[i] += outProj[i]
-		}
+		copy(c.hX, c.hX+outProj)
 		c.xn = lnApply(n2, c.hX, S)
 		c.unpackGrp = 0
 		c.layerSub = 3
@@ -861,7 +858,7 @@ func encStepLayer(c *encCtx, maxUnpackGrps int) (int, bool) {
 		prevG := c.unpackGrp
 		nextG, done := unpackChunk(guK, c.layerBuf, prevG, maxUnpackGrps)
 		c.unpackGrp = nextG
-		cost := int((nextG - prevG) / 14)
+		cost := int((nextG - prevG) / 26)
 		if cost < 4 {
 			cost = 4
 		}
@@ -881,10 +878,8 @@ func encStepLayer(c *encCtx, maxUnpackGrps int) (int, bool) {
 		for i := 0; i < S; i++ {
 			gb := i * 2 * FFN
 			ob := i * FFN
-			for j := 0; j < FFN; j++ {
-				gv := gu[gb+j]
-				g[ob+j] = (gv / (1.0 + exp(-gv))) * gu[gb+FFN+j]
-			}
+			gs := gu[gb : gb+FFN]
+			copy(g[ob:ob+FFN], (gs/(1.0+exp(gs*(-1.0))))*gu[gb+FFN:gb+2*FFN])
 		}
 		c.xn = []float{}
 		c.ffG = g
@@ -900,7 +895,7 @@ func encStepLayer(c *encCtx, maxUnpackGrps int) (int, bool) {
 	prevG := c.unpackGrp
 	nextG, done := unpackChunk(downK, c.layerBuf, prevG, maxUnpackGrps)
 	c.unpackGrp = nextG
-	cost := int((nextG - prevG) / 14)
+	cost := int((nextG - prevG) / 26)
 	if cost < 4 {
 		cost = 4
 	}
@@ -910,9 +905,7 @@ func encStepLayer(c *encCtx, maxUnpackGrps int) (int, bool) {
 	downW := c.layerBuf[0 : nIn(downK)*nOut(downK)]
 	ffOut := matmul(c.ffG, downW, S, FFN, D)
 	addBiasInPlace(ffOut, WB, bOff(downK), S, D)
-	for i := 0; i < sd; i++ {
-		c.hX[i] += ffOut[i]
-	}
+	copy(c.hX, c.hX+ffOut)
 	c.ffG = []float{}
 	c.unpackGrp = 0
 	c.layer++
@@ -1094,6 +1087,9 @@ type extractCtx struct {
 	toCache    []float
 	taCache    []float
 	caCache    []float
+	flToCache  []float
+	flTaCache  []float
+	flCaCache  []float
 }
 
 func extractInit(
@@ -1485,6 +1481,7 @@ func extractInit(
 
 	ownFlToTgt := make([]int, P)
 	var fGap, toCache, taCache, caCache []float
+	var flToCache, flTaCache, flCaCache []float
 	var hasCache []int
 	if F > 0 {
 		fGap = make([]float, nf*P)
@@ -1502,6 +1499,9 @@ func extractInit(
 		toCache = make([]float, P*2*P)
 		taCache = make([]float, P*2*P)
 		caCache = make([]float, P*2*P)
+		flToCache = make([]float, P*2*nf)
+		flTaCache = make([]float, P*2*nf)
+		flCaCache = make([]float, P*2*nf)
 	}
 	return extractCtx{
 		enc:        enc,
@@ -1549,6 +1549,9 @@ func extractInit(
 		toCache:    toCache,
 		taCache:    taCache,
 		caCache:    caCache,
+		flToCache:  flToCache,
+		flTaCache:  flTaCache,
+		flCaCache:  flCaCache,
 	}
 }
 
@@ -1562,10 +1565,8 @@ func extractStepFleets(c *extractCtx, maxWork int) (int, bool) {
 	nf := c.nf
 	w := c.mapW
 	h := c.mapH
-	perFleetCost := int((nf * P) / 140)
-	if perFleetCost < 1 {
-		perFleetCost = 1
-	}
+	cacheCost := maxInt(6, int((nf*P)/70))
+	perFleetCost := maxInt(1, int((nf+P)/32))
 	work := 0
 	for c.ks < c.F && (work == 0 || work < maxWork) {
 		ks := c.ks
@@ -1611,14 +1612,53 @@ func extractStepFleets(c *extractCtx, maxWork int) (int, bool) {
 				copy(c.toCache[base:base+P], toP)
 				copy(c.taCache[base:base+P], taP)
 				copy(c.caCache[base:base+P], caP)
+				fBase := (ti*2 + sd) * nf
+				for q := 0; q < nf; q++ {
+					qsd := 1
+					if c.sfMine[q] == 1 {
+						qsd = 0
+					}
+					if qsd != sd {
+						continue
+					}
+					bestTo := 1e9
+					bestTa := 1e9
+					bestCa := 0.0
+					qBase := q * P
+					for u := 0; u < P; u++ {
+						fg := c.fGap[qBase+u]
+						hopU := HOP_OVH
+						if u == ti {
+							hopU = 0.0
+						}
+						if u == ti || c.pRel[u] == sd {
+							cto := fg + hopU + c.toCache[base+u]
+							if cto < bestTo {
+								bestTo = cto
+							}
+						}
+						cta := fg + hopU + c.taCache[base+u]
+						if cta < bestTa {
+							bestTa = cta
+							bestCa = c.caCache[base+u]
+							if u != ti && c.pRel[u] != sd {
+								bestCa += c.plShips[u]
+							}
+						}
+					}
+					c.flToCache[fBase+q] = bestTo
+					c.flTaCache[fBase+q] = bestTa
+					c.flCaCache[fBase+q] = bestCa
+				}
 			}
 			c.hasCache[ti] = 1
-			work += 8
+			work += cacheCost
 		}
 
 		dls := []float{c.sfE0[fIdx], c.sfEta[fIdx], c.sfE1[fIdx]}
 		for sd := 0; sd < 2; sd++ {
 			base := (ti*2 + sd) * P
+			fBase := (ti*2 + sd) * nf
 			rv0 := 0.0
 			rv1 := 0.0
 			rv2 := 0.0
@@ -1660,31 +1700,9 @@ func extractStepFleets(c *extractCtx, maxWork int) (int, bool) {
 				if qsd != sd {
 					continue
 				}
-				bestTo := 1e9
-				bestTa := 1e9
-				bestCa := 0.0
-				qBase := q * P
-				for u := 0; u < P; u++ {
-					fg := c.fGap[qBase+u]
-					hopU := HOP_OVH
-					if u == ti {
-						hopU = 0.0
-					}
-					if u == ti || c.pRel[u] == sd {
-						cto := fg + hopU + c.toCache[base+u]
-						if cto < bestTo {
-							bestTo = cto
-						}
-					}
-					cta := fg + hopU + c.taCache[base+u]
-					if cta < bestTa {
-						bestTa = cta
-						bestCa = c.caCache[base+u]
-						if u != ti && c.pRel[u] != sd {
-							bestCa += c.plShips[u]
-						}
-					}
-				}
+				bestTo := c.flToCache[fBase+q]
+				bestTa := c.flTaCache[fBase+q]
+				bestCa := c.flCaCache[fBase+q]
 				qs := c.sfSh[q]
 				netAny := max(0.0, qs-bestCa)
 				for di := 0; di < 3; di++ {
@@ -2360,28 +2378,16 @@ func decStep(c *decCtx) (int, bool) {
 		return maxInt(16, P), true
 	}
 
-	// Source selection (batch matmul across all T slots)
+	// Source selection (batch matmul across all T slots, VEX SIMD vectorized)
+	ensureOnes(T)
 	hTgt := c.trunk.HEnt[tgtSlot*D : (tgtSlot+1)*D]
 	tgtProj := linearNoBias(LIN_SEL_TGT, hTgt, 1)
 	stepProj := linearNoBias(LIN_SEL_STEP, hClsK, 1)
-	prodIn := make([]float, T*D)
-	for t := 0; t < T; t++ {
-		tb := t * D
-		for d := 0; d < D; d++ {
-			prodIn[tb+d] = c.trunk.HEnt[tb+d] * hTgt[d]
-		}
-	}
+	prodIn := c.trunk.HEnt * matmul(ONES[0:T], hTgt, T, 1, D)
 	prodProj := linearNoBias(LIN_SEL_PROD, prodIn, T)
 	exProj := linearNoBias(LIN_SEL_EX, selEx, T)
-
-	pair := make([]float, T*D)
-	for t := 0; t < T; t++ {
-		tb := t * D
-		for d := 0; d < D; d++ {
-			v := c.hOwn[tb+d] + prodProj[tb+d] + exProj[tb+d] + tgtProj[d] + stepProj[d]
-			pair[tb+d] = v / (1.0 + exp(-v))
-		}
-	}
+	pairSum := c.hOwn + prodProj + exProj + matmul(ONES[0:T], tgtProj+stepProj, T, 1, D)
+	pair := siluVec(pairSum)
 
 	primH := siluVec(linear(LIN_PRIM_1, pair, T))
 	primL := linear(LIN_PRIM_3, primH, T)
@@ -2624,13 +2630,13 @@ func StepPure(budget int) bool {
 				stPure.enc = extractFinish(&stPure.ext)
 				stPure.augC = augInit(stPure.enc)
 				stPure.stage = 2
-				spent += 10
+				spent += 6
 			}
 			continue
 		}
 		if stPure.stage == 2 {
 			T := stPure.augC.aug.T
-			perRow := int(T / 10)
+			perRow := int(T / 20)
 			if perRow < 1 {
 				perRow = 1
 			}
@@ -2645,15 +2651,15 @@ func StepPure(budget int) bool {
 				stPure.encC = encInit(stPure.aug)
 				stPure.aug.PairFeat = []float{}
 				stPure.stage = 3
-				spent += maxInt(8, int(T/3))
+				spent += maxInt(4, int(T/8))
 			}
 			continue
 		}
 		if stPure.stage == 3 {
 			T := stPure.encC.T
-			perRow := int(T / 6)
-			if perRow < 2 {
-				perRow = 2
+			perRow := int(T / 24)
+			if perRow < 1 {
+				perRow = 1
 			}
 			maxRows := int(rem / perRow)
 			if maxRows < 1 {
@@ -2667,9 +2673,9 @@ func StepPure(budget int) bool {
 			continue
 		}
 		if stPure.stage == 4 {
-			maxGrps := rem * 14
-			if maxGrps < 256 {
-				maxGrps = 256
+			maxGrps := rem * 26
+			if maxGrps < 512 {
+				maxGrps = 512
 			}
 			w, done := encStepLayer(&stPure.encC, maxGrps)
 			spent += w
@@ -2683,12 +2689,12 @@ func StepPure(budget int) bool {
 			PureValue = DecodeValueOnly(trunk, stPure.enc.T, 1.0)
 			stPure.decC = decInit(stPure.enc, stPure.aug, trunk, stPure.kMax, -1)
 			stPure.stage = 6
-			spent += maxInt(16, stPure.enc.T)
+			spent += maxInt(6, int(stPure.enc.T/5))
 			continue
 		}
-		// stPure.stage == 6: DecodeAR one suborder k per step + SubordersToOrders (skip unused DecodeValueOnly)
+		// stPure.stage == 6: DecodeAR one suborder k per step + SubordersToOrders
 		w, done := decStep(&stPure.decC)
-		spent += w
+		spent += maxInt(4, int(w/4))
 		if done {
 			dec := decFinish(&stPure.decC)
 			ords := SubordersToOrders(stPure.enc, dec.Suborders, stPure.fId, stPure.fOwn, stPure.fTgt)
