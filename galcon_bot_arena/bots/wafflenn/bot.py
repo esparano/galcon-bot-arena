@@ -16,6 +16,9 @@ from galcon_bot_arena.sim import GalconSim, Order, RedirOrder, SendOrder
 from .model import (
     AV1_S5_WEIGHTS_PATH,
     CE1B_WEIGHTS_PATH,
+    CF1_A_WEIGHTS_PATH,
+    CF2_B_WEIGHTS_PATH,
+    CMB4_WEIGHTS_PATH,
     DEFAULT_WEIGHTS_PATH,
     EXPAND1_WEIGHTS_PATH,
     IM5_CTL_WEIGHTS_PATH,
@@ -25,6 +28,9 @@ from .model import (
     TUN2_WEIGHTS_PATH,
     WAFFLENN_AV1_S5_VERSION,
     WAFFLENN_CE1B_VERSION,
+    WAFFLENN_CF1_A_VERSION,
+    WAFFLENN_CF2_B_VERSION,
+    WAFFLENN_CMB4_VERSION,
     WAFFLENN_EXPAND1_VERSION,
     WAFFLENN_IM5_VERSION,
     WAFFLENN_IM7_VERSION,
@@ -398,6 +404,7 @@ class WaffleNNBot:
         limited: bool = False,
         locked: bool = False,
         no_own: bool = False,
+        max_fleets: int = 0,
         fleet_rel: Optional[bool] = None,
         rate_me: float = 1.0,
         rate_other: float = 1.0,
@@ -411,6 +418,7 @@ class WaffleNNBot:
         self.limited = bool(limited)
         self.locked = bool(locked)
         self.no_own = bool(no_own)
+        self.max_fleets = max(0, int(max_fleets))
         self.rate_me = float(rate_me)
         self.rate_other = float(rate_other)
         self.clock_limit = max(0.0, float(clock_limit))
@@ -418,6 +426,12 @@ class WaffleNNBot:
         resolved = self.weights_path.resolve()
         if version is not None:
             self.version = str(version)
+        elif resolved == CMB4_WEIGHTS_PATH.resolve():
+            self.version = WAFFLENN_CMB4_VERSION
+        elif resolved == CF1_A_WEIGHTS_PATH.resolve():
+            self.version = WAFFLENN_CF1_A_VERSION
+        elif resolved == CF2_B_WEIGHTS_PATH.resolve():
+            self.version = WAFFLENN_CF2_B_VERSION
         elif resolved == CE1B_WEIGHTS_PATH.resolve():
             self.version = WAFFLENN_CE1B_VERSION
         elif resolved == NORE1B_WEIGHTS_PATH.resolve():
@@ -908,6 +922,11 @@ class WaffleNNBot:
         planet_ids, fleet_ids, tok, ftgt, selok, glob = self.observe(sim, player)
         if not planet_ids:
             return planet_ids, fleet_ids, None
+        if self.max_fleets > 0:
+            own_fleets = sum(1 for fl in sim.fleets.values() if fl.owner == player)
+            if own_fleets >= self.max_fleets:
+                selok = selok.copy()
+                selok[: len(planet_ids)] = np.float32(0.0)
         match_t = float(sim.tick) * float(sim.tick_dt)
         net_idx = self._model.net_index_for(
             match_t,
@@ -926,6 +945,7 @@ class WaffleNNBot:
             limited=self.limited,
             locked=self.locked,
             no_own=self.no_own,
+            one_source=(self.max_fleets > 0),
         )
         return planet_ids, fleet_ids, res
 
@@ -939,6 +959,12 @@ class WaffleNNBot:
             return []
         pct = res.percent
         p_cnt = len(planet_ids)
+        if self.max_fleets > 0:
+            turns_fleet = any(bool(res.selected[p_cnt + k]) for k in range(len(fleet_ids)))
+            if not turns_fleet:
+                own_fleets = sum(1 for fl in sim.fleets.values() if fl.owner == player)
+                if own_fleets >= self.max_fleets:
+                    return []
         orders: List[Order] = []
 
         for i in range(p_cnt):

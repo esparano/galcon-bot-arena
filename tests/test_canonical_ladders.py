@@ -185,7 +185,13 @@ def test_curate_benchmark_rungs_deduplicates_all_canonical_ladders():
             assert "bot:gz_1.0.0_mcts50" not in ids
             assert "bot:gz_0.8.0_waffle_mcts50" not in ids
             assert "bot:gz_0.7.4_mcts50" not in ids
-            if "bot:wafflenn_ce1b" in raw_ids:
+            if "bot:wafflenn_cmb4" in raw_ids:
+                assert "bot:wafflenn_cmb4" in ids
+                assert "bot:wafflenn_ce1b" not in ids
+                assert "bot:wafflenn_im7" not in ids
+                assert "bot:wafflenn_im5" not in ids
+                assert "bot:wafflenn_nore1b" not in ids
+            elif "bot:wafflenn_ce1b" in raw_ids:
                 assert "bot:wafflenn_ce1b" in ids
                 assert "bot:wafflenn_im7" not in ids
                 assert "bot:wafflenn_im5" not in ids
@@ -217,9 +223,9 @@ def test_curate_benchmark_rungs_deduplicates_all_canonical_ladders():
                     "bot:gen8_7d_soup3_beam",
                 ):
                     assert expected_id in raw_ids, f"{expected_id} missing from {lpath.name}"
-                assert "bot:gen8_5_pure" in ids
-                assert "bot:gen8_6_pure" in ids
-                assert "bot:gen8_7d_soup3_pure" in ids
+                assert "bot:gen8_5_pure" not in ids
+                assert "bot:gen8_6_pure" not in ids
+                assert "bot:gen8_7d_soup3_pure" not in ids
                 assert "bot:gen8_5_search" not in ids
                 assert "bot:gen8_6_search" not in ids
                 assert "bot:gen8_6_mcts" not in ids

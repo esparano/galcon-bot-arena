@@ -1,9 +1,12 @@
-"""Waffle's Galcon neural network bots (``reach6+opl1``, ``im5_ctl``, ``im7_ctl``, ``av1_s5``, ``expand1``, ``ce1b``, ``nore1b``, ``tun2``, ``ns1``)."""
+"""Waffle's Galcon neural network bots (``reach6+opl1``, ``im5_ctl``, ``im7_ctl``, ``av1_s5``, ``expand1``, ``ce1b``, ``cmb4``, ``cf1_a``, ``cf2_b``, ``nore1b``, ``tun2``, ``ns1``)."""
 
 from .bot import WaffleNNBot
 from .model import (
     AV1_S5_WEIGHTS_PATH,
     CE1B_WEIGHTS_PATH,
+    CF1_A_WEIGHTS_PATH,
+    CF2_B_WEIGHTS_PATH,
+    CMB4_WEIGHTS_PATH,
     DEFAULT_WEIGHTS_PATH,
     EXPAND1_WEIGHTS_PATH,
     IM5_CTL_WEIGHTS_PATH,
@@ -17,6 +20,11 @@ from .model import (
     WAFFLENN_CE1B_MOD_BUILD,
     WAFFLENN_CE1B_MODEL_VERSION,
     WAFFLENN_CE1B_VERSION,
+    WAFFLENN_CF1_A_VERSION,
+    WAFFLENN_CF2_B_VERSION,
+    WAFFLENN_CMB4_MOD_BUILD,
+    WAFFLENN_CMB4_MODEL_VERSION,
+    WAFFLENN_CMB4_VERSION,
     WAFFLENN_EXPAND1_VERSION,
     WAFFLENN_IM5_MOD_BUILD,
     WAFFLENN_IM5_MODEL_VERSION,
@@ -40,6 +48,9 @@ from .model import (
 __all__ = [
     "AV1_S5_WEIGHTS_PATH",
     "CE1B_WEIGHTS_PATH",
+    "CF1_A_WEIGHTS_PATH",
+    "CF2_B_WEIGHTS_PATH",
+    "CMB4_WEIGHTS_PATH",
     "DEFAULT_WEIGHTS_PATH",
     "EXPAND1_WEIGHTS_PATH",
     "IM5_CTL_WEIGHTS_PATH",
@@ -54,6 +65,11 @@ __all__ = [
     "WAFFLENN_CE1B_MOD_BUILD",
     "WAFFLENN_CE1B_MODEL_VERSION",
     "WAFFLENN_CE1B_VERSION",
+    "WAFFLENN_CF1_A_VERSION",
+    "WAFFLENN_CF2_B_VERSION",
+    "WAFFLENN_CMB4_MOD_BUILD",
+    "WAFFLENN_CMB4_MODEL_VERSION",
+    "WAFFLENN_CMB4_VERSION",
     "WAFFLENN_EXPAND1_VERSION",
     "WAFFLENN_IM5_MOD_BUILD",
     "WAFFLENN_IM5_MODEL_VERSION",

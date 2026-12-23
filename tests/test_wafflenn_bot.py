@@ -324,3 +324,54 @@ def test_wafflenn_ce1b_and_nore1b_metadata_and_behavior() -> None:
     assert all((1020 + j) in fids_rel for j in range(60))
 
 
+def test_wafflenn_cmb4_loads_and_acts():
+    from galcon_bot_arena.bots import get_bot_version, make_bot
+
+    b = make_bot("wafflenn_cmb4")
+    b_alias = make_bot("cmb4")
+    assert "cmb4" in get_bot_version("wafflenn_cmb4")
+    assert "cmb4" in get_bot_version("cmb4")
+    assert b.fleet_rel is True
+    assert b.no_own is False
+    assert b_alias.weights_path.resolve() == b.weights_path.resolve()
+    assert b._model.tf == 73
+    assert b._model.gf == 33
+    assert b._model.g3r == 0
+    assert b._model.num_nets == 1
+
+    planets = generate_galcon_map(seed=101, num_planets=20, width=542.0, height=361.0, symmetric=True)
+    sim = GalconSim(planets, [], width=542.0, height=361.0, max_ticks=60, allow_redirect=True)
+    b.reset()
+    orders = b.act(sim, 1)
+    assert isinstance(orders, list)
+
+
+def test_wafflenn_fleet_capped_cf1_cf2_rules():
+    from galcon_bot_arena.bots import get_bot_version, make_bot
+
+    for name, cap, tag in (("wafflenn_cf1_a", 1, "cf1_a"), ("wafflenn_cf2_b", 2, "cf2_b")):
+        b = make_bot(name)
+        assert tag in get_bot_version(name)
+        assert b.max_fleets == cap
+        assert b._model.tf == 73
+        assert b._model.gf == 33
+
+        planets = generate_galcon_map(seed=42, num_planets=20, width=542.0, height=361.0, symmetric=True)
+        sim = GalconSim(planets, [], width=542.0, height=361.0, max_ticks=80, allow_redirect=True)
+        opp = make_bot("waffle")
+        b.reset()
+        for _ in range(40):
+            own_before = sum(1 for fl in sim.fleets.values() if fl.owner == 1)
+            orders = b.act(sim, 1)
+            assert len(orders) <= 1
+            if own_before >= cap and orders:
+                # At the fleet cap, only fleet redirections are allowed (no planet launches).
+                assert not hasattr(orders[0], "src_id")
+            sim.step({1: orders, 2: opp.act(sim, 2)})
+            own_after = sum(1 for fl in sim.fleets.values() if fl.owner == 1)
+            assert own_after <= cap
+            if sim.done:
+                break
+
+
+

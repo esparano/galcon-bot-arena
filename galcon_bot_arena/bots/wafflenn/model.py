@@ -25,6 +25,9 @@ IM7_CTL_WEIGHTS_PATH = Path(__file__).with_name("weights_im7_ctl.npz")
 AV1_S5_WEIGHTS_PATH = Path(__file__).with_name("weights_av1_s5.npz")
 EXPAND1_WEIGHTS_PATH = Path(__file__).with_name("weights_expand1.npz")
 CE1B_WEIGHTS_PATH = Path(__file__).with_name("weights_ce1b.npz")
+CMB4_WEIGHTS_PATH = Path(__file__).with_name("weights_cmb4.npz")
+CF1_A_WEIGHTS_PATH = Path(__file__).with_name("weights_cf1_a.npz")
+CF2_B_WEIGHTS_PATH = Path(__file__).with_name("weights_cf2_b.npz")
 NORE1B_WEIGHTS_PATH = Path(__file__).with_name("weights_nore1b.npz")
 TUN2_WEIGHTS_PATH = Path(__file__).with_name("weights_tun2.npz")
 NS1_WEIGHTS_PATH = Path(__file__).with_name("weights_ns1.npz")
@@ -46,6 +49,11 @@ WAFFLENN_EXPAND1_VERSION = f"expand1 (mod {WAFFLENN_AV1_S5_MOD_BUILD})"
 WAFFLENN_CE1B_MODEL_VERSION = "ce1b"
 WAFFLENN_CE1B_MOD_BUILD = "v0.0.54"
 WAFFLENN_CE1B_VERSION = f"{WAFFLENN_CE1B_MODEL_VERSION} (mod {WAFFLENN_CE1B_MOD_BUILD})"
+WAFFLENN_CMB4_MODEL_VERSION = "cmb4"
+WAFFLENN_CMB4_MOD_BUILD = "v0.0.57"
+WAFFLENN_CMB4_VERSION = f"{WAFFLENN_CMB4_MODEL_VERSION} (mod {WAFFLENN_CMB4_MOD_BUILD})"
+WAFFLENN_CF1_A_VERSION = f"cf1_a (mod {WAFFLENN_CMB4_MOD_BUILD})"
+WAFFLENN_CF2_B_VERSION = f"cf2_b (mod {WAFFLENN_CMB4_MOD_BUILD})"
 WAFFLENN_NORE1B_VERSION = f"nore1b (mod {WAFFLENN_CE1B_MOD_BUILD})"
 WAFFLENN_TUN2_VERSION = f"tun2 (mod {WAFFLENN_IM7_MOD_BUILD})"
 WAFFLENN_NS1_VERSION = f"ns1 (mod {WAFFLENN_IM7_MOD_BUILD})"
@@ -354,6 +362,7 @@ class WaffleNNModel:
         limited: bool = False,
         locked: bool = False,
         no_own: bool = False,
+        one_source: bool = False,
     ) -> ForwardResult:
         """Run one complete forward pass matching ``nn.vex:Forward``."""
         net = self.nets[net_index if 0 <= net_index < self.num_nets else 0]
@@ -494,9 +503,20 @@ class WaffleNNModel:
             sh = _gelu(tb[None, :] + he @ net.w_sel_own + pr @ net.w_sel_prod + ex @ net.w_sel_ex)
             so = sh @ net.w_sel1 + net.b_sel1  # (Tn, 4)
 
-            sel = (selok != 0) & (so[:, 0] > np.float32(0.0))
-            if not np.any(sel):
-                return ForwardResult(target_slot=-1, percent=100, selected=sel, target_logits=tl)
+            if one_source:
+                bt = -1
+                best_val = np.float32(0.0)
+                for t in range(tn):
+                    if selok[t] != 0 and so[t, 0] >= np.float32(0.0) and (bt < 0 or so[t, 0] > best_val):
+                        bt = t
+                        best_val = so[t, 0]
+                if bt < 0:
+                    return ForwardResult(target_slot=-1, percent=100, selected=sel, target_logits=tl)
+                sel[bt] = True
+            else:
+                sel = (selok != 0) & (so[:, 0] > np.float32(0.0))
+                if not np.any(sel):
+                    return ForwardResult(target_slot=-1, percent=100, selected=sel, target_logits=tl)
 
         # Percent head on [global, target]
         pi = np.concatenate((hn[0], ht))[None, :]
