@@ -107,10 +107,12 @@ def test_cpp_simulator_available_on_linux() -> None:
 
 
 def test_rules_profiles_radii() -> None:
+    exp_r = math.log(10.0 / 25.0) / math.log(15.0 / 100.0)
     assert abs(G2_CLASSIC.planet_radius_fn(15.0) - 12.0) < 1e-9
     assert abs(G2_CLASSIC.planet_radius_fn(100.0) - 24.0) < 1e-9
-    assert abs(G3_STANDARD.planet_radius_fn(100.0) - 24.0) < 1e-9
-    assert abs(G3_STANDARD.planet_radius_fn(50.0) - math.sqrt(306.0)) < 1e-9
+    assert abs(G3_STANDARD.planet_radius_fn(15.0) - 10.0) < 1e-9
+    assert abs(G3_STANDARD.planet_radius_fn(100.0) - 25.0) < 1e-9
+    assert abs(G3_STANDARD.planet_radius_fn(50.0) - 25.0 * (0.5**exp_r)) < 1e-9
 
 
 def test_cpp_and_python_parity_across_all_probe_scenarios() -> None:

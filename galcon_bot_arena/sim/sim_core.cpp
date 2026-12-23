@@ -1048,12 +1048,15 @@ static int32_t run_physics_substeps_core(
                                 if (d_sp > 1e-9 && (vx * rx + vy * ry) < 0.0) {
                                     double tx_s = -ry / d_sp;
                                     double ty_s = rx / d_sp;
-                                    if (vx * tx_s + vy * ty_s < 0.0) {
+                                    double along = vx * tx_s + vy * ty_s;
+                                    if (along < 0.0) {
                                         tx_s = -tx_s;
                                         ty_s = -ty_s;
+                                        along = -along;
                                     }
-                                    vx = tx_s;
-                                    vy = ty_s;
+                                    const double slide_speed = (1.0 + along * along * along) * 0.5;
+                                    vx = tx_s * slide_speed;
+                                    vy = ty_s * slide_speed;
                                 }
                             }
                         }
@@ -4292,7 +4295,7 @@ void sim_set_rules_mode(SimState* st, int32_t rules_mode) {
         st->use_g3_fleet_spawn = 1;
         st->exact_float_sends = 1;
         st->use_item_table_cap = 0;
-        st->tick_rate_correction = 1;
+        st->tick_rate_correction = 0;
         st->fleet_radius_base = G3_FLEET_RADIUS_BASE;
         st->stuck_jitter_seconds = G3_STUCK_JITTER_SECONDS;
         st->ship_sep_dist = G3_SHIP_SEP_DIST;

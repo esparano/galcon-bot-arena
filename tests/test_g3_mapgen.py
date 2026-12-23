@@ -62,8 +62,8 @@ def _assert_in_bounds(planets, bounds, margin_pad: float = 0.0, eps: float = 1e-
 
 def test_the_map_is_vexs():
     want = (
-        "-139 -35 100 100*  -113 76 64 17  -111 13 30 11  -70 -52 38 23  -58 95 20 19  "
-        "-30 -15 75 13  27 -26 67 7  47 -73 24 10  69 64 79 13  122 -67 43 14  126 -21 28 10  128 44 100 100*  "
+        "-136 -35 100 100*  -113 75 64 17  -109 15 30 11  -70 -52 38 23  -58 95 20 19  "
+        "-30 -15 75 13  27 -26 67 7  47 -72 24 10  67 64 79 13  122 -67 43 14  126 -20 28 10  128 43 100 100*  "
     )
     cfg = PresetConfig(
         players=2,
@@ -81,8 +81,9 @@ def test_the_map_is_vexs():
 
 
 def test_production_to_radius_and_bounds():
-    assert math.isclose(g3_production_to_radius(0.0), 6.0, rel_tol=1e-12)
-    assert math.isclose(g3_production_to_radius(100.0), 24.0, rel_tol=1e-12)
+    assert math.isclose(g3_production_to_radius(0.0), 10.0, rel_tol=1e-12)
+    assert math.isclose(g3_production_to_radius(15.0), 10.0, rel_tol=1e-12)
+    assert math.isclose(g3_production_to_radius(100.0), 25.0, rel_tol=1e-12)
 
     b_centered = g3_calculate_bounds(23, centered=True)
     assert math.isclose(b_centered.w, 320.0 * 16.0 / 9.0, rel_tol=1e-12)

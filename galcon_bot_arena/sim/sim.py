@@ -1787,11 +1787,14 @@ class GalconSim:
                                     if d_sp > 1e-9 and (vx * rx + vy * ry) < 0.0:
                                         tx_s = -ry / d_sp
                                         ty_s = rx / d_sp
-                                        if vx * tx_s + vy * ty_s < 0.0:
+                                        along = vx * tx_s + vy * ty_s
+                                        if along < 0.0:
                                             tx_s = -tx_s
                                             ty_s = -ty_s
-                                        vx = tx_s
-                                        vy = ty_s
+                                            along = -along
+                                        slide_speed = (1.0 + along * along * along) * 0.5
+                                        vx = tx_s * slide_speed
+                                        vy = ty_s * slide_speed
                         if not sliding_active and can_snap and dist <= step:
                             x = tx
                             y = ty

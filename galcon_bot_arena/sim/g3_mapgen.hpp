@@ -219,9 +219,11 @@ struct PresetConfig {
 };
 
 inline double g3_production_to_radius(double prod) {
-    constexpr double r2_zero = 36.0;
-    constexpr double r2_per_prod = 5.4;
-    return std::sqrt(std::max(0.0, r2_zero + prod * r2_per_prod));
+    constexpr double least_prod = 15.0;
+    constexpr double r_least = 10.0;
+    constexpr double r_full = 25.0;
+    static const double exp_r = std::log(r_least / r_full) / std::log(least_prod / 100.0);
+    return r_full * std::pow(std::max(least_prod, prod) / 100.0, exp_r);
 }
 
 inline Bounds g3_calculate_bounds(int total_planets, bool centered = true) {

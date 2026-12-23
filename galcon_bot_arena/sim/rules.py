@@ -41,9 +41,19 @@ def g2_planet_radius(production: float) -> float:
     return max(12.0, (float(production) * 12.0 / 5.0 + 168.0) / 17.0)
 
 
+_G3_LEAST_SIZED_PRODUCTION = 15.0
+_G3_RADIUS_AT_LEAST_PRODUCTION = 10.0
+_G3_RADIUS_AT_FULL_PRODUCTION = 25.0
+_G3_RADIUS_EXPONENT = math.log(
+    _G3_RADIUS_AT_LEAST_PRODUCTION / _G3_RADIUS_AT_FULL_PRODUCTION
+) / math.log(_G3_LEAST_SIZED_PRODUCTION / 100.0)
+
+
 def g3_planet_radius(production: float) -> float:
-    """Galcon 3 planet radius from production: ``sqrt(max(0, 36 + 5.4 * production))``."""
-    return math.sqrt(max(0.0, 36.0 + 5.4 * float(production)))
+    """Galcon 3 planet radius from production: ``25 * (max(15, production) / 100)^0.483``."""
+    return _G3_RADIUS_AT_FULL_PRODUCTION * (
+        max(_G3_LEAST_SIZED_PRODUCTION, float(production)) / 100.0
+    ) ** _G3_RADIUS_EXPONENT
 
 
 def g3_calculate_bounds(num_planets: int) -> Tuple[float, float]:
@@ -102,7 +112,7 @@ G3_STANDARD = RulesProfile(
     fleet_radius_base=6.0,
     stuck_jitter_seconds=0.80,
     ship_sep_dist=12.0,
-    tick_rate_correction=True,
+    tick_rate_correction=False,
     single_owner_end_seconds=3.0,
 )
 

@@ -1563,13 +1563,9 @@ func encodeV2Plus(
 
 // ------------------------------------------------------------------ O(K*F) Stateful Shadow-Particle Tracker & Simulator
 
+// Galcon 3 (since 2026-12-20, commit 14e6933) takes each step as-is with no tick-rate correction.
 func g3EffectiveDt(subDt float) float {
-	x := 60.0 * subDt
-	if x < 1.0 {
-		x = 1.0
-	}
-	y := 0.9402128 + (1.016817-0.9402128)/(1.0+exp(1.120355*log(x/3.109748)))
-	return subDt * y
+	return subDt
 }
 
 func shadowPartsForShips(ships float, kCap int) int {

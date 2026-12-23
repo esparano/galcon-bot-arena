@@ -138,24 +138,31 @@ var NeutralOwner ID = 1
 // NeutralColor is the color used for neutral planets/items
 var NeutralColor = atoc("#555555")
 
-// Planet area grows evenly with production: radius squared is
-// RadiusSquaredAtZero plus RadiusSquaredPerProduction for every point of production,
-// which gives radius 6 at production 0 and 24 at production 100.
+// A planet's radius follows production to a power, from
+// RadiusAtLeastProduction at LeastSizedProduction (10 at 15) to
+// RadiusAtFullProduction at production 100 (25). Planets producing less than
+// LeastSizedProduction stay that size, so they can be tapped.
 const (
-	RadiusSquaredAtZero        = 36.0
-	RadiusSquaredPerProduction = 5.4
+	LeastSizedProduction    = 15.0
+	RadiusAtLeastProduction = 10.0
+	RadiusAtFullProduction  = 25.0
 )
+
+// RadiusExponent is the power that takes RadiusAtLeastProduction at
+// LeastSizedProduction to RadiusAtFullProduction at production 100: about 0.483.
+var RadiusExponent = log(RadiusAtLeastProduction/RadiusAtFullProduction) / log(LeastSizedProduction/100.0)
 
 // ProductionToRadius converts a production value to a planet radius.
 func ProductionToRadius(production float) float {
-	return sqrt(max(0.0, RadiusSquaredAtZero+production*RadiusSquaredPerProduction))
+	return RadiusAtFullProduction * pow(max(LeastSizedProduction, production)/100.0, RadiusExponent)
 }
 
-// RadiusToProduction is ProductionToRadius turned around: the production whose
-// planet has the given radius. A radius under the production-0 size gives a
-// negative production.
+// RadiusToProduction is ProductionToRadius turned around.
 func RadiusToProduction(radius float) float {
-	return (max(0.0, radius)*max(0.0, radius) - RadiusSquaredAtZero) / RadiusSquaredPerProduction
+	if radius <= 0.0 {
+		return 0.0
+	}
+	return 100.0 * pow(radius/RadiusAtFullProduction, 1.0/RadiusExponent)
 }
 
 // CalculateBounds computes game bounds based on total planet count.

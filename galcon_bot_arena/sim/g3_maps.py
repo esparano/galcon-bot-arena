@@ -168,8 +168,14 @@ class GeneratedMap:
     saand_generator: int = -1
 
 
+_G3_LEAST_PROD = 15.0
+_G3_R_LEAST = 10.0
+_G3_R_FULL = 25.0
+_G3_R_EXP = math.log(_G3_R_LEAST / _G3_R_FULL) / math.log(_G3_LEAST_PROD / 100.0)
+
+
 def g3_production_to_radius(prod: float) -> float:
-    return math.sqrt(max(0.0, 36.0 + 5.4 * prod))
+    return _G3_R_FULL * (max(_G3_LEAST_PROD, float(prod)) / 100.0) ** _G3_R_EXP
 
 
 def g3_calculate_bounds(total_planets: int, centered: bool = True) -> Bounds:

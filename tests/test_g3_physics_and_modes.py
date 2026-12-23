@@ -63,9 +63,12 @@ def _greedy_closest_bot(sim: GalconSim, player: int):
 
 
 def test_rules_profile_formulas_and_bounds() -> None:
-    assert abs(g3_planet_radius(0.0) - 6.0) < 1e-12
-    assert abs(g3_planet_radius(100.0) - 24.0) < 1e-12
-    assert abs(g3_planet_radius(50.0) - math.sqrt(306.0)) < 1e-12
+    exp_r = math.log(10.0 / 25.0) / math.log(15.0 / 100.0)
+    assert abs(g3_planet_radius(0.0) - 10.0) < 1e-12
+    assert abs(g3_planet_radius(15.0) - 10.0) < 1e-12
+    assert abs(g3_planet_radius(100.0) - 25.0) < 1e-12
+    assert abs(g3_planet_radius(50.0) - 25.0 * (0.5**exp_r)) < 1e-12
+    assert G3_STANDARD.tick_rate_correction is False
 
     w23, h23 = g3_calculate_bounds(23)
     assert abs(h23 - 320.0) < 1e-9
