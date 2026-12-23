@@ -234,7 +234,7 @@ def test_curate_benchmark_rungs_deduplicates_all_canonical_ladders():
                 assert "bot:gen8_6_soup4_mcts" not in ids
                 assert "bot:gen8_7d_soup3_search" not in ids
                 assert "bot:gen8_7d_soup3_mcts" not in ids
-                assert "bot:gen8_7d_soup3_beam" not in ids
+                assert "bot:gen8_7d_soup3_beam" in ids
         assert "bot:wafflenn_main" not in ids
         assert "bot:wafflenn_tun2" not in ids
         assert "bot:wafflenn_ns1" not in ids
