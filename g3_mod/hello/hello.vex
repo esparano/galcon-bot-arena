@@ -49,19 +49,21 @@ func Handle(msg galcon.Message) bool {
 	return false
 }
 
-// Screen is the room's one grid. Its body is a table, a column of rows
-// centered on the screen, so it fits any phone or window.
+// Screen is the room's one grid. Its body is a table, given the screen's
+// room (330pt to 660pt each way), so it looks the same on any phone or
+// window. The "*" rows share the spare height, centering the two rows
+// between them; every choice draws 4pt inside its cell, so the two stand
+// 8pt apart without asking.
 func Screen(name string, taps int) grid.Grid {
 	g := grid.Grid{
 		Name: "hello", Title: "HELLO, " + name, Effect: "zoomRow",
 		Quit: "/quit", QuitKind: "back", QuitLabel: "BACK",
 	}
-	g.Body = grid.Table{RowGap: grid.SectionGap, Items: []grid.Choice{
-		grid.Text("TAPS: "+str(taps), 0, 0, 0, grid.ColorGamma),
+	g.Body = grid.Table{Rows: []string{"*", "auto", str(grid.MenuButtonHeight) + "pt", "*"}, Items: []grid.Choice{
+		grid.Text("TAPS: "+str(taps), 0, 1, 0, grid.ColorGamma),
 		{
-			Type: grid.Button, Y: 1, Name: "action", Value: "/tap", Body: "Tap me",
-			Color: grid.ColorAlpha, Border: true,
-			Size: grid.MenuButtonSize, MinWidth: grid.MenuButtonWidth, MinHeight: grid.MenuButtonHeight,
+			Type: grid.Button, Y: 2, Name: "action", Value: "/tap", Body: "Tap me",
+			Color: grid.ColorAlpha, Border: true, Size: grid.MenuButtonSize,
 		},
 	}}
 	return g

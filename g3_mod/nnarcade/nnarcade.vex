@@ -113,8 +113,8 @@ const (
 	EnableBridgeUI = true
 )
 
-const NetTip = "WaffleNN ce1b (expert iteration, TF=73/GF=33, D=96, 2L, 322K): standalone pure-VEX neural net (~2241 Elo on 20p, ~2830 Elo on 48p)."
-const MzText = "PURE VEX (NO BRIDGE): WAFFLENN CE1B, GZ 1.0 (PURE / 1-PLY / MCTS14), GZ 0.8W PURE, HYDRA 8.7D"
+const NetTip = "WaffleNN cmb4 (v0.0.57, TF=73/GF=33, D=96, 2L, 322K): standalone pure-VEX neural net (~2256 Elo on 20p, ~2574 on 26p, #1 on 48p at 2927 Elo)."
+const MzText = "PURE VEX (NO BRIDGE): WAFFLENN CMB4, GZ 1.0 (PURE / 1-PLY / MCTS14), GZ 0.8W PURE, HYDRA 8.7D"
 const MzPureTip = "GalconZero 1.0.0 Pure (0-sim raw policy): pure self-play v6 Entity Transformer + MCTS200 distillation (1-frame ~2-4 ms/move)."
 const MzRerankTip = "GalconZero 1.0.0 1-Ply (Shadow K=8, K=4, opp=1): stateful O(8*F) shadow-particle 1-tick search (~13-15 ms on 20p, ~22-30 ms on 28p; +116 Elo over Pure, matches exact multi-ship Oracle)."
 const Mz50msTip = "GalconZero 1.0.0 MCTS14 (Shadow K=6, S=14, K=4, c=0.5): multi-ply Sampled Gumbel MCTS with stateful shadow-particle physics (~50-82 ms staged across 4-5 frames, 0 frame drops; +220-298 Elo over Pure, beats WaffleNN 75% on G3)."
@@ -225,7 +225,7 @@ func menuSides(blue bool) []int {
 func SideName(side int) string {
 	switch side {
 	case SideNet:
-		return "wafflenn ce1b"
+		return "wafflenn cmb4"
 	case SideWaffle:
 		return "waffle"
 	case SideSparky:
@@ -263,7 +263,7 @@ func SideName(side int) string {
 func SideLabel(side int) string {
 	switch side {
 	case SideNet:
-		return "WAFFLENN CE1B"
+		return "WAFFLENN CMB4"
 	case SideWaffle:
 		return "WAFFLE"
 	case SideSparky:
@@ -640,7 +640,7 @@ func Tick(dt float) {
 		nn.Init(800)
 		if !NNReady && nn.Ready() {
 			NNReady = true
-			println("nnarcade: wafflenn ce1b ready")
+			println("nnarcade: wafflenn cmb4 ready")
 		}
 	}
 	if R.State == StateGalcon && !R.Paused {
@@ -986,20 +986,37 @@ func MenuGrid(bestTime float) grid.Grid {
 	default:
 		playersTab(&m, bestTime)
 	}
+	capsLabels(&m)
 	return m
+}
+
+// capsLabels marks every label of a screen (in its body and in its tables)
+// as drawn in capitals (grid.Choice.Caps = grid.Capitals, v0.0.57).
+func capsLabels(m *grid.Grid) {
+	for i := range m.Body.Items {
+		if m.Body.Items[i].Type == grid.Label && m.Body.Items[i].Body != "" {
+			m.Body.Items[i].Caps = grid.Capitals
+		}
+	}
+	for name, t := range m.Tables {
+		for i := range t.Items {
+			if t.Items[i].Type == grid.Label && t.Items[i].Body != "" {
+				t.Items[i].Caps = grid.Capitals
+			}
+		}
+		m.Tables[name] = t
+	}
 }
 
 // playersTab is who plays and how the match runs, everything that changes
 // from one match to the next on one screen: a panel a side, each with the
 // side's player, its net's move rate and its home's ships; under them the
-// match's clock and rules (gamePanels), which keep their own height while the
-// sides take what is spare; and last the notes lines.
+// match's clock and rules (gamePanels); and last the notes lines.
 func playersTab(m *grid.Grid, bestTime float) {
 	sidePanel(m, "blue", "BLUE", BlueAccent, menuSides(true), R.Blue, "blueapm", R.BlueAPM, "homeships", R.HomeShips)
 	sidePanel(m, "red", "RED", RedAccent, menuSides(false), R.Red, "redapm", R.RedAPM, "redhome", R.RedHome)
 	gamePanels(m)
 	game := panelPair(m, "game", "clock", MenuAccent, "rules", MenuAccent)
-	game.Grow = 0
 	rows := []grid.Choice{panelPair(m, "sides", "blue", BlueAccent, "red", RedAccent), game}
 	var notes []grid.Choice
 	notes = append(notes, menuNote(MzText))
@@ -1017,7 +1034,7 @@ func playersTab(m *grid.Grid, bestTime float) {
 		notes = append(notes, menuNote(bridgeStatus))
 	}
 	if bestTime > 0 {
-		notes = append(notes, menuNote("BEST WIN AGAINST WAFFLENN CE1B: "+FormatSeconds(bestTime)))
+		notes = append(notes, menuNote("BEST WIN AGAINST WAFFLENN CMB4: "+FormatSeconds(bestTime)))
 	}
 	if nSaved := SavedReplayCount(); nSaved > 0 {
 		notes = append(notes, menuNote("SAVED REPLAYS: "+str(nSaved)+" (RUN g3_mod/export_replays.ps1 TO EXPORT 20HZ HTML)"))
@@ -1026,10 +1043,25 @@ func playersTab(m *grid.Grid, bestTime float) {
 		for i := range notes {
 			notes[i].Y = i
 		}
-		grid.AddTable(m, "notes", grid.Table{ExpandX: true, RowGap: grid.DenseGap, Items: notes})
+		grid.AddTable(m, "notes", grid.Table{Items: notes})
 		rows = append(rows, grid.Choice{Type: grid.TableRef, Name: "notes"})
 	}
 	menuPage(m, rows)
+}
+
+// ChoiceUnit / ChoiceSpan / ChoiceStep pack radio buttons closer than 45pt
+// (v0.0.57 grid schema: radios span 14 x 3.25pt = 45.5pt, stepping 8 = 26pt).
+const (
+	ChoiceUnit = "3.25pt"
+	ChoiceSpan = 14
+	ChoiceStep = 8
+	ChoiceCell = "32pt"
+)
+
+// panelTable is a panel's contents: a column of names ("auto") and the
+// controls' column ("*") taking all spare width.
+func panelTable(items []grid.Choice) grid.Table {
+	return grid.Table{Cols: []string{"auto", "*"}, Items: items}
 }
 
 // isRightColSide places classic bots and external bridge bots in the right
@@ -1043,25 +1075,27 @@ func isRightColSide(side int) bool {
 // bridge bots on the right), then the side's own settings.
 // The radios are named name ("blue" or "red"), one group.
 func sidePanel(m *grid.Grid, name, title string, accent int, sides []int, chosen int, apmName string, apm int, homeName string, home int) {
-	who := grid.Table{RowGap: grid.ListGap}
+	who := grid.Table{Cols: []string{grid.ControlRow, "*", grid.ControlRow, "*"}}
 	leftRow, rightRow := 1, 1
+	maxRow := 1
 	for _, side := range sides {
 		x, y := 0, 0 // YOU: first, on a row of its own
 		if isRightColSide(side) {
 			x, y = 2, rightRow
 			rightRow++
+			if rightRow > maxRow {
+				maxRow = rightRow
+			}
 		} else if side != SideYou {
 			y = leftRow
 			leftRow++
+			if leftRow > maxRow {
+				maxRow = leftRow
+			}
 		}
 		who.Items = append(who.Items, sideChoice(name, side, x, y, side == chosen, accent)...)
 	}
-	if sides[0] != SideYou {
-		// red cannot be you: an empty first row keeps its rows level with blue's
-		who.Items = append(who.Items, grid.Choice{
-			Type: grid.Label, X: 1, Y: 0, MinHeight: grid.ToggleCellSize, Disabled: true, Ignore: true,
-		})
-	}
+	who.Rows = grid.Sizes(maxRow*ChoiceStep+ChoiceSpan-ChoiceStep, ChoiceUnit)
 	grid.AddTable(m, name+"-who", who)
 	items := []grid.Choice{
 		panelTitle(title, accent),
@@ -1069,7 +1103,7 @@ func sidePanel(m *grid.Grid, name, title string, accent int, sides []int, chosen
 	}
 	items = append(items, sliderRow(title+" APM", apmName, apm, 30, 480, 30, 2, accent, APMTip)...)
 	items = append(items, sliderRow(title+" HOME", homeName, home, 0, 300, 10, 3, accent, HomeTip)...)
-	grid.AddTable(m, name, grid.Table{ExpandX: true, Pad: grid.PanelPad, RowGap: grid.StackGap, Items: items})
+	grid.AddTable(m, name, panelTable(items))
 }
 
 // sideChoice is one choice of player in a side's panel: the round radio
@@ -1104,12 +1138,12 @@ func sideChoice(name string, side, x, y int, checked bool, accent int) []grid.Ch
 	}
 	return []grid.Choice{
 		{
-			Type: grid.RadioButton, Name: name, Value: SideKey(side), Group: g, X: x, Y: y, Checked: checked,
-			MinWidth: grid.ToggleCellSize, MinHeight: grid.ToggleCellSize, Color: accent, Active: accent, Tooltip: tip,
+			Type: grid.RadioButton, Name: name, Value: SideKey(side), Group: g, X: x, Y: y * ChoiceStep, Rows: ChoiceSpan, Checked: checked,
+			Width: grid.ToggleCellSize, Height: grid.ToggleCellSize, Color: accent, Active: accent, Tooltip: tip,
 		},
 		{
-			Type: grid.Label, Body: SideLabel(side), Group: g, X: x + 1, Y: y, Align: -1, NoWrap: true,
-			Size: grid.BodySize, Bold: true, Color: grid.InkColor, Tooltip: tip,
+			Type: grid.Label, Body: SideLabel(side), Group: g, X: x + 1, Y: y*ChoiceStep + (ChoiceSpan-ChoiceStep)/2, Rows: ChoiceStep, Align: -1,
+			Size: grid.CaptionSize, Bold: true, Color: grid.InkColor, Tooltip: tip,
 		},
 	}
 }
@@ -1124,14 +1158,14 @@ func mapTab(m *grid.Grid) {
 	planets = append(planets, sliderRow("COST MIN", "costmin", R.CostMin, 0, 100, 5, 4, MenuAccent, "")...)
 	planets = append(planets, sliderRow("COST MAX", "costmax", R.CostMax, 0, 100, 5, 5, MenuAccent, "")...)
 	planets = append(planets, toggleRow("COST BY PRODUCTION", "costprod", R.CostByProd, 6, MenuAccent, CostProdTip)...)
-	grid.AddTable(m, "planets", grid.Table{ExpandX: true, Pad: grid.PanelPad, RowGap: grid.StackGap, Items: planets})
+	grid.AddTable(m, "planets", panelTable(planets))
 	layout := []grid.Choice{panelTitle("LAYOUT", MenuAccent)}
 	layout = append(layout, toggleRow("SYMMETRIC MAPS", "sym", !R.Classic, 1, MenuAccent, SymTip)...)
 	layout = append(layout, sliderRow("SPACING %", "spacing", R.SpacingPct, 0, 300, 25, 2, MenuAccent, ShapeTip)...)
 	layout = append(layout, sliderRow("MAP SIZE %", "size", R.SizePct, 50, 200, 10, 3, MenuAccent, ShapeTip)...)
 	layout = append(layout, sliderRow("WIDE %", "wide", R.WidePct, 25, 400, 25, 4, MenuAccent, ShapeTip)...)
 	layout = append(layout, inputRow("SEED", "seed", R.SeedInput, 16, 5, MenuAccent, SeedTip)...)
-	grid.AddTable(m, "layout", grid.Table{ExpandX: true, Pad: grid.PanelPad, RowGap: grid.StackGap, Items: layout})
+	grid.AddTable(m, "layout", panelTable(layout))
 	menuPage(m, []grid.Choice{panelPair(m, "map", "planets", MenuAccent, "layout", MenuAccent)})
 }
 
@@ -1177,9 +1211,8 @@ func replaysTab(m *grid.Grid) {
 				X: 0, Y: 2, Cols: 2, Size: grid.CaptionSize, Color: grid.LabelColor,
 			},
 		}
-		grid.AddTable(m, "replays-panel", grid.Table{ExpandX: true, Pad: grid.PanelPad, RowGap: grid.StackGap, Items: empty})
+		grid.AddTable(m, "replays-panel", panelTable(empty))
 		p := grid.PanelRef("replays-panel", 0, 0, 1, MenuAccent)
-		p.Grow = 1
 		menuPage(m, []grid.Choice{p})
 		return
 	}
@@ -1187,31 +1220,30 @@ func replaysTab(m *grid.Grid) {
 	for i, it := range items {
 		listItems = append(listItems,
 			grid.Choice{
-				Type: grid.Label, Body: replaySummaryText(it), X: 0, Y: i, Grow: 1, Align: -1,
+				Type: grid.Label, Body: replaySummaryText(it), X: 0, Y: i, Align: -1,
 				Size: grid.CaptionSize, Bold: true, Color: grid.InkColor, Ellipsis: true, NoWrap: true,
 			},
 			grid.Choice{
 				Type: grid.Button, Name: "action", Value: "/watchreplay " + str(it.ID), Body: "WATCH", Icon: "play",
 				X: 1, Y: i, Color: grid.ColorAlpha, Border: true, Size: grid.CaptionSize,
-				MinWidth: 92, MinHeight: 32,
+				Height: 32,
 			},
 			grid.Choice{
 				Type: grid.Button, Name: "action", Value: "/delreplay " + str(it.ID), Body: "DEL",
 				X: 2, Y: i, Color: grid.MenuGiveUpColor, Border: true, Size: grid.CaptionSize,
-				MinWidth: 58, MinHeight: 32,
+				Height: 32,
 			},
 		)
 	}
 	grid.AddTable(m, "replays-list", grid.Table{
-		ExpandX: true, Scroll: true, MinHeight: 160, RowGap: grid.ListGap, Items: listItems,
+		Cols: []string{"*", "96pt", "62pt"}, Items: listItems,
 	})
 	panel := []grid.Choice{
 		panelTitle("SAVED REPLAYS ("+str(len(items))+")", MenuAccent),
-		{Type: grid.TableRef, Name: "replays-list", X: 0, Y: 1, Cols: 2, Grow: 1},
+		{Type: grid.TableRef, Name: "replays-list", X: 0, Y: 1, Cols: 2},
 	}
-	grid.AddTable(m, "replays-panel", grid.Table{ExpandX: true, ExpandY: true, Pad: grid.PanelPad, RowGap: grid.StackGap, Items: panel})
+	grid.AddTable(m, "replays-panel", panelTable(panel))
 	p := grid.PanelRef("replays-panel", 0, 0, 1, MenuAccent)
-	p.Grow = 1
 	menuPage(m, []grid.Choice{
 		p,
 		menuNote("CLICK WATCH TO PLAY ON THE LIVE BOARD, OR RUN g3_mod/export_replays.ps1 FOR 20HZ HTML"),
@@ -1220,22 +1252,22 @@ func replaysTab(m *grid.Grid) {
 
 // gamePanels registers the two low panels under the sides on the PLAYERS
 // tab: "clock" (MINUTES, SPEED %, SEED) and "rules" (COUNTDOWN, FRENZY +
-// SHOW ENEMY SHIPS, ARENA BOT).
+// SHOW ENEMY SHIPS + BOT SURRENDER, ARENA BOT).
 func gamePanels(m *grid.Grid) {
 	clock := sliderRow("MINUTES", "limit", R.LimitMin, 0, 5, 1, 0, MenuAccent, LimitTip)
 	clock = append(clock, sliderRow("SPEED %", "speed", int(R.Speed*100+0.5), 25, 400, 25, 1, MenuAccent, "")...)
 	clock = append(clock, inputRow("SEED", "seed", R.SeedInput, 16, 2, MenuAccent, SeedTip)...)
-	grid.AddTable(m, "clock", grid.Table{ExpandX: true, Pad: grid.PanelPad, RowGap: grid.StackGap, Items: clock})
+	grid.AddTable(m, "clock", panelTable(clock))
 	boxes := toggleCell("FRENZY", "frenzy", R.Frenzy, 0, MenuAccent, FrenzyTip)
 	boxes = append(boxes, toggleCell("SHOW ENEMY SHIPS", "ships", R.ShowShips, 2, MenuAccent, ShipsTip)...)
 	boxes = append(boxes, toggleCell("BOT SURRENDER", "botsurrender", R.BotSurrender, 4, MenuAccent, BotSurrenderTip)...)
-	grid.AddTable(m, "boxes", grid.Table{Items: boxes})
+	grid.AddTable(m, "boxes", grid.Table{Cols: []string{ChoiceCell, "auto", ChoiceCell, "auto", ChoiceCell, "*"}, Items: boxes})
 	rules := sliderRow("COUNTDOWN", "countdown", R.Countdown, 0, 5, 1, 0, MenuAccent, CountdownTip)
-	rules = append(rules, grid.Choice{Type: grid.TableRef, Name: "boxes", Y: 1, Cols: 2, CellAlign: -1})
+	rules = append(rules, grid.Choice{Type: grid.TableRef, Name: "boxes", Y: 1, Cols: 2})
 	if EnableBridgeUI {
 		rules = append(rules, inputRow("ARENA BOT", "arenabot", R.ArenaBot, 32, 2, MenuAccent, ArenaBotTip)...)
 	}
-	grid.AddTable(m, "rules", grid.Table{ExpandX: true, Pad: grid.PanelPad, RowGap: grid.StackGap, Items: rules})
+	grid.AddTable(m, "rules", panelTable(rules))
 }
 
 // inputRow is a panel's row y for an editable text field: its name on the left
@@ -1245,7 +1277,7 @@ func inputRow(label, name, value string, maxLen, y, accent int, tip string) []gr
 	l.Group, l.Align, l.NoWrap, l.Tooltip = name, -1, true, tip
 	return []grid.Choice{l, {
 		Type: grid.Input, Name: name, Group: name, Value: value, Length: maxLen,
-		X: 1, Y: y, Grow: 1, Size: grid.BodySize, Color: accent, Border: true, Tooltip: tip,
+		X: 1, Y: y, Size: grid.BodySize, Color: accent, Border: true, Tooltip: tip,
 	}}
 }
 
@@ -1264,15 +1296,12 @@ func toggleCell(label, name string, checked bool, x, accent int, tip string) []g
 	}
 }
 
-// panelPair registers two panels as the Split table name, side by side on a
-// wide screen and stacked on a tall one, each in a frame of its own color,
-// and returns the row that places it on the page.
+// panelPair is two panels side by side, each half the screen's width (v0.0.57).
 func panelPair(m *grid.Grid, name string, left string, leftAccent int, right string, rightAccent int) grid.Choice {
-	l := grid.PanelRef(left, 0, 0, 1, leftAccent)
-	r := grid.PanelRef(right, 1, 0, 1, rightAccent)
-	l.Grow, r.Grow = 1, 1
-	grid.AddTable(m, name, grid.Table{Layout: grid.Split, RowGap: grid.SectionGap, Items: []grid.Choice{l, r}})
-	return grid.Choice{Type: grid.TableRef, Name: name, Grow: 1}
+	l, r := grid.PanelRef(left, 0, 0, 1, leftAccent), grid.PanelRef(right, 1, 0, 1, rightAccent)
+	l.Pad, r.Pad = 2, 2
+	grid.AddTable(m, name, grid.Table{Cols: grid.Even(2), Items: []grid.Choice{l, r}})
+	return grid.Choice{Type: grid.TableRef, Name: name}
 }
 
 // panelTitle heads a panel, across its two columns.
@@ -1283,24 +1312,12 @@ func panelTitle(title string, accent int) grid.Choice {
 }
 
 // sliderRow is a panel's row y for a number: its name on the left and the
-// slider, named name in the form, taking the rest of the row, as wide as the
-// panel's frame leaves (the game's guidemo sets its sliders the same way).
-//
-// Two things make it wide. Grow gives the slider's column the panel's spare
-// width (the panel's table has ExpandX and so fills its frame). And the
-// slider has no MinWidth: a choice with a MinWidth takes only that much of
-// its cell (or what its content needs, if more) and is docked in the rest,
-// which kept these sliders 64 points wide in panels several times that
-// until 2026-12-09. Without one a choice fills its whole cell. The game
-// itself keeps a slider from getting too short where room is tight: a
-// slider asks for at least 48 points, and for 22 of track beside its
-// number. The number is drawn inside the slider's own cell, and the name,
-// with NoWrap, always gets its whole width.
+// slider, named name in the form, taking the rest of the row (v0.0.57).
 func sliderRow(label, name string, value, lo, hi, step, y, accent int, tip string) []grid.Choice {
 	l := grid.Text(label, 0, y, grid.CaptionSize, grid.LabelColor)
 	l.Group, l.Align, l.NoWrap = name, -1, true
 	return []grid.Choice{l, {
-		Type: grid.Slider, Name: name, Group: name, Value: str(value), X: 1, Y: y, Grow: 1,
+		Type: grid.Slider, Name: name, Group: name, Value: str(value), X: 1, Y: y,
 		Min: lo, Max: hi, Step: step, Size: grid.BodySize, Color: accent, Tooltip: tip,
 	}}
 }
@@ -1310,7 +1327,7 @@ func sliderRow(label, name string, value, lo, hi, step, y, accent int, tip strin
 // checked box sends "1"; an unchecked one sends nothing (readOptions).
 func toggleRow(label, name string, checked bool, y, accent int, tip string) []grid.Choice {
 	box := grid.TableToggle(name, "1", name, 1, y, checked, false)
-	box.Color, box.CellAlign, box.Tooltip = accent, -1, tip
+	box.Color, box.Align, box.Tooltip = accent, -1, tip
 	return []grid.Choice{
 		{
 			Type: grid.Label, Body: label, Group: name, X: 0, Y: y, Align: -1, NoWrap: true,
@@ -1326,15 +1343,15 @@ func menuNote(body string) grid.Choice {
 	return grid.Text(body, 0, 0, grid.CaptionSize, grid.LabelColor)
 }
 
-// menuPage stacks rows down a tab's body in one table, a row each (the game's
-// sample rooms' Page): a row with Grow takes the spare height.
+// menuPage makes a tab's rows the screen's body, one table, each row as tall
+// as what it holds, with the spare height above and below them (v0.0.57).
 func menuPage(m *grid.Grid, rows []grid.Choice) {
-	grows := false
+	sizes := []string{"*"}
 	for i := range rows {
-		rows[i].Y = i
-		grows = grows || rows[i].Grow > 0
+		rows[i].Y = i + 1
+		sizes = append(sizes, "auto")
 	}
-	m.Body = grid.Table{ExpandX: true, ExpandY: grows, RowGap: grid.SectionGap, Items: rows}
+	m.Body = grid.Table{Rows: append(sizes, "*"), Items: rows}
 }
 
 // readOptions takes the menu's settings from a form: PLAY's, or a tab's when
@@ -1464,7 +1481,7 @@ func pauseGrid() grid.Grid {
 		seedVal = str(R.LastSeed)
 	}
 	seedRow := grid.Table{
-		ExpandX: true,
+		Cols: []string{"auto", "*"},
 		Items: []grid.Choice{
 			{
 				Type: grid.Label, Body: "SEED:", X: 0, Y: 0, Align: -1, NoWrap: true,
@@ -1472,28 +1489,23 @@ func pauseGrid() grid.Grid {
 			},
 			{
 				Type: grid.Input, Name: "seed", Value: seedVal, Length: 16,
-				X: 1, Y: 0, Grow: 1, Size: grid.BodySize, Color: grid.ColorGamma, Border: true,
+				X: 1, Y: 0, Size: grid.BodySize, Color: grid.ColorGamma, Border: true,
 			},
 		},
 	}
 	grid.AddTable(&m, "pause-seed", seedRow)
 
-	menu := grid.Table{RowGap: grid.MenuGap}
-	y := 0
-	menu.Items = append(menu.Items, grid.MenuButton(grid.ResumeAction("\\resume"), y))
-	y++
-	menu.Items = append(menu.Items, grid.Choice{
-		Type: grid.TableRef, Name: "pause-seed", Y: y, MinWidth: grid.MenuButtonWidth,
+	var pauseItems []grid.Choice
+	pauseItems = append(pauseItems, grid.MenuButton(grid.ResumeAction("\\resume"), 0))
+	pauseItems = append(pauseItems, grid.Choice{
+		Type: grid.TableRef, Name: "pause-seed", Width: grid.MenuButtonWidth,
 	})
-	y++
-	menu.Items = append(menu.Items, grid.MenuButton(
-		grid.ActionItem{Label: "retry seed", Icon: "replay", Value: "\\retry", Color: grid.MenuChoiceColor}, y,
+	pauseItems = append(pauseItems, grid.MenuButton(
+		grid.ActionItem{Label: "retry seed", Icon: "replay", Value: "\\retry", Color: grid.MenuChoiceColor}, 0,
 	))
-	y++
-	menu.Items = append(menu.Items, grid.MenuButton(
-		grid.ActionItem{Label: "new seed", Icon: "play", Value: "\\newseed", Color: grid.MenuChoiceColor}, y,
+	pauseItems = append(pauseItems, grid.MenuButton(
+		grid.ActionItem{Label: "new seed", Icon: "play", Value: "\\newseed", Color: grid.MenuChoiceColor}, 0,
 	))
-	y++
 	if HasRecording() {
 		saveLbl := "save replay"
 		saveColor := grid.MenuChoiceColor
@@ -1503,10 +1515,9 @@ func pauseGrid() grid.Grid {
 			saveColor = grid.MutedColor
 			saveDisabled = true
 		}
-		menu.Items = append(menu.Items, grid.MenuButton(
-			grid.ActionItem{Label: saveLbl, Icon: "star", Value: "\\savereplay", Color: saveColor, Disabled: saveDisabled}, y,
+		pauseItems = append(pauseItems, grid.MenuButton(
+			grid.ActionItem{Label: saveLbl, Icon: "star", Value: "\\savereplay", Color: saveColor, Disabled: saveDisabled}, 0,
 		))
-		y++
 	}
 	if !R.Watch {
 		taken := R.TakeOver > 0
@@ -1514,14 +1525,20 @@ func pauseGrid() grid.Grid {
 		if taken {
 			color = grid.MutedColor
 		}
-		menu.Items = append(menu.Items, grid.MenuButton(
-			grid.ActionItem{Label: "net plays", Value: "\\takeover", Color: color, Disabled: taken}, y,
+		pauseItems = append(pauseItems, grid.MenuButton(
+			grid.ActionItem{Label: "net plays", Value: "\\takeover", Color: color, Disabled: taken}, 0,
 		))
-		y++
-		menu.Items = append(menu.Items, grid.MenuButton(grid.SurrenderAction(), y))
-		y++
+		pauseItems = append(pauseItems, grid.MenuButton(grid.SurrenderAction(), 0))
 	}
+	menu := grid.Table{Rows: []string{"*"}}
+	for i := range pauseItems {
+		pauseItems[i].Y = len(menu.Rows)
+		menu.Items = append(menu.Items, pauseItems[i])
+		menu.Rows = append(menu.Rows, grid.ControlRow)
+	}
+	menu.Rows = append(menu.Rows, "*")
 	m.Body = menu
+	capsLabels(&m)
 	return m
 }
 
@@ -1537,9 +1554,10 @@ func ResultsGrid(title, body, best, again string) grid.Grid {
 		{
 			Type: grid.Button, Name: "action", Value: again, Body: "PLAY AGAIN", Icon: "play",
 			Color: grid.ColorAlpha, Border: true, Attention: true,
-			Size: grid.MenuButtonSize, MinWidth: grid.MenuButtonWidth, MinHeight: grid.MenuButtonHeight,
+			Size: grid.MenuButtonSize, Width: grid.MenuButtonWidth, Height: grid.MenuButtonHeight,
 		},
 	})
+	capsLabels(&m)
 	return m
 }
 
@@ -1552,7 +1570,7 @@ func GalconResultsGrid(title, body, best string, seed int) grid.Grid {
 		Quit: "/menu", QuitKind: "back", QuitLabel: "MENU",
 	}
 	seedRow := grid.Table{
-		ExpandX: true,
+		Cols: []string{"auto", "*"},
 		Items: []grid.Choice{
 			{
 				Type: grid.Label, Body: "SEED:", Align: 1, NoWrap: true,
@@ -1560,25 +1578,25 @@ func GalconResultsGrid(title, body, best string, seed int) grid.Grid {
 			},
 			{
 				Type: grid.Input, Name: "seed", Value: str(seed), Length: 16,
-				X: 1, Y: 0, Grow: 1, Size: grid.BodySize, Color: grid.ColorGamma, Border: true,
+				X: 1, Y: 0, Size: grid.BodySize, Color: grid.ColorGamma, Border: true,
 			},
 		},
 	}
 	grid.AddTable(&m, "results-seed", seedRow)
 	btns := grid.Table{
-		Layout: grid.Split, RowGap: grid.SectionGap,
+		Cols: grid.Even(2),
 		Items: []grid.Choice{
 			{
-				Type: grid.Button, Grow: 1,
+				Type: grid.Button, X: 0, Y: 0,
 				Name: "action", Value: "/retry", Body: "RETRY SEED", Icon: "replay",
 				Color: grid.ColorBeta, Border: true,
-				Size: grid.MenuButtonSize, MinWidth: grid.MenuButtonWidth, MinHeight: grid.MenuButtonHeight,
+				Size: grid.MenuButtonSize, Height: grid.MenuButtonHeight,
 			},
 			{
-				Type: grid.Button, Grow: 1,
+				Type: grid.Button, X: 1, Y: 0,
 				Name: "action", Value: "/newseed", Body: "NEW SEED", Icon: "play",
 				Color: grid.ColorAlpha, Border: true, Attention: true,
-				Size: grid.MenuButtonSize, MinWidth: grid.MenuButtonWidth, MinHeight: grid.MenuButtonHeight,
+				Size: grid.MenuButtonSize, Height: grid.MenuButtonHeight,
 			},
 		},
 	}
@@ -1586,7 +1604,7 @@ func GalconResultsGrid(title, body, best string, seed int) grid.Grid {
 	rows := []grid.Choice{
 		{Type: grid.Label, Body: body, Size: 48},
 		Caption(best, 0),
-		{Type: grid.TableRef, Name: "results-seed", MinWidth: grid.MenuButtonWidth},
+		{Type: grid.TableRef, Name: "results-seed", Width: grid.MenuButtonWidth},
 		{Type: grid.TableRef, Name: "results-btns"},
 	}
 	if HasRecording() {
@@ -1601,10 +1619,11 @@ func GalconResultsGrid(title, body, best string, seed int) grid.Grid {
 		rows = append(rows, grid.Choice{
 			Type: grid.Button, Name: "action", Value: "/savereplay", Body: saveBody, Icon: "star",
 			Color: saveColor, Border: true, Disabled: saveDisabled,
-			Size: grid.MenuButtonSize, MinWidth: grid.MenuButtonWidth, MinHeight: grid.MenuButtonHeight,
+			Size: grid.MenuButtonSize, Width: grid.MenuButtonWidth, Height: grid.MenuButtonHeight,
 		})
 	}
 	menuPage(&m, rows)
+	capsLabels(&m)
 	return m
 }
 
@@ -1706,8 +1725,8 @@ func NibblesGrid(game int) grid.Grid {
 	return grid.Grid{
 		Name: "nibbles", Title: "NIBBLES", Effect: "zoomRow",
 		Quit: "/menu", QuitKind: "back", QuitLabel: "MENU",
-		Body: grid.Table{ExpandX: true, ExpandY: true, Items: []grid.Choice{
-			{Type: grid.Custom, Name: "nibbles", Embed: "nibbles?game=" + str(game), Ignore: true},
+		Body: grid.Table{Rows: []string{"*"}, Items: []grid.Choice{
+			{Type: grid.Custom, Name: "nibbles", Embed: "nibbles?game=" + str(game)},
 		}},
 	}
 }
@@ -2763,24 +2782,20 @@ func replayPauseGrid() grid.Grid {
 		}
 		speedBtns = append(speedBtns, grid.Choice{
 			Type: grid.Button, Name: "action", Value: "\\replay-speed " + str(speeds[i]),
-			Body: speedLabels[i], X: i, Y: 0, Grow: 1, Color: c, Border: true,
-			Size: grid.BodySize, MinHeight: grid.MenuButtonHeight,
+			Body: speedLabels[i], X: i, Y: 0, Color: c, Border: true,
+			Size: grid.BodySize, Height: grid.MenuButtonHeight,
 		})
 	}
-	grid.AddTable(&m, "replay-speeds", grid.Table{ExpandX: true, Even: true, Items: speedBtns})
+	grid.AddTable(&m, "replay-speeds", grid.Table{Cols: grid.Even(len(speeds)), Items: speedBtns})
 
-	menu := grid.Table{RowGap: grid.MenuGap}
-	y := 0
-	menu.Items = append(menu.Items, grid.MenuButton(grid.ResumeAction("\\resume"), y))
-	y++
-	menu.Items = append(menu.Items, grid.Choice{
-		Type: grid.TableRef, Name: "replay-speeds", Y: y, MinWidth: grid.MenuButtonWidth,
-	})
-	y++
-	menu.Items = append(menu.Items, grid.MenuButton(
-		grid.ActionItem{Label: "restart replay", Icon: "replay", Value: "\\replay-restart", Color: grid.MenuChoiceColor}, y,
-	))
+	menu := grid.Table{Rows: []string{"*", grid.ControlRow, grid.ControlRow, grid.ControlRow, "*"}}
+	menu.Items = []grid.Choice{
+		grid.MenuButton(grid.ResumeAction("\\resume"), 1),
+		{Type: grid.TableRef, Name: "replay-speeds", Y: 2, Width: grid.MenuButtonWidth},
+		grid.MenuButton(grid.ActionItem{Label: "restart replay", Icon: "replay", Value: "\\replay-restart", Color: grid.MenuChoiceColor}, 3),
+	}
 	m.Body = menu
+	capsLabels(&m)
 	return m
 }
 
@@ -2807,19 +2822,19 @@ func ReplayResultsGrid() grid.Grid {
 		Quit: "/replays", QuitKind: "back", QuitLabel: "REPLAYS", NoBottomQuit: true,
 	}
 	btns := grid.Table{
-		Layout: grid.Split, RowGap: grid.SectionGap,
+		Cols: grid.Even(2),
 		Items: []grid.Choice{
 			{
-				Type: grid.Button, Grow: 1,
+				Type: grid.Button, X: 0, Y: 0,
 				Name: "action", Value: "/replay-restart", Body: "REWATCH", Icon: "replay",
 				Color: grid.ColorBeta, Border: true,
-				Size: grid.MenuButtonSize, MinWidth: grid.MenuButtonWidth, MinHeight: grid.MenuButtonHeight,
+				Size: grid.MenuButtonSize, Height: grid.MenuButtonHeight,
 			},
 			{
-				Type: grid.Button, Grow: 1,
+				Type: grid.Button, X: 1, Y: 0,
 				Name: "action", Value: "/replays", Body: "REPLAYS", Icon: "list",
 				Color: grid.ColorAlpha, Border: true, Attention: true,
-				Size: grid.MenuButtonSize, MinWidth: grid.MenuButtonWidth, MinHeight: grid.MenuButtonHeight,
+				Size: grid.MenuButtonSize, Height: grid.MenuButtonHeight,
 			},
 		},
 	}
@@ -2829,6 +2844,7 @@ func ReplayResultsGrid() grid.Grid {
 		Caption(note, 0),
 		{Type: grid.TableRef, Name: "replay-res-btns"},
 	})
+	capsLabels(&m)
 	return m
 }
 

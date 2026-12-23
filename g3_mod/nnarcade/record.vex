@@ -44,7 +44,7 @@ type Recording struct {
 
 // FullNet names the net in nn/nnw.vex for the recordings (the exporter does
 // not write a name there: change it when another net is exported).
-const FullNet = "ce1b"
+const FullNet = "cmb4"
 
 // recNet is the net playing a side, by name, and recRules its hand
 // restrictions ("" and 0 for a side no net plays).

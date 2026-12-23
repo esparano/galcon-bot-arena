@@ -1642,13 +1642,32 @@ const (
 	PlayerLimited     = 1
 	PlayerNoCounts    = 2
 	PlayerNoReinforce = 3
+	// PlayerOneFleet and PlayerTwoFleet are the fleet-capped nets (nnwf1.vex,
+	// nnwf2.vex): one source per command, and no launch while they have one /
+	// two fleets of their own in flight (CapFleets). Turning a fleet in flight
+	// stays allowed.
+	PlayerOneFleet = 4
+	PlayerTwoFleet = 5
 )
+
+// OwnFleets counts a user's fleets in flight. As in the simulator (may_launch
+// in data/bots/rl/galcon_env.cpp) a fleet counts until its last ship lands.
+func OwnFleets(me int) int {
+	n := 0
+	for _, o := range galcon.Items {
+		if o.Type == galcon.TypeFleet && o.Owner == galcon.ID(me) {
+			n++
+		}
+	}
+	return n
+}
 
 // wideTrained: the player's net is of the dv1 lineage (galcon_env_c37.dll:
 // maps of many sizes read unscaled, fleet slots by relevance): the default
-// net and the no-reinforce net. The limited and the no-counts net are not.
+// net, the no-reinforce net and the fleet-capped nets. The limited and the
+// no-counts net are not.
 func wideTrained(player int) bool {
-	return player == PlayerFull || player == PlayerNoReinforce
+	return player == PlayerFull || player == PlayerNoReinforce || CapOf(player) >= 0
 }
 
 var moveMe int
@@ -1669,7 +1688,7 @@ func Start(me int, t float) bool {
 }
 
 // StartAs is Start for the given player (PlayerFull, PlayerLimited,
-// PlayerNoCounts or PlayerNoReinforce); false also when the build has no such player, or its net
+// PlayerNoCounts, PlayerNoReinforce, PlayerOneFleet or PlayerTwoFleet); false also when the build has no such player, or its net
 // is not unpacked yet: it is then asked for (Want), and the caller's next
 // Init calls unpack it.
 func StartAs(me int, t float, player int) bool {
@@ -1686,6 +1705,10 @@ func StartAs(me int, t float, player int) bool {
 	}
 	if player == PlayerNoReinforce && NoReinforceNet() < 0 {
 		Want(PlayerNoReinforce)
+		return false
+	}
+	if CapOf(player) >= 0 && CapNet(player) < 0 {
+		Want(player)
 		return false
 	}
 	// with no planets left the game is lost: let the last fleets land rather
@@ -1707,6 +1730,19 @@ func StartAs(me int, t float, player int) bool {
 	MapRescale, FleetRel = false, true
 	if obsP == 0 {
 		return false
+	}
+	if CapOf(player) >= 0 {
+		// as its simulator did (observe_one under the fleet cap): at the cap none
+		// of its planets is selectable; its fleets in flight still are
+		if OwnFleets(me) >= CapFleets(player) {
+			for k := 0; k < obsP; k++ {
+				obsSelok[k] = 0
+			}
+		}
+		Use(CapNet(player))
+		BeginOne(obsP, obsF, obsTok, obsFtgt, obsSelok, obsGlob)
+		moveMe, moving, movePlayer = me, true, player
+		return true
 	}
 	if player == PlayerNoReinforce {
 		// the default pass and apply on the no-reinforce net's weights, its own
@@ -1764,9 +1800,22 @@ func Advance(budget int) bool {
 				// the no-reinforce player: the target was not its own when it looked,
 				// but is by now (a fleet of its own landed while the pass ran): no command
 				Applied = 0
+			} else if CapOf(movePlayer) >= 0 && OwnFleets(moveMe) >= CapFleets(movePlayer) && !turnsFleet(Res) {
+				// a fleet-capped player at its cap on the board as it is now: no launch
+				Applied = 0
 			} else {
 				Applied = apply(moveMe, Res)
 			}
+			return true
+		}
+	}
+	return false
+}
+
+// turnsFleet reports whether a command's source is a fleet in flight.
+func turnsFleet(r Result) bool {
+	for k := 0; k < obsF; k++ {
+		if r.Tgt >= 0 && r.Sel[obsP+k] != 0 {
 			return true
 		}
 	}

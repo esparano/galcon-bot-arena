@@ -74,6 +74,70 @@ var limIdx = -1
 var ncIdx = -1
 var nrIdx = -1
 
+// The fleet-capped players' nets (nnwf1.vex, nnwf2.vex; CAPNET1 / CAPNET2 !=
+// ""), of the same architecture: the default net's inputs and pass, trained
+// from it under two rules. ONE source per command (a planet, or a fleet in
+// flight to turn), and at most CAPFLEETS1 / CAPFLEETS2 fleets of its own in
+// flight: at the cap none of its planets can be a source, while turning a
+// fleet stays allowed. The first rule is fOne in fwdHeads, the second
+// nnbot.vex's (StartAs, applyCapped). Index k: 0 the one-fleet net, 1 the
+// two-fleet net.
+var wantCap = make([]bool, 2)
+var capIdx = []float{-1, -1}
+
+// CapOf is a player's index among the capped players, -1 for the others.
+func CapOf(player int) int {
+	if player == PlayerOneFleet {
+		return 0
+	}
+	if player == PlayerTwoFleet {
+		return 1
+	}
+	return -1
+}
+
+// CapName is a capped player's net ("" if this build has none), CapFleets
+// the most fleets it may have in flight (0: not capped), CapRules its rules
+// as the simulator's bit mask (galcon_env.cpp Game::tun) and CapNet its
+// net's index for Use, -1 until it is unpacked.
+func CapName(player int) string {
+	if player == PlayerOneFleet {
+		return CAPNET1
+	}
+	if player == PlayerTwoFleet {
+		return CAPNET2
+	}
+	return ""
+}
+
+func CapFleets(player int) int {
+	if player == PlayerOneFleet {
+		return CAPFLEETS1
+	}
+	if player == PlayerTwoFleet {
+		return CAPFLEETS2
+	}
+	return 0
+}
+
+func CapRules(player int) int {
+	if player == PlayerOneFleet {
+		return CAPRULES1
+	}
+	if player == PlayerTwoFleet {
+		return CAPRULES2
+	}
+	return 0
+}
+
+func CapNet(player int) int {
+	c := CapOf(player)
+	if c < 0 {
+		return -1
+	}
+	return int(capIdx[c])
+}
+
 // every net's unpacked weights, [0] = main, [1] = opening (if any)
 var netWF [][]float
 var netBF [][]float
@@ -173,6 +237,45 @@ func Want(player int) {
 	if player == PlayerNoReinforce && NRNET != "" {
 		wantNoReinforce = true
 	}
+	if CapName(player) != "" {
+		wantCap[CapOf(player)] = true
+	}
+}
+
+// Keep lets go of every net unpacked on request that neither player a nor
+// player b uses (the default player's nets always stay), so that a room that
+// has seated many players holds no more than two of them besides the default
+// net: with all six unpacked the headless runner's 16 MB are not enough. The
+// packed copies stay, so Want unpacks a net again (about a tenth of a second
+// of work). Not during a staged pass (Cancel it first).
+func Keep(a, b int) {
+	for _, player := range []int{PlayerLimited, PlayerNoCounts, PlayerNoReinforce, PlayerOneFleet, PlayerTwoFleet} {
+		if player == a || player == b {
+			continue
+		}
+		k := -1
+		if player == PlayerLimited {
+			k, limIdx, wantLimited = limIdx, -1, false
+		} else if player == PlayerNoCounts {
+			k, ncIdx, wantNoCounts = ncIdx, -1, false
+		} else if player == PlayerNoReinforce {
+			k, nrIdx, wantNoReinforce = nrIdx, -1, false
+		} else {
+			c := CapOf(player)
+			k = int(capIdx[c])
+			capIdx[c], wantCap[c] = -1, false
+		}
+		if uOn && uPlayer == player {
+			uOn = false // half unpacked: start over if it is asked for again
+			uWF = []float{}
+		}
+		if k > 0 {
+			netWF[k], netBF[k], netQKV[k] = []float{}, []float{}, []float{}
+		}
+	}
+	if ready {
+		Use(0)
+	}
 }
 
 // Loaded reports whether a player's net is unpacked, so that it can move.
@@ -185,6 +288,9 @@ func Loaded(player int) bool {
 	}
 	if player == PlayerNoReinforce {
 		return nrIdx >= 0
+	}
+	if CapOf(player) >= 0 {
+		return CapNet(player) >= 0
 	}
 	return ready
 }
@@ -302,6 +408,14 @@ func nextNet() bool {
 		// the no-reinforce net (nnwnr.vex, the same layer table)
 		uPlayer = PlayerNoReinforce
 		uWP, uWSC, uWB, uLN, uSlope, uRel = WPR, WSCR, WBR, WLNR, WSLOPER, WRELR
+	} else if wantCap[0] && capIdx[0] < 0 {
+		// the one-fleet net (nnwf1.vex, the same layer table)
+		uPlayer = PlayerOneFleet
+		uWP, uWSC, uWB, uLN, uSlope, uRel = WPF1, WSCF1, WBF1, WLNF1, WSLOPEF1, WRELF1
+	} else if wantCap[1] && capIdx[1] < 0 {
+		// the two-fleet net (nnwf2.vex, the same layer table)
+		uPlayer = PlayerTwoFleet
+		uWP, uWSC, uWB, uLN, uSlope, uRel = WPF2, WSCF2, WBF2, WLNF2, WSLOPEF2, WRELF2
 	} else {
 		return false
 	}
@@ -374,38 +488,43 @@ func Unload() {
 	obsFtgt = []float{}
 	obsSelok = []float{}
 	obsGlob = []float{}
-	gridU = []float{}
-	gridB = []float{}
-	gridT = []float{}
-	gridOne = []float{}
-	wantLimited = false
-	wantNoCounts = false
-	wantNoReinforce = false
+	ready = false
 	limIdx = -1
 	ncIdx = -1
 	nrIdx = -1
-	Active = 0
-	initLayer = 0
-	initBlock = 0
-	ready = false
+	capIdx = []float{-1, -1}
 }
 
-// finishNet files the net just unpacked (keeping packed WP intact so Unload/Init can repeat).
+// finishNet files the net just unpacked, in a place Keep has emptied if there
+// is one (keeping packed WP/WP2 intact so Unload/Init can repeat).
 func finishNet() {
 	bf, qkv := arrange(uWF, uWB)
-	netWF = append(netWF, uWF)
-	netBF = append(netBF, bf)
-	netQKV = append(netQKV, qkv)
-	netLN = append(netLN, uLN)
-	netSlope = append(netSlope, uSlope)
-	netRel = append(netRel, uRel)
-	k := len(netWF) - 1
+	k := NETS
+	for k < len(netWF) && len(netWF[k]) > 0 {
+		k++
+	}
+	if len(netWF) < NETS || k >= len(netWF) {
+		k = len(netWF)
+		netWF = append(netWF, uWF)
+		netBF = append(netBF, bf)
+		netQKV = append(netQKV, qkv)
+		netLN = append(netLN, uLN)
+		netSlope = append(netSlope, uSlope)
+		netRel = append(netRel, uRel)
+	} else {
+		netWF[k], netBF[k], netQKV[k] = uWF, bf, qkv
+		netLN[k], netSlope[k], netRel[k] = uLN, uSlope, uRel
+	}
 	if uPlayer == PlayerLimited {
 		limIdx = k
 	} else if uPlayer == PlayerNoCounts {
 		ncIdx = k
 	} else if uPlayer == PlayerNoReinforce {
 		nrIdx = k
+	} else if uPlayer == PlayerOneFleet {
+		capIdx[0] = float(k)
+	} else if uPlayer == PlayerTwoFleet {
+		capIdx[1] = float(k)
 	} else {
 		if len(netWF) == NETS {
 			Use(0)
@@ -569,15 +688,22 @@ var EX []float
 // Forward runs a whole pass at once (the parity test); the game runs it in
 // stages (Begin / Step): fwdPrep, one fwdLayer per layer, then fwdHeads.
 func Forward(P, F int, tok []float, ftgt []float, selok []float, glob []float) Result {
-	fNoOwn = false
+	fNoOwn, fOne = false, false
 	return forward(P, F, tok, ftgt, selok, glob)
 }
 
 // ForwardNoOwn is Forward for the no-reinforce player: its own planets are
 // never targets.
 func ForwardNoOwn(P, F int, tok []float, ftgt []float, selok []float, glob []float) Result {
-	fNoOwn = true
+	fNoOwn, fOne = true, false
 	fTok, fGlob = tok, glob
+	return forward(P, F, tok, ftgt, selok, glob)
+}
+
+// ForwardOne is Forward for the fleet-capped players: one source or none. The
+// cap itself is in selok (its planets are 0 at the cap).
+func ForwardOne(P, F int, tok []float, ftgt []float, selok []float, glob []float) Result {
+	fNoOwn, fOne = false, true
 	return forward(P, F, tok, ftgt, selok, glob)
 }
 
@@ -784,10 +910,25 @@ func fwdHeads(P, F int, ftgt []float, selok []float) Result {
 	so := scratch(7, Tn*4)
 	linear(ks+1, so, sh, Tn)
 	anySel := false
-	for t := 0; t < Tn; t++ {
-		if selok[t] != 0 && so[t*4] > 0 {
-			r.Sel[t] = 1
+	if fOne {
+		// the fleet-capped players: one choice among the sources and "none"
+		// (logit 0), the first of the highest logits (model.py tunsel = 2)
+		bt := -1
+		for t := 0; t < Tn; t++ {
+			if selok[t] != 0 && so[t*4] >= 0 && (bt < 0 || so[t*4] > so[bt*4]) {
+				bt = t
+			}
+		}
+		if bt >= 0 {
+			r.Sel[bt] = 1
 			anySel = true
+		}
+	} else {
+		for t := 0; t < Tn; t++ {
+			if selok[t] != 0 && so[t*4] > 0 {
+				r.Sel[t] = 1
+				anySel = true
+			}
 		}
 	}
 	if !anySel {
@@ -1060,7 +1201,18 @@ func Begin(P, F int, tok []float, ftgt []float, selok []float, glob []float) {
 	fStage = 0
 	fLimited = false
 	fNoOwn = false
+	fOne = false
 }
+
+// BeginOne is Begin for the fleet-capped players (see ForwardOne). The caller
+// points the pass at the net first (Use(CapNet(player))).
+func BeginOne(P, F int, tok []float, ftgt []float, selok []float, glob []float) {
+	Begin(P, F, tok, ftgt, selok, glob)
+	fOne = true
+}
+
+// fOne: the pass in progress is a fleet-capped player's: one source at most.
+var fOne bool
 
 // BeginNoOwn is Begin for the no-reinforce player (see ForwardNoOwn). The
 // caller points the pass at its net first (Use(NoReinforceNet())).

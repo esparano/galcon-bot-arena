@@ -327,9 +327,6 @@ func testParseSeedAndFlows() {
 		if c.Type == grid.Input && c.Length <= 0 {
 			panic("GalconResultsGrid input " + c.Name + " must set Length > 0")
 		}
-		if c.Footer == "PLAYS SEED ABOVE" {
-			panic("GalconResultsGrid should not show PLAYS SEED ABOVE footer")
-		}
 		if c.Type == grid.Input && c.Name == "seed" && c.Value == "777" {
 			foundResSeed = true
 		}

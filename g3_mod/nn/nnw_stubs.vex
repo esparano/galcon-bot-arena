@@ -1,6 +1,6 @@
 package nn
 
-// Standalone single-net stubs for wafflenn_ce1b (main net only).
+// Standalone single-net stubs for wafflenn_cmb4 (main net only).
 const NETS = 1
 const SWAPT = 0.0
 var WSC2 = []float{}
@@ -34,3 +34,23 @@ var WLNR = []float{}
 var WSLOPER = []float{}
 var WRELR = []float{}
 var WPR = []float{}
+
+const CAPNET1 = ""
+const CAPFLEETS1 = 0
+const CAPRULES1 = 0
+var WSCF1 = []float{}
+var WBF1 = []float{}
+var WLNF1 = []float{}
+var WSLOPEF1 = []float{}
+var WRELF1 = []float{}
+var WPF1 = []float{}
+
+const CAPNET2 = ""
+const CAPFLEETS2 = 0
+const CAPRULES2 = 0
+var WSCF2 = []float{}
+var WBF2 = []float{}
+var WLNF2 = []float{}
+var WSLOPEF2 = []float{}
+var WRELF2 = []float{}
+var WPF2 = []float{}

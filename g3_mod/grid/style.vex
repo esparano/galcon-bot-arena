@@ -1,15 +1,16 @@
 package grid
 
-// One look for expanding screens built from tables: a short type scale, a
-// calm palette with one accent per screen, and an even spacing scale. Screens
-// read at a glance on a phone held either way, so text never shrinks to fit;
-// tables drop columns or wrap instead.
+// One look for screens built from tables: a short type scale, a calm
+// palette with one accent per screen, all in points. Spacing is the
+// engine's: every choice draws 4pt inside its cell (WidgetInset), so
+// neighbors stand 8pt apart, and a bordered TableRef keeps its cells 8pt
+// inside its frame (PanelPad).
 const (
-	DisplaySize      = 22
-	DisplaySmallSize = 17
-	HeadingSize      = 10
-	BodySize         = 8
-	CaptionSize      = 7
+	DisplaySize      = 44
+	DisplaySmallSize = 34
+	HeadingSize      = 20
+	BodySize         = 16
+	CaptionSize      = 14
 
 	// Every color is flat: each channel repeats its nibble, because mixed
 	// nibbles render as a gradient across the text.
@@ -27,24 +28,24 @@ const (
 	// A dim dash stands in for a value that does not exist yet.
 	EmptyValue = "-"
 
-	SectionGap = 8.0
-	StackGap   = 4.0
-	ListGap    = 3.0
-	DenseGap   = 2.0
-	PanelPad   = 5.0
-	// TileGap spaces a wall of framed tiles or cards. It matches the tables'
-	// fixed column gap, so frames sit one grid gutter apart both ways and a
-	// flowing wall keeps its rhythm when the screen turns.
-	TileGap = 6.0
+	// WidgetInset is how far every choice but a plain TableRef draws inside
+	// its cell unless it sets its own Inset; PanelPad is how far a bordered
+	// TableRef keeps its cells inside its frame unless it sets its own Pad.
+	WidgetInset = 4.0
+	PanelPad    = 8.0
 
-	// Thumb-sized controls: pager buttons, toggles, and centered menus.
-	PagerWidth       = 64.0
-	ToggleCellSize   = 12.0
-	MenuButtonSize   = 14
-	MenuButtonWidth  = 160.0
-	MenuButtonHeight = 30.0
-	MenuGap          = 8.0
-	MenuDebugHeight  = 20.0
+	// Thumb-sized controls: pager buttons, toggles, and centered menus. No
+	// control is less than ControlRow tall or wide. A menu button is as
+	// wide as the narrowest body (330pt) less its inset.
+	PagerWidth       = 96.0
+	ToggleCellSize   = 24.0
+	MenuButtonSize   = 28
+	MenuButtonWidth  = 322.0
+	MenuButtonHeight = 60.0
+
+	// ControlRow is the size of a row or column that holds a control: the
+	// 45pt a tap needs, its WidgetInset included.
+	ControlRow = "45pt"
 
 	// Every pause menu speaks one palette, so a pause reads the same in every
 	// room: RESUME, the way back to play, comes first in the primary blue and
@@ -80,31 +81,33 @@ func WashColor(color int) int {
 }
 
 // ModeIcon names the pictogram for a game mode, so the mode reads before
-// its name does: ships nose to nose for 1v1, two pairs for 2v2, four
-// converging for ffa, a bolt for zap, shuffled arrows for any, a grid for
-// every mode at once, and a crown for empires. Other modes have none.
+// its name does: a vector mode-* icon for every mode a room plays (elim,
+// teams, ffa, zap, king, empires, divide) and for the any and all filters,
+// and an eye for fog. Other modes have none.
 func ModeIcon(mode string) string {
 	switch mode {
-	case "1v1", "2v2", "ffa", "zap", "any", "all":
+	case "elim", "teams", "ffa", "zap", "king", "empires", "divide", "any", "all":
 		return "mode-" + mode
-	case "empires":
-		return "i-crown"
 	case "fog":
 		return "eye"
 	}
 	return ""
 }
 
-// ModeName is a game mode as players read it: 1v1, 2v2, FFA, Zap, Fog, Any. A
-// button or tab draws it in capitals by its own style.
+// ModeName is a game mode as players read it: 1v1, FFA, Zap, KoTH, Fog, Any,
+// All, and every other mode by its own name, which assets/i18n/en.txt cases
+// (Teams, Empires, Divide). A button or tab draws it in capitals by its own
+// style.
 func ModeName(mode string) string {
 	switch mode {
-	case "1v1", "2v2":
-		return mode
+	case "elim":
+		return "1v1"
 	case "ffa":
 		return "FFA"
 	case "zap":
 		return "Zap"
+	case "king":
+		return "KoTH"
 	case "fog":
 		return "Fog"
 	case "any":
@@ -119,17 +122,14 @@ func ModeName(mode string) string {
 func Text(body string, x int, y int, size int, color int) Choice {
 	return Choice{
 		Type: Label, Body: body, X: x, Y: y, Size: size, Bold: true, Color: color,
-		Disabled: true, Ignore: true,
-	}
+		Disabled: true}
 }
 
-// RowBand is a full-width row cell, like an HTML <tr>. It carries the row's
-// growth so spare width and height spread evenly, and fill shades it.
+// RowBand is a full-width row cell, like an HTML <tr>, shaded by fill.
 func RowBand(name string, y int, cols int, fill int) Choice {
 	return Choice{
-		Type: Label, Name: name, Y: y, Cols: cols, Grow: 1, Fill: fill,
-		Disabled: true, Ignore: true,
-	}
+		Type: Label, Name: name, Y: y, Cols: cols, Fill: fill,
+		Disabled: true}
 }
 
 // TableToggle is a checkbox sized to sit in a table cell beside its label.
@@ -137,7 +137,7 @@ func RowBand(name string, y int, cols int, fill int) Choice {
 func TableToggle(name string, value string, group string, x int, y int, checked bool, disabled bool) Choice {
 	return Choice{
 		Type: Toggle, Name: name, Value: value, Group: group, X: x, Y: y,
-		Size: BodySize, MinWidth: ToggleCellSize, MinHeight: ToggleCellSize,
+		Size: BodySize, Width: ToggleCellSize, Height: ToggleCellSize,
 		Checked: checked, Disabled: disabled,
 	}
 }
@@ -149,7 +149,7 @@ func Pager(label string, y int, cols int, prev string, next string, accent int) 
 		pagerButton("prev", prev, 0, y, cols, -1, accent),
 		{
 			Type: Label, Body: label, Y: y, Cols: cols, Size: BodySize, Bold: true, Color: LabelColor,
-			Disabled: true, Ignore: true, Effect: "none",
+			Disabled: true, Still: true,
 		},
 		pagerButton("next", next, 0, y, cols, 1, accent),
 	}
@@ -169,50 +169,14 @@ func PageFill(row []Choice, y int, end int) []Choice {
 	return fill
 }
 
-// ColumnSizerDepth is how many of a column's longest cells stand in for its
-// widest one.
-const ColumnSizerDepth = 3
-
-// ColumnSizers sizes each column by its longest cells on any page, so a
-// narrow screen drops the same columns on every page and paging never brings
-// a column back or takes one away. cells are the records' cells from every
-// page; the sizers go in row y, which must be a record row so they add no
-// height. Cells spanning several columns, like row bands, are skipped.
-func ColumnSizers(cells []Choice, y int) []Choice {
-	longest := [][]Choice{}
-	for _, cell := range cells {
-		if cell.Cols > 1 {
-			continue
-		}
-		for len(longest) <= cell.X {
-			longest = append(longest, []Choice{})
-		}
-		kept := append(longest[cell.X], cell)
-		if len(kept) > ColumnSizerDepth {
-			shortest := 0
-			for k := range kept {
-				if len(kept[k].Body) < len(kept[shortest].Body) {
-					shortest = k
-				}
-			}
-			kept = append(kept[:shortest], kept[shortest+1:]...)
-		}
-		longest[cell.X] = kept
-	}
-	sizers := []Choice{}
-	for _, column := range longest {
-		for _, cell := range column {
-			sizers = append(sizers, unseen(cell, y))
-		}
-	}
-	return sizers
-}
-
 // unseen copies a cell as an undrawn placeholder that measures as the cell
 // does, its words in the case the cell draws them. It has no name or
 // action, so it is never drawn, clicked, or sent with the form.
 func unseen(cell Choice, y int) Choice {
-	cell.Caps = DrawsCaps(cell)
+	cell.Caps = AsWritten
+	if DrawsCaps(cell) {
+		cell.Caps = Capitals
+	}
 	cell.Type, cell.Y = Hidden, y
 	cell.Name, cell.Value, cell.Tooltip = "", "", ""
 	return cell
@@ -229,27 +193,29 @@ func pagerButton(body string, value string, x int, y int, cols int, align int, a
 	}
 	return Choice{
 		Type: Button, Body: body, Icon: icon, Name: "action", Value: value, X: x, Y: y, Cols: cols,
-		MinWidth: PagerWidth, CellAlign: align, Size: BodySize, Bold: true,
-		Border: true, Fill: PanelFillColor, Color: color, Disabled: value == "", Effect: "none",
+		Width: PagerWidth, Align: align, Size: BodySize, Bold: true,
+		Border: true, Fill: PanelFillColor, Color: color, Disabled: value == "", Still: true,
 	}
 }
 
 // Card registers a clickable card under name: a framed button the size of the
 // card with content drawn over it, so the whole card is one click target.
-// Content children should be Disabled and Ignore so clicks reach the button.
+// The content stands inside the button's frame as a bordered TableRef's
+// cells do, or by the button's own Pad (negative for none). Content
+// children should be Disabled so clicks reach the button.
 func Card(m *Grid, name string, button Choice, content Table) {
-	content.ExpandX = true
-	content.ExpandY = true
-	if content.Pad == 0 {
-		content.Pad = PanelPad
-	}
 	AddTable(m, name+"-body", content)
 	button.Type = Button
-	button.Grow = 1
 	button.Border = true
-	AddTable(m, name, Table{ExpandX: true, ExpandY: true, Items: []Choice{
+	// The content table is unbordered, so no pad is its default.
+	pad := max(button.Pad, 0)
+	if button.Pad == 0 {
+		pad = PanelPad
+	}
+	button.Pad = 0
+	AddTable(m, name, Table{Rows: []string{"*"}, Items: []Choice{
 		button,
-		{Type: TableRef, Name: name + "-body"},
+		{Type: TableRef, Name: name + "-body", Inset: WidgetInset, Pad: pad},
 	}})
 }
 
@@ -263,22 +229,62 @@ func PageLabel(page int, pageSize int, total int) string {
 
 // Scenery is art over the whole screen, for a Grid's Frame: a table of
 // even cells, cells across and down, with each piece of art in the cell at
-// its X and Y, spanning its Cols and Rows. An empty last cell keeps every
-// row and column however the art falls.
+// its X and Y, spanning its Cols and Rows.
 func Scenery(cells int, art []Choice) Table {
-	items := clone(art)
-	items = append(items, Choice{Type: Hidden, X: cells - 1, Y: cells - 1, Disabled: true, Ignore: true, Effect: "none"})
-	return Table{ExpandX: true, ExpandY: true, Even: true, Items: items}
+	return Table{Cols: Even(cells), Rows: Even(cells), Items: clone(art)}
+}
+
+// Even is n even shares, the sizes of a table's n columns or rows that
+// split it alike.
+func Even(n int) []string {
+	sizes := []string{}
+	for i := 0; i < n; i++ {
+		sizes = append(sizes, "*")
+	}
+	return sizes
+}
+
+// Sizes is n copies of size, such as the rows of a list of buttons.
+func Sizes(n int, size string) []string {
+	sizes := []string{}
+	for i := 0; i < n; i++ {
+		sizes = append(sizes, size)
+	}
+	return sizes
+}
+
+// BoardRows is the rows of a ranking that fills the height it is given:
+// captions and a hairline, a page of size records sharing the spare height,
+// then a hairline and the pager. A short board leaves its last records'
+// rows bare, so its records stand as tall as a full page's, and its
+// captions and pager never stretch.
+func BoardRows(size int) []string {
+	return append(append([]string{"auto", "auto"}, Sizes(size, "*")...), "auto", ControlRow)
+}
+
+// RuledRows is the rows of a paged list that fills the height it is given:
+// a page of size records sharing the spare height with a hairline between
+// each two, then a hairline and the pager. As with BoardRows, a short page
+// leaves its last records' rows bare.
+func RuledRows(size int) []string {
+	rows := []string{}
+	for i := 0; i < size; i++ {
+		rows = append(rows, "*", "auto")
+	}
+	return append(rows, ControlRow)
 }
 
 // Menu makes the screen's body a centered stack of large, thumb-sized
-// buttons that reads the same held upright or sideways. Primary actions take
-// the screen's attention.
+// buttons that reads the same held upright or sideways: one ControlRow per
+// button between two "*" rows, so the stack keeps its height and the spare
+// room above and below it. Primary actions take the screen's attention.
 func Menu(m *Grid, actions []ActionItem) {
-	menu := Table{RowGap: MenuGap}
-	for i, action := range actions {
-		menu.Items = append(menu.Items, MenuButton(action, i))
+	menu := Table{Rows: []string{"*"}}
+	for _, action := range actions {
+		menu.Items = append(menu.Items, MenuButton(action, len(menu.Rows)))
+		menu.Rows = append(menu.Rows, ControlRow)
 	}
+	menu.Rows = append(menu.Rows, "*")
 	m.Body = menu
 }
 
@@ -291,8 +297,8 @@ func MenuButton(action ActionItem, y int) Choice {
 	return Choice{
 		Type: Button, Body: action.Label, Icon: action.Icon, Name: value, Value: action.Value, Y: y,
 		Tooltip: action.Tooltip, Color: action.Color, Disabled: action.Disabled,
-		Size: MenuButtonSize, MinWidth: MenuButtonWidth, MinHeight: MenuButtonHeight,
-		Attention: action.Primary && !action.Disabled, MixedCase: action.MixedCase,
+		Size: MenuButtonSize, Width: MenuButtonWidth,
+		Attention: action.Primary && !action.Disabled,
 	}
 }
 
@@ -310,16 +316,19 @@ func SurrenderAction() ActionItem {
 // of small grey buttons under the Menu's buttons, so they never pass for a
 // player's choice.
 func MenuDebugRow(m *Grid, name string, actions []ActionItem) {
-	row := Table{ExpandX: true}
+	row := Table{Rows: []string{ControlRow}}
 	for i, action := range actions {
 		button := MenuButton(action, 0)
-		button.X, button.Grow = i, 1
+		button.X = i
 		button.Color = LabelColor
-		button.Size, button.MinWidth, button.MinHeight = BodySize, 0, MenuDebugHeight
+		button.Size, button.Width = BodySize, 0
 		row.Items = append(row.Items, button)
 	}
 	AddTable(m, name, row)
-	m.Body.Items = append(m.Body.Items, Choice{Type: TableRef, Name: name, Y: len(m.Body.Items)})
+	// The row joins the stack just above the Menu's last "*" row.
+	y := len(m.Body.Rows) - 1
+	m.Body.Rows = append(m.Body.Rows[:y], ControlRow, "*")
+	m.Body.Items = append(m.Body.Items, Choice{Type: TableRef, Name: name, Y: y})
 }
 
 // Trim keeps a name to limit characters so table columns stay narrow.
