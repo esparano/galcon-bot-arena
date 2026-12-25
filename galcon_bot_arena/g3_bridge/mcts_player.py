@@ -513,6 +513,7 @@ class MiniZeroEntityMCTSPlayer:
         *,
         simulations: int = 14,
         sample_k: int = 4,
+        gumbel_m: Optional[int] = None,
         gamma: float = 0.998,
         c_visit: float = 50.0,
         c_scale: float = 0.5,
@@ -524,6 +525,7 @@ class MiniZeroEntityMCTSPlayer:
         self.model_path = Path(model_path)
         self.simulations = max(0, int(simulations))
         self.sample_k = max(2, int(sample_k))
+        self.gumbel_m = int(gumbel_m) if gumbel_m is not None else self.sample_k
         self.gamma = float(gamma)
         self.c_visit = float(c_visit)
         self.c_scale = float(c_scale)
@@ -543,6 +545,27 @@ class MiniZeroEntityMCTSPlayer:
         self.is_multiselect = bool(self.model.is_multiselect()) if hasattr(self.model, "is_multiselect") else False
         pair_size = int(self.model.get_pair_action_size())
         self.has_redirect = self.is_multiselect or (pair_size > 1 + self.max_planets * self.max_planets)
+        self.last_value: Optional[float] = None
+        self.last_action_value: Optional[float] = None
+
+    def eval_value(self, sim: GalconSim, player: int, *, horizon_s: Optional[float] = None) -> float:
+        """Evaluate raw network value from ``player``'s perspective in [-1, 1]."""
+        if sim.done:
+            return float(self._terminal_value(sim, player))
+        state_t, _pids, _own_fids = encode_entity_features(
+            sim,
+            player,
+            max_planets=self.max_planets,
+            max_fleets_per_side=self.max_fleets_per_side,
+            num_input_channels=self.num_input_channels,
+            horizon_s=horizon_s,
+        )
+        state_t = state_t.to(self.device)
+        with torch.no_grad():
+            out = self.model(state_t)
+            val_p1 = float(out["value"][0, 0].item())
+        val_cur = val_p1 if player == 1 else -val_p1
+        return max(-1.0, min(1.0, val_cur))
 
     def _evaluate(
         self,
@@ -1006,81 +1029,103 @@ class MiniZeroEntityMCTSPlayer:
         node.opp_pids = opp_pids
         node.opp_fids = opp_fids
 
+    @staticmethod
+    def _clamp_power_of_two(v: int) -> int:
+        if v <= 1:
+            return 1
+        p = 1
+        while p <= v // 2:
+            p <<= 1
+        return p
+
     def _sigma(self, q: float, max_visit: int) -> float:
         return (self.c_visit + float(max_visit)) * self.c_scale * q
 
     def act(self, sim: GalconSim, player: int, *, horizon_s: Optional[float] = None) -> List[Order]:
         if sim.done:
+            tv = float(self._terminal_value(sim, player))
+            self.last_value = tv
+            self.last_action_value = tv
             return []
         if self.simulations <= 0:
-            actions, _val, pids, own_fids = self._evaluate(sim, player, horizon_s)
+            actions, val_cur, pids, own_fids = self._evaluate(sim, player, horizon_s)
+            v_clamped = max(-1.0, min(1.0, float(val_cur)))
+            self.last_value = v_clamped
+            self.last_action_value = v_clamped
             if not actions:
                 return []
             return self._action_to_order(actions[0][0], pids, own_fids)
 
         root = _Node(player=player, is_half_ply=False)
         _, root_pids, root_fids = self._expand(root, sim, horizon_s, children_are_half_ply=True)
+        # Seed visit #1 with root.value_eval (exact match to C++ ZeroActor::afterNNEvaluation backup({root}, val))
+        root.visit_count = 1
+        root.value_sum = float(root.value_eval)
         if not root.children:
+            v_clamped = max(-1.0, min(1.0, float(root.value_eval)))
+            self.last_value = v_clamped
+            self.last_action_value = v_clamped
             return []
         if len(root.children) == 1:
+            v_clamped = max(-1.0, min(1.0, float(root.value_eval)))
+            self.last_value = v_clamped
+            self.last_action_value = v_clamped
             only_act = next(iter(root.children.keys()))
             return self._action_to_order(only_act, root_pids, root_fids)
 
         # Cache opponent policy ONCE on the exact pre-tick root board (shared across all K half-ply children)
         self._ensure_opp_cache(root, sim, horizon_s)
 
-        # Deterministic Gumbel-style sequential halving at root + simultaneous 2-half-ply PUCT in tree
-        active_acts = list(root.children.keys())
-        m = len(active_acts)
-        num_phases = max(1, int(math.ceil(math.log2(max(2, m)))))
-        sims_left = self.simulations
+        # Exact C++ GumbelZero::sequentialHalving + selection schedule:
+        # - Clamp gumbel_m to largest power of 2 <= gumbel_m
+        # - Keep top gumbel_m root children by prior_logit
+        # - Run max_sim tree descents after visit #1 = root.value_eval (matches MCTS::reachMaximumSimulation: count >= max_sim + 1)
+        # - Always pick candidate with lowest (visit_count, -prior_logit)
+        # - Halve sample_size down to 2 (never 1 mid-search) whenever all candidates reach budget
+        max_sim = max(1, int(self.simulations))
+        raw_m = getattr(self, "gumbel_m", self.sample_k)
+        gumbel_m = self._clamp_power_of_two(max(1, int(raw_m)))
+        log2_m = math.log2(max(2, gumbel_m))
+        active_acts = sorted(
+            root.children.keys(),
+            key=lambda a: root.children[a].prior_logit,
+            reverse=True,
+        )[:gumbel_m]
+        sample_size = gumbel_m
+        sim_budget = max(1, int(math.floor(max_sim / (log2_m * float(sample_size)))))
         p_cache: Dict[int, Tuple[List[int], List[int]]] = {id(root): (root_pids, root_fids)}
 
-        for phase in range(num_phases):
-            if sims_left <= 0 or len(active_acts) <= 1:
-                break
-            n_cand = len(active_acts)
-            phases_left = num_phases - phase
-            per_cand = max(1, sims_left // (phases_left * n_cand))
-            if phase == num_phases - 1:
-                per_cand = max(1, sims_left // n_cand)
+        def _sort_by_gumbel_score(acts: List[Tuple[int, ...]]) -> List[Tuple[int, ...]]:
+            max_n = max((ch.visit_count for ch in root.children.values()), default=0)
 
-            for _ in range(per_cand):
-                for root_act in active_acts:
-                    if sims_left <= 0:
-                        break
-                    sims_left -= 1
-                    self._run_one_sim(sim, root, root_act, p_cache, horizon_s)
-
-            # Halve candidates by prior_logit + sigma(Q_from_root_perspective)
-            max_n = max(root.children[a].visit_count for a in active_acts)
-            scored = []
-            for a in active_acts:
+            def _key(a: Tuple[int, ...]) -> float:
                 ch = root.children[a]
-                # ch is a half-ply node (0 ticks elapsed, opponent POV), so root Q = -ch.q_value
+                if ch.visit_count <= 0:
+                    return -1e30
                 q_root = -ch.q_value(-root.value_eval)
-                score = ch.prior_logit + self._sigma(q_root, max_n)
-                scored.append((score, a))
-            scored.sort(key=lambda x: x[0], reverse=True)
-            keep = max(1, (len(scored) + 1) // 2) if phase < num_phases - 1 else 1
-            active_acts = [a for _, a in scored[:keep]]
+                return ch.prior_logit + self._sigma(q_root, max_n)
+
+            return sorted(acts, key=_key, reverse=True)
+
+        for _ in range(max_sim):
+            # Pick candidate with smallest visit_count (tie-break highest prior_logit), matching GumbelZero::selection
+            active_acts.sort(key=lambda a: (root.children[a].visit_count, -root.children[a].prior_logit))
+            self._run_one_sim(sim, root, active_acts[0], p_cache, horizon_s)
+
+            if all(root.children[a].visit_count >= sim_budget for a in active_acts):
+                next_budget = int(math.floor(max_sim / (log2_m * float(sample_size) / 2.0)))
+                if next_budget > 0 and sample_size > 2:
+                    sample_size = max(2, sample_size // 2)
+                    active_acts = _sort_by_gumbel_score(active_acts)[:sample_size]
+                    sim_budget = root.children[active_acts[0]].visit_count + next_budget
 
         # Final selection among surviving Sequential Halving finalists (matching C++ GumbelZero::decideActionNode)
-        if len(active_acts) == 1:
-            best_act = active_acts[0]
-        else:
-            max_n = max(root.children[a].visit_count for a in active_acts)
-            best_act = active_acts[0]
-            best_score = -1e30
-            for a in active_acts:
-                ch = root.children[a]
-                if ch.visit_count == 0:
-                    continue
-                q_root = -ch.q_value(-root.value_eval)
-                sc = ch.prior_logit + self._sigma(q_root, max_n)
-                if sc > best_score:
-                    best_score = sc
-                    best_act = a
+        ranked_final = _sort_by_gumbel_score(active_acts)
+        best_act = ranked_final[0]
+        best_ch = root.children[best_act]
+        self.last_value = max(-1.0, min(1.0, float(root.q_value(root.value_eval))))
+        best_q = -best_ch.q_value(-root.value_eval) if best_ch.visit_count > 0 else float(root.q_value(root.value_eval))
+        self.last_action_value = max(-1.0, min(1.0, float(best_q)))
         return self._action_to_order(best_act, root_pids, root_fids)
 
     @staticmethod
@@ -1094,6 +1139,7 @@ class MiniZeroEntityMCTSPlayer:
                 n_vis += 1
         init_q = (sum_q - 1.0) / float(n_vis + 1)
         total_sim = max(0, node.visit_count - 1)
+        puct_bias = 1.25 + math.log((1.0 + float(total_sim) + 19652.0) / 19652.0)
         sqrt_n = math.sqrt(float(total_sim))
         best_u = -1e30
         best_p = -1e30
@@ -1103,7 +1149,7 @@ class MiniZeroEntityMCTSPlayer:
                 q_parent = -child_discount * (cnode.value_sum / float(cnode.visit_count))
             else:
                 q_parent = init_q
-            u = q_parent + 1.25 * cnode.prior * sqrt_n / (1.0 + float(cnode.visit_count))
+            u = q_parent + puct_bias * cnode.prior * sqrt_n / (1.0 + float(cnode.visit_count))
             if u > best_u or (u == best_u and cnode.prior > best_p):
                 best_u = u
                 best_p = cnode.prior

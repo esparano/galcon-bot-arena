@@ -35,12 +35,12 @@ GZ_1_0_0_PURE_VERSION = "GalconZero v1.0.0 pure (v6 76ch ETF, pure self-play + L
 GZ_1_0_0_50MS_VERSION = "GalconZero v1.0.0 50ms (v6 76ch ETF, pure self-play + LR cooldown + MCTS200 distill, iter 388800, S=14 K=4 m=4 c=0.5)"
 GZ_1_0_0_MCTS50_VERSION = "GalconZero v1.0.0 mcts50 (v6 76ch ETF, pure self-play + LR cooldown + MCTS200 distill, iter 388800, S=50 K=8 m=8)"
 
-_MODE_PRESETS: Dict[str, Tuple[int, int, float]] = {
-    # mode -> (simulations, sample_k, c_scale)
-    "pure": (0, 1, 1.0),
-    "50ms": (14, 4, 0.5),
-    "mcts50": (50, 8, 1.0),
-    "mcts200": (200, 16, 1.0),
+_MODE_PRESETS: Dict[str, Tuple[int, int, int, float]] = {
+    # mode -> (simulations, sample_k, gumbel_m, c_scale)
+    "pure": (0, 1, 1, 1.0),
+    "50ms": (14, 4, 4, 0.5),
+    "mcts50": (50, 8, 8, 1.0),
+    "mcts200": (200, 16, 32, 1.0),
 }
 
 _VERSION_WEIGHTS: Dict[str, Path] = {
@@ -65,6 +65,7 @@ class GalconZeroBot:
         model_path: Optional[str | Path] = None,
         simulations: Optional[int] = None,
         sample_k: Optional[int] = None,
+        gumbel_m: Optional[int] = None,
         c_scale: Optional[float] = None,
         device: str = "cpu",
     ) -> None:
@@ -79,26 +80,40 @@ class GalconZeroBot:
         mkey = str(mode).strip().lower()
         if mkey not in _MODE_PRESETS:
             raise ValueError(f"Unsupported GalconZero mode: {mode!r} (expected one of {sorted(_MODE_PRESETS)})")
-        def_sims, def_k, def_c = _MODE_PRESETS[mkey]
+        def_sims, def_k, def_m, def_c = _MODE_PRESETS[mkey]
 
         self.version = ver
         self.mode = mkey
         self.model_path = Path(pt_path)
         self.simulations = def_sims if simulations is None else int(simulations)
         self.sample_k = def_k if sample_k is None else int(sample_k)
+        self.gumbel_m = def_m if gumbel_m is None else int(gumbel_m)
         self.c_scale = def_c if c_scale is None else float(c_scale)
         self.device = str(device)
         self._player = MiniZeroEntityMCTSPlayer(
             self.model_path,
             simulations=self.simulations,
             sample_k=self.sample_k,
+            gumbel_m=self.gumbel_m,
             c_scale=self.c_scale,
             device=self.device,
         )
 
+    @property
+    def last_value(self) -> Optional[float]:
+        return self._player.last_value
+
+    @property
+    def last_action_value(self) -> Optional[float]:
+        return self._player.last_action_value
+
+    def eval_value(self, sim: GalconSim, player: int) -> float:
+        return self._player.eval_value(sim, int(player))
+
     def reset(self) -> None:
         # Stateless per-tick inference/search on the live GalconSim snapshot.
-        pass
+        self._player.last_value = None
+        self._player.last_action_value = None
 
     def act(self, sim: GalconSim, player: int) -> List[Order]:
         return self._player.act(sim, player)

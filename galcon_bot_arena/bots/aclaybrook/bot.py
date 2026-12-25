@@ -177,6 +177,13 @@ class AClaybrookGen8Bot:
             else:
                 self.version = GEN8_5_PURE_VERSION
 
+    @property
+    def last_value(self) -> Optional[float]:
+        return self._agent.last_value
+
+    def eval_value(self, sim: GalconSim, player: int) -> float:
+        return self._agent.eval_value(sim, int(player))
+
     def reset(self) -> None:
         self._agent.reset()
 

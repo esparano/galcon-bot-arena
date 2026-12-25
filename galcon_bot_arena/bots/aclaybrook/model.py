@@ -734,12 +734,40 @@ class Gen8PureAgent:
         self.use_v2_norm = bool(use_v2_norm)
         self.device = torch.device(device)
         self._mirror_cache: Dict[Tuple[object, ...], Tuple[bool, bool]] = {}
+        self.last_value: Optional[float] = None
 
     def _glob11_max_fleets(self) -> Optional[int]:
         return GEN8_MAX_FLEETS if self.use_v2_norm else None
 
     def reset(self) -> None:
         self._mirror_cache.clear()
+        self.last_value = None
+
+    @torch.inference_mode()
+    def eval_value(self, sim: GalconSim, player: int) -> float:
+        if not any(p.owner == player for p in sim.planets.values()) and not any(
+            fl.owner == player for fl in sim.fleets.values()
+        ):
+            return -1.0
+        mx, my = self._get_mirror(sim, player)
+        enc = extract_gen8_state(
+            sim, player, mirror_x=mx, mirror_y=my, glob11_max_fleets=self._glob11_max_fleets()
+        )
+        if not enc.planet_ids:
+            return 0.0
+        batch = stack_gen8_encoded([enc], self.device)
+        tok8, glob8, pair = augment_gen8_batch(
+            batch["tok"], batch["coords"], batch["ftgt"], batch["glob"],
+            batch["tok_mask"], batch["planet_mask"], batch["raw_ships"],
+            batch["raw_x"], batch["raw_y"], batch["raw_p_rad"],
+            batch["raw_p_ships"], batch["raw_p_own_sign"],
+            batch["map_diag"], batch["fleet_speed"],
+            fp16_surplus_cmp=self.use_v2_norm,
+        )
+        net = self.active_model(sim)
+        h_cls, h_ent = net.encode(tok8, pair, glob8, batch["tok_mask"])
+        v = float(net.decode_value_only(h_cls, h_ent, batch["tok_mask"])[0].item())
+        return max(-1.0, min(1.0, v))
 
     def active_model(self, sim: GalconSim) -> GalconGen8Transformer:
         if self.opening_model is not None and float(sim.tick) * float(sim.tick_dt) < self.opening_swap_t:
@@ -910,6 +938,8 @@ class Gen8PureAgent:
         )
         net = self.active_model(sim)
         h_cls, h_ent = net.encode(tok8, pair, glob8, batch["tok_mask"])
+        v = float(net.decode_value_only(h_cls, h_ent, batch["tok_mask"])[0].item())
+        self.last_value = max(-1.0, min(1.0, v))
         match_t = float(sim.tick) * float(sim.tick_dt)
         k_max = self.opening_k_max if match_t < self.opening_swap_t else self.midgame_k_max
         subs, _, _, _ = self._decode_ar_suborders(enc, h_cls, h_ent, tok8, batch, k_max=k_max, model=net)
@@ -1068,6 +1098,8 @@ class Gen8SearchV3Agent(Gen8PureAgent):
         tok8 = tok8_all[:1]
         h_cls = h_cls_all[:1]
         h_ent = h_ent_all[:1]
+        v_root = float(net.decode_value_only(h_cls, h_ent, batch["tok_mask"])[0].item())
+        self.last_value = max(-1.0, min(1.0, v_root))
 
         ar_subs, _, gate0_l, tgt0_l = self._decode_ar_suborders(
             enc, h_cls, h_ent, tok8, batch, k_max=k_max, model=net
@@ -1210,6 +1242,7 @@ class Gen8SearchV3Agent(Gen8PureAgent):
         scored = sorted(((sc, ci) for ci, sc in s_by_ci.items()), key=lambda x: -x[0])
         best_sc, best_ci = scored[0]
         if best_ci == 0 or (best_sc - s_by_ci[0]) < self.override_margin_1ply:
+            self.last_value = max(-1.0, min(1.0, float(val_by_ci[0])))
             return ar_orders
 
         if self.enable_2ply_tiebreak and match_t >= 2.0:
@@ -1293,8 +1326,12 @@ class Gen8SearchV3Agent(Gen8PureAgent):
             s2_ar = v2_by_ci.get(0, val_by_ci[0])
             s2_ch = v2_by_ci.get(best_ci, val_by_ci[best_ci]) + self.prior_weight * ordered[best_ci][1]
             if (s2_ch - s2_ar) < self.override_margin_2ply:
+                self.last_value = max(-1.0, min(1.0, float(s2_ar)))
                 return ar_orders
+            self.last_value = max(-1.0, min(1.0, float(v2_by_ci.get(best_ci, val_by_ci[best_ci]))))
+            return ordered[best_ci][0]
 
+        self.last_value = max(-1.0, min(1.0, float(val_by_ci[best_ci])))
         return ordered[best_ci][0]
 
 
@@ -1584,6 +1621,8 @@ class Gen8MCTSV4Agent(Gen8SearchV3Agent):
         q = np.where(root.my_N > 0, root.my_W / np.maximum(root.my_N, 1.0), -np.inf)
         best = int(np.lexsort((q, root.my_N))[-1])
         pick = best if (best != 0 and float(q[best] - q[0]) >= self.override_margin) else 0
+        if np.isfinite(q[pick]):
+            self.last_value = max(-1.0, min(1.0, float(q[pick])))
         return ordered[pick][0] if pick != 0 else ar_orders
 
 
@@ -1981,8 +2020,12 @@ class Gen8BeamSearchAgent(Gen8MCTSV4Agent):
         scores_map = {c_i: _cand_agg(c_i) for c_i in active_cands}
         best_c = max(active_cands, key=lambda c_i: scores_map[c_i])
         pick_ci = 0
+        pick_c = 0
         if best_c != 0 and (scores_map[best_c] - scores_map[0]) >= self.override_margin:
             pick_ci = beam_cis[best_c]
+            pick_c = best_c
+        if pick_c in scores_map and math.isfinite(scores_map[pick_c]):
+            self.last_value = max(-1.0, min(1.0, float(scores_map[pick_c])))
         self.last_stats = {
             "mode": "beam",
             "stage2": True,
