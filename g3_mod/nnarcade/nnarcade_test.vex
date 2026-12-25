@@ -767,6 +767,9 @@ func testBotSurrenderRedAndBlue() {
 	R.BotSurrender = true
 	R.NextSeed, R.HasNextSeed = 9005, true
 	startGalcon()
+	if R.LastCaption != "GZ 1.0 PURE EVAL: --" || valueCaption() != "GZ 1.0 PURE EVAL: --" {
+		panic("expected placeholder eval caption at match start, got: " + R.LastCaption)
+	}
 	R.T = R.Start + 16.0
 	tickGalcon()
 	R.HasValRed = true

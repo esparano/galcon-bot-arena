@@ -1894,9 +1894,14 @@ func startGalcon() {
 	BluePlayer = classic.NewPlayer(classicKind(R.Blue), Player)
 	RedPlayer = classic.NewPlayer(classicKind(R.Red), Bot)
 	send(galcon.Message{Action: "/reset"})
-	send(galcon.Message{Action: "/caption", Value: ""})
+	cap := valueCaption()
+	R.LastCaption = cap
+	send(galcon.Message{Action: "/caption", Value: cap})
 	send(galcon.Message{Action: "/state", Value: "play"})
 	send(galcon.Message{Action: "/simspeed", Value: str(R.Speed)})
+	if len(cap) > 0 {
+		send(galcon.Message{Action: "/caption", Value: cap})
+	}
 }
 
 // Deal sets up a fresh 1v1 board with R.NPlanets planets (an even count on
@@ -2871,23 +2876,39 @@ func formatBotVal(v float) string {
 	return FormatSigned2(c) + " (" + str(pct) + "%)"
 }
 
+// sideHasValue reports whether a seated bot exposes a value head, so we can
+// reserve the /caption bar with a placeholder from frame 0 and prevent the
+// playfield from jumping downwards when the first inference completes.
+func sideHasValue(side int) bool {
+	return isMzVexSide(side) || isHydraSide(side) || side == SideMzMcts
+}
+
+func formatBotValOpt(hasVal bool, v float) string {
+	if !hasVal {
+		return "--"
+	}
+	return formatBotVal(v)
+}
+
 // valueCaption builds the live HUD caption showing bot value head estimates
 // during play, or "" if no seated bot exposes a value head.
 func valueCaption() string {
 	if R.Watch {
-		if R.HasValBlue && R.HasValRed {
-			return "BLUE " + SideLabel(R.Blue) + ": " + formatBotVal(R.BotValBlue) + "   |   RED " + SideLabel(R.Red) + ": " + formatBotVal(R.BotValRed)
+		showBlue := sideHasValue(R.Blue) || R.HasValBlue
+		showRed := sideHasValue(R.Red) || R.HasValRed
+		if showBlue && showRed {
+			return "BLUE " + SideLabel(R.Blue) + ": " + formatBotValOpt(R.HasValBlue, R.BotValBlue) + "   |   RED " + SideLabel(R.Red) + ": " + formatBotValOpt(R.HasValRed, R.BotValRed)
 		}
-		if R.HasValBlue {
-			return "BLUE " + SideLabel(R.Blue) + " EVAL: " + formatBotVal(R.BotValBlue)
+		if showBlue {
+			return "BLUE " + SideLabel(R.Blue) + " EVAL: " + formatBotValOpt(R.HasValBlue, R.BotValBlue)
 		}
-		if R.HasValRed {
-			return "RED " + SideLabel(R.Red) + " EVAL: " + formatBotVal(R.BotValRed)
+		if showRed {
+			return "RED " + SideLabel(R.Red) + " EVAL: " + formatBotValOpt(R.HasValRed, R.BotValRed)
 		}
 		return ""
 	}
-	if R.HasValRed {
-		return SideLabel(R.Red) + " EVAL: " + formatBotVal(R.BotValRed)
+	if sideHasValue(R.Red) || R.HasValRed {
+		return SideLabel(R.Red) + " EVAL: " + formatBotValOpt(R.HasValRed, R.BotValRed)
 	}
 	return ""
 }
