@@ -368,7 +368,6 @@ class CanonicalLadder:
             "wafflenn_ce1b",
             "wafflenn_cmb4",
             "gen8_7d_soup3_beam",
-            "gz_0.7.4_mcts50",
             "gz_0.8.0_waffle_mcts50",
             "gz_1.0.0_mcts50",
             "hivemind",

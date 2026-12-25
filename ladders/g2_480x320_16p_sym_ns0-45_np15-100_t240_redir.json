@@ -554,7 +554,7 @@
         "train_iter": null,
         "envstep": null,
         "is_anchor": false,
-        "active": true,
+        "active": false,
         "created_at": 1797102748.8488262,
         "version": "GalconZero v0.7.4 pure (v6 76ch ETF, iter 78400, 0-sim)"
       },
@@ -567,7 +567,7 @@
         "train_iter": null,
         "envstep": null,
         "is_anchor": false,
-        "active": true,
+        "active": false,
         "created_at": 1797251397.0716255,
         "version": "GalconZero v0.7.4 50ms (v6 76ch ETF, iter 78400, S=14 K=4 m=4 c=0.5)"
       },
@@ -580,7 +580,7 @@
         "train_iter": null,
         "envstep": null,
         "is_anchor": false,
-        "active": true,
+        "active": false,
         "created_at": 1797251397.0716255,
         "version": "GalconZero v0.7.4 mcts50 (v6 76ch ETF, iter 78400, S=50 K=8 m=8)"
       },
@@ -697,7 +697,7 @@
         "train_iter": null,
         "envstep": null,
         "is_anchor": false,
-        "active": true,
+        "active": false,
         "created_at": 1797287131.9733362,
         "version": "GalconZero v0.7.3c pure (v6 76ch ETF, KataGo RR + expand RB, iter 136400, 0-sim)"
       },
@@ -710,7 +710,7 @@
         "train_iter": null,
         "envstep": null,
         "is_anchor": false,
-        "active": true,
+        "active": false,
         "created_at": 1797287131.9733362,
         "version": "GalconZero v0.7.3c 50ms (v6 76ch ETF, KataGo RR + expand RB, iter 136400, S=14 K=4 m=4 c=0.5)"
       },
@@ -723,7 +723,7 @@
         "train_iter": null,
         "envstep": null,
         "is_anchor": false,
-        "active": true,
+        "active": false,
         "created_at": 1797287131.9733362,
         "version": "GalconZero v0.7.3c mcts50 (v6 76ch ETF, KataGo RR + expand RB, iter 136400, S=50 K=8 m=8)"
       },
@@ -736,7 +736,7 @@
         "train_iter": null,
         "envstep": null,
         "is_anchor": false,
-        "active": true,
+        "active": false,
         "created_at": 1797287131.9733362,
         "version": "GalconZero v0.7.4h pure (v6 76ch ETF, WaffleNN boot + KataGo RR + expand RB, iter 99500, 0-sim)"
       },
@@ -749,7 +749,7 @@
         "train_iter": null,
         "envstep": null,
         "is_anchor": false,
-        "active": true,
+        "active": false,
         "created_at": 1797287131.9733362,
         "version": "GalconZero v0.7.4h 50ms (v6 76ch ETF, WaffleNN boot + KataGo RR + expand RB, iter 99500, S=14 K=4 m=4 c=0.5)"
       },
@@ -762,7 +762,7 @@
         "train_iter": null,
         "envstep": null,
         "is_anchor": false,
-        "active": true,
+        "active": false,
         "created_at": 1797287131.9733362,
         "version": "GalconZero v0.7.4h mcts50 (v6 76ch ETF, WaffleNN boot + KataGo RR + expand RB, iter 99500, S=50 K=8 m=8)"
       },
@@ -8441,7 +8441,7 @@
       "simulations": 1,
       "version": "minizero:0sims (gz_0.7.4 pure)",
       "notes": "GalconZero v0.7.4 pure raw policy (v6 76ch ETF, iter 78400, 0-sim argmax via K=1 m=1)",
-      "active": true,
+      "active": false,
       "is_anchor": false,
       "games": 0
     },
@@ -8456,7 +8456,7 @@
       "simulations": 14,
       "version": "minizero:14sims-50ms (gz_0.7.4)",
       "notes": "GalconZero v0.7.4 <=50ms real-time CPU MCTS (v6 76ch ETF, iter 78400, S=14 K=4 m=4 c=0.5)",
-      "active": true,
+      "active": false,
       "is_anchor": false,
       "games": 0
     },
@@ -8471,7 +8471,7 @@
       "simulations": 50,
       "version": "minizero:50sims (gz_0.7.4)",
       "notes": "GalconZero v0.7.4 50-sim Gumbel MCTS (v6 76ch ETF, iter 78400, S=50 K=8 m=8 c=1.0)",
-      "active": true,
+      "active": false,
       "is_anchor": false,
       "games": 0
     },

@@ -149,7 +149,7 @@ def test_curate_benchmark_rungs_deduplicates_all_canonical_ladders():
         if canon.sim_config.get("allow_redirect", False):
             raw_ids = {r.player_id for r in canon.bot_rungs}
             raw_ckpt_ids = {r.player_id for r in canon.checkpoint_rungs}
-            for gz_id in (
+            for legacy_gz_id in (
                 "gz_0.7.3c_pure",
                 "gz_0.7.3c_50ms",
                 "gz_0.7.3c_mcts50",
@@ -159,6 +159,11 @@ def test_curate_benchmark_rungs_deduplicates_all_canonical_ladders():
                 "gz_0.7.4h_pure",
                 "gz_0.7.4h_50ms",
                 "gz_0.7.4h_mcts50",
+            ):
+                assert f"bot:{legacy_gz_id}" not in raw_ids, f"legacy bot:{legacy_gz_id} should be inactive in {lpath.name}"
+                assert legacy_gz_id not in raw_ckpt_ids, f"legacy checkpoint {legacy_gz_id} should be inactive in {lpath.name}"
+                assert legacy_gz_id not in ids
+            for gz_id in (
                 "gz_0.8.0_waffle_pure",
                 "gz_0.8.0_waffle_50ms",
                 "gz_0.8.0_waffle_mcts50",
@@ -167,17 +172,6 @@ def test_curate_benchmark_rungs_deduplicates_all_canonical_ladders():
                 "gz_1.0.0_mcts50",
             ):
                 assert f"bot:{gz_id}" in raw_ids, f"bot:{gz_id} missing from {lpath.name}"
-            for gz_id in (
-                "gz_0.7.4_pure",
-                "gz_0.7.4_50ms",
-                "gz_0.7.4_mcts50",
-                "gz_0.8.0_waffle_pure",
-                "gz_0.8.0_waffle_50ms",
-                "gz_0.8.0_waffle_mcts50",
-                "gz_1.0.0_pure",
-                "gz_1.0.0_50ms",
-                "gz_1.0.0_mcts50",
-            ):
                 assert gz_id in raw_ckpt_ids, f"checkpoint {gz_id} missing from {lpath.name}"
             assert "gz_0.8.0_waffle_mcts50" in ids
             if int(canon.sim_config.get("num_planets", 0)) <= 26:
