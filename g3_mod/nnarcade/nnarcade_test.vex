@@ -281,7 +281,7 @@ func testParseSeedAndFlows() {
 		}
 	}
 	if !foundPlayersSeed || !foundMzPure || !foundMzRerank || !foundMz50ms || !foundMzWafflePure || !foundHydra {
-		panic("MenuGrid(players) missing seed input or GZ 1.0 (Pure/1-Ply/MCTS14) / GZ 0.8W / Hydra radios")
+		panic("MenuGrid(players) missing seed input or GZ 0.9 (Pure/1-Ply/MCTS14) / GZ 0.8W / Hydra radios")
 	}
 
 	R.Tab = TabMap
@@ -431,7 +431,7 @@ func countFleets() int {
 }
 
 func testStandaloneVexBots() {
-	// Verify menu round-trip for all 5 extra standalone pure-VEX sides (3 GZ 1.0 + GZ 0.8W Pure + Hydra Pure)
+	// Verify menu round-trip for all 5 extra standalone pure-VEX sides (3 GZ 0.9 + GZ 0.8W Pure + Hydra Pure)
 	allSides := []int{
 		SideMzPure,
 		SideMzRerank,
@@ -446,10 +446,10 @@ func testStandaloneVexBots() {
 	}
 	// Verify aliases & legacy keys
 	if sideOf("mzrerank", SideNet) != SideMzRerank || sideOf("mz1ply", SideNet) != SideMzRerank {
-		panic("GZ 1.0 1-ply keys should map to SideMzRerank")
+		panic("GZ 0.9 1-ply keys should map to SideMzRerank")
 	}
 	if sideOf("mz50ms", SideNet) != SideMz50ms || sideOf("mzmcts14", SideNet) != SideMz50ms || sideOf("mzmcts50", SideNet) != SideMz50ms {
-		panic("GZ 1.0 MCTS14 keys should map to SideMz50ms")
+		panic("GZ 0.9 MCTS14 keys should map to SideMz50ms")
 	}
 	if sideOf("mzwaffle50ms", SideNet) != SideMzWafflePure || sideOf("mzwafflemcts50", SideNet) != SideMzWafflePure {
 		panic("legacy GZ 0.8W MCTS keys should fall back to SideMzWafflePure")
@@ -472,8 +472,8 @@ func testStandaloneVexBots() {
 		R.Countdown = 0
 		R.NextSeed, R.HasNextSeed = 4242, true
 		startGalcon()
-		for MZ100Wanted && !MZ100Ready {
-			MZ100Ready = mznet.InitModel(mznet.Model100, 50000)
+		for MZ090Wanted && !MZ090Ready {
+			MZ090Ready = mznet.InitModel(mznet.Model090, 50000)
 		}
 		for MZ080WWanted && !MZ080WReady {
 			MZ080WReady = mznet.InitModel(mznet.Model080W, 50000)
@@ -504,8 +504,8 @@ func runWatchPairing(blueSide, redSide int) {
 		nn.Init(50000)
 		NNReady = nn.Ready()
 	}
-	for MZ100Wanted && !MZ100Ready {
-		MZ100Ready = mznet.InitModel(mznet.Model100, 50000)
+	for MZ090Wanted && !MZ090Ready {
+		MZ090Ready = mznet.InitModel(mznet.Model090, 50000)
 	}
 	for MZ080WWanted && !MZ080WReady {
 		MZ080WReady = mznet.InitModel(mznet.Model080W, 50000)
@@ -540,8 +540,8 @@ func runWatchPairing(blueSide, redSide int) {
 	println("nnarcade Watch live VEX OK:", SideName(blueSide), "vs", SideName(redSide), "blueF=", blueF, "redF=", redF, "maxFrameMs=", maxFrameMs)
 }
 
-func testGz100VsGz080wLive() {
-	// Both GalconZero 1.0.0 and 0.8.0-waffle unpacked simultaneously in Watch mode!
+func testGz090VsGz080wLive() {
+	// Both GalconZero 0.9.0 and 0.8.0-waffle unpacked simultaneously in Watch mode!
 	runWatchPairing(SideMzPure, SideMzWafflePure)
 	// Shadow 1-Ply and Shadow MCTS14 live Watch mode vs WaffleNN CE1B (verifies 16 MB heap & staged frames!)
 	runWatchPairing(SideMzRerank, SideNet)
@@ -563,9 +563,9 @@ func testGz100VsGz080wLive() {
 		R.T += 0.016
 	}
 	if countFleets() == 0 {
-		panic("expected Neural Net to reload and launch fleets after GZ 1.0 vs GZ 0.8W")
+		panic("expected Neural Net to reload and launch fleets after GZ 0.9 vs GZ 0.8W")
 	}
-	println("nnarcade reload NeuralNet after GZ 1.0 vs GZ 0.8W OK: fleets=", countFleets())
+	println("nnarcade reload NeuralNet after GZ 0.9 vs GZ 0.8W OK: fleets=", countFleets())
 }
 
 func testHydraVsWaffleNNLive() {
@@ -575,14 +575,14 @@ func testHydraVsWaffleNNLive() {
 	}
 }
 
-func testHydraVsGz100Live() {
+func testHydraVsGz090Live() {
 	runWatchPairing(SideMzPure, SideHydra)
 	if !gen87dsoup3.LowMem() {
-		panic("expected Hydra LowMem=true when paired with GalconZero 1.0.0")
+		panic("expected Hydra LowMem=true when paired with GalconZero 0.9.0")
 	}
 	runWatchPairing(SideMz50ms, SideHydra)
 	if !gen87dsoup3.LowMem() {
-		panic("expected Hydra LowMem=true when paired with GZ 1.0 MCTS14")
+		panic("expected Hydra LowMem=true when paired with GZ 0.9 MCTS14")
 	}
 	runWatchPairing(SideHydra, SideHydra)
 	if gen87dsoup3.LowMem() {
@@ -767,14 +767,14 @@ func testBotSurrenderRedAndBlue() {
 	R.BotSurrender = true
 	R.NextSeed, R.HasNextSeed = 9005, true
 	startGalcon()
-	if R.LastCaption != "GZ 1.0 PURE EVAL: --" || valueCaption() != "GZ 1.0 PURE EVAL: --" {
+	if R.LastCaption != "GZ 0.9 PURE EVAL: --" || valueCaption() != "GZ 0.9 PURE EVAL: --" {
 		panic("expected placeholder eval caption at match start, got: " + R.LastCaption)
 	}
 	R.T = R.Start + 16.0
 	tickGalcon()
 	R.HasValRed = true
 	R.BotValRed = -0.85
-	if valueCaption() != "GZ 1.0 PURE EVAL: -0.85 (7%)" {
+	if valueCaption() != "GZ 0.9 PURE EVAL: -0.85 (7%)" {
 		panic("unexpected valueCaption: " + valueCaption())
 	}
 	for i := 0; i < 8; i++ {

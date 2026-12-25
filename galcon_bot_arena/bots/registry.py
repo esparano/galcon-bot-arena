@@ -36,9 +36,9 @@ from galcon_bot_arena.bots.galconzero import (
     GZ_0_8_0_WAFFLE_50MS_VERSION,
     GZ_0_8_0_WAFFLE_MCTS50_VERSION,
     GZ_0_8_0_WAFFLE_PURE_VERSION,
-    GZ_1_0_0_50MS_VERSION,
-    GZ_1_0_0_MCTS50_VERSION,
-    GZ_1_0_0_PURE_VERSION,
+    GZ_0_9_0_50MS_VERSION,
+    GZ_0_9_0_MCTS50_VERSION,
+    GZ_0_9_0_PURE_VERSION,
     GalconZeroBot,
 )
 from galcon_bot_arena.bots.hivemind import HIVEMIND_VERSION_OFF, HIVEMIND_VERSION_ON, HiveMindBot
@@ -118,9 +118,9 @@ BOT_VERSIONS: Dict[str, str] = {
     "gz_0.8.0_waffle_pure": GZ_0_8_0_WAFFLE_PURE_VERSION,
     "gz_0.8.0_waffle_50ms": GZ_0_8_0_WAFFLE_50MS_VERSION,
     "gz_0.8.0_waffle_mcts50": GZ_0_8_0_WAFFLE_MCTS50_VERSION,
-    "gz_1.0.0_pure": GZ_1_0_0_PURE_VERSION,
-    "gz_1.0.0_50ms": GZ_1_0_0_50MS_VERSION,
-    "gz_1.0.0_mcts50": GZ_1_0_0_MCTS50_VERSION,
+    "gz_0.9.0_pure": GZ_0_9_0_PURE_VERSION,
+    "gz_0.9.0_50ms": GZ_0_9_0_50MS_VERSION,
+    "gz_0.9.0_mcts50": GZ_0_9_0_MCTS50_VERSION,
     "waffle": "waffle3z (waffle.lua)",
     "waffleopt": "waffle3z-opt (GalconModVault)",
     "sparky": "Sparky v1.6 (4Hz FIFO)",
@@ -435,40 +435,40 @@ def get_bot_version(name: str) -> str:
     ):
         return GZ_0_8_0_WAFFLE_MCTS50_VERSION
     if key in (
-        "gz_1.0.0_pure",
-        "gz_v1.0.0_pure",
-        "gz-1.0.0-pure",
-        "gz_1.0_pure",
-        "galconzero_1.0.0_pure",
-        "galconzero_v1.0.0_pure",
+        "gz_0.9.0_pure",
+        "gz_v0.9.0_pure",
+        "gz-0.9.0-pure",
+        "gz_0.9_pure",
+        "galconzero_0.9.0_pure",
+        "galconzero_v0.9.0_pure",
         "galconzero_pure",
     ):
-        return GZ_1_0_0_PURE_VERSION
+        return GZ_0_9_0_PURE_VERSION
     if key in (
-        "gz_1.0.0_50ms",
-        "gz_v1.0.0_50ms",
-        "gz-1.0.0-50ms",
-        "gz_1.0.0",
-        "gz_v1.0.0",
-        "gz_1.0",
-        "gz_1.0_50ms",
+        "gz_0.9.0_50ms",
+        "gz_v0.9.0_50ms",
+        "gz-0.9.0-50ms",
+        "gz_0.9.0",
+        "gz_v0.9.0",
+        "gz_0.9",
+        "gz_0.9_50ms",
         "galconzero",
-        "galconzero_1.0.0",
-        "galconzero_1.0.0_50ms",
-        "galconzero_v1.0.0_50ms",
+        "galconzero_0.9.0",
+        "galconzero_0.9.0_50ms",
+        "galconzero_v0.9.0_50ms",
         "galconzero_50ms",
     ):
-        return GZ_1_0_0_50MS_VERSION
+        return GZ_0_9_0_50MS_VERSION
     if key in (
-        "gz_1.0.0_mcts50",
-        "gz_v1.0.0_mcts50",
-        "gz-1.0.0-mcts50",
-        "gz_1.0_mcts50",
-        "galconzero_1.0.0_mcts50",
-        "galconzero_v1.0.0_mcts50",
+        "gz_0.9.0_mcts50",
+        "gz_v0.9.0_mcts50",
+        "gz-0.9.0-mcts50",
+        "gz_0.9_mcts50",
+        "galconzero_0.9.0_mcts50",
+        "galconzero_v0.9.0_mcts50",
         "galconzero_mcts50",
     ):
-        return GZ_1_0_0_MCTS50_VERSION
+        return GZ_0_9_0_MCTS50_VERSION
     if key in ("pvp-predict", "pvp_predict_1aps", "pvp-predict-1aps"):
         return PVP_PREDICT_1APS_VERSION
     if key in ("pvp-predict-4aps", "pvp-predict_4aps"):
@@ -536,9 +536,9 @@ def list_bots() -> List[str]:
         "gz_0.8.0_waffle_pure",
         "gz_0.8.0_waffle_50ms",
         "gz_0.8.0_waffle_mcts50",
-        "gz_1.0.0_pure",
-        "gz_1.0.0_50ms",
-        "gz_1.0.0_mcts50",
+        "gz_0.9.0_pure",
+        "gz_0.9.0_50ms",
+        "gz_0.9.0_mcts50",
         "pvp_predict",
         "pvp_predict_4aps",
         *CPP_BOT_TYPES,
@@ -958,47 +958,47 @@ def make_bot(name: str, **kwargs: Any) -> Any:
         kw.setdefault("mode", "mcts50")
         return GalconZeroBot(**kw)
     if key in (
-        "gz_1.0.0_pure",
-        "gz_v1.0.0_pure",
-        "gz-1.0.0-pure",
-        "gz_1.0_pure",
-        "galconzero_1.0.0_pure",
-        "galconzero_v1.0.0_pure",
+        "gz_0.9.0_pure",
+        "gz_v0.9.0_pure",
+        "gz-0.9.0-pure",
+        "gz_0.9_pure",
+        "galconzero_0.9.0_pure",
+        "galconzero_v0.9.0_pure",
         "galconzero_pure",
     ):
         kw = dict(kwargs)
-        kw.setdefault("version", "1.0.0")
+        kw.setdefault("version", "0.9.0")
         kw.setdefault("mode", "pure")
         return GalconZeroBot(**kw)
     if key in (
-        "gz_1.0.0_50ms",
-        "gz_v1.0.0_50ms",
-        "gz-1.0.0-50ms",
-        "gz_1.0.0",
-        "gz_v1.0.0",
-        "gz_1.0",
-        "gz_1.0_50ms",
+        "gz_0.9.0_50ms",
+        "gz_v0.9.0_50ms",
+        "gz-0.9.0-50ms",
+        "gz_0.9.0",
+        "gz_v0.9.0",
+        "gz_0.9",
+        "gz_0.9_50ms",
         "galconzero",
-        "galconzero_1.0.0",
-        "galconzero_1.0.0_50ms",
-        "galconzero_v1.0.0_50ms",
+        "galconzero_0.9.0",
+        "galconzero_0.9.0_50ms",
+        "galconzero_v0.9.0_50ms",
         "galconzero_50ms",
     ):
         kw = dict(kwargs)
-        kw.setdefault("version", "1.0.0")
+        kw.setdefault("version", "0.9.0")
         kw.setdefault("mode", "50ms")
         return GalconZeroBot(**kw)
     if key in (
-        "gz_1.0.0_mcts50",
-        "gz_v1.0.0_mcts50",
-        "gz-1.0.0-mcts50",
-        "gz_1.0_mcts50",
-        "galconzero_1.0.0_mcts50",
-        "galconzero_v1.0.0_mcts50",
+        "gz_0.9.0_mcts50",
+        "gz_v0.9.0_mcts50",
+        "gz-0.9.0-mcts50",
+        "gz_0.9_mcts50",
+        "galconzero_0.9.0_mcts50",
+        "galconzero_v0.9.0_mcts50",
         "galconzero_mcts50",
     ):
         kw = dict(kwargs)
-        kw.setdefault("version", "1.0.0")
+        kw.setdefault("version", "0.9.0")
         kw.setdefault("mode", "mcts50")
         return GalconZeroBot(**kw)
     if key in ("pvp_predict", "pvp-predict", "pvp_predict_1aps", "pvp-predict-1aps"):

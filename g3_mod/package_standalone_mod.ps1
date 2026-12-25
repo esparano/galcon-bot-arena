@@ -92,9 +92,9 @@ func verifyStandaloneSide(side int, ticks int, dt float) {
 		for !nn.Ready() { nn.Init(50000) }
 		NNReady = true
 	}
-	if isMz100Side(side) {
-		for !mznet.ReadyModel(mznet.Model100) { mznet.InitModel(mznet.Model100, 50000) }
-		MZ100Ready = true
+	if isMz090Side(side) {
+		for !mznet.ReadyModel(mznet.Model090) { mznet.InitModel(mznet.Model090, 50000) }
+		MZ090Ready = true
 	}
 	if isMz080wSide(side) {
 		for !mznet.ReadyModel(mznet.Model080W) { mznet.InitModel(mznet.Model080W, 50000) }

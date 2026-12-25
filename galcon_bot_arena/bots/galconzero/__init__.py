@@ -17,10 +17,10 @@ from galcon_bot_arena.bots.galconzero.bot import (
     GZ_0_8_0_WAFFLE_MCTS50_VERSION,
     GZ_0_8_0_WAFFLE_PURE_VERSION,
     GZ_0_8_0_WAFFLE_WEIGHTS_PATH,
-    GZ_1_0_0_50MS_VERSION,
-    GZ_1_0_0_MCTS50_VERSION,
-    GZ_1_0_0_PURE_VERSION,
-    GZ_1_0_0_WEIGHTS_PATH,
+    GZ_0_9_0_50MS_VERSION,
+    GZ_0_9_0_MCTS50_VERSION,
+    GZ_0_9_0_PURE_VERSION,
+    GZ_0_9_0_WEIGHTS_PATH,
     GalconZeroBot,
 )
 
@@ -41,9 +41,9 @@ __all__ = [
     "GZ_0_8_0_WAFFLE_MCTS50_VERSION",
     "GZ_0_8_0_WAFFLE_PURE_VERSION",
     "GZ_0_8_0_WAFFLE_WEIGHTS_PATH",
-    "GZ_1_0_0_50MS_VERSION",
-    "GZ_1_0_0_MCTS50_VERSION",
-    "GZ_1_0_0_PURE_VERSION",
-    "GZ_1_0_0_WEIGHTS_PATH",
+    "GZ_0_9_0_50MS_VERSION",
+    "GZ_0_9_0_MCTS50_VERSION",
+    "GZ_0_9_0_PURE_VERSION",
+    "GZ_0_9_0_WEIGHTS_PATH",
     "GalconZeroBot",
 ]

@@ -3030,11 +3030,11 @@ func copyIntSlice(src []int, n int) []int {
 }
 
 func Start(me int, t float) bool {
-	return StartModelMode(me, t, Model100, ModeRerank)
+	return StartModelMode(me, t, Model090, ModeRerank)
 }
 
 func StartMode(me int, t float, mode int) bool {
-	return StartModelMode(me, t, Model100, mode)
+	return StartModelMode(me, t, Model090, mode)
 }
 
 func StartModelMode(me int, t float, modelSlot int, mode int) bool {
@@ -3286,11 +3286,11 @@ func Advance(budget int) bool {
 }
 
 func Act(me int, t float) int {
-	return ActModelMode(me, t, Model100, ModeRerank)
+	return ActModelMode(me, t, Model090, ModeRerank)
 }
 
 func ActMode(me int, t float, mode int) int {
-	return ActModelMode(me, t, Model100, mode)
+	return ActModelMode(me, t, Model090, mode)
 }
 
 func ActModelMode(me int, t float, modelSlot int, mode int) int {

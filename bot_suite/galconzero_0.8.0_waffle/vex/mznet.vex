@@ -7,7 +7,7 @@ package mznet
 // and zero-allocation scratch buffers so moves run smoothly in real time.
 
 const (
-	Model100  = 0 // Primary model (mzw.vex: GalconZero 1.0.0)
+	Model090  = 0 // Primary model (mzw.vex: GalconZero 0.9.0)
 	Model080W = 1 // Secondary model (mzw_080w.vex: GalconZero 0.8.0-waffle)
 )
 
@@ -82,7 +82,7 @@ func wscValSlot(slot, g int) float {
 }
 
 func HasModel(slot int) bool {
-	if slot == Model100 {
+	if slot == Model090 {
 		return true
 	}
 	if slot == Model080W {
@@ -136,7 +136,7 @@ func UseModel(slot int) bool {
 	curWLN = WLN
 	curWSLOPE = WSLOPE
 	curFleetBias = MS_FLEET_BIAS
-	activeModel = Model100
+	activeModel = Model090
 	return true
 }
 
@@ -208,7 +208,7 @@ func UnloadModel(slot int) {
 // the VEX VM heap; calling Init() / InitModel() later unpacks cleanly from const WP again.
 func Unload() {
 	Cancel()
-	UnloadModel(Model100)
+	UnloadModel(Model090)
 	UnloadModel(Model080W)
 	WLIN = [][]float{}
 	WQKV = []float{}
@@ -294,10 +294,10 @@ func Unload() {
 	unloadBot()
 }
 
-// Init unpacks the primary model (Model100) and activates it when ready.
+// Init unpacks the primary model (Model090) and activates it when ready.
 func Init(budget int) bool {
-	if InitModel(Model100, budget) {
-		UseModel(Model100)
+	if InitModel(Model090, budget) {
+		UseModel(Model090)
 		return true
 	}
 	return false
@@ -312,7 +312,7 @@ func InitModel(slot, budget int) bool {
 	if slot == Model080W && ready1 {
 		return true
 	}
-	if slot == Model100 && ready0 {
+	if slot == Model090 && ready0 {
 		return true
 	}
 	ensurePow2()
@@ -442,7 +442,7 @@ func InitModel(slot, budget int) bool {
 	if isReady {
 		ready0 = true
 		if activeModel < 0 {
-			UseModel(Model100)
+			UseModel(Model090)
 		}
 	}
 	return ready0

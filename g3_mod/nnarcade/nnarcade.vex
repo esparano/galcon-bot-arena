@@ -82,10 +82,10 @@ const (
 	// (nn.PlayerNoCounts, nn/nnwns.vex): not on planets, not in fleets, only
 	// both sides' totals. It plays with free hands, as the full net does.
 	SideNoCounts = 6
-	// GalconZero 1.0.0 & 0.8.0-waffle (pure VEX standalone), Hydra 8.7d, & external bridge bots
-	SideMzPure         = 13 // GalconZero 1.0.0 Pure (0-sim raw policy, 1-frame pure VEX standalone)
-	SideMzRerank       = 14 // GalconZero 1.0.0 1-Ply (Shadow K=8, K=4, opp=1, ~1 frame pure VEX standalone)
-	SideMz50ms         = 15 // GalconZero 1.0.0 MCTS14 (Shadow K=6, S=14, K=4, staged ~4-5 frames pure VEX standalone)
+	// GalconZero 0.9.0 & 0.8.0-waffle (pure VEX standalone), Hydra 8.7d, & external bridge bots
+	SideMzPure         = 13 // GalconZero 0.9.0 Pure (0-sim raw policy, 1-frame pure VEX standalone)
+	SideMzRerank       = 14 // GalconZero 0.9.0 1-Ply (Shadow K=8, K=4, opp=1, ~1 frame pure VEX standalone)
+	SideMz50ms         = 15 // GalconZero 0.9.0 MCTS14 (Shadow K=6, S=14, K=4, staged ~4-5 frames pure VEX standalone)
 	SideMzWafflePure   = 18 // GalconZero 0.8.0-waffle Pure (0-sim raw policy, 1-frame pure VEX standalone)
 	SideHydra          = 16 // AClaybrook Gen 8.7d Soup3 Pure / Hydra (pure VEX standalone, <=32 planets)
 	SideMzMcts         = 8  // GalconZero (MCTS via external bridge)
@@ -114,13 +114,13 @@ const (
 )
 
 const NetTip = "WaffleNN cmb4 (v0.0.57, TF=73/GF=33, D=96, 2L, 322K): standalone pure-VEX neural net (~2256 Elo on 20p, ~2574 on 26p, #1 on 48p at 2927 Elo)."
-const MzText = "PURE VEX (NO BRIDGE): WAFFLENN CMB4, GZ 1.0 (PURE / 1-PLY / MCTS14), GZ 0.8W PURE, HYDRA 8.7D"
-const MzPureTip = "GalconZero 1.0.0 Pure (0-sim raw policy): pure self-play v6 Entity Transformer + MCTS200 distillation (1-frame ~2-4 ms/move)."
-const MzRerankTip = "GalconZero 1.0.0 1-Ply (Shadow K=8, K=4, opp=1): stateful O(8*F) shadow-particle 1-tick search (~13-15 ms on 20p, ~22-30 ms on 28p; +116 Elo over Pure, matches exact multi-ship Oracle)."
-const Mz50msTip = "GalconZero 1.0.0 MCTS14 (Shadow K=6, S=14, K=4, c=0.5): multi-ply Sampled Gumbel MCTS with stateful shadow-particle physics (~50-82 ms staged across 4-5 frames, 0 frame drops; +220-298 Elo over Pure, beats WaffleNN 75% on G3)."
+const MzText = "PURE VEX (NO BRIDGE): WAFFLENN CMB4, GZ 0.9 (PURE / 1-PLY / MCTS14), GZ 0.8W PURE, HYDRA 8.7D"
+const MzPureTip = "GalconZero 0.9.0 Pure (0-sim raw policy): pure self-play v6 Entity Transformer + MCTS200 distillation (1-frame ~2-4 ms/move)."
+const MzRerankTip = "GalconZero 0.9.0 1-Ply (Shadow K=8, K=4, opp=1): stateful O(8*F) shadow-particle 1-tick search (~13-15 ms on 20p, ~22-30 ms on 28p; +116 Elo over Pure, matches exact multi-ship Oracle)."
+const Mz50msTip = "GalconZero 0.9.0 MCTS14 (Shadow K=6, S=14, K=4, c=0.5): multi-ply Sampled Gumbel MCTS with stateful shadow-particle physics (~50-82 ms staged across 4-5 frames, 0 frame drops; +220-298 Elo over Pure, beats WaffleNN 75% on G3)."
 const MzWafflePureTip = "GalconZero 0.8.0-waffle Pure (0-sim raw policy): WaffleNN-bootstrapped v6 Entity Transformer + MCTS200 distillation (1-frame ~2-4 ms/move)."
 const HydraTip = "AClaybrook Gen 8.7d Soup3 Pure / Hydra (7ceeeb0, 6L/128d 1.38M): standalone pure-VEX Relational Transformer (~4-8 ms on 20p, multi-frame staged <=12 ms/frame; ~2230 Elo on 20p, <=32 planets)."
-const MzMctsTip = "GalconZero 1.0.0 via Bridge: external Python/C++ MCTS (requires g3_mod/start_bridge.ps1)."
+const MzMctsTip = "GalconZero 0.9.0 via Bridge: external Python/C++ MCTS (requires g3_mod/start_bridge.ps1)."
 const HiveMindTip = "galcon-bot-arena HiveMind heuristic bot (requires g3_mod/start_bridge.ps1)."
 const ArenaTip = "Any galcon-bot-arena bot named in the ARENA BOT box below (requires g3_mod/start_bridge.ps1)."
 
@@ -130,7 +130,7 @@ func isNet(side int) bool {
 	return side == SideNet || side == SideLimited || side == SideNoCounts
 }
 
-func isMz100Side(side int) bool {
+func isMz090Side(side int) bool {
 	return side == SideMzPure || side == SideMzRerank || side == SideMz50ms
 }
 
@@ -139,14 +139,14 @@ func isMz080wSide(side int) bool {
 }
 
 func isMzVexSide(side int) bool {
-	return isMz100Side(side) || isMz080wSide(side)
+	return isMz090Side(side) || isMz080wSide(side)
 }
 
 func mzModelForSide(side int) int {
 	if isMz080wSide(side) {
 		return mznet.Model080W
 	}
-	return mznet.Model100
+	return mznet.Model090
 }
 
 func mzModeForSide(side int) int {
@@ -237,11 +237,11 @@ func SideName(side int) string {
 	case SideNoCounts:
 		return "no-counts net"
 	case SideMzPure:
-		return "gz 1.0 pure"
+		return "gz 0.9 pure"
 	case SideMzRerank:
-		return "gz 1.0 1-ply"
+		return "gz 0.9 1-ply"
 	case SideMz50ms:
-		return "gz 1.0 mcts14"
+		return "gz 0.9 mcts14"
 	case SideMzWafflePure:
 		return "gz 0.8w pure"
 	case SideHydra:
@@ -275,11 +275,11 @@ func SideLabel(side int) string {
 	case SideNoCounts:
 		return "NO-COUNTS NET"
 	case SideMzPure:
-		return "GZ 1.0 PURE"
+		return "GZ 0.9 PURE"
 	case SideMzRerank:
-		return "GZ 1.0 1-PLY"
+		return "GZ 0.9 1-PLY"
 	case SideMz50ms:
-		return "GZ 1.0 MCTS14"
+		return "GZ 0.9 MCTS14"
 	case SideMzWafflePure:
 		return "GZ 0.8W PURE"
 	case SideHydra:
@@ -463,9 +463,9 @@ var BluePlayer, RedPlayer classic.Player
 var NNReady bool
 var NNWanted = true
 
-// MZ100Ready / MZ080WReady track on-demand unpacking of GalconZero 1.0.0 and 0.8.0-waffle weights.
-var MZ100Ready bool
-var MZ100Wanted bool
+// MZ090Ready / MZ080WReady track on-demand unpacking of GalconZero 0.9.0 and 0.8.0-waffle weights.
+var MZ090Ready bool
+var MZ090Wanted bool
 var MZ080WReady bool
 var MZ080WWanted bool
 
@@ -646,10 +646,10 @@ func Tick(dt float) {
 	if R.State == StateGalcon && !R.Paused {
 		nn.TrackOwners()
 	}
-	if !MZ100Ready && MZ100Wanted {
-		MZ100Ready = mznet.InitModel(mznet.Model100, 2000)
-		if MZ100Ready {
-			println("nnarcade: mznet 1.0.0 ready (" + mznet.ModelLabel(mznet.Model100) + ")")
+	if !MZ090Ready && MZ090Wanted {
+		MZ090Ready = mznet.InitModel(mznet.Model090, 2000)
+		if MZ090Ready {
+			println("nnarcade: mznet 0.9.0 ready (" + mznet.ModelLabel(mznet.Model090) + ")")
 		}
 	}
 	if !MZ080WReady && MZ080WWanted {
@@ -1808,15 +1808,15 @@ func startGalcon() {
 	// unpacked the first time a match needs them, over the next ticks (Tick),
 	// which the countdown usually covers; until then that side waits
 	needsNet := false
-	needsMz100 := false
+	needsMz090 := false
 	needsMz080w := false
 	needsHydra := false
 	for _, side := range []int{R.Blue, R.Red} {
 		if isNet(side) {
 			needsNet = true
 		}
-		if isMz100Side(side) {
-			needsMz100 = true
+		if isMz090Side(side) {
+			needsMz090 = true
 		}
 		if isMz080wSide(side) {
 			needsMz080w = true
@@ -1826,21 +1826,21 @@ func startGalcon() {
 		}
 	}
 	// Unload any unseated large networks BEFORE enabling newly seated ones so
-	// every 1v1 pairing (including Watch matches like GZ 1.0 PURE vs Hydra Pure)
+	// every 1v1 pairing (including Watch matches like GZ 0.9 PURE vs Hydra Pure)
 	// stays comfortably within VEX's 16 MB live-heap allowance.
-	if !needsNet && (needsMz100 || needsMz080w || needsHydra) && (NNReady || NNWanted) {
+	if !needsNet && (needsMz090 || needsMz080w || needsHydra) && (NNReady || NNWanted) {
 		nn.Unload()
 		NNReady = false
 		NNWanted = false
 	}
-	if !needsMz100 && !needsMz080w && (MZ100Ready || MZ100Wanted || MZ080WReady || MZ080WWanted) {
+	if !needsMz090 && !needsMz080w && (MZ090Ready || MZ090Wanted || MZ080WReady || MZ080WWanted) {
 		mznet.Unload()
-		MZ100Ready, MZ100Wanted = false, false
+		MZ090Ready, MZ090Wanted = false, false
 		MZ080WReady, MZ080WWanted = false, false
 	} else {
-		if !needsMz100 && (MZ100Ready || MZ100Wanted) {
-			mznet.UnloadModel(mznet.Model100)
-			MZ100Ready, MZ100Wanted = false, false
+		if !needsMz090 && (MZ090Ready || MZ090Wanted) {
+			mznet.UnloadModel(mznet.Model090)
+			MZ090Ready, MZ090Wanted = false, false
 		}
 		if !needsMz080w && (MZ080WReady || MZ080WWanted) {
 			mznet.UnloadModel(mznet.Model080W)
@@ -1860,8 +1860,8 @@ func startGalcon() {
 			}
 		}
 	}
-	if needsMz100 {
-		MZ100Wanted = true
+	if needsMz090 {
+		MZ090Wanted = true
 	}
 	if needsMz080w {
 		MZ080WWanted = true
@@ -1870,7 +1870,7 @@ func startGalcon() {
 		// Stream Hydra's 6 transformer layers on demand (~3.1 MB resident vs ~11.0 MB full)
 		// whenever paired with another neural net, keeping every matchup well under VEX's
 		// 16 MB heap limit. Playing You vs HYDRA 8.7D PURE runs full-speed unpacked.
-		wantLowMem := needsNet || needsMz100 || needsMz080w
+		wantLowMem := needsNet || needsMz090 || needsMz080w
 		if gen87dsoup3.LowMem() != wantLowMem {
 			gen87dsoup3.SetLowMem(wantLowMem)
 			HydraReady = false
@@ -2336,9 +2336,9 @@ func tickGalcon() {
 				}
 			}
 		}
-		// GalconZero 1.0.0 & 0.8.0-waffle Entity Transformer (pure VEX: Pure 0-sim, Shadow 1-Ply, or Shadow MCTS14, staged over frames)
+		// GalconZero 0.9.0 & 0.8.0-waffle Entity Transformer (pure VEX: Pure 0-sim, Shadow 1-Ply, or Shadow MCTS14, staged over frames)
 		mzHeavyFrame := false
-		if MZ100Ready || MZ080WReady {
+		if MZ090Ready || MZ080WReady {
 			if !mznet.Busy() && R.WantMzBot {
 				R.WantMzBot = false
 				mznet.StartModelMode(int(Bot), R.T-R.Start, mzModelForSide(R.Red), mzModeForSide(R.Red))
@@ -2923,7 +2923,7 @@ func updateValueCaption() {
 
 // SurrenderValThreshold is the bot value-head resignation threshold in [-1, +1]
 // (from the bot's own perspective: -0.90 corresponds to >=95% opponent win prob /
-// <=5% bot win prob, calibrated for GZ 1.0's gamma=0.998 discounted value head;
+// <=5% bot win prob, calibrated for GZ 0.9's gamma=0.998 discounted value head;
 // once the 21-bin HL-Gauss head is exported we can threshold undiscounted Z).
 // SurrenderValHold is how many continuous seconds the value must stay below the
 // threshold before resigning.

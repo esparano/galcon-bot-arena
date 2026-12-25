@@ -41,7 +41,7 @@ WAFFLE_BOTS = [
 ]
 
 ALL_BOTS = [
-    "galconzero_1.0.0",
+    "galconzero_0.9.0",
     "galconzero_0.8.0_waffle",
     "minizero_exp_20p_v6_pcr_deep_boot_wafflenn_iter78400",
     "minizero_exp_20p_ms_explore_v2_pct_iter346500",
@@ -65,9 +65,9 @@ ALL_BOTS = [
 
 MINIZERO_SPECS = [
     (
-        "galconzero_1.0.0",
-        REPO_ROOT / "galcon_bot_arena" / "bots" / "galconzero" / "weights" / "gz_1.0.0_iter388800_distill.pt",
-        SUITE_DIR / "galconzero_1.0.0" / "cpp" / "galcon_20p_katago_rr_expand_rb.cfg",
+        "galconzero_0.9.0",
+        REPO_ROOT / "galcon_bot_arena" / "bots" / "galconzero" / "weights" / "gz_0.9.0_iter388800_distill.pt",
+        SUITE_DIR / "galconzero_0.9.0" / "cpp" / "galcon_20p_katago_rr_expand_rb.cfg",
         True,
     ),
     (
@@ -683,7 +683,7 @@ def run_parity(states: List[GalconSim], only_bots: Optional[set[str]] = None) ->
             all_ok = all_ok and v_ok
             print(f"  [{'PASS' if v_ok else 'FAIL'}] {name:46s} VEX vs Python (4 states):  {v_detail}")
 
-    # 2. MiniZero C++ vs Python AND PyTorch vs VEX parity (GalconZero 1.0.0, 0.8.0-waffle, v0.7.4)
+    # 2. MiniZero C++ vs Python AND PyTorch vs VEX parity (GalconZero 0.9.0, 0.8.0-waffle, v0.7.4)
     mz_tools = Path("/home/evan/MiniZero/tools")
     mz_build = Path("/home/evan/MiniZero/build/galcon")
     for mz_bot_id, mz_pt, mz_cfg, use_suite_vex in MINIZERO_SPECS:

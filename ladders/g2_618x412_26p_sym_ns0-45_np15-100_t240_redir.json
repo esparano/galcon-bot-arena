@@ -62,9 +62,9 @@
       "gz_0.7.4h_50ms",
       "gz_0.7.4h_mcts50",
       "gen8_7d_soup3_beam",
-      "gz_1.0.0_pure",
-      "gz_1.0.0_50ms",
-      "gz_1.0.0_mcts50",
+      "gz_0.9.0_pure",
+      "gz_0.9.0_50ms",
+      "gz_0.9.0_mcts50",
       "gz_0.8.0_waffle_pure",
       "gz_0.8.0_waffle_50ms",
       "gz_0.8.0_waffle_mcts50",
@@ -84,7 +84,7 @@
     "save_checkpoints": true,
     "last_candidate_elo": null,
     "best_elo": 2758.7787639481626,
-    "best_player_id": "bot:gz_1.0.0_mcts50",
+    "best_player_id": "bot:gz_0.9.0_mcts50",
     "evals_since_promotion": 0,
     "players": {
       "bot:random": {
@@ -633,44 +633,44 @@
         "created_at": 1797311667.3046925,
         "version": "aclaybrook_gen8.7d_soup3_beam (Hydra, f76fa7f/7ceeeb0, 4-ply reactive beam, 6L/128d)"
       },
-      "bot:gz_1.0.0_pure": {
-        "player_id": "bot:gz_1.0.0_pure",
+      "bot:gz_0.9.0_pure": {
+        "player_id": "bot:gz_0.9.0_pure",
         "kind": "bot",
         "ckpt_path": null,
         "config_path": null,
-        "bot_type": "gz_1.0.0_pure",
+        "bot_type": "gz_0.9.0_pure",
         "train_iter": null,
         "envstep": null,
         "is_anchor": false,
         "active": true,
         "created_at": 1797543132.9274092,
-        "version": "GalconZero v1.0.0 pure (v6 76ch ETF, pure self-play + LR cooldown + MCTS200 distill, iter 388800, 0-sim)"
+        "version": "GalconZero v0.9.0 pure (v6 76ch ETF, pure self-play + LR cooldown + MCTS200 distill, iter 388800, 0-sim)"
       },
-      "bot:gz_1.0.0_50ms": {
-        "player_id": "bot:gz_1.0.0_50ms",
+      "bot:gz_0.9.0_50ms": {
+        "player_id": "bot:gz_0.9.0_50ms",
         "kind": "bot",
         "ckpt_path": null,
         "config_path": null,
-        "bot_type": "gz_1.0.0_50ms",
+        "bot_type": "gz_0.9.0_50ms",
         "train_iter": null,
         "envstep": null,
         "is_anchor": false,
         "active": true,
         "created_at": 1798186653.8287332,
-        "version": "GalconZero v1.0.0 50ms (v6 76ch ETF, pure self-play + LR cooldown + MCTS200 distill, iter 388800, S=14 K=4 m=4 c=0.5)"
+        "version": "GalconZero v0.9.0 50ms (v6 76ch ETF, pure self-play + LR cooldown + MCTS200 distill, iter 388800, S=14 K=4 m=4 c=0.5)"
       },
-      "bot:gz_1.0.0_mcts50": {
-        "player_id": "bot:gz_1.0.0_mcts50",
+      "bot:gz_0.9.0_mcts50": {
+        "player_id": "bot:gz_0.9.0_mcts50",
         "kind": "bot",
         "ckpt_path": null,
         "config_path": null,
-        "bot_type": "gz_1.0.0_mcts50",
+        "bot_type": "gz_0.9.0_mcts50",
         "train_iter": null,
         "envstep": null,
         "is_anchor": false,
         "active": true,
         "created_at": 1798186653.8287332,
-        "version": "GalconZero v1.0.0 mcts50 (v6 76ch ETF, pure self-play + LR cooldown + MCTS200 distill, iter 388800, S=50 K=8 m=8)"
+        "version": "GalconZero v0.9.0 mcts50 (v6 76ch ETF, pure self-play + LR cooldown + MCTS200 distill, iter 388800, S=50 K=8 m=8)"
       },
       "bot:gz_0.8.0_waffle_pure": {
         "player_id": "bot:gz_0.8.0_waffle_pure",
@@ -4245,7 +4245,7 @@
         }
       },
       {
-        "player_a": "bot:gz_1.0.0_pure",
+        "player_a": "bot:gz_0.9.0_pure",
         "player_b": "bot:gen8_7d_soup3_beam",
         "wins_a": 8,
         "draws": 0,
@@ -4261,7 +4261,7 @@
         }
       },
       {
-        "player_a": "bot:gz_1.0.0_pure",
+        "player_a": "bot:gz_0.9.0_pure",
         "player_b": "bot:gz_0.7.4_mcts50",
         "wins_a": 8,
         "draws": 0,
@@ -4277,7 +4277,7 @@
         }
       },
       {
-        "player_a": "bot:gz_1.0.0_pure",
+        "player_a": "bot:gz_0.9.0_pure",
         "player_b": "bot:wafflenn_ce1b",
         "wins_a": 5,
         "draws": 0,
@@ -4293,7 +4293,7 @@
         }
       },
       {
-        "player_a": "bot:gz_1.0.0_pure",
+        "player_a": "bot:gz_0.9.0_pure",
         "player_b": "bot:gz_0.7.4_50ms",
         "wins_a": 8,
         "draws": 0,
@@ -4309,7 +4309,7 @@
         }
       },
       {
-        "player_a": "bot:gz_1.0.0_pure",
+        "player_a": "bot:gz_0.9.0_pure",
         "player_b": "bot:gen8_7d_soup3_pure",
         "wins_a": 7,
         "draws": 0,
@@ -4405,7 +4405,7 @@
         }
       },
       {
-        "player_a": "bot:gz_1.0.0_pure",
+        "player_a": "bot:gz_0.9.0_pure",
         "player_b": "bot:gz_0.8.0_waffle_pure",
         "wins_a": 9,
         "draws": 0,
@@ -4598,7 +4598,7 @@
       },
       {
         "player_a": "bot:wafflenn_cmb4",
-        "player_b": "bot:gz_1.0.0_pure",
+        "player_b": "bot:gz_0.9.0_pure",
         "wins_a": 27,
         "draws": 0,
         "losses_a": 13,
@@ -4693,7 +4693,7 @@
         }
       },
       {
-        "player_a": "bot:gz_1.0.0_50ms",
+        "player_a": "bot:gz_0.9.0_50ms",
         "player_b": "bot:wafflenn_cmb4",
         "wins_a": 9,
         "draws": 0,
@@ -4709,8 +4709,8 @@
         }
       },
       {
-        "player_a": "bot:gz_1.0.0_50ms",
-        "player_b": "bot:gz_1.0.0_pure",
+        "player_a": "bot:gz_0.9.0_50ms",
+        "player_b": "bot:gz_0.9.0_pure",
         "wins_a": 9,
         "draws": 0,
         "losses_a": 7,
@@ -4725,7 +4725,7 @@
         }
       },
       {
-        "player_a": "bot:gz_1.0.0_50ms",
+        "player_a": "bot:gz_0.9.0_50ms",
         "player_b": "bot:gen8_7d_soup3_search",
         "wins_a": 12,
         "draws": 0,
@@ -4741,7 +4741,7 @@
         }
       },
       {
-        "player_a": "bot:gz_1.0.0_50ms",
+        "player_a": "bot:gz_0.9.0_50ms",
         "player_b": "bot:wafflenn_ce1b",
         "wins_a": 10,
         "draws": 0,
@@ -4757,7 +4757,7 @@
         }
       },
       {
-        "player_a": "bot:gz_1.0.0_50ms",
+        "player_a": "bot:gz_0.9.0_50ms",
         "player_b": "bot:gz_0.8.0_waffle_pure",
         "wins_a": 11,
         "draws": 0,
@@ -4773,7 +4773,7 @@
         }
       },
       {
-        "player_a": "bot:gz_1.0.0_mcts50",
+        "player_a": "bot:gz_0.9.0_mcts50",
         "player_b": "bot:wafflenn_cmb4",
         "wins_a": 14,
         "draws": 0,
@@ -4789,8 +4789,8 @@
         }
       },
       {
-        "player_a": "bot:gz_1.0.0_mcts50",
-        "player_b": "bot:gz_1.0.0_pure",
+        "player_a": "bot:gz_0.9.0_mcts50",
+        "player_b": "bot:gz_0.9.0_pure",
         "wins_a": 14,
         "draws": 0,
         "losses_a": 2,
@@ -4805,7 +4805,7 @@
         }
       },
       {
-        "player_a": "bot:gz_1.0.0_mcts50",
+        "player_a": "bot:gz_0.9.0_mcts50",
         "player_b": "bot:gen8_7d_soup3_search",
         "wins_a": 12,
         "draws": 0,
@@ -4821,7 +4821,7 @@
         }
       },
       {
-        "player_a": "bot:gz_1.0.0_mcts50",
+        "player_a": "bot:gz_0.9.0_mcts50",
         "player_b": "bot:wafflenn_ce1b",
         "wins_a": 15,
         "draws": 0,
@@ -4837,7 +4837,7 @@
         }
       },
       {
-        "player_a": "bot:gz_1.0.0_mcts50",
+        "player_a": "bot:gz_0.9.0_mcts50",
         "player_b": "bot:gz_0.8.0_waffle_pure",
         "wins_a": 12,
         "draws": 0,
@@ -4870,7 +4870,7 @@
       },
       {
         "player_a": "bot:gz_0.8.0_waffle_50ms",
-        "player_b": "bot:gz_1.0.0_pure",
+        "player_b": "bot:gz_0.9.0_pure",
         "wins_a": 9,
         "draws": 0,
         "losses_a": 7,
@@ -4950,7 +4950,7 @@
       },
       {
         "player_a": "bot:gz_0.8.0_waffle_mcts50",
-        "player_b": "bot:gz_1.0.0_pure",
+        "player_b": "bot:gz_0.9.0_pure",
         "wins_a": 13,
         "draws": 0,
         "losses_a": 3,
@@ -5013,8 +5013,8 @@
         }
       },
       {
-        "player_a": "bot:gz_1.0.0_50ms",
-        "player_b": "bot:gz_1.0.0_mcts50",
+        "player_a": "bot:gz_0.9.0_50ms",
+        "player_b": "bot:gz_0.9.0_mcts50",
         "wins_a": 6,
         "draws": 0,
         "losses_a": 10,
@@ -5029,7 +5029,7 @@
         }
       },
       {
-        "player_a": "bot:gz_1.0.0_50ms",
+        "player_a": "bot:gz_0.9.0_50ms",
         "player_b": "bot:gz_0.8.0_waffle_50ms",
         "wins_a": 9,
         "draws": 0,
@@ -5045,7 +5045,7 @@
         }
       },
       {
-        "player_a": "bot:gz_1.0.0_50ms",
+        "player_a": "bot:gz_0.9.0_50ms",
         "player_b": "bot:gz_0.8.0_waffle_mcts50",
         "wins_a": 8,
         "draws": 0,
@@ -5061,7 +5061,7 @@
         }
       },
       {
-        "player_a": "bot:gz_1.0.0_mcts50",
+        "player_a": "bot:gz_0.9.0_mcts50",
         "player_b": "bot:gz_0.8.0_waffle_50ms",
         "wins_a": 12,
         "draws": 0,
@@ -5077,7 +5077,7 @@
         }
       },
       {
-        "player_a": "bot:gz_1.0.0_mcts50",
+        "player_a": "bot:gz_0.9.0_mcts50",
         "player_b": "bot:gz_0.8.0_waffle_mcts50",
         "wins_a": 8,
         "draws": 0,
@@ -5488,8 +5488,8 @@
         "draws": 8,
         "losses": 46
       },
-      "bot:gz_1.0.0_pure": {
-        "player_id": "bot:gz_1.0.0_pure",
+      "bot:gz_0.9.0_pure": {
+        "player_id": "bot:gz_0.9.0_pure",
         "elo": 2515.6486677393373,
         "elo_std": 29.60169143621532,
         "games": 160,
@@ -5533,8 +5533,8 @@
         "draws": 1,
         "losses": 89
       },
-      "bot:gz_1.0.0_50ms": {
-        "player_id": "bot:gz_1.0.0_50ms",
+      "bot:gz_0.9.0_50ms": {
+        "player_id": "bot:gz_0.9.0_50ms",
         "elo": 2627.948925875212,
         "elo_std": 33.40171581814584,
         "games": 128,
@@ -5542,8 +5542,8 @@
         "draws": 0,
         "losses": 54
       },
-      "bot:gz_1.0.0_mcts50": {
-        "player_id": "bot:gz_1.0.0_mcts50",
+      "bot:gz_0.9.0_mcts50": {
+        "player_id": "bot:gz_0.9.0_mcts50",
         "elo": 2758.7787639481626,
         "elo_std": 37.66951882618792,
         "games": 128,
@@ -5619,16 +5619,16 @@
       "games": 160
     },
     {
-      "player_id": "gz_1.0.0_pure",
+      "player_id": "gz_0.9.0_pure",
       "kind": "minizero",
       "elo": 2515.65,
       "elo_std": 29.6,
       "bot_type": null,
-      "model_path": "../galcon_bot_arena/bots/galconzero/weights/gz_1.0.0_iter388800_distill.pt",
-      "config_path": "../bot_suite/galconzero_1.0.0/cpp/galcon_20p_katago_rr_expand_rb.cfg",
+      "model_path": "../galcon_bot_arena/bots/galconzero/weights/gz_0.9.0_iter388800_distill.pt",
+      "config_path": "../bot_suite/galconzero_0.9.0/cpp/galcon_20p_katago_rr_expand_rb.cfg",
       "simulations": 0,
-      "version": "GalconZero v1.0.0 pure (v6 76ch ETF, pure self-play + MCTS200 distill, iter 388800, 0-sim)",
-      "notes": "Calibrated jointly via calibrate_fixed_anchor.py (bot:gz_1.0.0_pure)",
+      "version": "GalconZero v0.9.0 pure (v6 76ch ETF, pure self-play + MCTS200 distill, iter 388800, 0-sim)",
+      "notes": "Calibrated jointly via calibrate_fixed_anchor.py (bot:gz_0.9.0_pure)",
       "active": true,
       "is_anchor": false,
       "games": 160
@@ -5664,16 +5664,16 @@
       "games": 0
     },
     {
-      "player_id": "gz_1.0.0_50ms",
+      "player_id": "gz_0.9.0_50ms",
       "kind": "minizero",
       "elo": 2627.95,
       "elo_std": 33.4,
       "bot_type": null,
-      "model_path": "../galcon_bot_arena/bots/galconzero/weights/gz_1.0.0_iter388800_distill.pt",
-      "config_path": "../bot_suite/galconzero_1.0.0/cpp/galcon_20p_katago_rr_expand_rb.cfg",
+      "model_path": "../galcon_bot_arena/bots/galconzero/weights/gz_0.9.0_iter388800_distill.pt",
+      "config_path": "../bot_suite/galconzero_0.9.0/cpp/galcon_20p_katago_rr_expand_rb.cfg",
       "simulations": 14,
-      "version": "GalconZero v1.0.0 50ms (v6 76ch ETF, pure self-play + MCTS200 distill, iter 388800, S=14 K=4 m=4 c=0.5)",
-      "notes": "Calibrated jointly via calibrate_fixed_anchor.py (bot:gz_1.0.0_50ms)",
+      "version": "GalconZero v0.9.0 50ms (v6 76ch ETF, pure self-play + MCTS200 distill, iter 388800, S=14 K=4 m=4 c=0.5)",
+      "notes": "Calibrated jointly via calibrate_fixed_anchor.py (bot:gz_0.9.0_50ms)",
       "active": true,
       "is_anchor": false,
       "games": 160
@@ -5694,16 +5694,16 @@
       "games": 160
     },
     {
-      "player_id": "gz_1.0.0_mcts50",
+      "player_id": "gz_0.9.0_mcts50",
       "kind": "minizero",
       "elo": 2758.78,
       "elo_std": 37.67,
       "bot_type": null,
-      "model_path": "../galcon_bot_arena/bots/galconzero/weights/gz_1.0.0_iter388800_distill.pt",
-      "config_path": "../bot_suite/galconzero_1.0.0/cpp/galcon_20p_katago_rr_expand_rb.cfg",
+      "model_path": "../galcon_bot_arena/bots/galconzero/weights/gz_0.9.0_iter388800_distill.pt",
+      "config_path": "../bot_suite/galconzero_0.9.0/cpp/galcon_20p_katago_rr_expand_rb.cfg",
       "simulations": 50,
-      "version": "GalconZero v1.0.0 mcts50 (v6 76ch ETF, pure self-play + MCTS200 distill, iter 388800, S=50 K=8 m=8)",
-      "notes": "Calibrated jointly via calibrate_fixed_anchor.py (bot:gz_1.0.0_mcts50)",
+      "version": "GalconZero v0.9.0 mcts50 (v6 76ch ETF, pure self-play + MCTS200 distill, iter 388800, S=50 K=8 m=8)",
+      "notes": "Calibrated jointly via calibrate_fixed_anchor.py (bot:gz_0.9.0_mcts50)",
       "active": true,
       "is_anchor": false,
       "games": 160

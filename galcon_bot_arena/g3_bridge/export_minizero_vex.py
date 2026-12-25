@@ -916,7 +916,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         help="Path to TorchScript .pt checkpoint (auto-resolved if --version is in galconzero_versions.json)",
     )
     parser.add_argument("--out", type=Path, default=Path("g3_mod/mznet"), help="Output VEX package directory")
-    parser.add_argument("--version", default=None, help="GalconZero version ID (e.g. 'v1.0') from galconzero_versions.json")
+    parser.add_argument("--version", default=None, help="GalconZero version ID (e.g. 'v0.9') from galconzero_versions.json")
     parser.add_argument("--label", default=None, help="Display MODEL_LABEL (defaults to 'GalconZero <version>')")
     parser.add_argument("--parity", action="store_true", help="Also generate mznet_test.vex with PyTorch golden fixtures")
     parser.add_argument("--slot-suffix", default="", help="Optional secondary model suffix (e.g. '_080W') for multi-model mznet")

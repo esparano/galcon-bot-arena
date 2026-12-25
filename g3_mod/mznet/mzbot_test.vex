@@ -203,12 +203,12 @@ func testPureAndMcts50ms20pEndToEnd() {
 		panic("galcon.Items mutated on MCTS Cancel()")
 	}
 
-	// 5. ModeMcts50 (S=50, K=8, m=8, c_scale=1.0) on Model100 (1.0.0)
+	// 5. ModeMcts50 (S=50, K=8, m=8, c_scale=1.0) on Model090 (0.9.0)
 	p1, _ = buildTest20pBoard()
 	t2 := millis()
-	appM50 := ActModelMode(p1, 15.0, Model100, ModeMcts50)
+	appM50 := ActModelMode(p1, 15.0, Model090, ModeMcts50)
 	dtM50 := millis() - t2
-	println("20p Model100 ModeMcts50 (S=50, K=8, c=1.0): kind=", Res.Kind, "dst=", Res.Dst, "pct=", Res.Pct, "applied=", appM50, "sims=", mctsSimsDone, "nodes=", mctsLastNodes, "valOnly=", mctsValOnlyLeaves, "ms=", dtM50)
+	println("20p Model090 ModeMcts50 (S=50, K=8, c=1.0): kind=", Res.Kind, "dst=", Res.Dst, "pct=", Res.Pct, "applied=", appM50, "sims=", mctsSimsDone, "nodes=", mctsLastNodes, "valOnly=", mctsValOnlyLeaves, "ms=", dtM50)
 	if mctsSimsDone != Mcts50Sims {
 		panic("expected " + str(Mcts50Sims) + " sims for ModeMcts50, got " + str(mctsSimsDone))
 	}
@@ -216,7 +216,7 @@ func testPureAndMcts50ms20pEndToEnd() {
 		panic("expected mctsNodes cleared after ModeMcts50")
 	}
 
-	// 6. Multi-model switching: Model080W (0.8.0-waffle) Pure, 50ms, and Mcts50 alongside Model100
+	// 6. Multi-model switching: Model080W (0.8.0-waffle) Pure, 50ms, and Mcts50 alongside Model090
 	if HasModel(Model080W) {
 		for !InitModel(Model080W, 50000) {
 		}
@@ -254,8 +254,8 @@ func testPPCacheInvarianceAndMemCleanup() {
 		}
 	}
 
-	// 1. Prime cache on initial 20p board for Model100
-	UseModel(Model100)
+	// 1. Prime cache on initial 20p board for Model090
+	UseModel(Model090)
 	p1, p2 := buildTest20pBoard()
 	Observe(p1, 15.0)
 	_ = Forward(obsP, obsFown, obsFene, obsPx, obsPy, obsPr, obsPMine, obsPShips, obsPFeat,
@@ -308,7 +308,7 @@ func testPPCacheInvarianceAndMemCleanup() {
 			abs(resW_Cached.BestLogit-resW_Cold.BestLogit) > 1e-12 || abs(resW_Cached.Value-resW_Cold.Value) > 1e-12 {
 			panic("PP cache failed to invalidate BPP/EPPH on Model080W switch")
 		}
-		UseModel(Model100)
+		UseModel(Model090)
 	}
 
 	// 4. Repeated MCTS50ms moves verify memory stays bounded and tree buffers clear every move
@@ -368,7 +368,7 @@ func testShadowTrackerMultiTickAndTiming() {
 		panic("expected 5 tracked fleets after deletion, got " + str(shCount))
 	}
 	// Verify staged ModeRerank (budget=260) and ModeMcts50ms (budget=200) frame counts & max ms/frame
-	StartModelMode(p1, 0.30, Model100, ModeRerank)
+	StartModelMode(p1, 0.30, Model090, ModeRerank)
 	rrFrames := 0
 	rrMaxMs := 0
 	for {
@@ -389,7 +389,7 @@ func testShadowTrackerMultiTickAndTiming() {
 	p1, _ = buildTest20pBoard()
 	NewMatch()
 	Track(0.0)
-	StartModelMode(p1, 0.0, Model100, ModeMcts50ms)
+	StartModelMode(p1, 0.0, Model090, ModeMcts50ms)
 	mFrames := 0
 	mMaxMs := 0
 	for {

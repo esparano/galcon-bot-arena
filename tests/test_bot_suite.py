@@ -8,7 +8,7 @@ from pathlib import Path
 SUITE_DIR = Path(__file__).resolve().parent.parent / "bot_suite"
 
 EXPECTED_BOTS = [
-    "galconzero_1.0.0",
+    "galconzero_0.9.0",
     "galconzero_0.8.0_waffle",
     "minizero_exp_20p_v6_pcr_deep_boot_wafflenn_iter78400",
     "minizero_exp_20p_ms_explore_v2_pct_iter346500",
@@ -77,7 +77,7 @@ def test_bot_suite_wafflenn_all_languages() -> None:
 
 def test_bot_suite_minizero_all_languages() -> None:
     for folder, cfg_name in (
-        ("galconzero_1.0.0", "galcon_20p_katago_rr_expand_rb.cfg"),
+        ("galconzero_0.9.0", "galcon_20p_katago_rr_expand_rb.cfg"),
         ("galconzero_0.8.0_waffle", "galcon_20p_boot_wafflenn_katago_rr_expand_rb.cfg"),
     ):
         bdir = SUITE_DIR / folder
