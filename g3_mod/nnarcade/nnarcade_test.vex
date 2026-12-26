@@ -782,18 +782,34 @@ func testBotSurrenderRedAndBlue() {
 		tickGalcon()
 	}
 	if R.Surrendered != 0 || R.Ending != 0 {
-		panic("bot should NOT resign when value is -0.85 (above -0.90 threshold)")
+		panic("bot should NOT resign when value is -0.85 (above -0.96 threshold)")
 	}
-	R.BotValRed = -0.92
-	R.T += 1.0
+	// Even board with val=-0.97 must NOT prematurely resign
+	R.BotValRed = -0.97
+	for i := 0; i < 10; i++ {
+		R.T += 0.5
+		tickGalcon()
+	}
+	if R.Surrendered != 0 || R.Ending != 0 {
+		panic("bot should NOT resign on value head alone when materially even/ahead")
+	}
+	// Materially behind (<=50% ships & <=70% prod) with val=-0.97 held >= 3s resigns
+	for id, o := range galcon.Items {
+		if o.Type == galcon.TypePlanet && o.Owner == Bot {
+			o.Ships = 20
+			o.Production = 50
+			galcon.Items[id] = o
+		}
+	}
+	R.T += 2.0
 	tickGalcon()
 	if R.Surrendered != 0 {
-		panic("bot should NOT resign before 2s continuous value <= -0.90")
+		panic("bot should NOT resign before 3s continuous value <= -0.96")
 	}
 	R.T += 1.2
 	tickGalcon()
 	if R.Surrendered != 2 || Alive(Bot) || R.Ending == 0 || !R.Won {
-		panic("expected bot with value -0.92 held >= 2s to surrender")
+		panic("expected materially behind bot with value -0.97 held >= 3s to surrender")
 	}
 	println("nnarcade bot surrender tests OK")
 }

@@ -85,7 +85,7 @@ const (
 	// GalconZero 0.9.0 & 0.8.0-waffle (pure VEX standalone), Hydra 8.7d, & external bridge bots
 	SideMzPure         = 13 // GalconZero 0.9.0 Pure (0-sim raw policy, 1-frame pure VEX standalone)
 	SideMzRerank       = 14 // GalconZero 0.9.0 1-Ply (Shadow K=8, K=4, opp=1, ~1 frame pure VEX standalone)
-	SideMz50ms         = 15 // GalconZero 0.9.0 MCTS14 (Shadow K=6, S=14, K=4, staged ~4-5 frames pure VEX standalone)
+	SideMz50ms         = 15 // GalconZero 0.9.0 Ponder (0 ms lag, Shadow K=6, anytime PUCT-Gumbel MCTS @ 9 ms/frame)
 	SideMzWafflePure   = 18 // GalconZero 0.8.0-waffle Pure (0-sim raw policy, 1-frame pure VEX standalone)
 	SideHydra          = 16 // AClaybrook Gen 8.7d Soup3 Pure / Hydra (pure VEX standalone, <=32 planets)
 	SideMzMcts         = 8  // GalconZero (MCTS via external bridge)
@@ -114,10 +114,10 @@ const (
 )
 
 const NetTip = "WaffleNN cmb4 (v0.0.57, TF=73/GF=33, D=96, 2L, 322K): standalone pure-VEX neural net (~2256 Elo on 20p, ~2574 on 26p, #1 on 48p at 2927 Elo)."
-const MzText = "PURE VEX (NO BRIDGE): WAFFLENN CMB4, GZ 0.9 (PURE / 1-PLY / MCTS14), GZ 0.8W PURE, HYDRA 8.7D"
+const MzText = "PURE VEX (NO BRIDGE): WAFFLENN CMB4, GZ 0.9 (PURE / 1-PLY / PONDER), GZ 0.8W PURE, HYDRA 8.7D"
 const MzPureTip = "GalconZero 0.9.0 Pure (0-sim raw policy): pure self-play v6 Entity Transformer + MCTS200 distillation (1-frame ~2-4 ms/move)."
 const MzRerankTip = "GalconZero 0.9.0 1-Ply (Shadow K=8, K=4, opp=1): stateful O(8*F) shadow-particle 1-tick search (~13-15 ms on 20p, ~22-30 ms on 28p; +116 Elo over Pure, matches exact multi-ship Oracle)."
-const Mz50msTip = "GalconZero 0.9.0 MCTS14 (Shadow K=6, S=14, K=4, c=0.5): multi-ply Sampled Gumbel MCTS with stateful shadow-particle physics (~50-82 ms staged across 4-5 frames, 0 frame drops; +220-298 Elo over Pure, beats WaffleNN 75% on G3)."
+const Mz50msTip = "GalconZero 0.9.0 Ponder (0 ms lag, Shadow K=6, K=4, unified 11 ms total frame deadline): speculatively searches the predicted next 0.25s tick across idle frames (~15-32 sims, 0 frame drops) and restarts live on opponent moves."
 const MzWafflePureTip = "GalconZero 0.8.0-waffle Pure (0-sim raw policy): WaffleNN-bootstrapped v6 Entity Transformer + MCTS200 distillation (1-frame ~2-4 ms/move)."
 const HydraTip = "AClaybrook Gen 8.7d Soup3 Pure / Hydra (7ceeeb0, 6L/128d 1.38M): standalone pure-VEX Relational Transformer (~4-8 ms on 20p, multi-frame staged <=12 ms/frame; ~2230 Elo on 20p, <=32 planets)."
 const MzMctsTip = "GalconZero 0.9.0 via Bridge: external Python/C++ MCTS (requires g3_mod/start_bridge.ps1)."
@@ -157,6 +157,20 @@ func mzModeForSide(side int) int {
 		return mznet.ModeMcts50ms
 	}
 	return mznet.ModePure
+}
+
+func mzCanPonder(red bool) bool {
+	// Speculative anytime pondering uses mznet's shared search tree, so enable it for
+	// GZ 0.9 MCTS whenever only one side is an mznet VEX bot.
+	blueIsMz := (R.Watch && R.TakeOver == 0) && isMzVexSide(R.Blue)
+	redIsMz := isMzVexSide(R.Red)
+	if blueIsMz && redIsMz {
+		return false
+	}
+	if red {
+		return R.Red == SideMz50ms && mznet.ReadyModel(mzModelForSide(R.Red))
+	}
+	return (R.Watch && R.TakeOver == 0) && R.Blue == SideMz50ms && mznet.ReadyModel(mzModelForSide(R.Blue))
 }
 
 func isHydraSide(side int) bool {
@@ -241,7 +255,7 @@ func SideName(side int) string {
 	case SideMzRerank:
 		return "gz 0.9 1-ply"
 	case SideMz50ms:
-		return "gz 0.9 mcts14"
+		return "gz 0.9 ponder"
 	case SideMzWafflePure:
 		return "gz 0.8w pure"
 	case SideHydra:
@@ -279,7 +293,7 @@ func SideLabel(side int) string {
 	case SideMzRerank:
 		return "GZ 0.9 1-PLY"
 	case SideMz50ms:
-		return "GZ 0.9 MCTS14"
+		return "GZ 0.9 PONDER"
 	case SideMzWafflePure:
 		return "GZ 0.8W PURE"
 	case SideHydra:
@@ -355,7 +369,7 @@ func sideOf(key string, fallback int) int {
 		return SideMzPure
 	case "mz1ply", "mzrerank":
 		return SideMzRerank
-	case "mz50ms", "mzmcts14", "mzmcts50":
+	case "mz50ms", "mzponder", "ponder", "mzmcts14", "mzmcts50":
 		return SideMz50ms
 	case "mzwafflepure", "mzwaffle50ms", "mzwafflemcts50":
 		return SideMzWafflePure
@@ -608,16 +622,23 @@ var R Room
 
 // lastMS is the clock reading main last saw, in milliseconds.
 var lastMS int
+var lastFrameDt float
+var frameStartUs int
+var frameStartSet bool
 
 // main runs once per server tick, 60 times a second.
 func main() {
+	frameStartUs = micros()
+	frameStartSet = true
 	now := millis()
 	if lastMS == 0 {
 		lastMS = now
 	}
 	dt := float(now-lastMS) / 1000
 	lastMS = now
+	lastFrameDt = dt
 	Tick(dt)
+	frameStartSet = false
 }
 
 // Tick advances the room by dt seconds and answers every message waiting.
@@ -688,10 +709,10 @@ func Handle(msg galcon.Message) {
 	case "_join":
 		R.XID, R.Name = msg.XID, msg.Value
 		if !R.Set {
-			R.NPlanets, R.LimitMin, R.Set = 28, 3, true
+			R.NPlanets, R.LimitMin, R.Set = 20, 3, true
 			R.Blue, R.Red = SideYou, SideNet
 			R.Speed, R.Countdown = 1, 3
-			R.ProdMin, R.ProdMax, R.CostMin, R.CostMax, R.HomeShips = 15, 100, 0, 50, 100
+			R.ProdMin, R.ProdMax, R.CostMin, R.CostMax, R.HomeShips = 15, 100, 0, 35, 100
 			R.RedHome = 100
 			R.BlueAPM, R.RedAPM = 240, 240
 			R.SpacingPct, R.SizePct, R.WidePct = 100, 100, 100
@@ -1867,10 +1888,11 @@ func startGalcon() {
 		MZ080WWanted = true
 	}
 	if needsHydra {
-		// Stream Hydra's 6 transformer layers on demand (~3.1 MB resident vs ~11.0 MB full)
-		// whenever paired with another neural net, keeping every matchup well under VEX's
-		// 16 MB heap limit. Playing You vs HYDRA 8.7D PURE runs full-speed unpacked.
-		wantLowMem := needsNet || needsMz090 || needsMz080w
+		// Stream Hydra's 6 transformer layers on demand (~3.1 MB resident vs ~5.5 MB full)
+		// whenever paired with another neural net or when VEX's VM heap is already elevated
+		// from earlier neural-net matches in the same session, keeping every matchup safely
+		// under VEX's 16 MB heap limit. Fresh You vs HYDRA / Hydra vs Hydra runs full-speed.
+		wantLowMem := needsNet || needsMz090 || needsMz080w || (!HydraReady && memstat() > 14000000)
 		if gen87dsoup3.LowMem() != wantLowMem {
 			gen87dsoup3.SetLowMem(wantLowMem)
 			HydraReady = false
@@ -1878,7 +1900,14 @@ func startGalcon() {
 		HydraWanted = true
 	}
 	recOn, recPending = false, true
-	R.Bot2T = R.Start + BotDelay + BotInterval/2
+	// Simultaneous 0.25s ticks for cross-bot Watch matches (fair opening & clean pondering);
+	// only stagger by half a tick when both sides share a single-instance VEX package.
+	sameVexPkg := (isNet(R.Blue) && isNet(R.Red)) || (isMzVexSide(R.Blue) && isMzVexSide(R.Red)) || (isHydraSide(R.Blue) && isHydraSide(R.Red))
+	if sameVexPkg {
+		R.Bot2T = R.Start + BotDelay + BotInterval/2
+	} else {
+		R.Bot2T = R.Start + BotDelay
+	}
 	if R.HasNextSeed {
 		R.LastSeed = R.NextSeed
 		R.HasNextSeed = false
@@ -2225,6 +2254,9 @@ func randomIn(bounds vec4) vec2 {
 }
 
 func tickGalcon() {
+	if !frameStartSet {
+		frameStartUs = micros()
+	}
 	elapsed := R.T - R.Start
 	if R.Ending == 0 {
 		if elapsed < 0 {
@@ -2257,14 +2289,22 @@ func tickGalcon() {
 			send(galcon.Message{Action: "/title", Value: FormatClock(max(0, LimitSecs()-elapsed))})
 		}
 		// the blue side's bot: classic, GalconZero pure-VEX, Hydra pure/beam, bridge bot, or Waffle net (also on takeover)
+		mzPonderUsedFrame := false
+		commitPonderBlue := false
+		commitPonderRed := false
 		if (R.Watch || R.TakeOver > 0) && R.T >= R.Bot2T {
 			if R.TakeOver == 0 && classicKind(R.Blue) != 0 {
 				R.Bot2T = R.T + blueInterval()
 				classic.Move(&BluePlayer)
 			} else if R.TakeOver == 0 && isMzVexSide(R.Blue) {
-				R.Bot2T = R.T + blueInterval()
-				if mznet.ReadyModel(mzModelForSide(R.Blue)) {
-					R.WantMzPlayer = R.T >= R.NetReadyPlayer
+				if mzCanPonder(false) && mznet.Pondering() && mznet.PonderMe() == int(Player) {
+					R.Bot2T = R.T + blueInterval()
+					commitPonderBlue = true
+				} else {
+					R.Bot2T = R.T + blueInterval()
+					if mznet.ReadyModel(mzModelForSide(R.Blue)) {
+						R.WantMzPlayer = R.T >= R.NetReadyPlayer
+					}
 				}
 			} else if R.TakeOver == 0 && R.Blue == SideHydra {
 				R.Bot2T = R.T + blueInterval()
@@ -2284,7 +2324,9 @@ func tickGalcon() {
 			if classicKind(R.Red) != 0 {
 				classic.Move(&RedPlayer)
 			} else if isMzVexSide(R.Red) {
-				if mznet.ReadyModel(mzModelForSide(R.Red)) {
+				if mzCanPonder(true) && mznet.Pondering() && mznet.PonderMe() == int(Bot) {
+					commitPonderRed = true
+				} else if mznet.ReadyModel(mzModelForSide(R.Red)) {
 					R.WantMzBot = R.T >= R.NetReadyBot
 				}
 			} else if R.Red == SideHydra {
@@ -2311,7 +2353,8 @@ func tickGalcon() {
 				BotMove(Player)
 			}
 		}
-		// Waffle's networks: one at a time, forward pass spread over frames
+		// Waffle's networks: snapshot BEFORE CommitPonder so both sides move truly simultaneously
+		// on frame 0 without WaffleNN seeing GalconZero's committed move on the same tick.
 		if NNReady {
 			if !nn.Busy() && R.WantBot {
 				R.WantBot = false
@@ -2336,44 +2379,112 @@ func tickGalcon() {
 				}
 			}
 		}
-		// GalconZero 0.9.0 & 0.8.0-waffle Entity Transformer (pure VEX: Pure 0-sim, Shadow 1-Ply, or Shadow MCTS14, staged over frames)
+		// Commit pondered GalconZero move on frame 0 AFTER nn.StartAs has snapshotted the pre-tick board,
+		// and start the next ponder window AFTER both bots' frame-0 launches are on the board.
+		if commitPonderBlue {
+			app := mznet.CommitPonder()
+			mzPonderUsedFrame = true
+			if v, ok := mznet.LastValue(); ok {
+				R.BotValBlue, R.HasValBlue = v, true
+			}
+			if app > 0 && sideAPM(false) < 240 {
+				R.NetReadyPlayer = R.T + 60/float(sideAPM(false)) - BotInterval/2
+			}
+			if R.Bot2T >= R.NetReadyPlayer {
+				mznet.StartPonder(int(Player), elapsed, R.Bot2T-R.Start, mzModelForSide(R.Blue))
+			}
+		}
+		if commitPonderRed {
+			app := mznet.CommitPonder()
+			mzPonderUsedFrame = true
+			if v, ok := mznet.LastValue(); ok {
+				R.BotValRed, R.HasValRed = v, true
+			}
+			if app > 0 && sideAPM(true) < 240 {
+				R.NetReadyBot = R.T + 60/float(sideAPM(true)) - BotInterval/2
+			}
+			if R.BotT >= R.NetReadyBot {
+				mznet.StartPonder(int(Bot), elapsed, R.BotT-R.Start, mzModelForSide(R.Red))
+			}
+		}
+		// GalconZero 0.9.0 & 0.8.0-waffle Entity Transformer (pure VEX: Pure 0-sim, Shadow 1-Ply, or Anytime Ponder MCTS)
 		mzHeavyFrame := false
 		if MZ090Ready || MZ080WReady {
-			if !mznet.Busy() && R.WantMzBot {
-				R.WantMzBot = false
-				mznet.StartModelMode(int(Bot), R.T-R.Start, mzModelForSide(R.Red), mzModeForSide(R.Red))
-				mzForBot = true
-			}
-			if !mznet.Busy() && R.WantMzPlayer {
-				R.WantMzPlayer = false
-				mznet.StartModelMode(int(Player), R.T-R.Start, mzModelForSide(R.Blue), mzModeForSide(R.Blue))
-				mzForBot = false
-			}
-			mzBudget := MoveBudget
-			if mznet.ActiveMode() == mznet.ModeRerank {
-				mzBudget = MzRerankBudget
-			} else if mznet.ActiveMode() == mznet.ModeMcts50ms {
-				mzBudget = MzMctsBudget
-			} else if mznet.ActiveMode() == mznet.ModeMcts50 {
-				mzBudget = MzMcts50Budget
-			}
-			if mznet.Busy() && mznet.ActiveMode() != mznet.ModePure {
-				mzHeavyFrame = true
-			}
-			if mznet.Advance(mzBudget) {
-				if v, ok := mznet.LastValue(); ok {
-					if mzForBot {
-						R.BotValRed, R.HasValRed = v, true
-					} else {
-						R.BotValBlue, R.HasValBlue = v, true
+			// Unified frame-deadline pondering: share a single PonderFrameMs (11 ms) total VEX budget
+			// across Commit/Start/WaffleNN/AdvancePonder so no frame is wasted AND total VEX time stays <= 11 ms.
+			// Yield completely only if Hydra is mid-pass or previous frame hitched (>25 ms).
+			ponderPause := (HydraReady && gen87dsoup3.Busy()) || lastFrameDt > 0.025
+			frameBudgetUs := mznet.PonderFrameMs * 1000
+			if mzCanPonder(true) && !R.WantMzBot {
+				if !mznet.Pondering() && !mznet.Busy() && R.BotT > R.T && R.BotT >= R.NetReadyBot {
+					if !ponderPause {
+						mznet.StartPonder(int(Bot), elapsed, R.BotT-R.Start, mzModelForSide(R.Red))
 					}
 				}
-				if mznet.Applied > 0 && sideAPM(mzForBot) < 240 {
-					wait := 60/float(sideAPM(mzForBot)) - BotInterval/2
-					if mzForBot {
-						R.NetReadyBot = R.T + wait
-					} else {
-						R.NetReadyPlayer = R.T + wait
+				if mznet.Pondering() && mznet.PonderMe() == int(Bot) && !ponderPause {
+					if !mzPonderUsedFrame && mznet.OppMoved(int(Bot)) && R.BotT-R.T >= 0.05 {
+						mznet.StartPonder(int(Bot), elapsed, R.BotT-R.Start, mzModelForSide(R.Red))
+					}
+					remUs := frameBudgetUs - (micros() - frameStartUs)
+					if mznet.Busy() && remUs >= 4500 {
+						mzHeavyFrame = true
+						mznet.AdvancePonderUs(remUs)
+					}
+				}
+			} else if mzCanPonder(false) && !R.WantMzPlayer {
+				if !mznet.Pondering() && !mznet.Busy() && R.Bot2T > R.T && R.Bot2T >= R.NetReadyPlayer {
+					if !ponderPause {
+						mznet.StartPonder(int(Player), elapsed, R.Bot2T-R.Start, mzModelForSide(R.Blue))
+					}
+				}
+				if mznet.Pondering() && mznet.PonderMe() == int(Player) && !ponderPause {
+					if !mzPonderUsedFrame && mznet.OppMoved(int(Player)) && R.Bot2T-R.T >= 0.05 {
+						mznet.StartPonder(int(Player), elapsed, R.Bot2T-R.Start, mzModelForSide(R.Blue))
+					}
+					remUs := frameBudgetUs - (micros() - frameStartUs)
+					if mznet.Busy() && remUs >= 4500 {
+						mzHeavyFrame = true
+						mznet.AdvancePonderUs(remUs)
+					}
+				}
+			}
+			if !mznet.Pondering() {
+				if !mznet.Busy() && R.WantMzBot {
+					R.WantMzBot = false
+					mznet.StartModelMode(int(Bot), R.T-R.Start, mzModelForSide(R.Red), mzModeForSide(R.Red))
+					mzForBot = true
+				}
+				if !mznet.Busy() && R.WantMzPlayer {
+					R.WantMzPlayer = false
+					mznet.StartModelMode(int(Player), R.T-R.Start, mzModelForSide(R.Blue), mzModeForSide(R.Blue))
+					mzForBot = false
+				}
+				mzBudget := MoveBudget
+				if mznet.ActiveMode() == mznet.ModeRerank {
+					mzBudget = MzRerankBudget
+				} else if mznet.ActiveMode() == mznet.ModeMcts50ms {
+					mzBudget = MzMctsBudget
+				} else if mznet.ActiveMode() == mznet.ModeMcts50 {
+					mzBudget = MzMcts50Budget
+				}
+				if mznet.Busy() && mznet.ActiveMode() != mznet.ModePure {
+					mzHeavyFrame = true
+				}
+				if mznet.Advance(mzBudget) {
+					if v, ok := mznet.LastValue(); ok {
+						if mzForBot {
+							R.BotValRed, R.HasValRed = v, true
+						} else {
+							R.BotValBlue, R.HasValBlue = v, true
+						}
+					}
+					if mznet.Applied > 0 && sideAPM(mzForBot) < 240 {
+						wait := 60/float(sideAPM(mzForBot)) - BotInterval/2
+						if mzForBot {
+							R.NetReadyBot = R.T + wait
+						} else {
+							R.NetReadyPlayer = R.T + wait
+						}
 					}
 				}
 			}
@@ -2928,27 +3039,29 @@ func updateValueCaption() {
 // SurrenderValHold is how many continuous seconds the value must stay below the
 // threshold before resigning.
 const (
-	SurrenderValThreshold = -0.90
-	SurrenderValHold      = 2.0
+	SurrenderValThreshold = -0.96
+	SurrenderValHold      = 3.0
 )
 
 // isBotHopeless reports whether loser is in a clearly unwinnable position
-// against winner (either by the bot's own value estimation <= -0.97, or by
-// universal board-state material/production dominance), along with how many
-// continuous seconds the condition must hold before the bot surrenders.
+// against winner (either by the bot's own value estimation <= -0.96 paired with
+// an actual material deficit, or by universal board-state material/production
+// dominance), along with how many continuous seconds the condition must hold
+// before the bot surrenders.
 func isBotHopeless(loser, winner galcon.ID, elapsed float, hasVal bool, val float) (bool, float) {
 	if elapsed < 15.0 || !Alive(loser) || !Alive(winner) {
 		return false, 0
-	}
-	// Bot's own value head says position is lost with >0.97 confidence
-	if hasVal && val <= SurrenderValThreshold {
-		return true, SurrenderValHold
 	}
 	lPl, wPl := Planets(loser), Planets(winner)
 	lShips, wShips := float(Ships(loser)), float(Ships(winner))
 	lProd, wProd := float(Prod(loser)), float(Prod(winner))
 	if wPl == 0 {
 		return false, 0
+	}
+	// Bot's own value head says position is hopelessly lost AND board material confirms
+	// (prevents premature resignation during sharp tactical trades when ahead or even).
+	if hasVal && val <= SurrenderValThreshold && lShips <= wShips*0.50 && lProd <= wProd*0.70 {
+		return true, SurrenderValHold
 	}
 	// No planets left and remaining fleets are too small to recover
 	if lPl == 0 && wProd >= 100 && wShips >= 50 && lShips <= wShips*0.20 {

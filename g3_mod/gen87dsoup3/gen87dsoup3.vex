@@ -51,7 +51,7 @@ const SHAPE_K = 1.75
 const HOP_OVH = 0.25
 const MAX_P = 32
 const MAX_F = 64
-const LOWMEM_KEEP_LAYERS = 3
+const LOWMEM_KEEP_LAYERS = 2
 
 var WLIN [][]float // per-linear unpacked weights (empty for QKV/GATE_UP which live in WQKV/WGATE/WUP; empty for transformer layers when lowMem=true)
 var WGRP_OFF []int // starting WSC_P group index for each linear layer

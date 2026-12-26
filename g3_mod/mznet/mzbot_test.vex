@@ -409,3 +409,99 @@ func testShadowTrackerMultiTickAndTiming() {
 	}
 	println("Shadow tracker OK | 20p ModeRerank(b=260): frames=", rrFrames, "maxMs=", rrMaxMs, "| ModeMcts50ms(b=160): frames=", mFrames, "maxMs=", mMaxMs)
 }
+
+func testAnytimePonder20p() {
+	for !Init(50000) {
+	}
+	p1, p2 := buildTest20pBoard()
+	NewMatch()
+	Track(15.0)
+	initCount := len(galcon.Items)
+
+	// Start pondering for t=15.25s from t=15.00s
+	if !StartPonder(p1, 15.0, 15.25, Model090) {
+		panic("StartPonder returned false")
+	}
+	if !Pondering() {
+		panic("expected Pondering()=true")
+	}
+
+	// Simulate 14 idle 60 Hz frames at PonderFrameMs (6 ms) wall-clock cap via micros()
+	maxFrameUs := 0
+	sumFrameUs := 0
+	for f := 0; f < 14; f++ {
+		if OppMoved(p1) {
+			panic("false positive OppMoved with no enemy changes")
+		}
+		t0 := micros()
+		AdvancePonder(PonderFrameMs)
+		dt := micros() - t0
+		if dt > maxFrameUs {
+			maxFrameUs = dt
+		}
+		sumFrameUs += dt
+		if len(galcon.Items) != initCount {
+			panic("galcon.Items mutated during pondering before CommitPonder")
+		}
+	}
+
+	// Commit on frame 0 of t=15.25s
+	tC := micros()
+	app := CommitPonder()
+	commitUs := micros() - tC
+	sims := PonderLastSims()
+	println("20p AnytimePonder (14 frames @", PonderFrameMs, "ms/frame): sims=", sims, "maxFrameUs=", maxFrameUs, "avgFrameUs=", sumFrameUs/14, "commitUs=", commitUs, "applied=", app)
+	if Pondering() || Busy() {
+		panic("expected Pondering()=false and Busy()=false after CommitPonder")
+	}
+	if sims < 8 {
+		panic("expected >= 8 sims in 14 frames of pondering, got " + str(sims))
+	}
+	if maxFrameUs > (PonderFrameMs+6)*1000 {
+		panic("frame budget overshoot: maxFrameUs=" + str(maxFrameUs))
+	}
+	if commitUs > 4000 {
+		panic("CommitPonder should be instant on frame 0, took " + str(commitUs) + " us")
+	}
+
+	// Verify OppMoved ignores landings (deletion) and triggers on spawn or redirect
+	p1, p2 = buildTest20pBoard()
+	NewMatch()
+	Track(15.0)
+	StartPonder(p1, 15.0, 15.25, Model090)
+	var enemyFleetID galcon.ID
+	var enemyPlanetID galcon.ID
+	var otherPlanetID galcon.ID
+	for id, o := range galcon.Items {
+		if o.Type == galcon.TypeFleet && o.Owner == galcon.ID(p2) && enemyFleetID == 0 {
+			enemyFleetID = id
+		}
+		if o.Type == galcon.TypePlanet && o.Owner == galcon.ID(p2) && enemyPlanetID == 0 {
+			enemyPlanetID = id
+		}
+		if o.Type == galcon.TypePlanet && o.Owner == galcon.ID(p1) && otherPlanetID == 0 {
+			otherPlanetID = id
+		}
+	}
+	// Landing (deleting an enemy fleet) must NOT trigger restart
+	delete(galcon.Items, enemyFleetID)
+	if OppMoved(p1) {
+		panic("enemy fleet landing should NOT trigger OppMoved")
+	}
+	// New enemy fleet launch MUST trigger restart
+	galcon.Insert(galcon.Item{
+		Type:   galcon.TypeFleet,
+		Owner:  galcon.ID(p2),
+		Team:   2,
+		Source: enemyPlanetID,
+		Target: otherPlanetID,
+		X:      100,
+		Y:      0,
+		Radius: SHIP_RADIUS,
+		Ships:  15,
+	})
+	if !OppMoved(p1) {
+		panic("new enemy fleet launch MUST trigger OppMoved")
+	}
+	Cancel()
+}

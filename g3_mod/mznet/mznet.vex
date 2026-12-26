@@ -285,6 +285,22 @@ func Unload() {
 	MSSELBASE = []float{}
 	VALHBUF = []float{}
 	VALOUT = []float{}
+	MSTIDS = []int{}
+	MSTVALS = []float{}
+	MSDRAWN = []int{}
+	MSCDF = []float{}
+	MSUPOS = []int{}
+	MSUCNT = []int{}
+	MSLEGP = []int{}
+	MSLEGF = []int{}
+	MSOUTLW = []float{}
+	MSSUBCNT = []int{}
+	MSSUBWS = []float{}
+	MSSVALS = []float{}
+	MSWEXPS = []float{}
+	MSSUBRES = []Result{}
+	MSSELP = []int{}
+	MSSELF = []int{}
 	OBS_EDGE_CACHE = []float{}
 	OBS_CACHE_P = 0
 	OBS_CACHE_PX = []float{}
@@ -587,6 +603,22 @@ var MSHSEL []float
 var MSSELBASE []float
 var VALHBUF []float
 var VALOUT []float
+var MSTIDS []int
+var MSTVALS []float
+var MSDRAWN []int
+var MSCDF []float
+var MSUPOS []int
+var MSUCNT []int
+var MSLEGP []int
+var MSLEGF []int
+var MSOUTLW []float
+var MSSUBCNT []int
+var MSSUBWS []float
+var MSSVALS []float
+var MSWEXPS []float
+var MSSUBRES []Result
+var MSSELP []int
+var MSSELF []int
 
 // Static per-map cache for planet-planet geometry (EPP, DPP, invDiam, OBS_EDGE_CACHE)
 // and per-model projected edge embeddings/biases (EPPH, BPP).
@@ -876,14 +908,27 @@ func fwdPrep() {
 	}
 	invDiam := PP_CACHE_INV_DIAM
 
-	if PP_BIAS_MODEL != activeModel || activeModel < 0 || len(EPPH) < totP*EH || len(BPP) < totP*lh {
-		EPPH = grow(EPPH, totP*EH)
+	if PP_BIAS_MODEL != activeModel || activeModel < 0 || len(BPP) < totP*lh {
+		// Chunk edge MLP + bias projection in <=64-row tiles (<=4096 floats per vector op)
+		// so VEX's internal vector scratch pool stays in the tiny 16 KB bucket (never 3.3/6.5 MB).
+		const edgeChunk = 64
+		EPPH = grow(EPPH, edgeChunk*EH)
+		TMPP1 = grow(TMPP1, edgeChunk*lh)
 		BPP = grow(BPP, totP*lh)
-		epph := EPPH[0 : totP*EH]
-		linear(4, epph, EPP[0:totP*PP_EDGE], totP)
-		silu(epph)
-		// Precompute all L x H planet-planet edge attention biases: [L*H, P*P]
-		copy(BPP[0:totP*lh], transpose(matmul(epph, WPPBIAS, totP, EH, lh), totP, lh))
+		for r0 := 0; r0 < totP; r0 += edgeChunk {
+			cnt := totP - r0
+			if cnt > edgeChunk {
+				cnt = edgeChunk
+			}
+			epph := EPPH[0 : cnt*EH]
+			linear(4, epph, EPP[r0*PP_EDGE:(r0+cnt)*PP_EDGE], cnt)
+			silu(epph)
+			bt := TMPP1[0 : cnt*lh]
+			copy(bt, transpose(matmul(epph, WPPBIAS, cnt, EH, lh), cnt, lh))
+			for h := 0; h < lh; h++ {
+				copy(BPP[h*totP+r0:h*totP+r0+cnt], bt[h*cnt:(h+1)*cnt])
+			}
+		}
 		PP_BIAS_MODEL = activeModel
 	}
 
@@ -944,11 +989,24 @@ func fwdPrep() {
 		copy(DPF[0:totFP], transpose(dfp, F, P))
 		copy(efp, transpose(soaF, 9, totFP))
 
-		efph := EFPH[0 : totFP*EH]
-		linear(5, efph, efp, totFP)
-		silu(efph)
-		// Precompute all 2*L*H fleet-planet edge attention biases: [2*L*H, F*P]
-		copy(BFP[0:totFP*2*lh], transpose(matmul(efph, WFPBIAS, totFP, EH, 2*lh), totFP, 2*lh))
+		// Chunk fleet-planet edge MLP + bias projection in <=64-row tiles (<=4096 floats per vector op)
+		const fpChunk = 64
+		EFPH = grow(EFPH, fpChunk*EH)
+		TMPF1 = grow(TMPF1, fpChunk*2*lh)
+		for r0 := 0; r0 < totFP; r0 += fpChunk {
+			cnt := totFP - r0
+			if cnt > fpChunk {
+				cnt = fpChunk
+			}
+			efph := EFPH[0 : cnt*EH]
+			linear(5, efph, efp[r0*9:(r0+cnt)*9], cnt)
+			silu(efph)
+			bt := TMPF1[0 : cnt*2*lh]
+			copy(bt, transpose(matmul(efph, WFPBIAS, cnt, EH, 2*lh), cnt, 2*lh))
+			for h := 0; h < 2*lh; h++ {
+				copy(BFP[h*totFP+r0:h*totFP+r0+cnt], bt[h*cnt:(h+1)*cnt])
+			}
+		}
 	}
 }
 
@@ -1018,13 +1076,19 @@ func fwdLayer(l int) {
 	runAttn(l, 1, kb+6, P, P, hpn, hpn, bppL, dpp, false)
 	copy(hp, hp+ATT[0:P*D])
 
-	// 3. Planet FFN
+	// 3. Planet FFN (tiled by 16 rows so every vector op stays <= 16*256 = 4096 floats)
 	layernormInto(lnb+3, hpn, hp, P)
-	mlpp := MLP[0 : P*FFN]
-	linear(kb+7, mlpp, hpn, P)
-	gelu(mlpp)
-	linear(kb+8, ATT[0:P*D], mlpp, P)
-	copy(hp, hp+ATT[0:P*D])
+	for p0 := 0; p0 < P; p0 += 16 {
+		cnt := P - p0
+		if cnt > 16 {
+			cnt = 16
+		}
+		mlpp := MLP[0 : cnt*FFN]
+		linear(kb+7, mlpp, hpn[p0*D:(p0+cnt)*D], cnt)
+		gelu(mlpp)
+		linear(kb+8, ATT[0:cnt*D], mlpp, cnt)
+		copy(hp[p0*D:(p0+cnt)*D], hp[p0*D:(p0+cnt)*D]+ATT[0:cnt*D])
+	}
 
 	// 4 & 5. Planets -> Fleets cross-attention (F x P) and Fleet FFN
 	if F > 0 {
@@ -1038,11 +1102,17 @@ func fwdLayer(l int) {
 		copy(hf, hf+ATT[0:F*D])
 
 		layernormInto(lnb+6, hfn, hf, F)
-		mlpf := MLP[0 : F*FFN]
-		linear(kb+13, mlpf, hfn, F)
-		gelu(mlpf)
-		linear(kb+14, ATT[0:F*D], mlpf, F)
-		copy(hf, hf+ATT[0:F*D])
+		for f0 := 0; f0 < F; f0 += 16 {
+			cnt := F - f0
+			if cnt > 16 {
+				cnt = 16
+			}
+			mlpf := MLP[0 : cnt*FFN]
+			linear(kb+13, mlpf, hfn[f0*D:(f0+cnt)*D], cnt)
+			gelu(mlpf)
+			linear(kb+14, ATT[0:cnt*D], mlpf, cnt)
+			copy(hf[f0*D:(f0+cnt)*D], hf[f0*D:(f0+cnt)*D]+ATT[0:cnt*D])
+		}
 	}
 }
 
@@ -1373,9 +1443,14 @@ func fwdHeadsMSTopK(maxK int) []Result {
 	relu(tgtH)
 	linear(kh+5, tgtL, tgtH, P)
 
-	// Collect all legal targets (0 = PASS, j+1 = planet j)
-	tids := []int{0}
-	tvals := []float{passLogit}
+	// Collect all legal targets (0 = PASS, j+1 = planet j) into reusable scratch buffers
+	MSTIDS = growInt(MSTIDS, P+1)
+	MSTVALS = grow(MSTVALS, P+1)
+	tids := MSTIDS
+	tvals := MSTVALS
+	tids[0] = 0
+	tvals[0] = passLogit
+	nTgt := 1
 	for j := 0; j < P; j++ {
 		hasSrc := false
 		for i := 0; i < P; i++ {
@@ -1393,40 +1468,103 @@ func fwdHeadsMSTopK(maxK int) []Result {
 			}
 		}
 		if hasSrc {
-			tids = append(tids, j+1)
-			tvals = append(tvals, tgtL[j])
+			tids[nTgt] = j + 1
+			tvals[nTgt] = tgtL[j]
+			nTgt++
 		}
 	}
 
 	if maxK < 1 {
 		maxK = 1
 	}
-	nCand := len(tids)
-	if nCand > maxK {
-		nCand = maxK
+
+	// Sampled-with-replacement factored policy (matching MiniZeroEntityMCTSPlayer sampled_with_replacement=True):
+	// Draws maxK candidates from pi(target) with replacement. First draw to each unique target uses greedy
+	// (source mask, pct); subsequent draws to the same target sample alternative source subsets and send
+	// percentages from the Bernoulli mask & softmax pct heads, then deduplicate with exact IS empirical prior.
+	// When maxK == 1, falls back to single greedy argmax.
+	MSDRAWN = growInt(MSDRAWN, maxK)
+	drawnPos := MSDRAWN
+	nDrawn := maxK
+	rngSeed := (P*2654435761 ^ Fown*2246822519 ^ fFene*3266489917) & 0x7fffffff
+	if P > 0 {
+		rngSeed = (rngSeed ^ int(fPShips[0]*100.0)*1000003) & 0x7fffffff
 	}
-	// Partial selection sort for top nCand targets descending by logit
-	for i := 0; i < nCand; i++ {
-		bi := i
-		bv := tvals[i]
-		for j := i + 1; j < len(tids); j++ {
+	if nTgt > 0 {
+		rngSeed = (rngSeed ^ int(tvals[0]*1000.0)*9176) & 0x7fffffff
+	}
+	if rngSeed == 0 {
+		rngSeed = 1234567
+	}
+
+	if maxK == 1 || nTgt <= 1 {
+		bi := 0
+		bv := tvals[0]
+		for j := 1; j < nTgt; j++ {
 			if tvals[j] > bv {
 				bv = tvals[j]
 				bi = j
 			}
 		}
-		if bi != i {
-			tids[i], tids[bi] = tids[bi], tids[i]
-			tvals[i], tvals[bi] = tvals[bi], tvals[i]
+		drawnPos[0] = bi
+		nDrawn = 1
+	} else {
+		maxTV := tvals[0]
+		for j := 1; j < nTgt; j++ {
+			if tvals[j] > maxTV {
+				maxTV = tvals[j]
+			}
+		}
+		MSCDF = grow(MSCDF, nTgt)
+		cdf := MSCDF
+		sumE := 0.0
+		for j := 0; j < nTgt; j++ {
+			e := exp(tvals[j] - maxTV)
+			sumE += e
+			cdf[j] = sumE
+		}
+		if sumE <= 0.0 {
+			sumE = 1.0
+		}
+		for k := 0; k < maxK; k++ {
+			rngSeed = (rngSeed*1103515245 + 12345) & 0x7fffffff
+			u := (float(rngSeed) / 2147483648.0) * sumE
+			pick := nTgt - 1
+			for j := 0; j < nTgt; j++ {
+				if u <= cdf[j] {
+					pick = j
+					break
+				}
+			}
+			drawnPos[k] = pick
 		}
 	}
 
-	// Precompute entity embeddings & own_fc(ent) once across all non-pass candidates
+	// Collect unique drawn targets and count how many draws hit each
+	MSUPOS = growInt(MSUPOS, nDrawn)
+	MSUCNT = growInt(MSUCNT, nDrawn)
+	uniqPos := MSUPOS
+	uniqDrawCnt := MSUCNT
+	nUniq := 0
 	hasNonPass := false
-	for c := 0; c < nCand; c++ {
-		if tids[c] > 0 {
+	for k := 0; k < nDrawn; k++ {
+		tp := drawnPos[k]
+		if tids[tp] > 0 {
 			hasNonPass = true
-			break
+		}
+		found := -1
+		for u := 0; u < nUniq; u++ {
+			if uniqPos[u] == tp {
+				found = u
+				break
+			}
+		}
+		if found < 0 {
+			uniqPos[nUniq] = tp
+			uniqDrawCnt[nUniq] = 1
+			nUniq++
+		} else {
+			uniqDrawCnt[found]++
 		}
 	}
 
@@ -1456,12 +1594,35 @@ func fwdHeadsMSTopK(maxK int) []Result {
 		linearNoBias(kh+6, selBase, ent, E)
 	}
 
-	results := make([]Result, nCand)
-	for c := 0; c < nCand; c++ {
-		tid := tids[c]
-		tLogit := tvals[c]
+	// Evaluate each unique drawn target once (running sel head once per unique target),
+	// draw its uniqDrawCnt[u] (mask, pct) samples, deduplicate within target, and compute IS empirical prior.
+	// Preallocate fixed-size Result slices (avoid append([]Result, ...) which leaks memory in VEX's VM).
+	Kfloat := float(nDrawn)
+	outRes := make([]Result, nDrawn)
+	MSOUTLW = grow(MSOUTLW, nDrawn)
+	outLW := MSOUTLW
+	nOut := 0
+	maxLW := -1e30
+
+	MSLEGP = growInt(MSLEGP, P)
+	MSLEGF = growInt(MSLEGF, max(Fown, 1))
+	MSSELP = growInt(MSSELP, P)
+	MSSELF = growInt(MSSELF, max(Fown, 1))
+	MSSUBCNT = growInt(MSSUBCNT, nDrawn)
+	MSSUBWS = grow(MSSUBWS, nDrawn)
+	MSSVALS = grow(MSSVALS, nDrawn)
+	if len(MSSUBRES) < nDrawn {
+		MSSUBRES = make([]Result, nDrawn)
+	}
+
+	for u := 0; u < nUniq; u++ {
+		tp := uniqPos[u]
+		cntT := uniqDrawCnt[u]
+		tid := tids[tp]
+		logWt := log(float(cntT) / Kfloat)
+
 		if tid == 0 {
-			results[c] = Result{
+			outRes[nOut] = Result{
 				Kind:      0,
 				Src:       -1,
 				Dst:       -1,
@@ -1469,6 +1630,11 @@ func fwdHeadsMSTopK(maxK int) []Result {
 				PassLogit: passLogit,
 				BestLogit: passLogit,
 				Value:     stateVal,
+			}
+			outLW[nOut] = logWt
+			nOut++
+			if logWt > maxLW {
+				maxLW = logWt
 			}
 			continue
 		}
@@ -1504,36 +1670,93 @@ func fwdHeadsMSTopK(maxK int) []Result {
 		relu(selH)
 		linear(kh+10, selL, selH, E)
 
-		var selP []int
-		var selF []int
-		bestSL := -1e30
-		bestIsF := false
-		bestIdx := -1
-		bestPVal := -1e30
-		bestFVal := -1e30
+		// Collect legal source planets and fleets for target t
+		legalP := MSLEGP
+		nLegalP := 0
 		for i := 0; i < P; i++ {
-			if i == t || fPMine[i] < 0.5 || fPShips[i] < 1.0 {
-				continue
-			}
-			v := selL[i]
-			if v > 0.0 {
-				selP = append(selP, i)
-				if v > bestPVal {
-					bestPVal = v
-				}
-			}
-			if v > bestSL {
-				bestSL, bestIsF, bestIdx = v, false, i
+			if i != t && fPMine[i] >= 0.5 && fPShips[i] >= 1.0 {
+				legalP[nLegalP] = i
+				nLegalP++
 			}
 		}
+		legalF := MSLEGF
+		nLegalF := 0
 		if REDIR == 1 {
 			for s := 0; s < Fown; s++ {
-				if int(fFtgt[s]+0.5) == t {
-					continue
+				if int(fFtgt[s]+0.5) != t {
+					legalF[nLegalF] = s
+					nLegalF++
 				}
+			}
+		}
+		nLegal := nLegalP + nLegalF
+		if nLegal < 1 {
+			nLegal = 1
+		}
+
+		subRes := MSSUBRES
+		subCnt := MSSUBCNT
+		subWS := MSSUBWS
+		nSub := 0
+
+		for dIdx := 0; dIdx < cntT; dIdx++ {
+			greedyDraw := (dIdx == 0)
+			nSelP := 0
+			nSelF := 0
+			bestSL := -1e30
+			bestIsF := false
+			bestIdx := -1
+			bestPVal := -1e30
+			bestFVal := -1e30
+
+			for li := 0; li < nLegalP; li++ {
+				i := legalP[li]
+				v := selL[i]
+				picked := false
+				if greedyDraw {
+					picked = v > 0.0
+				} else {
+					vc := v
+					if vc > 40.0 {
+						vc = 40.0
+					} else if vc < -40.0 {
+						vc = -40.0
+					}
+					prob := 1.0 / (1.0 + exp(-vc))
+					rngSeed = (rngSeed*1103515245 + 12345) & 0x7fffffff
+					picked = (float(rngSeed) / 2147483648.0) < prob
+				}
+				if picked {
+					MSSELP[nSelP] = i
+					nSelP++
+					if v > bestPVal {
+						bestPVal = v
+					}
+				}
+				if v > bestSL {
+					bestSL, bestIsF, bestIdx = v, false, i
+				}
+			}
+			for lf := 0; lf < nLegalF; lf++ {
+				s := legalF[lf]
 				v := selL[P+s] + curFleetBias
-				if v > 0.0 {
-					selF = append(selF, s)
+				picked := false
+				if greedyDraw {
+					picked = v > 0.0
+				} else {
+					vc := v
+					if vc > 40.0 {
+						vc = 40.0
+					} else if vc < -40.0 {
+						vc = -40.0
+					}
+					prob := 1.0 / (1.0 + exp(-vc))
+					rngSeed = (rngSeed*1103515245 + 12345) & 0x7fffffff
+					picked = (float(rngSeed) / 2147483648.0) < prob
+				}
+				if picked {
+					MSSELF[nSelF] = s
+					nSelF++
 					if v > bestFVal {
 						bestFVal = v
 					}
@@ -1542,85 +1765,267 @@ func fwdHeadsMSTopK(maxK int) []Result {
 					bestSL, bestIsF, bestIdx = v, true, s
 				}
 			}
-		}
-		if ALLOW_JOINT == 0 && len(selP) > 0 && len(selF) > 0 {
-			if bestFVal > bestPVal {
-				selP = []int{}
-			} else {
-				selF = []int{}
+			if ALLOW_JOINT == 0 && nSelP > 0 && nSelF > 0 {
+				if bestFVal > bestPVal {
+					nSelP = 0
+				} else {
+					nSelF = 0
+				}
 			}
-		}
-		if len(selP) == 0 && len(selF) == 0 && bestIdx >= 0 {
-			if bestIsF {
-				selF = append(selF, bestIdx)
-			} else {
-				selP = append(selP, bestIdx)
+			if nSelP == 0 && nSelF == 0 && bestIdx >= 0 {
+				if bestIsF {
+					MSSELF[0] = bestIdx
+					nSelF = 1
+				} else {
+					MSSELP[0] = bestIdx
+					nSelP = 1
+				}
 			}
-		}
+			selP := MSSELP[0:nSelP]
+			selF := MSSELF[0:nSelF]
 
-		bestPct := 50
-		if len(selP) > 0 && NPCT > 1 {
-			MSHSEL = grow(MSHSEL, D)
-			hSel := MSHSEL[0:D]
-			clear(hSel)
-			for idx := 0; idx < len(selP); idx++ {
-				pi := selP[idx]
-				copy(hSel, hSel+hpn[pi*D:(pi+1)*D])
+			// Compute mean Bernoulli log-probability of the drawn (selP, selF) mask
+			sumLP := 0.0
+			piCursor := 0
+			for li := 0; li < nLegalP; li++ {
+				i := legalP[li]
+				v := selL[i]
+				inMask := false
+				if piCursor < len(selP) && selP[piCursor] == i {
+					inMask = true
+					piCursor++
+				}
+				xv := v
+				if !inMask {
+					xv = -v
+				}
+				if xv >= 0.0 {
+					sumLP += -log(1.0 + exp(-xv))
+				} else {
+					sumLP += xv - log(1.0+exp(xv))
+				}
 			}
-			invCnt := 1.0 / float(len(selP))
-			copy(hSel, hSel*invCnt)
+			fiCursor := 0
+			for lf := 0; lf < nLegalF; lf++ {
+				s := legalF[lf]
+				v := selL[P+s] + curFleetBias
+				inMask := false
+				if fiCursor < len(selF) && selF[fiCursor] == s {
+					inMask = true
+					fiCursor++
+				}
+				xv := v
+				if !inMask {
+					xv = -v
+				}
+				if xv >= 0.0 {
+					sumLP += -log(1.0 + exp(-xv))
+				} else {
+					sumLP += xv - log(1.0+exp(xv))
+				}
+			}
+			meanBernLP := sumLP / float(nLegal)
 
-			MSTMPH2 = grow(MSTMPH2, MSH)
-			MSTMPH3 = grow(MSTMPH3, MSH)
-			tmpH2 := MSTMPH2[0:MSH]
-			tmpH3 := MSTMPH3[0:MSH]
-			linearNoBias(kh+11, tmpH1, hGlobal, 1)
-			linear(kh+12, tmpH2, hTgt, 1)
-			linearNoBias(kh+13, tmpH3, hSel, 1)
-			copy(tmpH1, tmpH1+tmpH2+tmpH3)
-			relu(tmpH1)
+			bestPct := 50
+			logPiPct := 0.0
+			if len(selP) > 0 && NPCT > 1 {
+				MSHSEL = grow(MSHSEL, D)
+				hSel := MSHSEL[0:D]
+				clear(hSel)
+				for idx := 0; idx < len(selP); idx++ {
+					pi := selP[idx]
+					copy(hSel, hSel+hpn[pi*D:(pi+1)*D])
+				}
+				invCnt := 1.0 / float(len(selP))
+				copy(hSel, hSel*invCnt)
 
-			PCTOUT = grow(PCTOUT, NPCT)
-			pctLogits := PCTOUT[0:NPCT]
-			linear(kh+14, pctLogits, tmpH1, 1)
+				MSTMPH2 = grow(MSTMPH2, MSH)
+				MSTMPH3 = grow(MSTMPH3, MSH)
+				tmpH2 := MSTMPH2[0:MSH]
+				tmpH3 := MSTMPH3[0:MSH]
+				linearNoBias(kh+11, tmpH1, hGlobal, 1)
+				linear(kh+12, tmpH2, hTgt, 1)
+				linearNoBias(kh+13, tmpH3, hSel, 1)
+				copy(tmpH1, tmpH1+tmpH2+tmpH3)
+				relu(tmpH1)
 
-			minPct := NPCT
-			for idx := 0; idx < len(selP); idx++ {
-				sh := fPShips[selP[idx]]
-				for k := 0; k < NPCT; k++ {
-					if floor(sh*float(k+1)/float(NPCT)) >= 1.0 {
-						if k < minPct {
-							minPct = k
+				PCTOUT = grow(PCTOUT, NPCT)
+				pctLogits := PCTOUT[0:NPCT]
+				linear(kh+14, pctLogits, tmpH1, 1)
+
+				minPct := NPCT
+				for idx := 0; idx < len(selP); idx++ {
+					sh := fPShips[selP[idx]]
+					for k := 0; k < NPCT; k++ {
+						if floor(sh*float(k+1)/float(NPCT)) >= 1.0 {
+							if k < minPct {
+								minPct = k
+							}
+							break
 						}
+					}
+				}
+				if minPct >= NPCT {
+					minPct = 0
+				}
+				maxPL := pctLogits[minPct]
+				bestK := minPct
+				for k := minPct + 1; k < NPCT; k++ {
+					if pctLogits[k] > maxPL {
+						maxPL = pctLogits[k]
+						bestK = k
+					}
+				}
+				sumPEx := 0.0
+				for k := minPct; k < NPCT; k++ {
+					sumPEx += exp(pctLogits[k] - maxPL)
+				}
+				if sumPEx <= 0.0 {
+					sumPEx = 1.0
+				}
+				logZPL := maxPL + log(sumPEx)
+				if !greedyDraw {
+					rngSeed = (rngSeed*1103515245 + 12345) & 0x7fffffff
+					u := (float(rngSeed) / 2147483648.0) * sumPEx
+					acc := 0.0
+					bestK = NPCT - 1
+					for k := minPct; k < NPCT; k++ {
+						acc += exp(pctLogits[k] - maxPL)
+						if u <= acc {
+							bestK = k
+							break
+						}
+					}
+				}
+				logPiPct = pctLogits[bestK] - logZPL
+				bestPct = int(floor(float(bestK+1)*100.0/float(NPCT) + 0.5))
+			}
+
+			ws := 0.35*meanBernLP + 0.35*logPiPct
+			// Deduplicate identical (Dst, Pct, SrcPlanets, SrcFleets) within this target
+			dup := -1
+			for si := 0; si < nSub; si++ {
+				if subRes[si].Pct != bestPct || len(subRes[si].SrcPlanets) != len(selP) || len(subRes[si].SrcFleets) != len(selF) {
+					continue
+				}
+				eq := true
+				for qi := 0; qi < len(selP); qi++ {
+					if subRes[si].SrcPlanets[qi] != selP[qi] {
+						eq = false
 						break
 					}
 				}
-			}
-			if minPct >= NPCT {
-				minPct = 0
-			}
-			bestK := minPct
-			bestPL := pctLogits[minPct]
-			for k := minPct + 1; k < NPCT; k++ {
-				if pctLogits[k] > bestPL {
-					bestPL = pctLogits[k]
-					bestK = k
+				if eq {
+					for qi := 0; qi < len(selF); qi++ {
+						if subRes[si].SrcFleets[qi] != selF[qi] {
+							eq = false
+							break
+						}
+					}
+				}
+				if eq {
+					dup = si
+					break
 				}
 			}
-			bestPct = int(floor(float(bestK+1)*100.0/float(NPCT) + 0.5))
+			if dup >= 0 {
+				subCnt[dup]++
+			} else {
+				var ownP []int
+				if nSelP > 0 {
+					ownP = make([]int, nSelP)
+					for qi := 0; qi < nSelP; qi++ {
+						ownP[qi] = selP[qi]
+					}
+				}
+				var ownF []int
+				if nSelF > 0 {
+					ownF = make([]int, nSelF)
+					for qi := 0; qi < nSelF; qi++ {
+						ownF[qi] = selF[qi]
+					}
+				}
+				subRes[nSub] = Result{
+					Kind:       3,
+					Src:        -1,
+					Dst:        t,
+					Pct:        bestPct,
+					SrcPlanets: ownP,
+					SrcFleets:  ownF,
+					PassLogit:  passLogit,
+					BestLogit:  tvals[tp],
+					Value:      stateVal,
+				}
+				subCnt[nSub] = 1
+				subWS[nSub] = ws
+				nSub++
+			}
 		}
 
-		results[c] = Result{
-			Kind:       3,
-			Src:        -1,
-			Dst:        t,
-			Pct:        bestPct,
-			SrcPlanets: selP,
-			SrcFleets:  selF,
-			PassLogit:  passLogit,
-			BestLogit:  tLogit,
-			Value:      stateVal,
+		// Compute normalized IS log-weights for unique actions within target tp
+		sVals := MSSVALS
+		maxS := -1e30
+		for si := 0; si < nSub; si++ {
+			sv := log(float(subCnt[si])) + subWS[si]
+			sVals[si] = sv
+			if sv > maxS {
+				maxS = sv
+			}
+		}
+		sumES := 0.0
+		for si := 0; si < nSub; si++ {
+			sumES += exp(sVals[si] - maxS)
+		}
+		if sumES <= 0.0 {
+			sumES = 1.0
+		}
+		logZS := maxS + log(sumES)
+		for si := 0; si < nSub; si++ {
+			lw := logWt + (sVals[si] - logZS)
+			outRes[nOut] = subRes[si]
+			outLW[nOut] = lw
+			nOut++
+			if lw > maxLW {
+				maxLW = lw
+			}
 		}
 	}
-	return results
+
+	outRes = outRes[0:nOut]
+	// Normalize across all unique actions to exact empirical prior log-probabilities
+	// (when maxK == 1, preserve raw target/pass BestLogit for single-action Forward() parity).
+	if maxK == 1 {
+		return outRes
+	}
+	MSWEXPS = grow(MSWEXPS, nOut)
+	wExps := MSWEXPS
+	sumW := 0.0
+	for i := 0; i < nOut; i++ {
+		we := exp(outLW[i] - maxLW)
+		wExps[i] = we
+		sumW += we
+	}
+	if sumW <= 0.0 {
+		sumW = 1.0
+	}
+	for i := 0; i < nOut; i++ {
+		pr := wExps[i] / sumW
+		if pr < 1e-12 {
+			pr = 1e-12
+		}
+		r := outRes[i]
+		r.BestLogit = log(pr)
+		outRes[i] = r
+	}
+	// Sort descending by BestLogit
+	for i := 1; i < nOut; i++ {
+		curR := outRes[i]
+		j := i - 1
+		for j >= 0 && outRes[j].BestLogit < curR.BestLogit {
+			outRes[j+1] = outRes[j]
+			j--
+		}
+		outRes[j+1] = curR
+	}
+	return outRes
 }
