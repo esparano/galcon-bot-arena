@@ -115,7 +115,7 @@ const (
 )
 
 const NetTip = "Waffle's neural net (cmb4): fast, strong all-around player that scales especially well to large maps."
-const MzText = "PURE VEX (NO BRIDGE): WAFFLENN CMB4, GZ 0.9 (PURE / 1-PLY / PONDER), GZ 0.8W (PURE / PONDER), HYDRA 8.7D"
+const MzText = "NEURAL NETS: WAFFLENN CMB4, GZ 0.9 (PURE / 1-PLY / PONDER), GZ 0.8W (PURE / PONDER), HYDRA 8.7D"
 const MzPureTip = "GalconZero 0.9 (pure self-play neural net): plays directly from its policy with no lookahead search."
 const MzRerankTip = "GalconZero 0.9 with 1-step lookahead: previews its top candidate moves one tick ahead before choosing."
 const Mz50msTip = "GalconZero 0.9 with live tree search: thinks ahead between moves using Galcon 3's fast simulator. Strongest GalconZero 0.9."
@@ -1071,7 +1071,11 @@ func playersTab(m *grid.Grid, bestTime float) {
 		notes = append(notes, menuNote("BEST WIN AGAINST WAFFLENN CMB4: "+FormatSeconds(bestTime)))
 	}
 	if nSaved := SavedReplayCount(); nSaved > 0 {
-		notes = append(notes, menuNote("SAVED REPLAYS: "+str(nSaved)+" (RUN g3_mod/export_replays.ps1 TO EXPORT 20HZ HTML)"))
+		if EnableBridgeUI {
+			notes = append(notes, menuNote("SAVED REPLAYS: "+str(nSaved)+" (RUN g3_mod/export_replays.ps1 TO EXPORT 20HZ HTML)"))
+		} else {
+			notes = append(notes, menuNote("SAVED REPLAYS: "+str(nSaved)+" (OPEN REPLAYS TAB TO WATCH)"))
+		}
 	}
 	if len(notes) > 0 {
 		for i := range notes {
@@ -1286,9 +1290,13 @@ func replaysTab(m *grid.Grid) {
 	}
 	grid.AddTable(m, "replays-panel", panelTable(panel))
 	p := grid.PanelRef("replays-panel", 0, 0, 1, MenuAccent)
+	replayNote := "CLICK WATCH TO PLAY A SAVED REPLAY ON THE LIVE BOARD"
+	if EnableBridgeUI {
+		replayNote = "CLICK WATCH TO PLAY ON THE LIVE BOARD, OR RUN g3_mod/export_replays.ps1 FOR 20HZ HTML"
+	}
 	menuPage(m, []grid.Choice{
 		p,
-		menuNote("CLICK WATCH TO PLAY ON THE LIVE BOARD, OR RUN g3_mod/export_replays.ps1 FOR 20HZ HTML"),
+		menuNote(replayNote),
 	})
 }
 

@@ -71,6 +71,21 @@ try {
     $patched = $raw -replace "EnableBridgeUI = true", "EnableBridgeUI = false"
     [System.IO.File]::WriteAllText($nnarcadePath, $patched, (New-Object System.Text.UTF8Encoding($false)))
 
+    # Scrub internal bridge/dev notes from staged nnarcade/README.txt
+    $readmePath = Join-Path $stage "nnarcade\README.txt"
+    $readmeRaw = Get-Content -Path $readmePath -Raw
+    $readmeRaw = $readmeRaw -replace "Standalone Pure-VEX Neural Nets \(no external bridge required; needs Galcon Playtest v0\.0\.58\+\):", "Included Neural Nets (needs Galcon Playtest v0.0.58+):"
+    $readmeRaw = $readmeRaw -replace "(?ms)Classic & Optional SQLite Bridge Bots \(run g3_mod/start_bridge\.ps1\):\r?\n- WAFFLE, SPARKY, SPARKY\+ \(classic heuristics\)\r?\n- GZ BRIDGE[^\r\n]*", "Classic Bots:`n- WAFFLE, SPARKY, SPARKY+ (classic Galcon 2 heuristics)"
+    [System.IO.File]::WriteAllText($readmePath, $readmeRaw, (New-Object System.Text.UTF8Encoding($false)))
+
+    # Guard: ensure staged user-facing docs contain zero bridge/arena/dev script mentions
+    foreach ($doc in @((Join-Path $stage "PLAY.txt"), $readmePath)) {
+        $txt = Get-Content -Path $doc -Raw
+        if ($txt -match "(?i)GZ BRIDGE|HIVEMIND|ARENA BOT|start_bridge|export_replays") {
+            throw "Leaked internal bridge/dev reference in staged doc: $doc"
+        }
+    }
+
     # Verify the exact staged standalone mod compiles and passes tests with EnableBridgeUI = false
     if (-not $SkipVerify -and (Test-Path $Vexigo)) {
         $tmpTest = Join-Path $stage "nnarcade\_pkg_verify_test.vex"

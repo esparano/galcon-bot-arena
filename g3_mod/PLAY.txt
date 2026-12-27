@@ -1,7 +1,7 @@
 Galcon Bot Arena -- Neural Net Arcade (standalone pure-VEX Galcon Playtest mod)
 Needs Galcon Playtest v0.0.58 (December 2026) or later (uses native approxsim).
 
-Included standalone pure-VEX neural nets (no external Python/bridge needed):
+Included neural net bots (runs natively inside Galcon Playtest):
 - WAFFLENN CMB4   : Waffle's neural net (cmb4): fast, strong all-around player that scales especially well to large maps.
 - GZ 0.9 PURE     : GalconZero 0.9 (pure self-play neural net): plays directly from its policy with no lookahead search.
 - GZ 0.9 1-PLY    : GalconZero 0.9 with 1-step lookahead: previews its top candidate moves one tick ahead before choosing.
