@@ -2,13 +2,13 @@ Galcon Bot Arena -- Neural Net Arcade (standalone pure-VEX Galcon Playtest mod)
 Needs Galcon Playtest v0.0.58 (December 2026) or later (uses native approxsim).
 
 Included standalone pure-VEX neural nets (no external Python/bridge needed):
-- WAFFLENN CMB4   : WaffleNN cmb4 (v0.0.57, TF=73/GF=33, D=96, 2L, 322K; ~2256 Elo on 20p, ~2574 on 26p, #1 on 48p at 2927 Elo).
-- GZ 0.9 PURE     : GalconZero v0.9.0 (pure self-play, iter 388,800 + MCTS200 distill) 0-sim raw policy (1-frame ~2-4 ms/move; ~2248 Elo on 20p, ~2516 on 26p).
-- GZ 0.9 1-PLY    : GalconZero v0.9.0 + native approxsim 1-ply reranker (K=4, opp=1; ~7-10 ms single-frame on 20p).
-- GZ 0.9 PONDER   : GalconZero v0.9.0 + native approxsim speculative anytime MCTS (0 ms lag, ~20-32 sims across idle frames at <=11 ms/frame; +200 Elo over Pure on 20p).
-- GZ 0.8W PURE    : GalconZero v0.8.0-waffle (WaffleNN-boot, iter 257,300 + MCTS200 distill) 0-sim raw policy (1-frame ~2-4 ms/move; ~2278 Elo on 20p, ~2780 on 48p).
-- GZ 0.8W PONDER  : GalconZero v0.8.0-waffle + native approxsim speculative anytime MCTS (0 ms lag, ~20-32 sims across idle frames at <=11 ms/frame; +200 to +346 Elo over Pure on 20p).
-- HYDRA 8.7D PURE : AClaybrook Gen 8.7d Soup3 Pure / Hydra (7ceeeb0, 6L/128d 1.38M, <=32 planets, ~4-8 ms/frame staged; ~2230 Elo on 20p).
+- WAFFLENN CMB4   : Waffle's neural net (cmb4): fast, strong all-around player that scales especially well to large maps.
+- GZ 0.9 PURE     : GalconZero 0.9 (pure self-play neural net): plays directly from its policy with no lookahead search.
+- GZ 0.9 1-PLY    : GalconZero 0.9 with 1-step lookahead: previews its top candidate moves one tick ahead before choosing.
+- GZ 0.9 PONDER   : GalconZero 0.9 with live tree search: thinks ahead between moves using Galcon 3's fast simulator.
+- GZ 0.8W PURE    : GalconZero 0.8 (WaffleNN-bootstrapped neural net): plays directly from its policy with no lookahead search.
+- GZ 0.8W PONDER  : GalconZero 0.8 with live tree search: thinks ahead between moves using Galcon 3's fast simulator.
+- HYDRA 8.7D PURE : AClaybrook's Hydra neural net (Gen 8.7d): strong tactical policy net (supports maps up to 32 planets).
                     Tip: Hydra Pure was trained on standard 1.5:1 maps with 0-35 neutral ships; it plays
                     strongest if you lower COST MAX to 35 (or toggle SYMMETRIC MAPS off / WIDE % to 75).
 

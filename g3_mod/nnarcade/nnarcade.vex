@@ -114,17 +114,20 @@ const (
 	EnableBridgeUI = true
 )
 
-const NetTip = "WaffleNN cmb4 (v0.0.57, TF=73/GF=33, D=96, 2L, 322K): standalone pure-VEX neural net (~2256 Elo on 20p, ~2574 on 26p, #1 on 48p at 2927 Elo)."
+const NetTip = "Waffle's neural net (cmb4): fast, strong all-around player that scales especially well to large maps."
 const MzText = "PURE VEX (NO BRIDGE): WAFFLENN CMB4, GZ 0.9 (PURE / 1-PLY / PONDER), GZ 0.8W (PURE / PONDER), HYDRA 8.7D"
-const MzPureTip = "GalconZero 0.9.0 Pure (0-sim raw policy): pure self-play v6 Entity Transformer + MCTS200 distillation (1-frame ~2-4 ms/move)."
-const MzRerankTip = "GalconZero 0.9.0 1-Ply (native approxsim, K=4, opp=1): ellipse/velocity 1-tick search (~7-11 ms on 20p; +116 Elo over Pure, matches exact multi-ship Oracle)."
-const Mz50msTip = "GalconZero 0.9.0 Ponder (0 ms lag, native approxsim, K=4, 11 ms frame deadline): speculatively searches the predicted next 0.25s tick across idle frames (~20-32 sims, 0 frame drops) and restarts live on opponent moves."
-const MzWafflePureTip = "GalconZero 0.8.0-waffle Pure (0-sim raw policy): WaffleNN-bootstrapped v6 Entity Transformer + MCTS200 distillation (1-frame ~2-4 ms/move)."
-const MzWafflePonderTip = "GalconZero 0.8.0-waffle Ponder (0 ms lag, native approxsim, K=4, 11 ms frame deadline): WaffleNN-bootstrapped Entity Transformer + speculative anytime MCTS (~20-32 sims, 0 frame drops)."
-const HydraTip = "AClaybrook Gen 8.7d Soup3 Pure / Hydra (7ceeeb0, 6L/128d 1.38M): standalone pure-VEX Relational Transformer (~4-8 ms on 20p, multi-frame staged <=12 ms/frame; ~2230 Elo on 20p, <=32 planets)."
-const MzMctsTip = "GalconZero 0.9.0 via Bridge: external Python/C++ MCTS (requires g3_mod/start_bridge.ps1)."
-const HiveMindTip = "galcon-bot-arena HiveMind heuristic bot (requires g3_mod/start_bridge.ps1)."
-const ArenaTip = "Any galcon-bot-arena bot named in the ARENA BOT box below (requires g3_mod/start_bridge.ps1)."
+const MzPureTip = "GalconZero 0.9 (pure self-play neural net): plays directly from its policy with no lookahead search."
+const MzRerankTip = "GalconZero 0.9 with 1-step lookahead: previews its top candidate moves one tick ahead before choosing."
+const Mz50msTip = "GalconZero 0.9 with live tree search: thinks ahead between moves using Galcon 3's fast simulator. Strongest GalconZero 0.9."
+const MzWafflePureTip = "GalconZero 0.8 (WaffleNN-bootstrapped neural net): plays directly from its policy with no lookahead search."
+const MzWafflePonderTip = "GalconZero 0.8 with live tree search: thinks ahead between moves using Galcon 3's fast simulator. Strongest GalconZero 0.8."
+const HydraTip = "AClaybrook's Hydra neural net (Gen 8.7d): strong tactical policy net (supports maps up to 32 planets)."
+const WaffleTip = "Classic Galcon 2 heuristic bot by Waffle (1 command per 0.25 s)."
+const SparkyTip = "Classic Galcon 2 heuristic bot by Sparky (1 command per 0.25 s)."
+const SparkyPlusTip = "Native Galcon 2 Sparky: issues multiple sends and redirects every 0.2 s."
+const MzMctsTip = "GalconZero 0.9 running external Python/C++ search via g3_mod/start_bridge.ps1."
+const HiveMindTip = "HiveMind heuristic bot running via g3_mod/start_bridge.ps1."
+const ArenaTip = "Any galcon-bot-arena bot named in the ARENA BOT box via g3_mod/start_bridge.ps1."
 
 // isNet reports whether a side is played by one of Waffle's neural nets, and
 // netPlayer which one (nn.PlayerFull, nn.PlayerLimited or nn.PlayerNoCounts).
@@ -1162,6 +1165,12 @@ func sideChoice(name string, side, x, y int, checked bool, accent int) []grid.Ch
 		tip = MzWafflePonderTip
 	case SideHydra:
 		tip = HydraTip
+	case SideWaffle:
+		tip = WaffleTip
+	case SideSparky:
+		tip = SparkyTip
+	case SideSparkyN:
+		tip = SparkyPlusTip
 	case SideMzMcts:
 		tip = MzMctsTip
 	case SideHiveMind:
