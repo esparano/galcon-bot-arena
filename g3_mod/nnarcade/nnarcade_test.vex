@@ -264,7 +264,7 @@ func testParseSeedAndFlows() {
 		if c.Type == grid.RadioButton && c.Value == "mzpure" {
 			foundMzPure = true
 		}
-		if c.Type == grid.RadioButton && c.Value == "mz1ply" {
+		if c.Type == grid.RadioButton && c.Value == "mzwaffleponder" {
 			foundMzRerank = true
 		}
 		if c.Type == grid.RadioButton && c.Value == "mz50ms" {
@@ -276,12 +276,12 @@ func testParseSeedAndFlows() {
 		if c.Type == grid.RadioButton && c.Value == "hydra" {
 			foundHydra = true
 		}
-		if c.Type == grid.RadioButton && (c.Value == "mzmcts50" || c.Value == "mzwaffle50ms" || c.Value == "mzwafflemcts50" || c.Value == "hydrabeam") {
+		if c.Type == grid.RadioButton && (c.Value == "mz1ply" || c.Value == "mzmcts50" || c.Value == "mzwaffle50ms" || c.Value == "mzwafflemcts50" || c.Value == "hydrabeam") {
 			panic("removed pure-VEX search seat should not appear in MenuGrid: " + c.Value)
 		}
 	}
 	if !foundPlayersSeed || !foundMzPure || !foundMzRerank || !foundMz50ms || !foundMzWafflePure || !foundHydra {
-		panic("MenuGrid(players) missing seed input or GZ 0.9 (Pure/1-Ply/MCTS14) / GZ 0.8W / Hydra radios")
+		panic("MenuGrid(players) missing seed input or GZ 0.9 (Pure/Ponder) / GZ 0.8W (Pure/Ponder) / Hydra radios")
 	}
 
 	R.Tab = TabMap
@@ -434,7 +434,6 @@ func testStandaloneVexBots() {
 	// Verify menu round-trip for all 5 extra standalone pure-VEX sides (3 GZ 0.9 + GZ 0.8W Pure + Hydra Pure)
 	allSides := []int{
 		SideMzPure,
-		SideMzRerank,
 		SideMz50ms,
 		SideMzWafflePure,
 		SideMzWafflePonder,
@@ -446,8 +445,8 @@ func testStandaloneVexBots() {
 		}
 	}
 	// Verify aliases & legacy keys
-	if sideOf("mzrerank", SideNet) != SideMzRerank || sideOf("mz1ply", SideNet) != SideMzRerank {
-		panic("GZ 0.9 1-ply keys should map to SideMzRerank")
+	if sideOf("mzrerank", SideNet) != SideMz50ms || sideOf("mz1ply", SideNet) != SideMz50ms {
+		panic("legacy GZ 0.9 1-ply keys should map to SideMz50ms")
 	}
 	if sideOf("mz50ms", SideNet) != SideMz50ms || sideOf("mzmcts14", SideNet) != SideMz50ms || sideOf("mzmcts50", SideNet) != SideMz50ms {
 		panic("GZ 0.9 MCTS14 keys should map to SideMz50ms")

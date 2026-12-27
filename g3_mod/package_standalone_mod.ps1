@@ -159,7 +159,7 @@ func testStandalonePackageMenuAndWaffle() {
 }
 
 func testStandalonePackageGalconZero() {
-	for _, side := range []int{SideMzPure, SideMzRerank, SideMz50ms, SideMzWafflePure, SideMzWafflePonder} {
+	for _, side := range []int{SideMzPure, SideMz50ms, SideMzWafflePure, SideMzWafflePonder} {
 		verifyStandaloneSide(side, 30, 0.05)
 	}
 }

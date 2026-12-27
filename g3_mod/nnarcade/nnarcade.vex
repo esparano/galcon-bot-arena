@@ -114,17 +114,17 @@ const (
 	EnableBridgeUI = true
 )
 
-const NetTip = "Waffle's neural net (cmb4): fast, strong all-around player that scales especially well to large maps."
-const MzText = "NEURAL NETS: WAFFLENN CMB4, GZ 0.9 (PURE / 1-PLY / PONDER), GZ 0.8W (PURE / PONDER), HYDRA 8.7D"
-const MzPureTip = "GalconZero 0.9 (pure self-play neural net): plays directly from its policy with no lookahead search."
-const MzRerankTip = "GalconZero 0.9 with 1-step lookahead: previews its top candidate moves one tick ahead before choosing."
-const Mz50msTip = "GalconZero 0.9 with live tree search: thinks ahead between moves using Galcon 3's fast simulator. Strongest GalconZero 0.9."
-const MzWafflePureTip = "GalconZero 0.8 (WaffleNN-bootstrapped neural net): plays directly from its policy with no lookahead search."
-const MzWafflePonderTip = "GalconZero 0.8 with live tree search: thinks ahead between moves using Galcon 3's fast simulator. Strongest GalconZero 0.8."
-const HydraTip = "AClaybrook's Hydra neural net (Gen 8.7d): strong tactical policy net (supports maps up to 32 planets)."
-const WaffleTip = "Classic Galcon 2 heuristic bot by Waffle (1 command per 0.25 s)."
-const SparkyTip = "Classic Galcon 2 heuristic bot by esparano (1 command per 0.25 s)."
-const SparkyPlusTip = "Native Galcon 2 Sparky by esparano: issues multiple sends and redirects every 0.2 s."
+const NetTip = "(20p Elo: 2256)\nWaffle's neural net (cmb4): float specialist that generalizes well to extreme map settings."
+const MzText = "NEURAL NETS: WAFFLENN CMB4, GZ 0.9 (PURE / PONDER), GZ 0.8W (PURE / PONDER), HYDRA 8.7D"
+const MzPureTip = "(20p Elo: 2248)\nGalconZero 0.9 (pure self-play neural net): plays directly from its policy with no lookahead search."
+const MzRerankTip = "(20p Elo: ~2300)\nGalconZero 0.9 with 1-step lookahead."
+const Mz50msTip = "(20p Elo: ~2450)\nGalconZero 0.9 with live tree search: thinks ahead between moves using Galcon 3's fast simulator."
+const MzWafflePureTip = "(20p Elo: 2278)\nGalconZero 0.8 (WaffleNN-bootstrapped neural net): plays directly from its policy with no lookahead search."
+const MzWafflePonderTip = "(20p Elo: ~2430)\nGalconZero 0.8 with live tree search: thinks ahead between moves using Galcon 3's fast simulator."
+const HydraTip = "(20p Elo: 2230)\nAClaybrook's Hydra neural net (Gen 8.7d): tactical policy net (supports maps up to 32 planets)."
+const WaffleTip = "(20p Elo: 1341)\nClassic Galcon 2 heuristic bot by Waffle (1 command per 0.25 s)."
+const SparkyTip = "(20p Elo: 1078)\nClassic Galcon 2 heuristic bot by esparano (1 command per 0.25 s)."
+const SparkyPlusTip = "(20p Elo: 1223)\nOriginal Galcon 2 Sparky by esparano: sends multiple commands and redirects every 0.2 s."
 const MzMctsTip = "GalconZero 0.9 running external Python/C++ search via g3_mod/start_bridge.ps1."
 const HiveMindTip = "HiveMind heuristic bot running via g3_mod/start_bridge.ps1."
 const ArenaTip = "Any galcon-bot-arena bot named in the ARENA BOT box via g3_mod/start_bridge.ps1."
@@ -230,7 +230,7 @@ func menuSides(blue bool) []int {
 		sides = append(sides, SideNoCounts)
 	}
 	sides = append(sides,
-		SideMzPure, SideMzRerank, SideMz50ms, SideMzWafflePure, SideMzWafflePonder,
+		SideMzPure, SideMz50ms, SideMzWafflePure, SideMzWafflePonder,
 		SideHydra,
 		SideWaffle, SideSparky, SideSparkyN,
 	)
@@ -378,9 +378,7 @@ func sideOf(key string, fallback int) int {
 		return SideNet
 	case "mzpure", "mzvex":
 		return SideMzPure
-	case "mz1ply", "mzrerank":
-		return SideMzRerank
-	case "mz50ms", "mzponder", "ponder", "mzmcts14", "mzmcts50":
+	case "mz1ply", "mzrerank", "mz50ms", "mzponder", "ponder", "mzmcts14", "mzmcts50":
 		return SideMz50ms
 	case "mzwafflepure":
 		return SideMzWafflePure
