@@ -87,6 +87,7 @@ const (
 	SideMzRerank       = 14 // GalconZero 0.9.0 1-Ply (native approxsim, K=4, opp=1, ~1 frame pure VEX standalone)
 	SideMz50ms         = 15 // GalconZero 0.9.0 Ponder (0 ms lag, native approxsim, anytime PUCT-Gumbel MCTS @ 11 ms/frame)
 	SideMzWafflePure   = 18 // GalconZero 0.8.0-waffle Pure (0-sim raw policy, 1-frame pure VEX standalone)
+	SideMzWafflePonder = 19 // GalconZero 0.8.0-waffle Ponder (0 ms lag, native approxsim, anytime PUCT-Gumbel MCTS @ 11 ms/frame)
 	SideHydra          = 16 // AClaybrook Gen 8.7d Soup3 Pure / Hydra (pure VEX standalone, <=32 planets)
 	SideMzMcts         = 8  // GalconZero (MCTS via external bridge)
 	SideHiveMind       = 11 // galcon-bot-arena HiveMind (via bridge)
@@ -114,11 +115,12 @@ const (
 )
 
 const NetTip = "WaffleNN cmb4 (v0.0.57, TF=73/GF=33, D=96, 2L, 322K): standalone pure-VEX neural net (~2256 Elo on 20p, ~2574 on 26p, #1 on 48p at 2927 Elo)."
-const MzText = "PURE VEX (NO BRIDGE): WAFFLENN CMB4, GZ 0.9 (PURE / 1-PLY / PONDER), GZ 0.8W PURE, HYDRA 8.7D"
+const MzText = "PURE VEX (NO BRIDGE): WAFFLENN CMB4, GZ 0.9 (PURE / 1-PLY / PONDER), GZ 0.8W (PURE / PONDER), HYDRA 8.7D"
 const MzPureTip = "GalconZero 0.9.0 Pure (0-sim raw policy): pure self-play v6 Entity Transformer + MCTS200 distillation (1-frame ~2-4 ms/move)."
 const MzRerankTip = "GalconZero 0.9.0 1-Ply (native approxsim, K=4, opp=1): ellipse/velocity 1-tick search (~7-11 ms on 20p; +116 Elo over Pure, matches exact multi-ship Oracle)."
 const Mz50msTip = "GalconZero 0.9.0 Ponder (0 ms lag, native approxsim, K=4, 11 ms frame deadline): speculatively searches the predicted next 0.25s tick across idle frames (~20-32 sims, 0 frame drops) and restarts live on opponent moves."
 const MzWafflePureTip = "GalconZero 0.8.0-waffle Pure (0-sim raw policy): WaffleNN-bootstrapped v6 Entity Transformer + MCTS200 distillation (1-frame ~2-4 ms/move)."
+const MzWafflePonderTip = "GalconZero 0.8.0-waffle Ponder (0 ms lag, native approxsim, K=4, 11 ms frame deadline): WaffleNN-bootstrapped Entity Transformer + speculative anytime MCTS (~20-32 sims, 0 frame drops)."
 const HydraTip = "AClaybrook Gen 8.7d Soup3 Pure / Hydra (7ceeeb0, 6L/128d 1.38M): standalone pure-VEX Relational Transformer (~4-8 ms on 20p, multi-frame staged <=12 ms/frame; ~2230 Elo on 20p, <=32 planets)."
 const MzMctsTip = "GalconZero 0.9.0 via Bridge: external Python/C++ MCTS (requires g3_mod/start_bridge.ps1)."
 const HiveMindTip = "galcon-bot-arena HiveMind heuristic bot (requires g3_mod/start_bridge.ps1)."
@@ -135,7 +137,7 @@ func isMz090Side(side int) bool {
 }
 
 func isMz080wSide(side int) bool {
-	return side == SideMzWafflePure
+	return side == SideMzWafflePure || side == SideMzWafflePonder
 }
 
 func isMzVexSide(side int) bool {
@@ -153,7 +155,7 @@ func mzModeForSide(side int) int {
 	if side == SideMzRerank {
 		return mznet.ModeRerank
 	}
-	if side == SideMz50ms {
+	if side == SideMz50ms || side == SideMzWafflePonder {
 		return mznet.ModeMcts50ms
 	}
 	return mznet.ModePure
@@ -168,9 +170,9 @@ func mzCanPonder(red bool) bool {
 		return false
 	}
 	if red {
-		return R.Red == SideMz50ms && mznet.ReadyModel(mzModelForSide(R.Red))
+		return (R.Red == SideMz50ms || R.Red == SideMzWafflePonder) && mznet.ReadyModel(mzModelForSide(R.Red))
 	}
-	return (R.Watch && R.TakeOver == 0) && R.Blue == SideMz50ms && mznet.ReadyModel(mzModelForSide(R.Blue))
+	return (R.Watch && R.TakeOver == 0) && (R.Blue == SideMz50ms || R.Blue == SideMzWafflePonder) && mznet.ReadyModel(mzModelForSide(R.Blue))
 }
 
 func isHydraSide(side int) bool {
@@ -225,7 +227,7 @@ func menuSides(blue bool) []int {
 		sides = append(sides, SideNoCounts)
 	}
 	sides = append(sides,
-		SideMzPure, SideMzRerank, SideMz50ms, SideMzWafflePure,
+		SideMzPure, SideMzRerank, SideMz50ms, SideMzWafflePure, SideMzWafflePonder,
 		SideHydra,
 		SideWaffle, SideSparky, SideSparkyN,
 	)
@@ -258,6 +260,8 @@ func SideName(side int) string {
 		return "gz 0.9 ponder"
 	case SideMzWafflePure:
 		return "gz 0.8w pure"
+	case SideMzWafflePonder:
+		return "gz 0.8w ponder"
 	case SideHydra:
 		return "hydra 8.7d pure"
 	case SideMzMcts:
@@ -296,6 +300,8 @@ func SideLabel(side int) string {
 		return "GZ 0.9 PONDER"
 	case SideMzWafflePure:
 		return "GZ 0.8W PURE"
+	case SideMzWafflePonder:
+		return "GZ 0.8W PONDER"
 	case SideHydra:
 		return "HYDRA 8.7D PURE"
 	case SideMzMcts:
@@ -331,6 +337,8 @@ func SideKey(side int) string {
 		return "mz50ms"
 	case SideMzWafflePure:
 		return "mzwafflepure"
+	case SideMzWafflePonder:
+		return "mzwaffleponder"
 	case SideHydra:
 		return "hydra"
 	case SideMzMcts:
@@ -371,8 +379,10 @@ func sideOf(key string, fallback int) int {
 		return SideMzRerank
 	case "mz50ms", "mzponder", "ponder", "mzmcts14", "mzmcts50":
 		return SideMz50ms
-	case "mzwafflepure", "mzwaffle50ms", "mzwafflemcts50":
+	case "mzwafflepure":
 		return SideMzWafflePure
+	case "mzwaffleponder", "mzwaffle50ms", "mzwafflemcts50":
+		return SideMzWafflePonder
 	case "hydra", "hydrabeam", "soup4":
 		return SideHydra
 	case "mzmcts":
@@ -1148,6 +1158,8 @@ func sideChoice(name string, side, x, y int, checked bool, accent int) []grid.Ch
 		tip = Mz50msTip
 	case SideMzWafflePure:
 		tip = MzWafflePureTip
+	case SideMzWafflePonder:
+		tip = MzWafflePonderTip
 	case SideHydra:
 		tip = HydraTip
 	case SideMzMcts:

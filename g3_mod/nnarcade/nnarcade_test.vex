@@ -437,6 +437,7 @@ func testStandaloneVexBots() {
 		SideMzRerank,
 		SideMz50ms,
 		SideMzWafflePure,
+		SideMzWafflePonder,
 		SideHydra,
 	}
 	for _, s := range allSides {
@@ -451,8 +452,8 @@ func testStandaloneVexBots() {
 	if sideOf("mz50ms", SideNet) != SideMz50ms || sideOf("mzmcts14", SideNet) != SideMz50ms || sideOf("mzmcts50", SideNet) != SideMz50ms {
 		panic("GZ 0.9 MCTS14 keys should map to SideMz50ms")
 	}
-	if sideOf("mzwaffle50ms", SideNet) != SideMzWafflePure || sideOf("mzwafflemcts50", SideNet) != SideMzWafflePure {
-		panic("legacy GZ 0.8W MCTS keys should fall back to SideMzWafflePure")
+	if sideOf("mzwaffleponder", SideNet) != SideMzWafflePonder || sideOf("mzwaffle50ms", SideNet) != SideMzWafflePonder || sideOf("mzwafflemcts50", SideNet) != SideMzWafflePonder {
+		panic("GZ 0.8W Ponder/MCTS keys should map to SideMzWafflePonder")
 	}
 	if sideOf("hydrabeam", SideNet) != SideHydra {
 		panic("legacy hydrabeam key should fall back to SideHydra")
@@ -546,6 +547,7 @@ func testGz090VsGz080wLive() {
 	// Shadow 1-Ply and Shadow MCTS14 live Watch mode vs WaffleNN CE1B (verifies 16 MB heap & staged frames!)
 	runWatchPairing(SideMzRerank, SideNet)
 	runWatchPairing(SideMz50ms, SideNet)
+	runWatchPairing(SideMzWafflePonder, SideNet)
 	// Switch back to You vs Neural Net after GZ vs GZ to verify nn reloads cleanly
 	initTestRoom()
 	R.Blue = SideYou
