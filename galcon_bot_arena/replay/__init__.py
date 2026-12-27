@@ -1,5 +1,15 @@
 """Shared 20 Hz HTML5 replay recorder, procedural sprite loader, and viewer generator."""
 
+from .g3_replay import (
+    G3_REPLAY_FPS,
+    G3_REPLAY_VERSION,
+    G3Replay,
+    export_nnarcade_sqlite_to_g3_replay_gz,
+    load_g3_replay_gz,
+    record_sim_match_g3_replay_gz,
+    render_g3_replay_gz_to_20hz,
+    write_g3_replay_gz,
+)
 from .replay_viewer import (
     BUNDLED_ASSETS_DIR,
     BUNDLED_SHIP_SKINS,
@@ -24,16 +34,24 @@ __all__ = [
     "BUNDLED_SHIP_SKINS",
     "DEFAULT_G2_DATA_DIRS",
     "G2_SHIP_SKINS",
+    "G3_REPLAY_FPS",
+    "G3_REPLAY_VERSION",
+    "G3Replay",
     "TEMPLATE_PATH",
     "_alpha_key_g2_color_fx",
     "_find_landed_units",
     "_tint_g2_sprite",
     "build_compact_snapshot",
     "collect_substep_hits",
+    "export_nnarcade_sqlite_to_g3_replay_gz",
     "find_g2_data_dir",
     "load_g2_sprites",
+    "load_g3_replay_gz",
     "record_g3_match_20hz",
     "record_sim_match_20hz",
+    "record_sim_match_g3_replay_gz",
+    "render_g3_replay_gz_to_20hz",
     "render_replay_html",
     "snapshot_pre_substep_fleets",
+    "write_g3_replay_gz",
 ]
