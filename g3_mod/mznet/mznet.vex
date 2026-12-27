@@ -7,19 +7,33 @@ package mznet
 // and zero-allocation scratch buffers so moves run smoothly in real time.
 
 const (
-	Model090  = 0 // Primary model (mzw.vex: GalconZero 0.9.0)
-	Model080W = 1 // Secondary model (mzw_080w.vex: GalconZero 0.8.0-waffle)
+	Model090  = 0 // Primary model (mzw.vex: GalconZero 0.9.0, 4L80)
+	Model080W = 1 // Secondary model (mzw_080w.vex: GalconZero 0.8.0-waffle, 4L80)
+	Model0100 = 2 // Tertiary model (mzw_0100.vex: GalconZero 0.10.0, 6L96 cat21)
 )
 
-// Active model pointers bound by UseModel(slot) (zero-copy slice header switches)
+// Active model pointers & architecture dims bound by UseModel(slot) (zero-copy switches)
 var WLIN [][]float  // per-linear unpacked weights (empty for QKV & edge-bias layers stored in WQKV/WPPBIAS/WFPBIAS)
-var WQKV []float    // per-layer, per-attn (0=f2p, 1=p2p, 2=p2f), per-part (0=q,1=k,2=v), per-head [D][dh]
-var WPPBIAS []float // fused p2p edge bias weights [EH][LAYERS*HEADS]
-var WFPBIAS []float // fused p2f + f2p edge bias weights [EH][2*LAYERS*HEADS]
+var WQKV []float    // per-layer, per-attn (0=f2p, 1=p2p, 2=p2f), per-part (0=q,1=k,2=v), per-head [aD][dh]
+var WPPBIAS []float // fused p2p edge bias weights [aEH][aLAYERS*aHEADS]
+var WFPBIAS []float // fused p2f + f2p edge bias weights [aEH][2*aLAYERS*aHEADS]
 var curWB []float
 var curWLN []float
 var curWSLOPE []float
+var curWGrpOff []int
 var curFleetBias float
+var aD = D
+var aHEADS = HEADS
+var aLAYERS = LAYERS
+var aFFN = FFN
+var aEH = EH
+var aMSH = MSH
+var aPCTH = PCTH
+var aVALH = VALH
+var aVAL_LIN = VAL_LIN
+var aVAL_LN = VAL_LN
+var aWLT = WLT
+var aLNT = LNT
 var activeModel = -1
 
 // Per-model unpacked weight storage (loaded strictly on demand, unloaded when unseated)
@@ -27,6 +41,8 @@ var wlin0 [][]float
 var wqkv0 []float
 var wpp0 []float
 var wfp0 []float
+var wgrpOff0 []int
+var lowMem0 bool
 var ready0, initStarted0 bool
 var initLin0, initLinGrp0, initGlobalGrp0 int
 
@@ -34,8 +50,27 @@ var wlin1 [][]float
 var wqkv1 []float
 var wpp1 []float
 var wfp1 []float
+var wgrpOff1 []int
+var lowMem1 bool
 var ready1, initStarted1 bool
 var initLin1, initLinGrp1, initGlobalGrp1 int
+
+const FULL_KEEP_0100 = 6
+const LOWMEM_KEEP_0100 = 0
+const LOWMEM_QKV_0100 = 2
+const LOWMEM_QKV_4L = 1
+
+var wlin2 [][]float
+var wqkv2 []float
+var wpp2 []float
+var wfp2 []float
+var wgrpOff2 []int
+var lowMem2 bool
+var ready2, initStarted2 bool
+var initLin2, initLinGrp2, initGlobalGrp2 int
+
+var SCR_LIN_W []float
+var SCR_QKV []float
 
 var ONES []float
 var POW2 []float
@@ -61,6 +96,8 @@ func wscCharSlot(slot, pos int) int {
 	c := 0
 	if slot == Model080W {
 		c = int(WSC_P_080W[pos])
+	} else if slot == Model0100 {
+		c = int(WSC_P_0100[pos])
 	} else {
 		c = int(WSC_P[pos])
 	}
@@ -88,12 +125,18 @@ func HasModel(slot int) bool {
 	if slot == Model080W {
 		return HAS_080W
 	}
+	if slot == Model0100 {
+		return HAS_0100
+	}
 	return false
 }
 
 func ModelLabel(slot int) string {
 	if slot == Model080W && HAS_080W {
 		return MODEL_LABEL_080W
+	}
+	if slot == Model0100 && HAS_0100 {
+		return MODEL_LABEL_0100
 	}
 	return MODEL_LABEL
 }
@@ -102,14 +145,76 @@ func ReadyModel(slot int) bool {
 	if slot == Model080W {
 		return ready1
 	}
+	if slot == Model0100 {
+		return ready2
+	}
 	return ready0
 }
 
 func Ready() bool { return ready0 }
 
+func LowMemModel(slot int) bool {
+	if slot == Model0100 {
+		return lowMem2
+	}
+	if slot == Model080W {
+		return lowMem1
+	}
+	return lowMem0
+}
+
+func SetLowMemModel(slot int, v bool) {
+	if slot == Model0100 {
+		if lowMem2 != v {
+			UnloadModel(Model0100)
+			lowMem2 = v
+		}
+		return
+	}
+	if slot == Model080W {
+		if lowMem1 != v {
+			UnloadModel(Model080W)
+			lowMem1 = v
+		}
+		return
+	}
+	if lowMem0 != v {
+		UnloadModel(Model090)
+		lowMem0 = v
+	}
+}
+
 func ActiveModel() int { return activeModel }
 
 func UseModel(slot int) bool {
+	if slot == Model0100 {
+		if !ready2 {
+			return false
+		}
+		WLIN = wlin2
+		WQKV = wqkv2
+		WPPBIAS = wpp2
+		WFPBIAS = wfp2
+		curWB = WB_0100
+		curWLN = WLN_0100
+		curWSLOPE = WSLOPE_0100
+		curWGrpOff = wgrpOff2
+		curFleetBias = MS_FLEET_BIAS_0100
+		aD = D_0100
+		aHEADS = HEADS_0100
+		aLAYERS = LAYERS_0100
+		aFFN = FFN_0100
+		aEH = EH_0100
+		aMSH = MSH_0100
+		aPCTH = PCTH_0100
+		aVALH = VALH_0100
+		aVAL_LIN = VAL_LIN_0100
+		aVAL_LN = VAL_LN_0100
+		aWLT = WLT_0100
+		aLNT = LNT_0100
+		activeModel = Model0100
+		return true
+	}
 	if slot == Model080W {
 		if !ready1 {
 			return false
@@ -121,7 +226,20 @@ func UseModel(slot int) bool {
 		curWB = WB_080W
 		curWLN = WLN_080W
 		curWSLOPE = WSLOPE_080W
+		curWGrpOff = wgrpOff1
 		curFleetBias = MS_FLEET_BIAS_080W
+		aD = D
+		aHEADS = HEADS
+		aLAYERS = LAYERS
+		aFFN = FFN
+		aEH = EH
+		aMSH = MSH
+		aPCTH = PCTH
+		aVALH = VALH
+		aVAL_LIN = VAL_LIN
+		aVAL_LN = VAL_LN
+		aWLT = WLT
+		aLNT = LNT
 		activeModel = Model080W
 		return true
 	}
@@ -135,21 +253,36 @@ func UseModel(slot int) bool {
 	curWB = WB
 	curWLN = WLN
 	curWSLOPE = WSLOPE
+	curWGrpOff = wgrpOff0
 	curFleetBias = MS_FLEET_BIAS
+	aD = D
+	aHEADS = HEADS
+	aLAYERS = LAYERS
+	aFFN = FFN
+	aEH = EH
+	aMSH = MSH
+	aPCTH = PCTH
+	aVALH = VALH
+	aVAL_LIN = VAL_LIN
+	aVAL_LN = VAL_LN
+	aWLT = WLT
+	aLNT = LNT
 	activeModel = Model090
 	return true
 }
 
-func nLinear() int { return len(WLT) / 4 }
-func nIn(k int) int { return int(WLT[k*4]) }
-func nOut(k int) int { return int(WLT[k*4+1]) }
-func wOff(k int) int { return int(WLT[k*4+2]) }
-func bOff(k int) int { return int(WLT[k*4+3]) }
+func nLinear() int { return len(aWLT) / 4 }
+func nIn(k int) int { return int(aWLT[k*4]) }
+func nOut(k int) int { return int(aWLT[k*4+1]) }
+func wOff(k int) int { return int(aWLT[k*4+2]) }
+func bOff(k int) int { return int(aWLT[k*4+3]) }
 
 func wpCharSlot(slot, pos int) int {
 	c := 0
 	if slot == Model080W {
 		c = int(WP_080W[pos])
+	} else if slot == Model0100 {
+		c = int(WP_0100[pos])
 	} else {
 		c = int(WP[pos])
 	}
@@ -188,11 +321,21 @@ func UnloadModel(slot int) {
 		WFPBIAS = []float{}
 		activeModel = -1
 	}
-	if slot == Model080W {
+	if slot == Model0100 {
+		wlin2 = [][]float{}
+		wqkv2 = []float{}
+		wpp2 = []float{}
+		wfp2 = []float{}
+		wgrpOff2 = []int{}
+		ready2 = false
+		initStarted2 = false
+		initLin2, initLinGrp2, initGlobalGrp2 = 0, 0, 0
+	} else if slot == Model080W {
 		wlin1 = [][]float{}
 		wqkv1 = []float{}
 		wpp1 = []float{}
 		wfp1 = []float{}
+		wgrpOff1 = []int{}
 		ready1 = false
 		initStarted1 = false
 		initLin1, initLinGrp1, initGlobalGrp1 = 0, 0, 0
@@ -201,6 +344,7 @@ func UnloadModel(slot int) {
 		wqkv0 = []float{}
 		wpp0 = []float{}
 		wfp0 = []float{}
+		wgrpOff0 = []int{}
 		ready0 = false
 		initStarted0 = false
 		initLin0, initLinGrp0, initGlobalGrp0 = 0, 0, 0
@@ -213,10 +357,14 @@ func Unload() {
 	Cancel()
 	UnloadModel(Model090)
 	UnloadModel(Model080W)
+	UnloadModel(Model0100)
 	WLIN = [][]float{}
 	WQKV = []float{}
 	WPPBIAS = []float{}
 	WFPBIAS = []float{}
+	curWGrpOff = []int{}
+	SCR_LIN_W = []float{}
+	SCR_QKV = []float{}
 	ONES = []float{}
 	HP = []float{}
 	HF = []float{}
@@ -330,6 +478,9 @@ func InitModel(slot, budget int) bool {
 	if !HasModel(slot) {
 		return false
 	}
+	if slot == Model0100 && ready2 {
+		return true
+	}
 	if slot == Model080W && ready1 {
 		return true
 	}
@@ -337,19 +488,46 @@ func InitModel(slot, budget int) bool {
 		return true
 	}
 	ensurePow2()
-	nLayers := nLinear()
-	dh := int(D / HEADS)
-	lh := LAYERS * HEADS
+	sD, sHEADS, sLAYERS, sEH := D, HEADS, LAYERS, EH
+	sWLT := WLT
+	if slot == Model0100 {
+		sD, sHEADS, sLAYERS, sEH = D_0100, HEADS_0100, LAYERS_0100, EH_0100
+		sWLT = WLT_0100
+	}
+	nLayers := len(sWLT) / 4
+	dh := int(sD / sHEADS)
+	lh := sLAYERS * sHEADS
 
 	var tWLIN [][]float
 	var tWQKV, tWPP, tWFP []float
 	var iLin, iLinGrp, iGlobalGrp int
-	if slot == Model080W {
+	if slot == Model0100 {
+		if !initStarted2 {
+			qkvLayers := sLAYERS
+			if lowMem2 && LOWMEM_QKV_0100 < qkvLayers {
+				qkvLayers = LOWMEM_QKV_0100
+			}
+			wqkv2 = make([]float, qkvLayers*3*3*sHEADS*sD*dh)
+			wpp2 = make([]float, sEH*lh)
+			wfp2 = make([]float, sEH*2*lh)
+			wlin2 = make([][]float, nLayers)
+			wgrpOff2 = make([]int, nLayers)
+			initStarted2 = true
+			initLin2, initLinGrp2, initGlobalGrp2 = 0, 0, 0
+		}
+		tWLIN, tWQKV, tWPP, tWFP = wlin2, wqkv2, wpp2, wfp2
+		iLin, iLinGrp, iGlobalGrp = initLin2, initLinGrp2, initGlobalGrp2
+	} else if slot == Model080W {
 		if !initStarted1 {
-			wqkv1 = make([]float, LAYERS*3*3*HEADS*D*dh)
-			wpp1 = make([]float, EH*lh)
-			wfp1 = make([]float, EH*2*lh)
+			qkvLayers := sLAYERS
+			if lowMem1 && LOWMEM_QKV_4L < qkvLayers {
+				qkvLayers = LOWMEM_QKV_4L
+			}
+			wqkv1 = make([]float, qkvLayers*3*3*sHEADS*sD*dh)
+			wpp1 = make([]float, sEH*lh)
+			wfp1 = make([]float, sEH*2*lh)
 			wlin1 = make([][]float, nLayers)
+			wgrpOff1 = make([]int, nLayers)
 			initStarted1 = true
 			initLin1, initLinGrp1, initGlobalGrp1 = 0, 0, 0
 		}
@@ -357,10 +535,15 @@ func InitModel(slot, budget int) bool {
 		iLin, iLinGrp, iGlobalGrp = initLin1, initLinGrp1, initGlobalGrp1
 	} else {
 		if !initStarted0 {
-			wqkv0 = make([]float, LAYERS*3*3*HEADS*D*dh)
-			wpp0 = make([]float, EH*lh)
-			wfp0 = make([]float, EH*2*lh)
+			qkvLayers := sLAYERS
+			if lowMem0 && LOWMEM_QKV_4L < qkvLayers {
+				qkvLayers = LOWMEM_QKV_4L
+			}
+			wqkv0 = make([]float, qkvLayers*3*3*sHEADS*sD*dh)
+			wpp0 = make([]float, sEH*lh)
+			wfp0 = make([]float, sEH*2*lh)
 			wlin0 = make([][]float, nLayers)
+			wgrpOff0 = make([]int, nLayers)
 			initStarted0 = true
 			initLin0, initLinGrp0, initGlobalGrp0 = 0, 0, 0
 		}
@@ -371,15 +554,15 @@ func InitModel(slot, budget int) bool {
 	done := 0
 	for iLin < nLayers && done < budget {
 		k := iLin
-		ni, no := nIn(k), nOut(k)
+		ni, no := int(sWLT[k*4]), int(sWLT[k*4+1])
 		cnt := ni * no
-		wo := wOff(k)
+		wo := int(sWLT[k*4+2])
 		ng := (cnt + GSIZE - 1) / GSIZE
 
 		// Classify whether linear k packs directly into WQKV, WPPBIAS, WFPBIAS, or WLIN[k]
 		kind := 0 // 0=WLIN[k], 1=WQKV, 2=WPPBIAS, 3=WFPBIAS(p2f), 4=WFPBIAS(f2p)
 		lIdx, attnKind, partBase := 0, 0, 0
-		if k >= 6 && k < 6+LAYERS*15 {
+		if k >= 6 && k < 6+sLAYERS*15 {
 			lIdx = int((k - 6) / 15)
 			sub := (k - 6) % 15
 			if sub == 0 {
@@ -400,6 +583,36 @@ func InitModel(slot, budget int) bool {
 				kind = 3
 			}
 		}
+		if iLinGrp == 0 {
+			if slot == Model0100 {
+				wgrpOff2[k] = iGlobalGrp
+			} else if slot == Model080W {
+				wgrpOff1[k] = iGlobalGrp
+			} else {
+				wgrpOff0[k] = iGlobalGrp
+			}
+		}
+		keepLin := sLAYERS
+		keepQkv := sLAYERS
+		if slot == Model0100 {
+			keepLin = FULL_KEEP_0100
+			if lowMem2 {
+				keepLin = LOWMEM_KEEP_0100
+				keepQkv = LOWMEM_QKV_0100
+			}
+		} else if slot == Model080W && lowMem1 {
+			keepLin = 0
+			keepQkv = LOWMEM_QKV_4L
+		} else if slot == Model090 && lowMem0 {
+			keepLin = 0
+			keepQkv = LOWMEM_QKV_4L
+		}
+		if (kind == 0 && k >= 6+keepLin*15 && k < 6+sLAYERS*15) || (kind == 1 && lIdx >= keepQkv) {
+			iGlobalGrp += ng
+			iLin++
+			iLinGrp = 0
+			continue
+		}
 		if kind == 0 && len(tWLIN[k]) == 0 {
 			tWLIN[k] = make([]float, cnt)
 		}
@@ -419,23 +632,23 @@ func InitModel(slot, budget int) bool {
 				} else if kind == 1 {
 					i := int(off / no)
 					col := off % no
-					p := int(col / D)
-					inP := col % D
+					p := int(col / sD)
+					inP := col % sD
 					hd := int(inP / dh)
 					j := inP % dh
-					tWQKV[qkvOff(lIdx, attnKind, partBase+p, hd)+i*dh+j] = val
+					tWQKV[qkvOffSlot(sD, sHEADS, lIdx, attnKind, partBase+p, hd)+i*dh+j] = val
 				} else if kind == 2 {
-					r := int(off / HEADS)
-					c := off % HEADS
-					tWPP[r*lh+lIdx*HEADS+c] = val
+					r := int(off / sHEADS)
+					c := off % sHEADS
+					tWPP[r*lh+lIdx*sHEADS+c] = val
 				} else if kind == 3 {
-					r := int(off / HEADS)
-					c := off % HEADS
-					tWFP[r*2*lh+lIdx*HEADS+c] = val
+					r := int(off / sHEADS)
+					c := off % sHEADS
+					tWFP[r*2*lh+lIdx*sHEADS+c] = val
 				} else {
-					r := int(off / HEADS)
-					c := off % HEADS
-					tWFP[r*2*lh+(LAYERS+lIdx)*HEADS+c] = val
+					r := int(off / sHEADS)
+					c := off % sHEADS
+					tWFP[r*2*lh+(sLAYERS+lIdx)*sHEADS+c] = val
 				}
 			}
 			iLinGrp++
@@ -449,6 +662,16 @@ func InitModel(slot, budget int) bool {
 	}
 
 	isReady := iLin >= nLayers
+	if slot == Model0100 {
+		initLin2, initLinGrp2, initGlobalGrp2 = iLin, iLinGrp, iGlobalGrp
+		if isReady {
+			ready2 = true
+			if activeModel < 0 {
+				UseModel(Model0100)
+			}
+		}
+		return ready2
+	}
 	if slot == Model080W {
 		initLin1, initLinGrp1, initGlobalGrp1 = iLin, iLinGrp, iGlobalGrp
 		if isReady {
@@ -469,9 +692,13 @@ func InitModel(slot, budget int) bool {
 	return ready0
 }
 
+func qkvOffSlot(d, heads, l, attnKind, part, hd int) int {
+	dh := int(d / heads)
+	return (((l*3+attnKind)*3+part)*heads + hd) * d * dh
+}
+
 func qkvOff(l, attnKind, part, hd int) int {
-	dh := int(D / HEADS)
-	return (((l*3+attnKind)*3+part)*HEADS + hd) * D * dh
+	return qkvOffSlot(aD, aHEADS, l, attnKind, part, hd)
 }
 
 // ---------------------------------------------------------------- primitives
@@ -490,19 +717,129 @@ func ones(n int) {
 	}
 }
 
+func linWeight(k int) []float {
+	if len(WLIN[k]) > 0 {
+		return WLIN[k]
+	}
+	ni, no := nIn(k), nOut(k)
+	cnt := ni * no
+	wo := wOff(k)
+	gBase := curWGrpOff[k]
+	ng := (cnt + GSIZE - 1) / GSIZE
+	SCR_LIN_W = grow(SCR_LIN_W, cnt)
+	out := SCR_LIN_W[0:cnt]
+	wp := WP
+	wsc := WSC_P
+	if activeModel == Model0100 {
+		wp = WP_0100
+		wsc = WSC_P_0100
+	} else if activeModel == Model080W {
+		wp = WP_080W
+		wsc = WSC_P_080W
+	}
+	t := int(wo / 3)
+	r := wo - t*3
+	p := t * 4
+	loaded := false
+	b0, b1, b2 := 0, 0, 0
+	for g := 0; g < ng; g++ {
+		gi := gBase + g
+		gq := int(gi / 2)
+		gp := gq * 5
+		s0 := int(wsc[gp])
+		if s0 > 92 {
+			s0--
+		}
+		s0 -= 35
+		s1 := int(wsc[gp+1])
+		if s1 > 92 {
+			s1--
+		}
+		s1 -= 35
+		s2 := int(wsc[gp+2])
+		if s2 > 92 {
+			s2--
+		}
+		s2 -= 35
+		s3 := int(wsc[gp+3])
+		if s3 > 92 {
+			s3--
+		}
+		s3 -= 35
+		s4 := int(wsc[gp+4])
+		if s4 > 92 {
+			s4--
+		}
+		s4 -= 35
+		sv := (((s0*85+s1)*85+s2)*85+s3)*85 + s4
+		u16 := sv & 65535
+		if (gi & 1) != 0 {
+			u16 = (sv >> 16) & 65535
+		}
+		sc := float(u16&1023) * POW2[(u16>>10)&63]
+		off0 := g * GSIZE
+		rem := cnt - off0
+		if rem > GSIZE {
+			rem = GSIZE
+		}
+		for e := 0; e < rem; e++ {
+			if !loaded {
+				c0 := int(wp[p])
+				if c0 > 92 {
+					c0--
+				}
+				c0 -= 35
+				c1 := int(wp[p+1])
+				if c1 > 92 {
+					c1--
+				}
+				c1 -= 35
+				c2 := int(wp[p+2])
+				if c2 > 92 {
+					c2--
+				}
+				c2 -= 35
+				c3 := int(wp[p+3])
+				if c3 > 92 {
+					c3--
+				}
+				c3 -= 35
+				b0 = c0 | ((c1 & 3) << 6)
+				b1 = (c1 >> 2) | ((c2 & 15) << 4)
+				b2 = (c2 >> 4) | (c3 << 2)
+				loaded = true
+			}
+			bv := b0
+			if r == 1 {
+				bv = b1
+			} else if r == 2 {
+				bv = b2
+			}
+			out[off0+e] = float(bv-128) * sc
+			r++
+			if r == 3 {
+				r = 0
+				p += 4
+				loaded = false
+			}
+		}
+	}
+	return out
+}
+
 func linear(k int, y, x []float, n int) {
 	ni, no := nIn(k), nOut(k)
-	copy(y, matmul(x, WLIN[k], n, ni, no)+matmul(ONES[0:n], curWB[bOff(k):bOff(k)+no], n, 1, no))
+	copy(y, matmul(x, linWeight(k), n, ni, no)+matmul(ONES[0:n], curWB[bOff(k):bOff(k)+no], n, 1, no))
 }
 
 func linearNoBias(k int, y, x []float, n int) {
 	ni, no := nIn(k), nOut(k)
-	copy(y, matmul(x, WLIN[k], n, ni, no))
+	copy(y, matmul(x, linWeight(k), n, ni, no))
 }
 
 func layernormInto(lnIdx int, y, x []float, rows int) {
-	dim := int(LNT[lnIdx*2])
-	off := int(LNT[lnIdx*2+1])
+	dim := int(aLNT[lnIdx*2])
+	off := int(aLNT[lnIdx*2+1])
 	copy(y, layernorm(x, curWLN[off:off+dim], curWLN[off+dim:off+2*dim], rows, dim, 0.00001))
 }
 
@@ -747,9 +1084,12 @@ var fP, fFown, fFene int
 var fPx, fPy, fPr, fPMine, fPShips, fPFeat []float
 var fFx, fFy, fFvx, fFvy, fFtgt, fFFeat []float
 
-func Stages() int { return LAYERS + 2 }
+func Stages() int { return aLAYERS + 2 }
 
 func StageCost(k int) int {
+	if LowMemModel(activeModel) && k >= 1 && k <= aLAYERS {
+		return 85
+	}
 	T := fP + fFown + fFene
 	return 3 + T*T/300 + 0*k
 }
@@ -799,7 +1139,7 @@ func BeginValue(
 func Step() bool {
 	if fStage == 0 {
 		fwdPrep()
-	} else if fStage <= LAYERS {
+	} else if fStage <= aLAYERS {
 		fwdLayer(fStage - 1)
 	} else {
 		if fMode == 2 {
@@ -831,19 +1171,19 @@ func fwdPrep() {
 	}
 	ones(max(P*P, max(F*P, maxT)))
 
-	HP = grow(HP, P*D)
-	HPN = grow(HPN, P*D)
-	ATT = grow(ATT, maxT*D)
-	MLP = grow(MLP, maxT*FFN)
-	dh := int(D / HEADS)
+	HP = grow(HP, P*aD)
+	HPN = grow(HPN, P*aD)
+	ATT = grow(ATT, maxT*aD)
+	MLP = grow(MLP, maxT*aFFN)
+	dh := int(aD / aHEADS)
 	QBUF = grow(QBUF, maxT*dh)
 	KBUF = grow(KBUF, maxT*dh)
 	VBUF = grow(VBUF, maxT*dh)
 	SBUF = grow(SBUF, max(P*P, P*max(1, F)))
 
 	// Planet embeddings: planet_in = Linear(PF->D) -> LN -> GELU -> Linear(D->D)
-	hpn := HPN[0 : P*D]
-	hp := HP[0 : P*D]
+	hpn := HPN[0 : P*aD]
+	hp := HP[0 : P*aD]
 	linear(0, hpn, fPFeat[0:P*PF], P)
 	layernormInto(0, hpn, hpn, P)
 	gelu(hpn)
@@ -852,7 +1192,7 @@ func fwdPrep() {
 	// Pairwise planet-planet edge features e_pp (P x P x PP_EDGE) & biases BPP:
 	// purely static functions of (P, px, py, pr) and activeModel weights — cached across moves & MCTS passes.
 	totP := P * P
-	lh := LAYERS * HEADS
+	lh := aLAYERS * aHEADS
 	geomHit := ppGeomCacheValid(P, fPx, fPy, fPr) && len(DPP) >= totP && len(EPP) >= totP*PP_EDGE && PP_CACHE_INV_DIAM > 0.0
 	if !geomHit {
 		EPP = grow(EPP, totP*PP_EDGE)
@@ -912,7 +1252,7 @@ func fwdPrep() {
 		// Chunk edge MLP + bias projection in <=64-row tiles (<=4096 floats per vector op)
 		// so VEX's internal vector scratch pool stays in the tiny 16 KB bucket (never 3.3/6.5 MB).
 		const edgeChunk = 64
-		EPPH = grow(EPPH, edgeChunk*EH)
+		EPPH = grow(EPPH, edgeChunk*aEH)
 		TMPP1 = grow(TMPP1, edgeChunk*lh)
 		BPP = grow(BPP, totP*lh)
 		for r0 := 0; r0 < totP; r0 += edgeChunk {
@@ -920,11 +1260,11 @@ func fwdPrep() {
 			if cnt > edgeChunk {
 				cnt = edgeChunk
 			}
-			epph := EPPH[0 : cnt*EH]
+			epph := EPPH[0 : cnt*aEH]
 			linear(4, epph, EPP[r0*PP_EDGE:(r0+cnt)*PP_EDGE], cnt)
 			silu(epph)
 			bt := TMPP1[0 : cnt*lh]
-			copy(bt, transpose(matmul(epph, WPPBIAS, cnt, EH, lh), cnt, lh))
+			copy(bt, transpose(matmul(epph, WPPBIAS, cnt, aEH, lh), cnt, lh))
 			for h := 0; h < lh; h++ {
 				copy(BPP[h*totP+r0:h*totP+r0+cnt], bt[h*cnt:(h+1)*cnt])
 			}
@@ -933,10 +1273,10 @@ func fwdPrep() {
 	}
 
 	if F > 0 {
-		HF = grow(HF, F*D)
-		HFN = grow(HFN, F*D)
-		hfn := HFN[0 : F*D]
-		hf := HF[0 : F*D]
+		HF = grow(HF, F*aD)
+		HFN = grow(HFN, F*aD)
+		hfn := HFN[0 : F*aD]
+		hf := HF[0 : F*aD]
 		linear(2, hfn, fFFeat[0:F*FF], F)
 		layernormInto(1, hfn, hfn, F)
 		gelu(hfn)
@@ -944,7 +1284,7 @@ func fwdPrep() {
 
 		totFP := F * P
 		EFP = grow(EFP, totFP*9)
-		EFPH = grow(EFPH, totFP*EH)
+		EFPH = grow(EFPH, totFP*aEH)
 		DFP = grow(DFP, totFP)
 		DPF = grow(DPF, totFP)
 		BFP = grow(BFP, totFP*2*lh)
@@ -991,18 +1331,18 @@ func fwdPrep() {
 
 		// Chunk fleet-planet edge MLP + bias projection in <=64-row tiles (<=4096 floats per vector op)
 		const fpChunk = 64
-		EFPH = grow(EFPH, fpChunk*EH)
+		EFPH = grow(EFPH, fpChunk*aEH)
 		TMPF1 = grow(TMPF1, fpChunk*2*lh)
 		for r0 := 0; r0 < totFP; r0 += fpChunk {
 			cnt := totFP - r0
 			if cnt > fpChunk {
 				cnt = fpChunk
 			}
-			efph := EFPH[0 : cnt*EH]
+			efph := EFPH[0 : cnt*aEH]
 			linear(5, efph, efp[r0*9:(r0+cnt)*9], cnt)
 			silu(efph)
 			bt := TMPF1[0 : cnt*2*lh]
-			copy(bt, transpose(matmul(efph, WFPBIAS, cnt, EH, 2*lh), cnt, 2*lh))
+			copy(bt, transpose(matmul(efph, WFPBIAS, cnt, aEH, 2*lh), cnt, 2*lh))
 			for h := 0; h < 2*lh; h++ {
 				copy(BFP[h*totFP+r0:h*totFP+r0+cnt], bt[h*cnt:(h+1)*cnt])
 			}
@@ -1010,27 +1350,68 @@ func fwdPrep() {
 	}
 }
 
+func unpackQkvLinearInto(k, partBase int) {
+	w := linWeight(k)
+	no := nOut(k)
+	dh := int(aD / aHEADS)
+	nParts := int(no / aD)
+	for i := 0; i < aD; i++ {
+		rowBase := i * no
+		for p := 0; p < nParts; p++ {
+			for hd := 0; hd < aHEADS; hd++ {
+				dstBase := ((partBase+p)*aHEADS+hd)*aD*dh + i*dh
+				srcBase := rowBase + p*aD + hd*dh
+				copy(SCR_QKV[dstBase:dstBase+dh], w[srcBase:srcBase+dh])
+			}
+		}
+	}
+}
+
 func runAttn(l, attnKind, outLinIdx, nq, nk int, qIn, kvIn, biasHeads, dist []float, transposeEdge bool) {
-	dh := int(D / HEADS)
+	dh := int(aD / aHEADS)
 	tot := nq * nk
-	att := ATT[0 : nq*D]
+	att := ATT[0 : nq*aD]
 	q := QBUF[0 : nq*dh]
 	k := KBUF[0 : nk*dh]
 	v := VBUF[0 : nk*dh]
 	s := SBUF[0:tot]
 
-	// Start with out_proj bias broadcast across nq rows
-	copy(att, matmul(ONES[0:nq], curWB[bOff(outLinIdx):bOff(outLinIdx)+D], nq, 1, D))
-	wOut := WLIN[outLinIdx]
-	slopeBase := (l*3 + attnKind) * HEADS
+	useScrQkv := qkvOff(l, attnKind, 0, 0) >= len(WQKV)
+	if useScrQkv {
+		SCR_QKV = grow(SCR_QKV, 3*aHEADS*aD*dh)
+		kb := 6 + l*15
+		if attnKind == 0 {
+			unpackQkvLinearInto(kb+0, 0)
+			unpackQkvLinearInto(kb+1, 1)
+		} else if attnKind == 1 {
+			unpackQkvLinearInto(kb+4, 0)
+		} else {
+			unpackQkvLinearInto(kb+9, 0)
+			unpackQkvLinearInto(kb+10, 1)
+		}
+	}
 
-	for hd := 0; hd < HEADS; hd++ {
-		aq := qkvOff(l, attnKind, 0, hd)
-		ak := qkvOff(l, attnKind, 1, hd)
-		av := qkvOff(l, attnKind, 2, hd)
-		copy(q, matmul(qIn, WQKV[aq:aq+D*dh], nq, D, dh))
-		copy(k, matmul(kvIn, WQKV[ak:ak+D*dh], nk, D, dh))
-		copy(v, matmul(kvIn, WQKV[av:av+D*dh], nk, D, dh))
+	// Start with out_proj bias broadcast across nq rows
+	copy(att, matmul(ONES[0:nq], curWB[bOff(outLinIdx):bOff(outLinIdx)+aD], nq, 1, aD))
+	wOut := linWeight(outLinIdx)
+	slopeBase := (l*3 + attnKind) * aHEADS
+
+	for hd := 0; hd < aHEADS; hd++ {
+		if useScrQkv {
+			aq := hd * aD * dh
+			ak := (aHEADS + hd) * aD * dh
+			av := (2*aHEADS + hd) * aD * dh
+			copy(q, matmul(qIn, SCR_QKV[aq:aq+aD*dh], nq, aD, dh))
+			copy(k, matmul(kvIn, SCR_QKV[ak:ak+aD*dh], nk, aD, dh))
+			copy(v, matmul(kvIn, SCR_QKV[av:av+aD*dh], nk, aD, dh))
+		} else {
+			aq := qkvOff(l, attnKind, 0, hd)
+			ak := qkvOff(l, attnKind, 1, hd)
+			av := qkvOff(l, attnKind, 2, hd)
+			copy(q, matmul(qIn, WQKV[aq:aq+aD*dh], nq, aD, dh))
+			copy(k, matmul(kvIn, WQKV[ak:ak+aD*dh], nk, aD, dh))
+			copy(v, matmul(kvIn, WQKV[av:av+aD*dh], nk, aD, dh))
+		}
 
 		sl := curWSLOPE[slopeBase+hd]
 		ebH := biasHeads[hd*tot : (hd+1)*tot]
@@ -1041,8 +1422,8 @@ func runAttn(l, attnKind, outLinIdx, nq, nk int, qIn, kvIn, biasHeads, dist []fl
 			copy(s, matmul(q, transpose(k, nk, dh), nq, dh, nk)+(ebH-sl*dist))
 		}
 		copy(s, softmax(s, nq, nk))
-		wo := hd * dh * D
-		copy(att, att+matmul(matmul(s, v, nq, nk, dh), wOut[wo:wo+dh*D], nq, dh, D))
+		wo := hd * dh * aD
+		copy(att, att+matmul(matmul(s, v, nq, nk, dh), wOut[wo:wo+dh*aD], nq, dh, aD))
 	}
 }
 
@@ -1054,27 +1435,27 @@ func fwdLayer(l int) {
 	totP := P * P
 	totFP := F * P
 
-	hp := HP[0 : P*D]
-	hpn := HPN[0 : P*D]
+	hp := HP[0 : P*aD]
+	hpn := HPN[0 : P*aD]
 	dpp := DPP[0:totP]
-	bppL := BPP[l*HEADS*totP : (l+1)*HEADS*totP]
+	bppL := BPP[l*aHEADS*totP : (l+1)*aHEADS*totP]
 
 	// 1. Fleets -> Planets cross-attention (P x F)
 	if F > 0 {
-		hf := HF[0 : F*D]
-		hfn := HFN[0 : F*D]
+		hf := HF[0 : F*aD]
+		hfn := HFN[0 : F*aD]
 		dpf := DPF[0:totFP]
-		bf2pL := BFP[(LAYERS+l)*HEADS*totFP : (LAYERS+l+1)*HEADS*totFP]
+		bf2pL := BFP[(aLAYERS+l)*aHEADS*totFP : (aLAYERS+l+1)*aHEADS*totFP]
 		layernormInto(lnb+0, hpn, hp, P)
 		layernormInto(lnb+1, hfn, hf, F)
 		runAttn(l, 0, kb+3, P, F, hpn, hfn, bf2pL, dpf, true)
-		copy(hp, hp+ATT[0:P*D])
+		copy(hp, hp+ATT[0:P*aD])
 	}
 
 	// 2. Planets <-> Planets self-attention (P x P)
 	layernormInto(lnb+2, hpn, hp, P)
 	runAttn(l, 1, kb+6, P, P, hpn, hpn, bppL, dpp, false)
-	copy(hp, hp+ATT[0:P*D])
+	copy(hp, hp+ATT[0:P*aD])
 
 	// 3. Planet FFN (tiled by 16 rows so every vector op stays <= 16*256 = 4096 floats)
 	layernormInto(lnb+3, hpn, hp, P)
@@ -1083,23 +1464,23 @@ func fwdLayer(l int) {
 		if cnt > 16 {
 			cnt = 16
 		}
-		mlpp := MLP[0 : cnt*FFN]
-		linear(kb+7, mlpp, hpn[p0*D:(p0+cnt)*D], cnt)
+		mlpp := MLP[0 : cnt*aFFN]
+		linear(kb+7, mlpp, hpn[p0*aD:(p0+cnt)*aD], cnt)
 		gelu(mlpp)
-		linear(kb+8, ATT[0:cnt*D], mlpp, cnt)
-		copy(hp[p0*D:(p0+cnt)*D], hp[p0*D:(p0+cnt)*D]+ATT[0:cnt*D])
+		linear(kb+8, ATT[0:cnt*aD], mlpp, cnt)
+		copy(hp[p0*aD:(p0+cnt)*aD], hp[p0*aD:(p0+cnt)*aD]+ATT[0:cnt*aD])
 	}
 
 	// 4 & 5. Planets -> Fleets cross-attention (F x P) and Fleet FFN
 	if F > 0 {
-		hf := HF[0 : F*D]
-		hfn := HFN[0 : F*D]
+		hf := HF[0 : F*aD]
+		hfn := HFN[0 : F*aD]
 		dfp := DFP[0:totFP]
-		bp2fL := BFP[l*HEADS*totFP : (l+1)*HEADS*totFP]
+		bp2fL := BFP[l*aHEADS*totFP : (l+1)*aHEADS*totFP]
 		layernormInto(lnb+4, hfn, hf, F)
 		layernormInto(lnb+5, hpn, hp, P)
 		runAttn(l, 2, kb+12, F, P, hfn, hpn, bp2fL, dfp, false)
-		copy(hf, hf+ATT[0:F*D])
+		copy(hf, hf+ATT[0:F*aD])
 
 		layernormInto(lnb+6, hfn, hf, F)
 		for f0 := 0; f0 < F; f0 += 16 {
@@ -1107,11 +1488,11 @@ func fwdLayer(l int) {
 			if cnt > 16 {
 				cnt = 16
 			}
-			mlpf := MLP[0 : cnt*FFN]
-			linear(kb+13, mlpf, hfn[f0*D:(f0+cnt)*D], cnt)
+			mlpf := MLP[0 : cnt*aFFN]
+			linear(kb+13, mlpf, hfn[f0*aD:(f0+cnt)*aD], cnt)
 			gelu(mlpf)
-			linear(kb+14, ATT[0:cnt*D], mlpf, cnt)
-			copy(hf[f0*D:(f0+cnt)*D], hf[f0*D:(f0+cnt)*D]+ATT[0:cnt*D])
+			linear(kb+14, ATT[0:cnt*aD], mlpf, cnt)
+			copy(hf[f0*aD:(f0+cnt)*aD], hf[f0*aD:(f0+cnt)*aD]+ATT[0:cnt*aD])
 		}
 	}
 }
@@ -1139,37 +1520,59 @@ func meanMaxPool(dstMean, dstMax, x []float, rows, cols int) {
 }
 
 func evalValueFromPool(valIn []float) float {
-	if VALH <= 0 || VAL_LIN < 0 || VAL_LN < 0 {
+	if aVALH <= 0 || aVAL_LIN < 0 || aVAL_LN < 0 {
 		return 0.0
 	}
-	VALHBUF = grow(VALHBUF, VALH)
-	VALOUT = grow(VALOUT, 1)
-	vh := VALHBUF[0:VALH]
-	vo := VALOUT[0:1]
-	linear(VAL_LIN+0, vh, valIn, 1)
-	layernormInto(VAL_LN, vh, vh, 1)
+	vOutDim := nOut(aVAL_LIN + 1)
+	if vOutDim <= 0 {
+		vOutDim = 1
+	}
+	VALHBUF = grow(VALHBUF, aVALH)
+	VALOUT = grow(VALOUT, vOutDim)
+	vh := VALHBUF[0:aVALH]
+	vo := VALOUT[0:vOutDim]
+	linear(aVAL_LIN+0, vh, valIn, 1)
+	layernormInto(aVAL_LN, vh, vh, 1)
 	relu(vh)
-	linear(VAL_LIN+1, vo, vh, 1)
-	return tanh(vo[0])
+	linear(aVAL_LIN+1, vo, vh, 1)
+	if vOutDim == 1 {
+		return tanh(vo[0])
+	}
+	// Categorical HL-Gauss (e.g. 21 bins on [-1, 1]) or 3-bin WDL (bins -1, 0, +1 -> E[W-L]):
+	mx := vo[0]
+	for i := 1; i < vOutDim; i++ {
+		if vo[i] > mx {
+			mx = vo[i]
+		}
+	}
+	sumE := 0.0
+	ev := 0.0
+	step := 2.0 / float(vOutDim-1)
+	for i := 0; i < vOutDim; i++ {
+		e := exp(vo[i] - mx)
+		sumE += e
+		ev += e * (-1.0 + float(i)*step)
+	}
+	return ev / sumE
 }
 
 func fwdValueOnly() float {
 	P := fP
 	F := fFown + fFene
-	lnh := 2 + LAYERS*7
-	hp := HP[0 : P*D]
-	hpn := HPN[0 : P*D]
+	lnh := 2 + aLAYERS*7
+	hp := HP[0 : P*aD]
+	hpn := HPN[0 : P*aD]
 	layernormInto(lnh+0, hpn, hp, P)
 
-	MSVALIN = grow(MSVALIN, 4*D)
-	valIn := MSVALIN[0 : 4*D]
+	MSVALIN = grow(MSVALIN, 4*aD)
+	valIn := MSVALIN[0 : 4*aD]
 	clear(valIn)
-	meanMaxPool(valIn[0:D], valIn[D:2*D], hpn, P, D)
+	meanMaxPool(valIn[0:aD], valIn[aD:2*aD], hpn, P, aD)
 	if F > 0 {
-		hf := HF[0 : F*D]
-		hfn := HFN[0 : F*D]
+		hf := HF[0 : F*aD]
+		hfn := HFN[0 : F*aD]
 		layernormInto(lnh+1, hfn, hf, F)
-		meanMaxPool(valIn[2*D:3*D], valIn[3*D:4*D], hfn, F, D)
+		meanMaxPool(valIn[2*aD:3*aD], valIn[3*aD:4*aD], hfn, F, aD)
 	}
 	return evalValueFromPool(valIn)
 }
@@ -1181,17 +1584,17 @@ func fwdHeads() Result {
 	P := fP
 	Fown := fFown
 	F := fFown + fFene
-	kh := 6 + LAYERS*15
-	lnh := 2 + LAYERS*7
+	kh := 6 + aLAYERS*15
+	lnh := 2 + aLAYERS*7
 
-	hp := HP[0 : P*D]
-	hpn := HPN[0 : P*D]
+	hp := HP[0 : P*aD]
+	hpn := HPN[0 : P*aD]
 	layernormInto(lnh+0, hpn, hp, P)
 
-	MSVALIN = grow(MSVALIN, 4*D)
-	valIn := MSVALIN[0 : 4*D]
+	MSVALIN = grow(MSVALIN, 4*aD)
+	valIn := MSVALIN[0 : 4*aD]
 	clear(valIn)
-	meanMaxPool(valIn[0:D], valIn[D:2*D], hpn, P, D)
+	meanMaxPool(valIn[0:aD], valIn[aD:2*aD], hpn, P, aD)
 
 	PPOL = grow(PPOL, P*PCH)
 	ppol := PPOL[0 : P*PCH]
@@ -1206,10 +1609,10 @@ func fwdHeads() Result {
 
 	var fpol []float
 	if F > 0 {
-		hf := HF[0 : F*D]
-		hfn := HFN[0 : F*D]
+		hf := HF[0 : F*aD]
+		hfn := HFN[0 : F*aD]
 		layernormInto(lnh+1, hfn, hf, F)
-		meanMaxPool(valIn[2*D:3*D], valIn[3*D:4*D], hfn, F, D)
+		meanMaxPool(valIn[2*aD:3*aD], valIn[3*aD:4*aD], hfn, F, aD)
 		FPOL = grow(FPOL, F*PCH)
 		fpol = FPOL[0 : F*PCH]
 		linear(kh+6, fpol, hfn, F)
@@ -1249,7 +1652,7 @@ func fwdHeads() Result {
 	linear(kh+2, vSend, ppol, P)
 	linear(kh+3, srcB, ppol, P)
 	linear(kh+4, dstB, ppol, P)
-	linear(kh+5, edgeL, EPPH[0:P*P*EH], P*P)
+	linear(kh+5, edgeL, EPPH[0:P*P*aEH], P*P)
 	copy(sendL, matmul(uSend, transpose(vSend, P, EMB), P, EMB, P)*pairScale+edgeL)
 
 	bestKind := 0
@@ -1297,7 +1700,7 @@ func fwdHeads() Result {
 		linear(kh+8, vRed, ppol, P)
 		linear(kh+9, rSrcB, fOwnPol, Fown)
 		linear(kh+10, rDstB, ppol, P)
-		linear(kh+11, rEdgeL, EFPH[0:Fown*P*EH], Fown*P)
+		linear(kh+11, rEdgeL, EFPH[0:Fown*P*aEH], Fown*P)
 		copy(redL, matmul(uRed, transpose(vRed, P, EMB), Fown, EMB, P)*pairScale+rEdgeL)
 
 		for f := 0; f < Fown; f++ {
@@ -1334,14 +1737,14 @@ func fwdHeads() Result {
 		edgeVec[0] = log(1.0+fl) / 3.0
 		edgeVec[1] = 1.0 / (1.0 + 0.5*fl)
 
-		PCTH1 = grow(PCTH1, PCTH)
-		PCTH2 = grow(PCTH2, PCTH)
-		PCTH3 = grow(PCTH3, PCTH)
-		PCTH4 = grow(PCTH4, PCTH)
-		h1 := PCTH1[0:PCTH]
-		h2 := PCTH2[0:PCTH]
-		h3 := PCTH3[0:PCTH]
-		h4 := PCTH4[0:PCTH]
+		PCTH1 = grow(PCTH1, aPCTH)
+		PCTH2 = grow(PCTH2, aPCTH)
+		PCTH3 = grow(PCTH3, aPCTH)
+		PCTH4 = grow(PCTH4, aPCTH)
+		h1 := PCTH1[0:aPCTH]
+		h2 := PCTH2[0:aPCTH]
+		h3 := PCTH3[0:aPCTH]
+		h4 := PCTH4[0:aPCTH]
 		linearNoBias(kh+14, h1, pSrc, 1)
 		linearNoBias(kh+15, h2, pDst, 1)
 		linear(kh+16, h3, globIn, 1)
@@ -1393,38 +1796,38 @@ func fwdHeadsMSTopK(maxK int) []Result {
 	Fown := fFown
 	F := fFown + fFene
 	E := P + Fown
-	kh := 6 + LAYERS*15
-	lnh := 2 + LAYERS*7
+	kh := 6 + aLAYERS*15
+	lnh := 2 + aLAYERS*7
 	ones(max(E, max(P, 1)))
 
-	hp := HP[0 : P*D]
-	hpn := HPN[0 : P*D]
+	hp := HP[0 : P*aD]
+	hpn := HPN[0 : P*aD]
 	layernormInto(lnh+0, hpn, hp, P)
 
-	MSVALIN = grow(MSVALIN, 4*D)
-	valIn := MSVALIN[0 : 4*D]
+	MSVALIN = grow(MSVALIN, 4*aD)
+	valIn := MSVALIN[0 : 4*aD]
 	clear(valIn)
-	meanMaxPool(valIn[0:D], valIn[D:2*D], hpn, P, D)
+	meanMaxPool(valIn[0:aD], valIn[aD:2*aD], hpn, P, aD)
 
 	var hfn []float
 	if F > 0 {
-		hf := HF[0 : F*D]
-		hfn = HFN[0 : F*D]
+		hf := HF[0 : F*aD]
+		hfn = HFN[0 : F*aD]
 		layernormInto(lnh+1, hfn, hf, F)
-		meanMaxPool(valIn[2*D:3*D], valIn[3*D:4*D], hfn, F, D)
+		meanMaxPool(valIn[2*aD:3*aD], valIn[3*aD:4*aD], hfn, F, aD)
 	}
 
 	stateVal := evalValueFromPool(valIn)
 
 	// Global context h_global = glob_norm(glob_proj(val_in))
-	MSGLOB = grow(MSGLOB, D)
-	hGlobal := MSGLOB[0:D]
+	MSGLOB = grow(MSGLOB, aD)
+	hGlobal := MSGLOB[0:aD]
 	linear(kh+0, hGlobal, valIn, 1)
 	layernormInto(lnh+2, hGlobal, hGlobal, 1)
 
 	// PASS logit
-	MSTMPH1 = grow(MSTMPH1, MSH)
-	tmpH1 := MSTMPH1[0:MSH]
+	MSTMPH1 = grow(MSTMPH1, aMSH)
+	tmpH1 := MSTMPH1[0:aMSH]
 	linear(kh+1, tmpH1, hGlobal, 1)
 	relu(tmpH1)
 	MSPASSOUT = grow(MSPASSOUT, 1)
@@ -1433,13 +1836,13 @@ func fwdHeadsMSTopK(maxK int) []Result {
 	passLogit := passOut[0]
 
 	// Target planet logits: tgt_out(relu(tgt_p_fc(h_p) + tgt_g_fc(h_global)))
-	MSTGTH = grow(MSTGTH, P*MSH)
+	MSTGTH = grow(MSTGTH, P*aMSH)
 	MSTGTL = grow(MSTGTL, P)
-	tgtH := MSTGTH[0 : P*MSH]
+	tgtH := MSTGTH[0 : P*aMSH]
 	tgtL := MSTGTL[0:P]
 	linearNoBias(kh+3, tgtH, hpn, P)
 	linear(kh+4, tmpH1, hGlobal, 1)
-	copy(tgtH, tgtH+matmul(ONES[0:P], tmpH1, P, 1, MSH))
+	copy(tgtH, tgtH+matmul(ONES[0:P], tmpH1, P, 1, aMSH))
 	relu(tgtH)
 	linear(kh+5, tgtL, tgtH, P)
 
@@ -1570,26 +1973,26 @@ func fwdHeadsMSTopK(maxK int) []Result {
 
 	var ent, entProd, extra, selBase, selH, selH2, selH3, selL []float
 	if hasNonPass {
-		MSENT = grow(MSENT, E*D)
-		MSENTPROD = grow(MSENTPROD, E*D)
+		MSENT = grow(MSENT, E*aD)
+		MSENTPROD = grow(MSENTPROD, E*aD)
 		MSEXTRA = grow(MSEXTRA, E*4)
-		MSSELBASE = grow(MSSELBASE, E*MSH)
-		MSSELH = grow(MSSELH, E*MSH)
-		MSSELH2 = grow(MSSELH2, E*MSH)
-		MSSELH3 = grow(MSSELH3, E*MSH)
+		MSSELBASE = grow(MSSELBASE, E*aMSH)
+		MSSELH = grow(MSSELH, E*aMSH)
+		MSSELH2 = grow(MSSELH2, E*aMSH)
+		MSSELH3 = grow(MSSELH3, E*aMSH)
 		MSSELL = grow(MSSELL, E)
 
-		ent = MSENT[0 : E*D]
-		copy(ent[0:P*D], hpn)
+		ent = MSENT[0 : E*aD]
+		copy(ent[0:P*aD], hpn)
 		if Fown > 0 {
-			copy(ent[P*D:E*D], hfn[0:Fown*D])
+			copy(ent[P*aD:E*aD], hfn[0:Fown*aD])
 		}
-		entProd = MSENTPROD[0 : E*D]
+		entProd = MSENTPROD[0 : E*aD]
 		extra = MSEXTRA[0 : E*4]
-		selBase = MSSELBASE[0 : E*MSH]
-		selH = MSSELH[0 : E*MSH]
-		selH2 = MSSELH2[0 : E*MSH]
-		selH3 = MSSELH3[0 : E*MSH]
+		selBase = MSSELBASE[0 : E*aMSH]
+		selH = MSSELH[0 : E*aMSH]
+		selH2 = MSSELH2[0 : E*aMSH]
+		selH3 = MSSELH3[0 : E*aMSH]
 		selL = MSSELL[0:E]
 		linearNoBias(kh+6, selBase, ent, E)
 	}
@@ -1640,8 +2043,8 @@ func fwdHeadsMSTopK(maxK int) []Result {
 		}
 
 		t := tid - 1
-		hTgt := hpn[t*D : (t+1)*D]
-		copy(entProd, ent*matmul(ONES[0:E], hTgt, E, 1, D))
+		hTgt := hpn[t*aD : (t+1)*aD]
+		copy(entProd, ent*matmul(ONES[0:E], hTgt, E, 1, aD))
 
 		tx, ty, tr := fPx[t], fPy[t], fPr[t]
 		for e := 0; e < E; e++ {
@@ -1666,7 +2069,7 @@ func fwdHeadsMSTopK(maxK int) []Result {
 		linear(kh+7, tmpH1, hTgt, 1)
 		linearNoBias(kh+8, selH2, entProd, E)
 		linearNoBias(kh+9, selH3, extra, E)
-		copy(selH, selBase+selH2+selH3+matmul(ONES[0:E], tmpH1, E, 1, MSH))
+		copy(selH, selBase+selH2+selH3+matmul(ONES[0:E], tmpH1, E, 1, aMSH))
 		relu(selH)
 		linear(kh+10, selL, selH, E)
 
@@ -1829,20 +2232,20 @@ func fwdHeadsMSTopK(maxK int) []Result {
 			bestPct := 50
 			logPiPct := 0.0
 			if len(selP) > 0 && NPCT > 1 {
-				MSHSEL = grow(MSHSEL, D)
-				hSel := MSHSEL[0:D]
+				MSHSEL = grow(MSHSEL, aD)
+				hSel := MSHSEL[0:aD]
 				clear(hSel)
 				for idx := 0; idx < len(selP); idx++ {
 					pi := selP[idx]
-					copy(hSel, hSel+hpn[pi*D:(pi+1)*D])
+					copy(hSel, hSel+hpn[pi*aD:(pi+1)*aD])
 				}
 				invCnt := 1.0 / float(len(selP))
 				copy(hSel, hSel*invCnt)
 
-				MSTMPH2 = grow(MSTMPH2, MSH)
-				MSTMPH3 = grow(MSTMPH3, MSH)
-				tmpH2 := MSTMPH2[0:MSH]
-				tmpH3 := MSTMPH3[0:MSH]
+				MSTMPH2 = grow(MSTMPH2, aMSH)
+				MSTMPH3 = grow(MSTMPH3, aMSH)
+				tmpH2 := MSTMPH2[0:aMSH]
+				tmpH3 := MSTMPH3[0:aMSH]
 				linearNoBias(kh+11, tmpH1, hGlobal, 1)
 				linear(kh+12, tmpH2, hTgt, 1)
 				linearNoBias(kh+13, tmpH3, hSel, 1)

@@ -429,8 +429,20 @@ def export_model_to_vex(
             f"// Auto-generated secondary weight pack by export_minizero_vex.py from {model_label} ({model_path.name}). Do not edit.",
             f"const HAS{sfx} = true",
             f'const MODEL_LABEL{sfx} = "{model_label}"',
+            f"const D{sfx} = {meta['D']}",
+            f"const HEADS{sfx} = {meta['HEADS']}",
+            f"const LAYERS{sfx} = {meta['LAYERS']}",
+            f"const FFN{sfx} = {meta['FFN']}",
+            f"const EH{sfx} = {meta['EH']}",
+            f"const MSH{sfx} = {meta['MSH']}",
+            f"const PCTH{sfx} = {meta['PCTH']}",
+            f"const VALH{sfx} = {meta['VALH']}",
+            f"const VAL_LIN{sfx} = {meta['VAL_LIN']}",
+            f"const VAL_LN{sfx} = {meta['VAL_LN']}",
             f"const MS_FLEET_BIAS{sfx} = {_fmt_float(float(meta['MS_FLEET_BIAS']))}",
             "",
+            f"var WLT{sfx} = []float{{" + ",".join(str(x) for x in wlt) + "}",
+            f"var LNT{sfx} = []float{{" + ",".join(str(x) for x in ln_tab) + "}",
             f'const WSC_P{sfx} = "{packed_wsc_str}"',
             f'const WP{sfx} = "{packed_wp_str}"',
             f"var WB{sfx} = []float{{" + ",".join(_fmt_float(x) for x in flat_b) + "}",
@@ -526,6 +538,8 @@ def _write_parity_test(
     buf.seek(0)
     q_model = torch.jit.load(buf, map_location="cpu")
     q_model.load_state_dict(q_sd)
+    if hasattr(q_model, "margin_utility_weight"):
+        q_model.margin_utility_weight = 0.0
     q_model.eval()
 
     rng = np.random.RandomState(42)
@@ -728,11 +742,12 @@ def _write_parity_test(
                 sel_p_lit = "[]int{" + ",".join(str(x) for x in sel_planets) + "}"
                 sel_f_lit = "[]int{" + ",".join(str(x) for x in sel_fleets) + "}"
                 fn_suffix = slot_suffix.strip()
-                init_block = (
-                    "\tfor !InitModel(Model080W, 50000) {\n\t}\n\tUseModel(Model080W)"
-                    if fn_suffix == "_080W"
-                    else "\tfor !Init(50000) {\n\t}"
-                )
+                if fn_suffix == "_080W":
+                    init_block = "\tUnloadModel(Model090)\n\tUnloadModel(Model0100)\n\tfor !InitModel(Model080W, 50000) {\n\t}\n\tUseModel(Model080W)"
+                elif fn_suffix == "_0100":
+                    init_block = "\tUnloadModel(Model090)\n\tUnloadModel(Model080W)\n\tfor !InitModel(Model0100, 50000) {\n\t}\n\tUseModel(Model0100)"
+                else:
+                    init_block = "\tUnloadModel(Model080W)\n\tUnloadModel(Model0100)\n\tfor !Init(50000) {\n\t}"
                 cases_vex.append(f"""func testParity{fn_suffix}_{cname}() {{
 {init_block}
 	P := {P}

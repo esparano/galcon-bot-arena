@@ -1,7 +1,7 @@
 {
   "schema": "galconzero_versions_v2",
   "versioning": "Semantic release versions (0.X.Y pre-1.0 experiment families; 0.8.0-waffle WaffleNN-bootstrapped release; 0.9.0 first pure self-play champion release).",
-  "current": "0.9.0",
+  "current": "0.10.0",
   "series": {
     "0.1": "CNN Baselines, Capacity & Discount Sweeps (6p grid)",
     "0.2": "Fleet Redirection & 5% Send-Percentage Head (6p grid)",
@@ -11,7 +11,8 @@
     "0.6": "Playout Cap Randomization (PCR)",
     "0.7": "Rich Entity Feature Schemas (v2_core, v5 FullAttack, v6 PlanetTimeline+K)",
     "0.8": "WaffleNN-Bootstrapped Full Cooldown + MCTS200 Distillation Release (0.8.0-waffle)",
-    "0.9": "Pure Self-Play Full Cooldown + MCTS200 Distillation Champion Release (0.9.0)"
+    "0.9": "Pure Self-Play Full Cooldown + MCTS200 Distillation Champion Release (0.9.0)",
+    "0.10": "6L x 96d Scale-Up + Categorical 21-Bin Value Head + Anti-Stalling Production Margin (0.10.0)"
   },
   "versions": {
     "0.1.0": {
@@ -297,6 +298,23 @@
         "think_batch_size": 1
       },
       "notes": "First 0.9.0 release & #1 overall champion on 16p (2173.8), 20p (2637.9), and 26p (2760.4). Trained 100% from scratch via pure AlphaZero/KataGo self-play, staged LR cooldown (3e-4->1e-4->3e-5 to iter 388,800), and noise-free MCTS200 distillation (2682.0 Elo @ 200-sim)."
+    },
+    "0.10.0": {
+      "display_name": "GalconZero v0.10.0",
+      "run_dir": "exp_20p_cat21_m005_6l96_reg",
+      "tensorboard_name": "gz_v0.10c_6l96_cat21_m005",
+      "checkpoint": "final_checkpoints/pre_rb_inc/distilled_mcts200_lr3e5.pt",
+      "iteration": 240240,
+      "feature_version": 6,
+      "architecture": "6L x 96d Fast Bipartite Entity Transformer (1.30M params, v6 76ch schema, 21-bin categorical value head, m005 anti-stalling training)",
+      "mcts_50ms_defaults": {
+        "simulations": 14,
+        "sample_k": 4,
+        "gumbel_m": 4,
+        "c_scale": 0.5,
+        "think_batch_size": 1
+      },
+      "notes": "6L x 96d pure self-play champion with 21-bin categorical value head + m005 anti-stalling training, staged LR cooldown to iter 240,240, and MCTS200 distillation (lr=3e-5->5e-6). Beats GZ 0.9.0 by +59 Elo pooled (>98.5% LOS) across S=11/14/50 (+64 Elo at equal VEX ms) with zero stalling."
     }
   }
 }

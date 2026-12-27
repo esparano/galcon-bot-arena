@@ -3673,13 +3673,16 @@ func StartModelMode(me int, t float, modelSlot int, mode int) bool {
 	rootMyFleetIdx = copyIntSlice(obsOwnFleetIdx, obsFown)
 	rrHasOpp = false
 
-	if (mode == ModeMcts50ms || mode == ModeMcts50) && VALH > 0 && MS == 1 {
+	if (mode == ModeMcts50ms || mode == ModeMcts50) && aVALH > 0 && MS == 1 {
 		if mode == ModeMcts50 {
 			mctsRunSims = Mcts50Sims
 			mctsRunK = Mcts50K
 			mctsRunCScale = Mcts50CScale
 		} else {
 			mctsRunSims = MctsSims
+			if LowMemModel(modelSlot) && mctsRunSims > 4 {
+				mctsRunSims = 4
+			}
 			mctsRunK = MctsK
 			mctsRunCScale = MctsCScale
 		}
@@ -3703,7 +3706,7 @@ func StartModelMode(me int, t float, modelSlot int, mode int) bool {
 			return true
 		}
 	}
-	if mode == ModeRerank && RerankK > 1 && VALH > 0 && MS == 1 {
+	if mode == ModeRerank && RerankK > 1 && aVALH > 0 && MS == 1 {
 		if UseApproxSim {
 			prepareApproxRoot(me, galcon.Items)
 		} else {
@@ -3951,7 +3954,7 @@ func AdvanceTimedUs(maxUs int) bool {
 		}
 		// Before entering the final heads+finishPhase stage (which also runs sim physics + encodeBoard),
 		// yield early if we are close to the wall-clock cap so we never spike past maxUs.
-		if fStage > LAYERS && usedCost > 0 && micros()-t0 >= earlyUs {
+		if fStage > aLAYERS && usedCost > 0 && micros()-t0 >= earlyUs {
 			return false
 		}
 		usedCost += c
@@ -4184,7 +4187,7 @@ func ActModelMode(me int, t float, modelSlot int, mode int) int {
 // LastValue returns the bot's most recent value estimate in [-1, +1]
 // (from the moving bot's perspective) and whether the active model has a value head.
 func LastValue() (float, bool) {
-	if VALH <= 0 {
+	if aVALH <= 0 {
 		return 0.0, false
 	}
 	return ResValue, true

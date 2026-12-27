@@ -484,6 +484,14 @@ func Unload() {
 	fSelok = []float{}
 	fGlob = []float{}
 	reachBuf = [][]float{}
+	gridU = []float{}
+	gridB = []float{}
+	gridT = []float{}
+	gridOne = []float{}
+	slotN = []float{}
+	fleetN = []float{}
+	clear(trackOwner)
+	clear(trackLost)
 	obsTok = []float{}
 	obsFtgt = []float{}
 	obsSelok = []float{}

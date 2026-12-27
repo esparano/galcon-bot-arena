@@ -253,13 +253,19 @@ func testParseSeedAndFlows() {
 	// Verify MenuGrid (both tabs), pauseGrid, and GalconResultsGrid have editable seed inputs and Pure VEX seats
 	R.Tab = TabPlayers
 	mgPlayers := MenuGrid(0)
-	foundPlayersSeed, foundMzPure, foundMzRerank, foundMz50ms, foundMzWafflePure, foundHydra := false, false, false, false, false, false
+	foundPlayersSeed, foundMz0100Pure, foundMz0100Ponder, foundMzPure, foundMzRerank, foundMz50ms, foundMzWafflePure, foundHydra := false, false, false, false, false, false, false, false
 	for _, c := range collectChoices(mgPlayers) {
 		if c.Type == grid.Input && c.Length <= 0 {
 			panic("MenuGrid(players) input " + c.Name + " must set Length > 0")
 		}
 		if c.Type == grid.Input && c.Name == "seed" {
 			foundPlayersSeed = true
+		}
+		if c.Type == grid.RadioButton && c.Value == "mz0100pure" {
+			foundMz0100Pure = true
+		}
+		if c.Type == grid.RadioButton && c.Value == "mz0100ponder" {
+			foundMz0100Ponder = true
 		}
 		if c.Type == grid.RadioButton && c.Value == "mzpure" {
 			foundMzPure = true
@@ -280,8 +286,8 @@ func testParseSeedAndFlows() {
 			panic("removed pure-VEX search seat should not appear in MenuGrid: " + c.Value)
 		}
 	}
-	if !foundPlayersSeed || !foundMzPure || !foundMzRerank || !foundMz50ms || !foundMzWafflePure || !foundHydra {
-		panic("MenuGrid(players) missing seed input or GZ 0.9 (Pure/Ponder) / GZ 0.8W (Pure/Ponder) / Hydra radios")
+	if !foundPlayersSeed || !foundMz0100Pure || !foundMz0100Ponder || !foundMzPure || !foundMzRerank || !foundMz50ms || !foundMzWafflePure || !foundHydra {
+		panic("MenuGrid(players) missing seed input or GZ 0.10 / GZ 0.9 / GZ 0.8W / Hydra radios")
 	}
 
 	R.Tab = TabMap
@@ -430,9 +436,66 @@ func countFleets() int {
 	return n
 }
 
+func startStandaloneSwitch(redSide int) {
+	initTestRoom()
+	R.Blue = SideYou
+	R.Red = redSide
+	R.Countdown = 0
+	R.NextSeed, R.HasNextSeed = 4242, true
+	startGalcon()
+	// Mimic real gameplay Tick() incremental unpacking (so GC reclaims the unloaded
+	// previous model before the new model finishes allocating all its layers).
+	if MZ0100Wanted && !MZ0100Ready {
+		MZ0100Ready = mznet.InitModel(mznet.Model0100, 25000)
+	}
+	if MZ090Wanted && !MZ090Ready {
+		MZ090Ready = mznet.InitModel(mznet.Model090, 25000)
+	}
+	if MZ080WWanted && !MZ080WReady {
+		MZ080WReady = mznet.InitModel(mznet.Model080W, 25000)
+	}
+	if HydraWanted && !HydraReady {
+		HydraReady = gen87dsoup3.Init(25000)
+	}
+}
+
+func finishStandaloneVexBot(redSide int) {
+	for MZ0100Wanted && !MZ0100Ready {
+		MZ0100Ready = mznet.InitModel(mznet.Model0100, 50000)
+	}
+	for MZ090Wanted && !MZ090Ready {
+		MZ090Ready = mznet.InitModel(mznet.Model090, 50000)
+	}
+	for MZ080WWanted && !MZ080WReady {
+		MZ080WReady = mznet.InitModel(mznet.Model080W, 50000)
+	}
+	for HydraWanted && !HydraReady {
+		HydraReady = gen87dsoup3.Init(50000)
+	}
+	R.T = R.Start + BotDelay
+	for f := 0; f < 40; f++ {
+		tickGalcon()
+		R.T += 0.016
+		if f >= 10 && countFleets() > 0 {
+			break
+		}
+	}
+	if countFleets() == 0 {
+		panic("expected " + SideName(redSide) + " to launch opening fleet(s) without bridge")
+	}
+	println("nnarcade standalone VEX OK:", SideName(redSide), "fleets=", countFleets())
+}
+
+func runStandaloneVexBot(redSide int) {
+	startStandaloneSwitch(redSide)
+	finishStandaloneVexBot(redSide)
+}
+
 func testStandaloneVexBots() {
-	// Verify menu round-trip for all 5 extra standalone pure-VEX sides (3 GZ 0.9 + GZ 0.8W Pure + Hydra Pure)
+	// Verify menu round-trip for all 7 extra standalone pure-VEX sides (GZ 0.10, GZ 0.9, GZ 0.8W, Hydra)
 	allSides := []int{
+		SideMz0100Pure,
+		SideMz0100Ponder,
 		SideMzPure,
 		SideMz50ms,
 		SideMzWafflePure,
@@ -451,6 +514,9 @@ func testStandaloneVexBots() {
 	if sideOf("mz50ms", SideNet) != SideMz50ms || sideOf("mzmcts14", SideNet) != SideMz50ms || sideOf("mzmcts50", SideNet) != SideMz50ms {
 		panic("GZ 0.9 MCTS14 keys should map to SideMz50ms")
 	}
+	if sideOf("mz0100ponder", SideNet) != SideMz0100Ponder || sideOf("mz010050ms", SideNet) != SideMz0100Ponder || sideOf("mz0100mcts50", SideNet) != SideMz0100Ponder {
+		panic("GZ 0.10 Ponder/MCTS keys should map to SideMz0100Ponder")
+	}
 	if sideOf("mzwaffleponder", SideNet) != SideMzWafflePonder || sideOf("mzwaffle50ms", SideNet) != SideMzWafflePonder || sideOf("mzwafflemcts50", SideNet) != SideMzWafflePonder {
 		panic("GZ 0.8W Ponder/MCTS keys should map to SideMzWafflePonder")
 	}
@@ -458,39 +524,52 @@ func testStandaloneVexBots() {
 		panic("legacy hydrabeam key should fall back to SideHydra")
 	}
 
-	// Simulate real gameplay: WaffleNN default net is unpacked on startup,
-	// then the player switches through all 6 GalconZero bots + Hydra Pure + Hydra Beam via on-demand load/unload.
+	// Simulate real gameplay: WaffleNN default net is already unpacked on startup
+	// (by testStandalonePreloadWaffleNN), then the player switches to GZ 0.10 Pure.
+	runStandaloneVexBot(SideMz0100Pure)
+}
+
+func testStandalonePreloadWaffleNN() {
 	for !nn.Ready() {
 		nn.Init(50000)
 	}
 	NNReady = true
+}
 
-	for _, redSide := range allSides {
-		initTestRoom()
-		R.Blue = SideYou
-		R.Red = redSide
-		R.Countdown = 0
-		R.NextSeed, R.HasNextSeed = 4242, true
-		startGalcon()
-		for MZ090Wanted && !MZ090Ready {
-			MZ090Ready = mznet.InitModel(mznet.Model090, 50000)
-		}
-		for MZ080WWanted && !MZ080WReady {
-			MZ080WReady = mznet.InitModel(mznet.Model080W, 50000)
-		}
-		for HydraWanted && !HydraReady {
-			HydraReady = gen87dsoup3.Init(50000)
-		}
-		R.T = R.Start + BotDelay
-		for f := 0; f < 40; f++ {
-			tickGalcon()
-			R.T += 0.016
-		}
-		if countFleets() == 0 {
-			panic("expected " + SideName(redSide) + " to launch opening fleet(s) without bridge")
-		}
-		println("nnarcade standalone VEX OK:", SideName(redSide), "fleets=", countFleets())
-	}
+func testStandaloneVexBotsGz0100Ponder() {
+	runStandaloneVexBot(SideMz0100Ponder)
+}
+
+func testStandaloneVexBotsGz080w0Switch() {
+	startStandaloneSwitch(SideMzWafflePure)
+}
+
+func testStandaloneVexBotsGz080w1Pure() {
+	finishStandaloneVexBot(SideMzWafflePure)
+}
+
+func testStandaloneVexBotsGz080w2Ponder() {
+	runStandaloneVexBot(SideMzWafflePonder)
+}
+
+func testStandaloneVexBotsGz0900Switch() {
+	startStandaloneSwitch(SideMzPure)
+}
+
+func testStandaloneVexBotsGz0901Pure() {
+	finishStandaloneVexBot(SideMzPure)
+}
+
+func testStandaloneVexBotsGz0902Ponder() {
+	runStandaloneVexBot(SideMz50ms)
+}
+
+func testStandaloneVexBotsHydra0Switch() {
+	startStandaloneSwitch(SideHydra)
+}
+
+func testStandaloneVexBotsHydra1Play() {
+	finishStandaloneVexBot(SideHydra)
 }
 
 func runWatchPairing(blueSide, redSide int) {
@@ -504,6 +583,9 @@ func runWatchPairing(blueSide, redSide int) {
 		nn.Init(50000)
 		NNReady = nn.Ready()
 	}
+	for MZ0100Wanted && !MZ0100Ready {
+		MZ0100Ready = mznet.InitModel(mznet.Model0100, 50000)
+	}
 	for MZ090Wanted && !MZ090Ready {
 		MZ090Ready = mznet.InitModel(mznet.Model090, 50000)
 	}
@@ -515,6 +597,7 @@ func runWatchPairing(blueSide, redSide int) {
 	}
 	R.T = R.Start + BotDelay
 	maxFrameMs := 0
+	blueF, redF := 0, 0
 	for f := 0; f < 65; f++ {
 		t0 := millis()
 		tickGalcon()
@@ -523,15 +606,18 @@ func runWatchPairing(blueSide, redSide int) {
 			maxFrameMs = dt
 		}
 		R.T += 0.016
-	}
-	blueF, redF := 0, 0
-	for _, o := range galcon.Items {
-		if o.Type == galcon.TypeFleet {
-			if o.Owner == Player {
-				blueF++
-			} else if o.Owner == Bot {
-				redF++
+		blueF, redF = 0, 0
+		for _, o := range galcon.Items {
+			if o.Type == galcon.TypeFleet {
+				if o.Owner == Player {
+					blueF++
+				} else if o.Owner == Bot {
+					redF++
+				}
 			}
+		}
+		if f >= 15 && blueF > 0 && redF > 0 {
+			break
 		}
 	}
 	if blueF == 0 || redF == 0 {
@@ -576,6 +662,43 @@ func testHydraVsWaffleNNLive() {
 	}
 }
 
+func testGz0100Live() {
+	// GalconZero 0.10.0 (6L96 cat21) unpacked alongside GZ 0.9.0 (4L80) and WaffleNN CMB4 in Watch mode
+	runWatchPairing(SideMz0100Pure, SideMzPure)
+	runWatchPairing(SideMz0100Ponder, SideNet)
+	// Switch back to You vs Neural Net after GZ 0.10.0 to verify nn reloads cleanly
+	initTestRoom()
+	R.Blue = SideYou
+	R.Red = SideNet
+	R.Countdown = 0
+	R.NextSeed, R.HasNextSeed = 4242, true
+	startGalcon()
+	for NNWanted && !NNReady {
+		nn.Init(50000)
+		NNReady = nn.Ready()
+	}
+	R.T = R.Start + BotDelay
+	for f := 0; f < 20; f++ {
+		tickGalcon()
+		R.T += 0.016
+	}
+	if countFleets() == 0 {
+		panic("expected Neural Net to reload and launch fleets after GZ 0.10.0")
+	}
+	println("nnarcade reload NeuralNet after GZ 0.10.0 OK: fleets=", countFleets())
+}
+
+func testGz0100VsHydraLive() {
+	runWatchPairing(SideMz0100Pure, SideHydra)
+	if !gen87dsoup3.LowMem() {
+		panic("expected Hydra LowMem=true when paired with GalconZero 0.10.0 Pure")
+	}
+	runWatchPairing(SideMz0100Ponder, SideHydra)
+	if !gen87dsoup3.LowMem() {
+		panic("expected Hydra LowMem=true when paired with GalconZero 0.10.0 Ponder")
+	}
+}
+
 func testHydraVsGz090Live() {
 	runWatchPairing(SideMzPure, SideHydra)
 	if !gen87dsoup3.LowMem() {
@@ -585,6 +708,9 @@ func testHydraVsGz090Live() {
 	if !gen87dsoup3.LowMem() {
 		panic("expected Hydra LowMem=true when paired with GZ 0.9 MCTS14")
 	}
+}
+
+func testHydraMirrorAndSoloLive() {
 	runWatchPairing(SideHydra, SideHydra)
 	if gen87dsoup3.LowMem() {
 		panic("expected Hydra vs Hydra mirror to stay in full-speed mode (LowMem=false)")

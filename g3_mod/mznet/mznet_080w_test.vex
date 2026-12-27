@@ -3,6 +3,8 @@ package mznet
 // Auto-generated PyTorch->VEX exact parity tests.
 
 func testParity_080W_opening_6p_no_fleets() {
+	UnloadModel(Model090)
+	UnloadModel(Model0100)
 	for !InitModel(Model080W, 50000) {
 	}
 	UseModel(Model080W)
@@ -70,6 +72,8 @@ func testParity_080W_opening_6p_no_fleets() {
 }
 
 func testParity_080W_midgame_6p_fleets() {
+	UnloadModel(Model090)
+	UnloadModel(Model0100)
 	for !InitModel(Model080W, 50000) {
 	}
 	UseModel(Model080W)
@@ -137,6 +141,8 @@ func testParity_080W_midgame_6p_fleets() {
 }
 
 func testParity_080W_midgame_10p_joint_ms() {
+	UnloadModel(Model090)
+	UnloadModel(Model0100)
 	for !InitModel(Model080W, 50000) {
 	}
 	UseModel(Model080W)
@@ -204,6 +210,8 @@ func testParity_080W_midgame_10p_joint_ms() {
 }
 
 func testParity_080W_midgame_12p_fleets() {
+	UnloadModel(Model090)
+	UnloadModel(Model0100)
 	for !InitModel(Model080W, 50000) {
 	}
 	UseModel(Model080W)
@@ -271,6 +279,8 @@ func testParity_080W_midgame_12p_fleets() {
 }
 
 func testParity_080W_midgame_20p_fleets() {
+	UnloadModel(Model090)
+	UnloadModel(Model0100)
 	for !InitModel(Model080W, 50000) {
 	}
 	UseModel(Model080W)

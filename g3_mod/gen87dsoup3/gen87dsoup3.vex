@@ -51,7 +51,8 @@ const SHAPE_K = 1.75
 const HOP_OVH = 0.25
 const MAX_P = 32
 const MAX_F = 64
-const LOWMEM_KEEP_LAYERS = 2
+const FULL_KEEP_LAYERS = 4
+const LOWMEM_KEEP_LAYERS = 0
 
 var WLIN [][]float // per-linear unpacked weights (empty for QKV/GATE_UP which live in WQKV/WGATE/WUP; empty for transformer layers when lowMem=true)
 var WGRP_OFF []int // starting WSC_P group index for each linear layer
@@ -262,7 +263,7 @@ func Init(budget int) bool {
 			gAcc += (c + GSIZE - 1) / GSIZE
 		}
 		WLIN = make([][]float, nL)
-		keepL := LAYERS
+		keepL := FULL_KEEP_LAYERS
 		if lowMem {
 			keepL = LOWMEM_KEEP_LAYERS
 		}
@@ -290,7 +291,7 @@ func Init(budget int) bool {
 	}
 
 	done := 0
-	keepL := LAYERS
+	keepL := FULL_KEEP_LAYERS
 	if lowMem {
 		keepL = LOWMEM_KEEP_LAYERS
 	}
@@ -302,7 +303,7 @@ func Init(budget int) bool {
 		wo := wOff(k)
 		ng := (cnt + GSIZE - 1) / GSIZE
 
-		if lowMem && k >= LIN_L0_QKV+keepL*4 && k < LIN_L0_QKV+LAYERS*4 {
+		if k >= LIN_L0_QKV+keepL*4 && k < LIN_L0_QKV+LAYERS*4 {
 			initGlobalGrp += ng
 			initLin++
 			initLinGrp = 0
@@ -622,7 +623,7 @@ func encInit(aug AugState) encCtx {
 	}
 
 	var layerBuf []float
-	if lowMem {
+	if lowMem || FULL_KEEP_LAYERS < LAYERS {
 		maxW := D * 3 * D
 		if D*2*FFN > maxW {
 			maxW = D * 2 * FFN
@@ -687,7 +688,11 @@ func encStepLayer(c *encCtx, maxUnpackGrps int) (int, bool) {
 	n1 := LN_L0_N1 + l*2
 	n2 := LN_L0_N2 + l*2
 
-	if !c.useLowMem || l < LOWMEM_KEEP_LAYERS {
+	keepL := FULL_KEEP_LAYERS
+	if c.useLowMem {
+		keepL = LOWMEM_KEEP_LAYERS
+	}
+	if l < keepL {
 		if c.layerSub == 0 {
 			c.xn = lnApply(n1, c.hX, S)
 			halfH := int(HEADS / 2)

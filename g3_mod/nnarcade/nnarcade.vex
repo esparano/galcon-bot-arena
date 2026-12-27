@@ -82,12 +82,14 @@ const (
 	// (nn.PlayerNoCounts, nn/nnwns.vex): not on planets, not in fleets, only
 	// both sides' totals. It plays with free hands, as the full net does.
 	SideNoCounts = 6
-	// GalconZero 0.9.0 & 0.8.0-waffle (pure VEX standalone), Hydra 8.7d, & external bridge bots
+	// GalconZero 0.10.0, 0.9.0 & 0.8.0-waffle (pure VEX standalone), Hydra 8.7d, & external bridge bots
 	SideMzPure         = 13 // GalconZero 0.9.0 Pure (0-sim raw policy, 1-frame pure VEX standalone)
 	SideMzRerank       = 14 // GalconZero 0.9.0 1-Ply (native approxsim, K=4, opp=1, ~1 frame pure VEX standalone)
 	SideMz50ms         = 15 // GalconZero 0.9.0 Ponder (0 ms lag, native approxsim, anytime PUCT-Gumbel MCTS @ 11 ms/frame)
 	SideMzWafflePure   = 18 // GalconZero 0.8.0-waffle Pure (0-sim raw policy, 1-frame pure VEX standalone)
 	SideMzWafflePonder = 19 // GalconZero 0.8.0-waffle Ponder (0 ms lag, native approxsim, anytime PUCT-Gumbel MCTS @ 11 ms/frame)
+	SideMz0100Pure     = 20 // GalconZero 0.10.0 Pure (6L96 cat21+m005, 0-sim raw policy, 1-frame pure VEX standalone)
+	SideMz0100Ponder   = 21 // GalconZero 0.10.0 Ponder (6L96 cat21+m005, 0 ms lag, anytime PUCT-Gumbel MCTS @ 11 ms/frame)
 	SideHydra          = 16 // AClaybrook Gen 8.7d Soup3 Pure / Hydra (pure VEX standalone, <=32 planets)
 	SideMzMcts         = 8  // GalconZero (MCTS via external bridge)
 	SideHiveMind       = 11 // galcon-bot-arena HiveMind (via bridge)
@@ -115,7 +117,9 @@ const (
 )
 
 const NetTip = "(20p Elo: 2256 | 322k params)\nWaffle's neural net (cmb4): aggressive float specialist that generalizes well to extreme map settings."
-const MzText = "NEURAL NETS: WAFFLENN CMB4, GZ 0.9 (PURE / PONDER), GZ 0.8W (PURE / PONDER), HYDRA 8.7D"
+const MzText = "NEURAL NETS: WAFFLENN CMB4, GZ 0.10 / 0.9 / 0.8W (PURE / PONDER), HYDRA 8.7D"
+const Mz0100PureTip = "(20p Elo: ~2250 | 1.30M params)\nGalconZero 0.10 (pure self-play): larger network with decisive endgames. Follows raw argmax NN policy."
+const Mz0100PonderTip = "(20p Elo: ~2510 | 1.30M params)\nGalconZero 0.10 with live tree search: thinks ahead between moves using G3's fast simulator."
 const MzPureTip = "(20p Elo: 2248 | 673k params)\nGalconZero 0.9 (pure self-play): defensive style. Follows raw argmax NN policy."
 const MzRerankTip = "(20p Elo: ~2300 | 673k params)\nGalconZero 0.9 with 1-step lookahead."
 const Mz50msTip = "(20p Elo: ~2450 | 673k params)\nGalconZero 0.9 with live tree search: defensive style, thinks ahead between moves using G3's fast simulator."
@@ -143,11 +147,18 @@ func isMz080wSide(side int) bool {
 	return side == SideMzWafflePure || side == SideMzWafflePonder
 }
 
+func isMz0100Side(side int) bool {
+	return side == SideMz0100Pure || side == SideMz0100Ponder
+}
+
 func isMzVexSide(side int) bool {
-	return isMz090Side(side) || isMz080wSide(side)
+	return isMz0100Side(side) || isMz090Side(side) || isMz080wSide(side)
 }
 
 func mzModelForSide(side int) int {
+	if isMz0100Side(side) {
+		return mznet.Model0100
+	}
 	if isMz080wSide(side) {
 		return mznet.Model080W
 	}
@@ -158,7 +169,7 @@ func mzModeForSide(side int) int {
 	if side == SideMzRerank {
 		return mznet.ModeRerank
 	}
-	if side == SideMz50ms || side == SideMzWafflePonder {
+	if side == SideMz50ms || side == SideMzWafflePonder || side == SideMz0100Ponder {
 		return mznet.ModeMcts50ms
 	}
 	return mznet.ModePure
@@ -166,16 +177,16 @@ func mzModeForSide(side int) int {
 
 func mzCanPonder(red bool) bool {
 	// Speculative anytime pondering uses mznet's shared search tree, so enable it for
-	// GZ 0.9 MCTS whenever only one side is an mznet VEX bot.
+	// GZ MCTS whenever only one side is an mznet VEX bot.
 	blueIsMz := (R.Watch && R.TakeOver == 0) && isMzVexSide(R.Blue)
 	redIsMz := isMzVexSide(R.Red)
 	if blueIsMz && redIsMz {
 		return false
 	}
 	if red {
-		return (R.Red == SideMz50ms || R.Red == SideMzWafflePonder) && mznet.ReadyModel(mzModelForSide(R.Red))
+		return (R.Red == SideMz50ms || R.Red == SideMzWafflePonder || R.Red == SideMz0100Ponder) && mznet.ReadyModel(mzModelForSide(R.Red))
 	}
-	return (R.Watch && R.TakeOver == 0) && (R.Blue == SideMz50ms || R.Blue == SideMzWafflePonder) && mznet.ReadyModel(mzModelForSide(R.Blue))
+	return (R.Watch && R.TakeOver == 0) && (R.Blue == SideMz50ms || R.Blue == SideMzWafflePonder || R.Blue == SideMz0100Ponder) && mznet.ReadyModel(mzModelForSide(R.Blue))
 }
 
 func isHydraSide(side int) bool {
@@ -230,6 +241,7 @@ func menuSides(blue bool) []int {
 		sides = append(sides, SideNoCounts)
 	}
 	sides = append(sides,
+		SideMz0100Pure, SideMz0100Ponder,
 		SideMzPure, SideMz50ms, SideMzWafflePure, SideMzWafflePonder,
 		SideHydra,
 		SideWaffle, SideSparky, SideSparkyN,
@@ -255,6 +267,10 @@ func SideName(side int) string {
 		return "limited net"
 	case SideNoCounts:
 		return "no-counts net"
+	case SideMz0100Pure:
+		return "gz 0.10 pure"
+	case SideMz0100Ponder:
+		return "gz 0.10 ponder"
 	case SideMzPure:
 		return "gz 0.9 pure"
 	case SideMzRerank:
@@ -295,6 +311,10 @@ func SideLabel(side int) string {
 		return "LIMITED NET"
 	case SideNoCounts:
 		return "NO-COUNTS NET"
+	case SideMz0100Pure:
+		return "GZ 0.10 PURE"
+	case SideMz0100Ponder:
+		return "GZ 0.10 PONDER"
 	case SideMzPure:
 		return "GZ 0.9 PURE"
 	case SideMzRerank:
@@ -332,6 +352,10 @@ func SideKey(side int) string {
 		return "netlim"
 	case SideNoCounts:
 		return "netns"
+	case SideMz0100Pure:
+		return "mz0100pure"
+	case SideMz0100Ponder:
+		return "mz0100ponder"
 	case SideMzPure:
 		return "mzpure"
 	case SideMzRerank:
@@ -376,6 +400,10 @@ func sideOf(key string, fallback int) int {
 			return SideNoCounts
 		}
 		return SideNet
+	case "mz0100pure":
+		return SideMz0100Pure
+	case "mz0100ponder", "mz010050ms", "mz0100mcts50":
+		return SideMz0100Ponder
 	case "mzpure", "mzvex":
 		return SideMzPure
 	case "mz1ply", "mzrerank", "mz50ms", "mzponder", "ponder", "mzmcts14", "mzmcts50":
@@ -488,11 +516,13 @@ var BluePlayer, RedPlayer classic.Player
 var NNReady bool
 var NNWanted = true
 
-// MZ090Ready / MZ080WReady track on-demand unpacking of GalconZero 0.9.0 and 0.8.0-waffle weights.
+// MZ090Ready / MZ080WReady / MZ0100Ready track on-demand unpacking of GalconZero weights.
 var MZ090Ready bool
 var MZ090Wanted bool
 var MZ080WReady bool
 var MZ080WWanted bool
+var MZ0100Ready bool
+var MZ0100Wanted bool
 
 // HydraReady is true once Gen 8.7d Soup3 (Hydra) Pure-VEX weights are unpacked (loaded on demand).
 var HydraReady bool
@@ -677,6 +707,12 @@ func Tick(dt float) {
 	}
 	if R.State == StateGalcon && !R.Paused {
 		nn.TrackOwners()
+	}
+	if !MZ0100Ready && MZ0100Wanted {
+		MZ0100Ready = mznet.InitModel(mznet.Model0100, 2000)
+		if MZ0100Ready {
+			println("nnarcade: mznet 0.10.0 ready (" + mznet.ModelLabel(mznet.Model0100) + ")")
+		}
 	}
 	if !MZ090Ready && MZ090Wanted {
 		MZ090Ready = mznet.InitModel(mznet.Model090, 2000)
@@ -1155,6 +1191,10 @@ func sideChoice(name string, side, x, y int, checked bool, accent int) []grid.Ch
 		tip = LimitedTip
 	case SideNoCounts:
 		tip = NoCountsTip
+	case SideMz0100Pure:
+		tip = Mz0100PureTip
+	case SideMz0100Ponder:
+		tip = Mz0100PonderTip
 	case SideMzPure:
 		tip = MzPureTip
 	case SideMzRerank:
@@ -1843,6 +1883,7 @@ func startGalcon() {
 	R.SurrenderCheckT, R.SurrenderBlueT, R.SurrenderRedT = 0, 0, 0
 	R.BotValBlue, R.BotValRed = 0, 0
 	R.HasValBlue, R.HasValRed = false, false
+	heavyTurnHydra = false
 	R.LastCaption = ""
 	R.LastRecSaved, R.PauseRecSaved = 0, 0
 	nn.Cancel()
@@ -1856,12 +1897,16 @@ func startGalcon() {
 	// unpacked the first time a match needs them, over the next ticks (Tick),
 	// which the countdown usually covers; until then that side waits
 	needsNet := false
+	needsMz0100 := false
 	needsMz090 := false
 	needsMz080w := false
 	needsHydra := false
 	for _, side := range []int{R.Blue, R.Red} {
 		if isNet(side) {
 			needsNet = true
+		}
+		if isMz0100Side(side) {
+			needsMz0100 = true
 		}
 		if isMz090Side(side) {
 			needsMz090 = true
@@ -1874,18 +1919,25 @@ func startGalcon() {
 		}
 	}
 	// Unload any unseated large networks BEFORE enabling newly seated ones so
-	// every 1v1 pairing (including Watch matches like GZ 0.9 PURE vs Hydra Pure)
+	// every 1v1 pairing (including Watch matches like GZ 0.10 PURE vs Hydra Pure)
 	// stays comfortably within VEX's 16 MB live-heap allowance.
-	if !needsNet && (needsMz090 || needsMz080w || needsHydra) && (NNReady || NNWanted) {
+	if !needsNet && (needsMz0100 || needsMz090 || needsMz080w || needsHydra) && (NNReady || NNWanted) {
 		nn.Unload()
 		NNReady = false
 		NNWanted = false
 	}
-	if !needsMz090 && !needsMz080w && (MZ090Ready || MZ090Wanted || MZ080WReady || MZ080WWanted) {
+	hasAnyMz := MZ0100Ready || MZ0100Wanted || MZ090Ready || MZ090Wanted || MZ080WReady || MZ080WWanted
+	keepAnyMz := (needsMz0100 && (MZ0100Ready || MZ0100Wanted)) || (needsMz090 && (MZ090Ready || MZ090Wanted)) || (needsMz080w && (MZ080WReady || MZ080WWanted))
+	if hasAnyMz && !keepAnyMz {
 		mznet.Unload()
+		MZ0100Ready, MZ0100Wanted = false, false
 		MZ090Ready, MZ090Wanted = false, false
 		MZ080WReady, MZ080WWanted = false, false
 	} else {
+		if !needsMz0100 && (MZ0100Ready || MZ0100Wanted) {
+			mznet.UnloadModel(mznet.Model0100)
+			MZ0100Ready, MZ0100Wanted = false, false
+		}
 		if !needsMz090 && (MZ090Ready || MZ090Wanted) {
 			mznet.UnloadModel(mznet.Model090)
 			MZ090Ready, MZ090Wanted = false, false
@@ -1908,10 +1960,33 @@ func startGalcon() {
 			}
 		}
 	}
+	if needsMz0100 {
+		// Stream Model0100's transformer FFN/out matrices on demand (~3.1 MB vs ~5.1 MB)
+		// whenever paired with another neural net in Watch mode or when VEX's VM heap is
+		// already elevated from earlier neural-net matches in the same session, keeping
+		// every matchup safely under VEX's 16 MiB live-heap limit. Fresh You vs GZ 0.10
+		// (Pure & Ponder) runs full-speed unpacked (28-32 sims/move).
+		wantMz0100LowMem := needsNet || needsMz090 || needsMz080w || needsHydra || ((!MZ0100Ready || mznet.LowMemModel(mznet.Model0100)) && memstat() > 9500000)
+		if mznet.LowMemModel(mznet.Model0100) != wantMz0100LowMem {
+			mznet.SetLowMemModel(mznet.Model0100, wantMz0100LowMem)
+			MZ0100Ready = false
+		}
+		MZ0100Wanted = true
+	}
 	if needsMz090 {
+		wantMz090LowMem := (!MZ090Ready || mznet.LowMemModel(mznet.Model090)) && memstat() > 14000000
+		if mznet.LowMemModel(mznet.Model090) != wantMz090LowMem {
+			mznet.SetLowMemModel(mznet.Model090, wantMz090LowMem)
+			MZ090Ready = false
+		}
 		MZ090Wanted = true
 	}
 	if needsMz080w {
+		wantMz080wLowMem := (!MZ080WReady || mznet.LowMemModel(mznet.Model080W)) && memstat() > 14000000
+		if mznet.LowMemModel(mznet.Model080W) != wantMz080wLowMem {
+			mznet.SetLowMemModel(mznet.Model080W, wantMz080wLowMem)
+			MZ080WReady = false
+		}
 		MZ080WWanted = true
 	}
 	if needsHydra {
@@ -1919,7 +1994,7 @@ func startGalcon() {
 		// whenever paired with another neural net or when VEX's VM heap is already elevated
 		// from earlier neural-net matches in the same session, keeping every matchup safely
 		// under VEX's 16 MB heap limit. Fresh You vs HYDRA / Hydra vs Hydra runs full-speed.
-		wantLowMem := needsNet || needsMz090 || needsMz080w || (!HydraReady && memstat() > 14000000)
+		wantLowMem := needsNet || needsMz0100 || needsMz090 || needsMz080w || (!HydraReady && memstat() > 24000000)
 		if gen87dsoup3.LowMem() != wantLowMem {
 			gen87dsoup3.SetLowMem(wantLowMem)
 			HydraReady = false
@@ -2436,11 +2511,11 @@ func tickGalcon() {
 		}
 		// GalconZero 0.9.0 & 0.8.0-waffle Entity Transformer (pure VEX: Pure 0-sim, Shadow 1-Ply, or Anytime Ponder MCTS)
 		mzHeavyFrame := false
-		if MZ090Ready || MZ080WReady {
+		if MZ0100Ready || MZ090Ready || MZ080WReady {
 			// Unified frame-deadline pondering: share a single PonderFrameMs (11 ms) total VEX budget
 			// across Commit/Start/WaffleNN/AdvancePonder so no frame is wasted AND total VEX time stays <= 11 ms.
 			// Yield completely only if Hydra is mid-pass or previous frame hitched (>25 ms).
-			ponderPause := (HydraReady && gen87dsoup3.Busy()) || lastFrameDt > 0.025
+			ponderPause := (HydraReady && (gen87dsoup3.Busy() || (heavyTurnHydra && (R.WantHydraBot || R.WantHydraPlayer)))) || lastFrameDt > 0.025
 			frameBudgetUs := mznet.PonderFrameMs * 1000
 			if mzCanPonder(true) && !R.WantMzBot {
 				if !mznet.Pondering() && !mznet.Busy() && R.BotT > R.T && R.BotT >= R.NetReadyBot {
@@ -2476,12 +2551,13 @@ func tickGalcon() {
 				}
 			}
 			if !mznet.Pondering() {
-				if !mznet.Busy() && R.WantMzBot {
+				hydraYield := HydraReady && (gen87dsoup3.Busy() || (heavyTurnHydra && (R.WantHydraBot || R.WantHydraPlayer)))
+				if !mznet.Busy() && R.WantMzBot && !(hydraYield && mzModeForSide(R.Red) != mznet.ModePure) {
 					R.WantMzBot = false
 					mznet.StartModelMode(int(Bot), R.T-R.Start, mzModelForSide(R.Red), mzModeForSide(R.Red))
 					mzForBot = true
 				}
-				if !mznet.Busy() && R.WantMzPlayer {
+				if !mznet.Busy() && R.WantMzPlayer && !(hydraYield && mzModeForSide(R.Blue) != mznet.ModePure) {
 					R.WantMzPlayer = false
 					mznet.StartModelMode(int(Player), R.T-R.Start, mzModelForSide(R.Blue), mzModeForSide(R.Blue))
 					mzForBot = false
@@ -2498,6 +2574,9 @@ func tickGalcon() {
 					mzHeavyFrame = true
 				}
 				if mznet.Advance(mzBudget) {
+					if mznet.ActiveMode() != mznet.ModePure {
+						heavyTurnHydra = true
+					}
 					if v, ok := mznet.LastValue(); ok {
 						if mzForBot {
 							R.BotValRed, R.HasValRed = v, true
@@ -2533,6 +2612,7 @@ func tickGalcon() {
 				hydraBudget = HydraLowMemBudget
 			}
 			if gen87dsoup3.Advance(hydraBudget) {
+				heavyTurnHydra = false
 				if v, ok := gen87dsoup3.LastValue(); ok {
 					if hydraForBot {
 						R.BotValRed, R.HasValRed = v, true
@@ -3237,6 +3317,7 @@ var mzForBot bool
 
 // hydraForBot: the Hydra pure-VEX move in progress is the red bot's (else blue's).
 var hydraForBot bool
+var heavyTurnHydra bool
 
 // setUserSpeed scales a user's fleet movement speed (0 while paused, 1 in play).
 func setUserSpeed(id galcon.ID, v float) {

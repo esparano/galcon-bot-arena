@@ -40,6 +40,7 @@ try {
         "mznet/mznet.vex",
         "mznet/mzbot.vex",
         "mznet/mzw.vex",
+        "mznet/mzw_0100.vex",
         "mznet/mzw_080w.vex",
         "gen87dsoup3/gen87dsoup3.vex",
         "gen87dsoup3/gen87dsoup3bot.vex",
@@ -107,6 +108,10 @@ func verifyStandaloneSide(side int, ticks int, dt float) {
 		for !nn.Ready() { nn.Init(50000) }
 		NNReady = true
 	}
+	if isMz0100Side(side) {
+		for !mznet.ReadyModel(mznet.Model0100) { mznet.InitModel(mznet.Model0100, 50000) }
+		MZ0100Ready = true
+	}
 	if isMz090Side(side) {
 		for !mznet.ReadyModel(mznet.Model090) { mznet.InitModel(mznet.Model090, 50000) }
 		MZ090Ready = true
@@ -156,6 +161,12 @@ func testStandalonePackageMenuAndWaffle() {
 	R.Tab = TabMap
 	showMenu()
 	verifyStandaloneSide(SideNet, 30, 0.05)
+}
+
+func testStandalonePackageGalconZero0100() {
+	for _, side := range []int{SideMz0100Pure, SideMz0100Ponder} {
+		verifyStandaloneSide(side, 30, 0.05)
+	}
 }
 
 func testStandalonePackageGalconZero() {
