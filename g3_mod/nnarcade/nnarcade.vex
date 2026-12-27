@@ -2400,8 +2400,10 @@ func tickGalcon() {
 				classic.Move(&BluePlayer)
 			} else if R.TakeOver == 0 && isMzVexSide(R.Blue) {
 				if mzCanPonder(false) && mznet.Pondering() && mznet.PonderMe() == int(Player) {
-					R.Bot2T = R.T + blueInterval()
-					commitPonderBlue = true
+					if !(mznet.LowMemModel(mzModelForSide(R.Blue)) && mznet.PonderRootPending()) {
+						R.Bot2T = R.T + blueInterval()
+						commitPonderBlue = true
+					}
 				} else {
 					R.Bot2T = R.T + blueInterval()
 					if mznet.ReadyModel(mzModelForSide(R.Blue)) {
@@ -2422,37 +2424,42 @@ func tickGalcon() {
 			}
 		}
 		if R.T >= R.BotT {
-			R.BotT = R.T + redInterval()
-			if classicKind(R.Red) != 0 {
-				classic.Move(&RedPlayer)
-			} else if isMzVexSide(R.Red) {
-				if mzCanPonder(true) && mznet.Pondering() && mznet.PonderMe() == int(Bot) {
-					commitPonderRed = true
-				} else if mznet.ReadyModel(mzModelForSide(R.Red)) {
-					R.WantMzBot = R.T >= R.NetReadyBot
-				}
-			} else if R.Red == SideHydra {
-				if HydraReady {
-					R.WantHydraBot = R.T >= R.NetReadyBot
-				}
-			} else if isBridgeSide(R.Red) {
-				R.WantBrBot = R.T >= R.NetReadyBot
-			} else if NNReady {
-				R.WantBot = R.T >= R.NetReadyBot
+			if isMzVexSide(R.Red) && mzCanPonder(true) && mznet.Pondering() && mznet.PonderMe() == int(Bot) && mznet.LowMemModel(mzModelForSide(R.Red)) && mznet.PonderRootPending() {
+				// LowMem root pass still finishing across frames: let AdvancePonderUs finish it
+				// cleanly in 1-2 frames instead of discarding progress or blocking the UI thread.
 			} else {
-				BotMove(Bot)
-			}
-			if Auto && R.T >= AutoS {
-				AutoS = R.T + 5
-				println("S", int(R.T-R.Start), "red", SideKey(R.Red), Planets(Bot), Ships(Bot), Prod(Bot), "blue", SideKey(R.Blue), Planets(Player), Ships(Player), Prod(Player), "neutral", Planets(Neutral))
-			}
-			if Auto && AutoTakeOverAt > 0 && R.TakeOver == 0 && elapsed >= AutoTakeOverAt {
-				Handle(galcon.Message{Action: "/takeover"})
-				println("nnarcade: take over at", R.TakeOver)
-			}
-			if Auto && !R.Watch && R.TakeOver == 0 && R.T >= AutoT {
-				AutoT = R.T + 1.5
-				BotMove(Player)
+				R.BotT = R.T + redInterval()
+				if classicKind(R.Red) != 0 {
+					classic.Move(&RedPlayer)
+				} else if isMzVexSide(R.Red) {
+					if mzCanPonder(true) && mznet.Pondering() && mznet.PonderMe() == int(Bot) {
+						commitPonderRed = true
+					} else if mznet.ReadyModel(mzModelForSide(R.Red)) {
+						R.WantMzBot = R.T >= R.NetReadyBot
+					}
+				} else if R.Red == SideHydra {
+					if HydraReady {
+						R.WantHydraBot = R.T >= R.NetReadyBot
+					}
+				} else if isBridgeSide(R.Red) {
+					R.WantBrBot = R.T >= R.NetReadyBot
+				} else if NNReady {
+					R.WantBot = R.T >= R.NetReadyBot
+				} else {
+					BotMove(Bot)
+				}
+				if Auto && R.T >= AutoS {
+					AutoS = R.T + 5
+					println("S", int(R.T-R.Start), "red", SideKey(R.Red), Planets(Bot), Ships(Bot), Prod(Bot), "blue", SideKey(R.Blue), Planets(Player), Ships(Player), Prod(Player), "neutral", Planets(Neutral))
+				}
+				if Auto && AutoTakeOverAt > 0 && R.TakeOver == 0 && elapsed >= AutoTakeOverAt {
+					Handle(galcon.Message{Action: "/takeover"})
+					println("nnarcade: take over at", R.TakeOver)
+				}
+				if Auto && !R.Watch && R.TakeOver == 0 && R.T >= AutoT {
+					AutoT = R.T + 1.5
+					BotMove(Player)
+				}
 			}
 		}
 		// Waffle's networks: snapshot BEFORE CommitPonder so both sides move truly simultaneously
@@ -2524,7 +2531,7 @@ func tickGalcon() {
 					}
 				}
 				if mznet.Pondering() && mznet.PonderMe() == int(Bot) && !ponderPause {
-					if !mzPonderUsedFrame && mznet.OppMoved(int(Bot)) && R.BotT-R.T >= 0.05 {
+					if !mzPonderUsedFrame && mznet.OppMoved(int(Bot)) && R.BotT-R.T >= 0.05 && !(mznet.LowMemModel(mzModelForSide(R.Red)) && mznet.PonderRootPending()) {
 						mznet.StartPonder(int(Bot), elapsed, R.BotT-R.Start, mzModelForSide(R.Red))
 					}
 					remUs := frameBudgetUs - (micros() - frameStartUs)
@@ -2540,7 +2547,7 @@ func tickGalcon() {
 					}
 				}
 				if mznet.Pondering() && mznet.PonderMe() == int(Player) && !ponderPause {
-					if !mzPonderUsedFrame && mznet.OppMoved(int(Player)) && R.Bot2T-R.T >= 0.05 {
+					if !mzPonderUsedFrame && mznet.OppMoved(int(Player)) && R.Bot2T-R.T >= 0.05 && !(mznet.LowMemModel(mzModelForSide(R.Blue)) && mznet.PonderRootPending()) {
 						mznet.StartPonder(int(Player), elapsed, R.Bot2T-R.Start, mzModelForSide(R.Blue))
 					}
 					remUs := frameBudgetUs - (micros() - frameStartUs)

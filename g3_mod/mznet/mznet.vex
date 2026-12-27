@@ -1078,6 +1078,7 @@ var Res Result
 var ResValue float
 var TopKRes []Result
 var fStage int
+var fSubStage int
 var fMode int // 0 = single policy+value, 1 = top-K policy+value, 2 = value-only
 var fTopK int
 var fP, fFown, fFene int
@@ -1088,7 +1089,7 @@ func Stages() int { return aLAYERS + 2 }
 
 func StageCost(k int) int {
 	if LowMemModel(activeModel) && k >= 1 && k <= aLAYERS {
-		return 85
+		return 50
 	}
 	T := fP + fFown + fFene
 	return 3 + T*T/300 + 0*k
@@ -1105,6 +1106,7 @@ func Begin(
 	fMode = 0
 	fTopK = 1
 	fStage = 0
+	fSubStage = 0
 }
 
 func BeginTopK(
@@ -1121,6 +1123,7 @@ func BeginTopK(
 	}
 	fTopK = k
 	fStage = 0
+	fSubStage = 0
 }
 
 func BeginValue(
@@ -1134,13 +1137,30 @@ func BeginValue(
 	fMode = 2
 	fTopK = 0
 	fStage = 0
+	fSubStage = 0
 }
 
 func Step() bool {
 	if fStage == 0 {
 		fwdPrep()
 	} else if fStage <= aLAYERS {
-		fwdLayer(fStage - 1)
+		if LowMemModel(activeModel) {
+			F := fFown + fFene
+			if F == 0 && fSubStage == 0 {
+				fSubStage = 1
+			}
+			fwdLayerSub(fStage-1, fSubStage)
+			fSubStage++
+			if F == 0 && fSubStage >= 4 {
+				fSubStage = 7
+			}
+			if fSubStage < 7 {
+				return false
+			}
+			fSubStage = 0
+		} else {
+			fwdLayer(fStage - 1)
+		}
 	} else {
 		if fMode == 2 {
 			ResValue = fwdValueOnly()
@@ -1156,6 +1176,7 @@ func Step() bool {
 			TopKRes = []Result{Res}
 		}
 		fStage = 0
+		fSubStage = 0
 		return true
 	}
 	fStage++
@@ -1427,7 +1448,7 @@ func runAttn(l, attnKind, outLinIdx, nq, nk int, qIn, kvIn, biasHeads, dist []fl
 	}
 }
 
-func fwdLayer(l int) {
+func fwdLayerSub(l, sub int) {
 	P := fP
 	F := fFown + fFene
 	kb := 6 + l*15
@@ -1437,64 +1458,118 @@ func fwdLayer(l int) {
 
 	hp := HP[0 : P*aD]
 	hpn := HPN[0 : P*aD]
-	dpp := DPP[0:totP]
-	bppL := BPP[l*aHEADS*totP : (l+1)*aHEADS*totP]
 
-	// 1. Fleets -> Planets cross-attention (P x F)
-	if F > 0 {
-		hf := HF[0 : F*aD]
-		hfn := HFN[0 : F*aD]
-		dpf := DPF[0:totFP]
-		bf2pL := BFP[(aLAYERS+l)*aHEADS*totFP : (aLAYERS+l+1)*aHEADS*totFP]
-		layernormInto(lnb+0, hpn, hp, P)
-		layernormInto(lnb+1, hfn, hf, F)
-		runAttn(l, 0, kb+3, P, F, hpn, hfn, bf2pL, dpf, true)
-		copy(hp, hp+ATT[0:P*aD])
-	}
-
-	// 2. Planets <-> Planets self-attention (P x P)
-	layernormInto(lnb+2, hpn, hp, P)
-	runAttn(l, 1, kb+6, P, P, hpn, hpn, bppL, dpp, false)
-	copy(hp, hp+ATT[0:P*aD])
-
-	// 3. Planet FFN (tiled by 16 rows so every vector op stays <= 16*256 = 4096 floats)
-	layernormInto(lnb+3, hpn, hp, P)
-	for p0 := 0; p0 < P; p0 += 16 {
-		cnt := P - p0
-		if cnt > 16 {
-			cnt = 16
+	if sub == 0 {
+		// 1. Fleets -> Planets cross-attention (P x F)
+		if F > 0 {
+			hf := HF[0 : F*aD]
+			hfn := HFN[0 : F*aD]
+			dpf := DPF[0:totFP]
+			bf2pL := BFP[(aLAYERS+l)*aHEADS*totFP : (aLAYERS+l+1)*aHEADS*totFP]
+			layernormInto(lnb+0, hpn, hp, P)
+			layernormInto(lnb+1, hfn, hf, F)
+			runAttn(l, 0, kb+3, P, F, hpn, hfn, bf2pL, dpf, true)
+			copy(hp, hp+ATT[0:P*aD])
 		}
-		mlpp := MLP[0 : cnt*aFFN]
-		linear(kb+7, mlpp, hpn[p0*aD:(p0+cnt)*aD], cnt)
-		gelu(mlpp)
-		linear(kb+8, ATT[0:cnt*aD], mlpp, cnt)
-		copy(hp[p0*aD:(p0+cnt)*aD], hp[p0*aD:(p0+cnt)*aD]+ATT[0:cnt*aD])
+		return
 	}
-
-	// 4 & 5. Planets -> Fleets cross-attention (F x P) and Fleet FFN
+	if sub == 1 {
+		// 2. Planets <-> Planets self-attention (P x P)
+		dpp := DPP[0:totP]
+		bppL := BPP[l*aHEADS*totP : (l+1)*aHEADS*totP]
+		layernormInto(lnb+2, hpn, hp, P)
+		runAttn(l, 1, kb+6, P, P, hpn, hpn, bppL, dpp, false)
+		copy(hp, hp+ATT[0:P*aD])
+		return
+	}
+	if sub == 2 {
+		// 3a. Planet FFN fc1 + GELU (unpack kb+7 ONCE per layer)
+		layernormInto(lnb+3, hpn, hp, P)
+		w1 := linWeight(kb + 7)
+		b1 := curWB[bOff(kb+7) : bOff(kb+7)+aFFN]
+		for p0 := 0; p0 < P; p0 += 16 {
+			cnt := P - p0
+			if cnt > 16 {
+				cnt = 16
+			}
+			mlpp := MLP[p0*aFFN : (p0+cnt)*aFFN]
+			copy(mlpp, matmul(hpn[p0*aD:(p0+cnt)*aD], w1, cnt, aD, aFFN)+matmul(ONES[0:cnt], b1, cnt, 1, aFFN))
+			gelu(mlpp)
+		}
+		return
+	}
+	if sub == 3 {
+		// 3b. Planet FFN fc2 + residual (unpack kb+8 ONCE per layer)
+		w2 := linWeight(kb + 8)
+		b2 := curWB[bOff(kb+8) : bOff(kb+8)+aD]
+		for p0 := 0; p0 < P; p0 += 16 {
+			cnt := P - p0
+			if cnt > 16 {
+				cnt = 16
+			}
+			copy(ATT[0:cnt*aD], matmul(MLP[p0*aFFN:(p0+cnt)*aFFN], w2, cnt, aFFN, aD)+matmul(ONES[0:cnt], b2, cnt, 1, aD))
+			copy(hp[p0*aD:(p0+cnt)*aD], hp[p0*aD:(p0+cnt)*aD]+ATT[0:cnt*aD])
+		}
+		return
+	}
+	if sub == 4 {
+		// 4. Planets -> Fleets cross-attention (F x P)
+		if F > 0 {
+			hf := HF[0 : F*aD]
+			hfn := HFN[0 : F*aD]
+			dfp := DFP[0:totFP]
+			bp2fL := BFP[l*aHEADS*totFP : (l+1)*aHEADS*totFP]
+			layernormInto(lnb+4, hfn, hf, F)
+			layernormInto(lnb+5, hpn, hp, P)
+			runAttn(l, 2, kb+12, F, P, hfn, hpn, bp2fL, dfp, false)
+			copy(hf, hf+ATT[0:F*aD])
+		}
+		return
+	}
+	if sub == 5 {
+		// 5a. Fleet FFN fc1 + GELU (unpack kb+13 ONCE per layer)
+		if F > 0 {
+			hf := HF[0 : F*aD]
+			hfn := HFN[0 : F*aD]
+			layernormInto(lnb+6, hfn, hf, F)
+			w1 := linWeight(kb + 13)
+			b1 := curWB[bOff(kb+13) : bOff(kb+13)+aFFN]
+			for f0 := 0; f0 < F; f0 += 16 {
+				cnt := F - f0
+				if cnt > 16 {
+					cnt = 16
+				}
+				mlpf := MLP[f0*aFFN : (f0+cnt)*aFFN]
+				copy(mlpf, matmul(hfn[f0*aD:(f0+cnt)*aD], w1, cnt, aD, aFFN)+matmul(ONES[0:cnt], b1, cnt, 1, aFFN))
+				gelu(mlpf)
+			}
+		}
+		return
+	}
+	// 5b. Fleet FFN fc2 + residual (unpack kb+14 ONCE per layer)
 	if F > 0 {
 		hf := HF[0 : F*aD]
-		hfn := HFN[0 : F*aD]
-		dfp := DFP[0:totFP]
-		bp2fL := BFP[l*aHEADS*totFP : (l+1)*aHEADS*totFP]
-		layernormInto(lnb+4, hfn, hf, F)
-		layernormInto(lnb+5, hpn, hp, P)
-		runAttn(l, 2, kb+12, F, P, hfn, hpn, bp2fL, dfp, false)
-		copy(hf, hf+ATT[0:F*aD])
-
-		layernormInto(lnb+6, hfn, hf, F)
+		w2 := linWeight(kb + 14)
+		b2 := curWB[bOff(kb+14) : bOff(kb+14)+aD]
 		for f0 := 0; f0 < F; f0 += 16 {
 			cnt := F - f0
 			if cnt > 16 {
 				cnt = 16
 			}
-			mlpf := MLP[0 : cnt*aFFN]
-			linear(kb+13, mlpf, hfn[f0*aD:(f0+cnt)*aD], cnt)
-			gelu(mlpf)
-			linear(kb+14, ATT[0:cnt*aD], mlpf, cnt)
+			copy(ATT[0:cnt*aD], matmul(MLP[f0*aFFN:(f0+cnt)*aFFN], w2, cnt, aFFN, aD)+matmul(ONES[0:cnt], b2, cnt, 1, aD))
 			copy(hf[f0*aD:(f0+cnt)*aD], hf[f0*aD:(f0+cnt)*aD]+ATT[0:cnt*aD])
 		}
 	}
+}
+
+func fwdLayer(l int) {
+	fwdLayerSub(l, 0)
+	fwdLayerSub(l, 1)
+	fwdLayerSub(l, 2)
+	fwdLayerSub(l, 3)
+	fwdLayerSub(l, 4)
+	fwdLayerSub(l, 5)
+	fwdLayerSub(l, 6)
 }
 
 func meanMaxPool(dstMean, dstMax, x []float, rows, cols int) {

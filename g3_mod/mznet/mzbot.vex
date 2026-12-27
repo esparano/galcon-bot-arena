@@ -3496,6 +3496,10 @@ func mctsStartNextSim() bool {
 				mctsCurPath = mctsPathBuf[0:pathLen]
 			}
 		}
+		if mctsDeadlineUs > 0 && micros() >= mctsDeadlineUs {
+			rrPhase = 8
+			return false
+		}
 	}
 	return mctsFinish()
 }
@@ -3519,7 +3523,9 @@ var Applied int
 //   5 = MCTS full-ply leaf top-K expand pass
 //   6 = MCTS lazy opponent policy cache pass (0-sim overhead)
 //   7 = MCTS guaranteed-final-visit leaf value-only pass (skips unused policy heads)
+//   8 = MCTS yielded between synchronous terminal sims (wall-clock cap)
 var rrPhase int
+var mctsDeadlineUs int
 var rrCands []Result
 var rrCandVal []float
 var rrCandIdx int
@@ -3532,12 +3538,14 @@ var rootOppFleetIdx []int
 func Busy() bool           { return moving }
 func ActiveMode() int      { return moveMode }
 func Pondering() bool      { return ponderActive }
-func PonderMe() int        { return ponderMe }
-func PonderTargetT() float { return ponderTargetT }
-func PonderLastSims() int  { return ponderLastSims }
+func PonderMe() int          { return ponderMe }
+func PonderTargetT() float   { return ponderTargetT }
+func PonderLastSims() int    { return ponderLastSims }
+func PonderRootPending() bool { return ponderActive && moving && rrPhase == 4 }
 func Cancel() {
 	moving = false
 	mctsAnytime = false
+	mctsDeadlineUs = 0
 	ponderActive = false
 	rrPhase = 0
 	mctsNodes = []mctsNode{}
@@ -3557,6 +3565,7 @@ func unloadBot() {
 	mctsCurOppNode = 0
 	mctsRetrySim = false
 	mctsAnytime = false
+	mctsDeadlineUs = 0
 	ponderActive = false
 	ponderOppTgt = map[int]int{}
 	rrCands = []Result{}
@@ -3680,8 +3689,8 @@ func StartModelMode(me int, t float, modelSlot int, mode int) bool {
 			mctsRunCScale = Mcts50CScale
 		} else {
 			mctsRunSims = MctsSims
-			if LowMemModel(modelSlot) && mctsRunSims > 4 {
-				mctsRunSims = 4
+			if LowMemModel(modelSlot) {
+				mctsRunSims = 0
 			}
 			mctsRunK = MctsK
 			mctsRunCScale = MctsCScale
@@ -3906,6 +3915,17 @@ func Advance(budget int) bool {
 	}
 	used := 0
 	for {
+		if rrPhase == 8 {
+			mctsDeadlineUs = 0
+			if mctsStartNextSim() {
+				return true
+			}
+			if !moving {
+				return false
+			}
+			used += 10
+			continue
+		}
 		c := StageCost(fStage)
 		if used > 0 && used+c > budget {
 			return false
@@ -3941,36 +3961,63 @@ func AdvanceTimedUs(maxUs int) bool {
 	if earlyUs < 1000 {
 		earlyUs = 1000
 	}
+	lowMemEarlyUs := maxUs - 3500
+	if lowMemEarlyUs < 1000 {
+		lowMemEarlyUs = 1000
+	}
 	// Deterministic fallback cap (~80 StageCost units per ms; only fires if clock is mocked/frozen)
 	maxCost := (maxUs / 1000) * 80
 	if maxCost < 120 {
 		maxCost = 120
 	}
 	usedCost := 0
+	mctsDeadlineUs = t0 + maxUs
+	done := false
 	for {
+		if rrPhase == 8 {
+			if usedCost > 0 && usedCost+10 > maxCost {
+				break
+			}
+			if mctsStartNextSim() {
+				done = true
+				break
+			}
+			if !moving || micros()-t0 >= maxUs {
+				break
+			}
+			usedCost += 10
+			continue
+		}
 		c := StageCost(fStage)
 		if usedCost > 0 && usedCost+c > maxCost {
-			return false
+			break
 		}
 		// Before entering the final heads+finishPhase stage (which also runs sim physics + encodeBoard),
 		// yield early if we are close to the wall-clock cap so we never spike past maxUs.
 		if fStage > aLAYERS && usedCost > 0 && micros()-t0 >= earlyUs {
-			return false
+			break
+		}
+		// In LowMem streaming mode, each sub-stage unpacks Base85 weights (~3-4 ms),
+		// so yield before starting another sub-stage once <3.5 ms remains in maxUs.
+		if LowMemModel(activeModel) && usedCost > 0 && micros()-t0 >= lowMemEarlyUs {
+			break
 		}
 		usedCost += c
 		if Step() {
 			if finishPhase() {
-				return true
+				done = true
+				break
 			}
 			if !moving {
-				return false
+				break
 			}
 		}
 		if micros()-t0 >= maxUs {
-			return false
+			break
 		}
 	}
-	return false
+	mctsDeadlineUs = 0
+	return done
 }
 
 func recordPonderOpp(me int) {
@@ -4103,12 +4150,31 @@ func CommitPonder() int {
 	if activeModel != ponderModel {
 		UseModel(ponderModel)
 	}
-	// If root top-K expansion didn't finish yet (e.g. opponent moved 1 frame ago), finish just the root (~1-2 ms).
+	// If root top-K expansion didn't finish yet (e.g. opponent moved 1 frame ago):
+	// in Full mode finish just the root (~1-2 ms); in LowMem streaming mode never
+	// block synchronously for ~200 ms — spend at most PonderFrameMs (11 ms) trying to finish.
 	if moving && rrPhase == 4 {
-		for moving && rrPhase == 4 {
-			if Step() {
-				finishPhase()
-				break
+		if LowMemModel(ponderModel) {
+			t0 := micros()
+			capUs := PonderFrameMs*1000 - 3500
+			if capUs < 1000 {
+				capUs = 1000
+			}
+			for moving && rrPhase == 4 {
+				if Step() {
+					finishPhase()
+					break
+				}
+				if micros()-t0 >= capUs {
+					break
+				}
+			}
+		} else {
+			for moving && rrPhase == 4 {
+				if Step() {
+					finishPhase()
+					break
+				}
 			}
 		}
 	}
