@@ -57,13 +57,35 @@ type Item struct {
 	Name       string
 	Image      string
 	Embed      string
-	Meta       string
+	Meta       string // how it looks: a user's planet look, or words such as "flat" on a connection; never private notes
 	Region     float
 	Flags      int
 	V          float
-	Vx         float
-	Vy         float
-	Rank       string // a user's rank flag: emoji layers, comma separated, bottom first ("rank9,stars3#ffcc00")
+	Vx         float // a billiards planet's velocity, and a fleet's: the average of its
+	Vy         float // units', shorter than V while they turn different ways
+	Rank       string // a user's rank flag: emoji layers, comma separated, bottom first ("rank7-g4-t3-c1")
+	// How many units a fleet is in, and how they spread around X, Y: the
+	// covariance of their positions, in square pixels. With Vx and Vy they say
+	// what a swarm looks like without its units. The game fills them in; what
+	// a mod sets them to does nothing.
+	Units float
+	XX    float
+	XY    float
+	YY    float
+}
+
+// Move is an order for approxsim to give At seconds into a look ahead, not one
+// that is given for real. From a Source that is a planet it sends Ships to
+// Target, as a fleet called N, or any free ID for 0. A Source that is a fleet
+// turns toward Target. Owner may say whose order it is: it is not given if the
+// source is someone else's by then.
+type Move struct {
+	At     float
+	Source ID
+	Target ID
+	Ships  float
+	N      ID
+	Owner  ID
 }
 
 type Message struct {
@@ -124,6 +146,9 @@ const (
 	// client lays it out every frame, so it follows a moving fleet. Vx, Vy is
 	// the point its bend leans away from.
 	FlagArrow = 16384
+	// FlagSolid draws a circle item as a solid dot with a dark rim, as Galcon
+	// 2 drew its hill's countdown dots, in place of a glowing ring.
+	FlagSolid = 32768
 )
 
 // NewUser returns a user item with normal gameplay multipliers. Authored modes
@@ -157,12 +182,11 @@ func ProductionToRadius(production float) float {
 	return RadiusAtFullProduction * pow(max(LeastSizedProduction, production)/100.0, RadiusExponent)
 }
 
-// RadiusToProduction is ProductionToRadius turned around.
+// RadiusToProduction is ProductionToRadius turned around: the production whose
+// planet has the given radius. A radius under the least planet size gives a
+// production under LeastSizedProduction.
 func RadiusToProduction(radius float) float {
-	if radius <= 0.0 {
-		return 0.0
-	}
-	return 100.0 * pow(radius/RadiusAtFullProduction, 1.0/RadiusExponent)
+	return 100.0 * pow(max(0.0, radius)/RadiusAtFullProduction, 1.0/RadiusExponent)
 }
 
 // CalculateBounds computes game bounds based on total planet count.
@@ -215,6 +239,18 @@ const Padding = 8
 // host's galcon.FleetUnits.
 func FleetUnits(ships float) int {
 	return max(1, int(min(ships, sqrt(ships*17.0))))
+}
+
+// SendShips is how many ships a player's send of percent takes from a planet
+// of theirs holding ships: that share and half a ship more, but never more
+// than the planet has. A send of less than one ship launches nothing. It
+// matches the host's galcon.SendShips.
+func SendShips(ships float, percent int) float {
+	if percent <= 0 {
+		return 0
+	}
+	ships = max(0, ships)
+	return min(ships, ships*float(percent)/100+0.5)
 }
 
 // IsPlayerFleet returns true if the fleet was created by a player (client-side),

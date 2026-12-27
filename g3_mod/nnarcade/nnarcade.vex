@@ -84,8 +84,8 @@ const (
 	SideNoCounts = 6
 	// GalconZero 0.9.0 & 0.8.0-waffle (pure VEX standalone), Hydra 8.7d, & external bridge bots
 	SideMzPure         = 13 // GalconZero 0.9.0 Pure (0-sim raw policy, 1-frame pure VEX standalone)
-	SideMzRerank       = 14 // GalconZero 0.9.0 1-Ply (Shadow K=8, K=4, opp=1, ~1 frame pure VEX standalone)
-	SideMz50ms         = 15 // GalconZero 0.9.0 Ponder (0 ms lag, Shadow K=6, anytime PUCT-Gumbel MCTS @ 9 ms/frame)
+	SideMzRerank       = 14 // GalconZero 0.9.0 1-Ply (native approxsim, K=4, opp=1, ~1 frame pure VEX standalone)
+	SideMz50ms         = 15 // GalconZero 0.9.0 Ponder (0 ms lag, native approxsim, anytime PUCT-Gumbel MCTS @ 11 ms/frame)
 	SideMzWafflePure   = 18 // GalconZero 0.8.0-waffle Pure (0-sim raw policy, 1-frame pure VEX standalone)
 	SideHydra          = 16 // AClaybrook Gen 8.7d Soup3 Pure / Hydra (pure VEX standalone, <=32 planets)
 	SideMzMcts         = 8  // GalconZero (MCTS via external bridge)
@@ -116,8 +116,8 @@ const (
 const NetTip = "WaffleNN cmb4 (v0.0.57, TF=73/GF=33, D=96, 2L, 322K): standalone pure-VEX neural net (~2256 Elo on 20p, ~2574 on 26p, #1 on 48p at 2927 Elo)."
 const MzText = "PURE VEX (NO BRIDGE): WAFFLENN CMB4, GZ 0.9 (PURE / 1-PLY / PONDER), GZ 0.8W PURE, HYDRA 8.7D"
 const MzPureTip = "GalconZero 0.9.0 Pure (0-sim raw policy): pure self-play v6 Entity Transformer + MCTS200 distillation (1-frame ~2-4 ms/move)."
-const MzRerankTip = "GalconZero 0.9.0 1-Ply (Shadow K=8, K=4, opp=1): stateful O(8*F) shadow-particle 1-tick search (~13-15 ms on 20p, ~22-30 ms on 28p; +116 Elo over Pure, matches exact multi-ship Oracle)."
-const Mz50msTip = "GalconZero 0.9.0 Ponder (0 ms lag, Shadow K=6, K=4, unified 11 ms total frame deadline): speculatively searches the predicted next 0.25s tick across idle frames (~15-32 sims, 0 frame drops) and restarts live on opponent moves."
+const MzRerankTip = "GalconZero 0.9.0 1-Ply (native approxsim, K=4, opp=1): ellipse/velocity 1-tick search (~7-11 ms on 20p; +116 Elo over Pure, matches exact multi-ship Oracle)."
+const Mz50msTip = "GalconZero 0.9.0 Ponder (0 ms lag, native approxsim, K=4, 11 ms frame deadline): speculatively searches the predicted next 0.25s tick across idle frames (~20-32 sims, 0 frame drops) and restarts live on opponent moves."
 const MzWafflePureTip = "GalconZero 0.8.0-waffle Pure (0-sim raw policy): WaffleNN-bootstrapped v6 Entity Transformer + MCTS200 distillation (1-frame ~2-4 ms/move)."
 const HydraTip = "AClaybrook Gen 8.7d Soup3 Pure / Hydra (7ceeeb0, 6L/128d 1.38M): standalone pure-VEX Relational Transformer (~4-8 ms on 20p, multi-frame staged <=12 ms/frame; ~2230 Elo on 20p, <=32 planets)."
 const MzMctsTip = "GalconZero 0.9.0 via Bridge: external Python/C++ MCTS (requires g3_mod/start_bridge.ps1)."
@@ -2280,7 +2280,7 @@ func tickGalcon() {
 			recStart()
 		}
 		nn.Track(elapsed)
-		if isMzVexSide(R.Blue) || isMzVexSide(R.Red) {
+		if !mznet.UseApproxSim && (isMzVexSide(R.Blue) || isMzVexSide(R.Red)) {
 			mznet.Track(elapsed)
 		}
 		if LimitSecs() == 0 {

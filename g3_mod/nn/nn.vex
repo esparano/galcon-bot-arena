@@ -592,8 +592,6 @@ func grow(s []float, n int) []float {
 	return s
 }
 
-var ONES []float
-
 // ones makes ONES at least n long: matmul(ONES, r, n, 1, cols) is n rows of r.
 func ones(n int) {
 	if len(ONES) < n {

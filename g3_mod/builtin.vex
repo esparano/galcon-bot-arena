@@ -21,8 +21,13 @@ import (
 //     background for players whose matching setting is "any":
 //     "backgroundStyle=" a style name (e.g. "pillars") and
 //     "backgroundColors=" a colorway preset name or "#primary,#accent" hex pair
-//   - "/title"    : Set the play status line at the top (keep it short: the
-//     clock and at most one live status)
+//   - "/title"    : Set the play status line at the top (keep it short: a
+//     name and at most one live status; a running clock is "/timer")
+//   - "/timer"    : "up [START]", "down START" or "stop START" sets the clock
+//     in the top-left corner of play, which the client runs from there in
+//     game time, to the hundredth: START is seconds ("83.5") or "3:00", and
+//     "stop" holds it there. Send it when it changes, and to whoever joins
+//     later, not every second. "" (or a "/reset") takes it down
 //   - "/caption"  : Set the standing caption centered right under the title
 //     (progress, what is happening); "" clears it
 //   - "/banner"   : "RRGGBB [@IMAGE ]WORDS" says how a board went in a box
@@ -37,21 +42,31 @@ import (
 //     underscores, such as mentor-buck), drawn half over the note's edge
 //   - "/guide"    : "[alert ]TARGET [VALUE] [TEXT]" points a tooltip at play
 //     chrome: "percent N" (the slider tick or corner readout; TEXT defaults
-//     to how to pick N on the player's device), "pause", "versus [N]" (the
-//     Nth section of the versus bar from 1, or the whole bar), or "title";
-//     a leading "alert" makes it pulse and flash; one at a time, "" clears it
-//   - "/versus"   : "[guides ]#RRGGBB,LABEL,SHIPS[,PRODUCTION][,rocking];..."
-//     shows the versus bar, one region per side; "" hides it. A leading
-//     "guides" says "/guide versus" tips will point at it, so the map keeps
-//     room above the bar for them instead of planets
+//     to how to pick N on the player's device), "pause", or "title"; a
+//     leading "alert" makes it pulse and flash; one at a time, "" clears it
+//   - "/versus"   : "on" shows the versus bar along the bottom of play; ""
+//     (or anything else) hides it, and so does a "/reset". The client works
+//     the bar out from play: a side per team (in a game of players, each is
+//     its own team), sized by its ships on planets and in fleets, placed
+//     left to right by where it first stood (a side that owns nothing yet
+//     waits, empty, on the far side). Two sides also compare what they
+//     build: an arrow, a catch-up timer and the side ahead in both rocking
 //   - "/trackui"  : "on" asks the client to report what the player selects
 //     and the send percent: it sends "/selected N N ..." (the selected
 //     planets' item IDs) and "/percent N" back now and whenever either
 //     changes during play, until the next "/reset"
 //   - "/chat"     : Enable/disable chat ("true"/"false")
 //   - "/exit"     : Return the current client session to the login screen
-//   - "/tell"     : "ITEM /action [value]" hands "/action value" to the
-//     script embed of the grid item named ITEM, which reads it with recv
+//   - "/tell"     : "GRID ITEM /action [value]" hands "/action value" to
+//     the script embed of the item named ITEM in the grid named GRID, which
+//     reads it with recv
+//   - "/choice"   : "GRID NAME PATCH" replaces one part of the grid named
+//     GRID the client holds, without sending the rest of the screen: the
+//     choice whose Name is NAME, with its tables, or the tab, nav item or
+//     action whose Key is NAME. Build
+//     PATCH with grid.ChoicePatch, grid.PartPatch, grid.TabPatch,
+//     grid.NavPatch or grid.ActionPatch; the grid package tells what changes
+//     in place and what lays the grid out again
 //   - "/shake"    : Shake the client view ("seconds pixels frequency-hz")
 //
 // Example:
@@ -93,6 +108,36 @@ func send(galcon.Message)
 // The host registration treats msg as a writable ptr(any). Callers pass a
 // *galcon.Message.
 func recv(msg any) bool
+
+// approxsim fills out with what in, a map of galcon items, becomes so many
+// seconds later: a close guess at what the game would make of it, over a
+// hundred times faster than playing it, so a bot can try many ideas a tick.
+// Planets make ships and change hands, fleets turn, fly around planets and
+// land, and are gone once all of them has. in does not change, unless out is
+// the same map; what out had is wiped, so one map does for idea after idea.
+//
+// The moves are orders given on the way, only in the look ahead: a send or a
+// redirect, each At so many seconds from its start, in order of time. One that
+// the game would refuse is not given.
+//
+// Example:
+//
+//	soon := map[galcon.ID]galcon.Item{} // make it once
+//	approxsim(soon, galcon.Items, 4,
+//	    galcon.Move{Source: home, Target: target, Ships: 50},
+//	    galcon.Move{At: 1.5, Source: other, Target: home})
+//	won := soon[target].Owner == me
+//
+// A slice of moves does too: approxsim(soon, galcon.Items, 4, moves). To ask
+// what if a fleet or a planet were someone else's, change it in a clone of
+// galcon.Items and look ahead from that. out cannot be galcon.Items itself.
+//
+// Nothing is kept from one call to the next, and what the fields of a fleet
+// leave out is lost between them: one call with all the moves is nearer the
+// game than many short ones. It goes at most 60 seconds ahead, and does not
+// play billiards, crashing fleets or a mode's own rules. Only for scripts that
+// a server or a mod runs: clients in the field may not have it.
+func approxsim(out map[galcon.ID]galcon.Item, in map[galcon.ID]galcon.Item, seconds float, moves ...any)
 
 // User effect embeds may implement:
 //
@@ -164,6 +209,27 @@ func blit(name string, position vec2, size vec2, rotation float, color vec3, alp
 // slice with the same length as positions.
 func blits(name string, positions []vec2, sizes any, rotations any, colors any, alphas any)
 
+// shade draws a quad through a Kage shader of the assets folder,
+// shaders/fx/NAME.kage, as blit draws an image: centered at position, turned
+// by rotation, its color and alpha reaching the shader premultiplied as its
+// color argument. The shader's one uniform is Params (vec4), given here; the
+// quad runs its first source from top-left to bottom-right, so
+// (srcPos-imageSrc0Origin())/imageSrc0Size() is where in the quad it draws.
+func shade(name string, position vec2, size vec2, rotation float, color vec3, alpha float, params vec4)
+
+// shadeimage is shade with an image for the shader to read as its second
+// source, by name: a planet as it was before it was taken
+// ("fx/from/SLOT", from a particleEvent "from"), for one. imageSrc1At
+// takes its place as the first source's: the image runs imageSrc0Origin()
+// to imageSrc0Origin()+imageSrc1Size(), across the quad as the first
+// source runs. An image not drawn reads as transparent.
+func shadeimage(name string, image string, position vec2, size vec2, rotation float, color vec3, alpha float, params vec4)
+
+// shades draws a batch of quads through one shader, in one draw, with columns
+// as blits takes them and one Params for the batch: a shader shaping every
+// particle of a burst.
+func shades(name string, positions []vec2, sizes any, rotations any, colors any, alphas any, params vec4)
+
 // =============================================================================
 // RENDERING BUILTINS - PRIMITIVES
 // =============================================================================
@@ -202,6 +268,16 @@ func line(start vec3, end vec3, color vec3)
 //	lines(pts, vec3(1,1,1))                       // All white, simpler form
 //	lines(pts, []vec3{c0, c1, c2, c3}, []float{0}) // Per-point gradients
 func lines(positions []vec3, colors any, faces any)
+
+// circle draws a ring of radius around center in color, in the current zmode.
+// It is drawn whole, its sides joined, so it stays clean where a ring of
+// separate lines shows bright beads at every join (their ends overlap).
+//
+// Example:
+//
+//	zmode("ag")
+//	circle(vec2(0, 0), 40, vec3(0.2, 0.8, 1))  // A glowing blue ring
+func circle(center vec2, radius float, color vec3)
 
 // ztri creates an occluding triangle that obscures lines behind it.
 //

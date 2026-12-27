@@ -80,6 +80,11 @@ var PonderK = 4        // root candidates (lean on VEX 16 MB heap, optimal for 1
 var PonderMaxSims = 32 // max sims per 0.25s window (~20-32 on 20p, ~14-24 on 28p @ 11 ms/frame)
 var PonderCScale = 0.6 // sigma scale for anytime Gumbel final selection
 
+// Native Galcon 3 approxsim (v0.0.58+) toggle: when true, 1-Ply, MCTS, and Ponder
+// use the engine's native C/Go approxsim(...) builtin (ellipse + velocity + shoving)
+// instead of the pure-VEX shadow-particle fallback.
+var UseApproxSim = true
+
 // Active per-move MCTS / shadow parameters (set by StartModelMode)
 var mctsRunSims = 14
 var mctsRunK = 4
@@ -256,10 +261,32 @@ var encFrOrd, encEnOrd []int
 var mctsExps []float
 var mctsPathBuf []int
 
+// Native approxsim reusable buffers (0 per-sim map allocations; cleared in unloadBot)
+var asRootItems map[galcon.ID]galcon.Item
+var asBufA map[galcon.ID]galcon.Item
+var asBufB map[galcon.ID]galcon.Item
+var asCurBuf int // 0 = asRootItems, 1 = asBufA, 2 = asBufB
+var asMoves []galcon.Move
+var asFleetIDs []int
+var asMeID galcon.ID
+var asOppID galcon.ID
+
+func isNeutralInMap(items map[galcon.ID]galcon.Item, owner galcon.ID) bool {
+	if owner == 0 {
+		return true
+	}
+	u := items[owner]
+	return u.Team == 0
+}
+
 func snapshotBoard(me int) {
+	snapshotBoardFromMap(me, galcon.Items)
+}
+
+func snapshotBoardFromMap(me int, items map[galcon.ID]galcon.Item) {
 	var pl []int
 	var fl []int
-	for _, o := range galcon.Items {
+	for _, o := range items {
 		if o.Type == galcon.TypePlanet {
 			pl = append(pl, int(o.N))
 		} else if o.Type == galcon.TypeFleet {
@@ -296,7 +323,7 @@ func snapshotBoard(me int) {
 
 	snapOppAlive = false
 	for i := 0; i < P; i++ {
-		p := galcon.Items[galcon.ID(pl[i])]
+		p := items[galcon.ID(pl[i])]
 		snapPRawX[i] = p.X
 		snapPRawY[i] = p.Y
 		r := p.Radius
@@ -308,7 +335,7 @@ func snapshotBoard(me int) {
 		snapPShips[i] = max(0.0, p.Ships)
 		if p.Owner == galcon.ID(me) {
 			snapPOwn[i] = 1
-		} else if isNeutral(p.Owner) {
+		} else if isNeutralInMap(items, p.Owner) {
 			snapPOwn[i] = 0
 		} else {
 			snapPOwn[i] = 2
@@ -328,7 +355,7 @@ func snapshotBoard(me int) {
 	cnt := 0
 	maxFID := 1000
 	for k := 0; k < nF; k++ {
-		o := galcon.Items[galcon.ID(fl[k])]
+		o := items[galcon.ID(fl[k])]
 		ts := snapSlotOf[int(o.Target)]
 		if ts == 0 {
 			continue
@@ -2282,6 +2309,235 @@ func applySimAction(side int, r Result, ownFleetIdx []int, prevF int, curF int, 
 	return curF, nextFID
 }
 
+func ensureApproxMaps() {
+	if len(asRootItems) == 0 {
+		asRootItems = make(map[galcon.ID]galcon.Item, 64)
+	}
+	if len(asBufA) == 0 {
+		asBufA = make(map[galcon.ID]galcon.Item, 64)
+	}
+	if len(asBufB) == 0 {
+		asBufB = make(map[galcon.ID]galcon.Item, 64)
+	}
+}
+
+func copyItemsForApproxSim(dst map[galcon.ID]galcon.Item, src map[galcon.ID]galcon.Item, me int) {
+	clear(dst)
+	asMeID = galcon.ID(me)
+	asOppID = 0
+	for k, o := range src {
+		if o.Type != galcon.TypeUser && o.Type != galcon.TypePlanet && o.Type != galcon.TypeFleet {
+			continue
+		}
+		if o.Type == galcon.TypeUser {
+			if o.V <= 0 {
+				o.V = 1.0
+			}
+			if o.Team != 0 {
+				if o.Production <= 0 {
+					o.Production = 1.0
+				}
+				if o.N != asMeID && asOppID == 0 {
+					asOppID = o.N
+				}
+			}
+		} else if o.Type == galcon.TypeFleet {
+			if o.Units <= 0 && o.Ships > 0 {
+				o.Units = float(galcon.FleetUnits(o.Ships))
+			}
+			if o.Radius < SHIP_RADIUS {
+				o.Radius = SHIP_RADIUS
+			}
+			if o.XX == 0 && o.XY == 0 && o.YY == 0 && o.Radius > SHIP_RADIUS && o.Units > 0 {
+				coef := 1.13 * o.Units / (o.Units + 2.6)
+				if coef > 1e-6 {
+					s := (o.Radius - SHIP_RADIUS) / coef
+					iso := 0.5 * s * s
+					o.XX = iso
+					o.YY = iso
+				}
+			}
+		}
+		if (o.Type == galcon.TypePlanet || o.Type == galcon.TypeFleet) && asOppID == 0 && o.Owner != asMeID && !isNeutralInMap(src, o.Owner) {
+			asOppID = o.Owner
+		}
+		dst[k] = o
+	}
+}
+
+func prepareApproxRoot(me int, src map[galcon.ID]galcon.Item) {
+	ensureApproxMaps()
+	copyItemsForApproxSim(asRootItems, src, me)
+	asCurBuf = 0
+}
+
+func currentApproxMap() map[galcon.ID]galcon.Item {
+	if asCurBuf == 1 {
+		return asBufA
+	}
+	if asCurBuf == 2 {
+		return asBufB
+	}
+	return asRootItems
+}
+
+func appendApproxMoves(
+	moves []galcon.Move,
+	items map[galcon.ID]galcon.Item,
+	side int,
+	r Result,
+	ownFleetIdx []int,
+	prevF int,
+) []galcon.Move {
+	ownerID := asMeID
+	if side != 1 {
+		ownerID = asOppID
+	}
+	if ownerID == 0 || r.Kind == 0 || r.Dst < 0 || r.Dst >= snapP {
+		return moves
+	}
+	dstN := galcon.ID(snapSlotN[r.Dst])
+	if r.Kind == 3 {
+		for i := 0; i < len(r.SrcPlanets); i++ {
+			si := r.SrcPlanets[i]
+			if si < 0 || si >= snapP || si == r.Dst || simPOwn[si] != side {
+				continue
+			}
+			srcN := galcon.ID(snapSlotN[si])
+			ships := items[srcN].Ships * float(r.Pct) / 100.0
+			if ships >= 1.0 {
+				moves = append(moves, galcon.Move{At: 0.0, Source: srcN, Target: dstN, Ships: ships, Owner: ownerID})
+			}
+		}
+		for i := 0; i < len(r.SrcFleets); i++ {
+			s := r.SrcFleets[i]
+			if s < 0 || s >= len(ownFleetIdx) {
+				continue
+			}
+			fi := ownFleetIdx[s]
+			if fi >= 0 && fi < prevF && simFOwn[fi] == side && simFTgt[fi] != r.Dst {
+				moves = append(moves, galcon.Move{At: 0.0, Source: galcon.ID(simFID[fi]), Target: dstN, Owner: ownerID})
+			}
+		}
+		return moves
+	}
+	if r.Kind == 1 && r.Src >= 0 && r.Src < snapP && r.Src != r.Dst && simPOwn[r.Src] == side {
+		srcN := galcon.ID(snapSlotN[r.Src])
+		ships := items[srcN].Ships * float(r.Pct) / 100.0
+		if ships >= 1.0 {
+			moves = append(moves, galcon.Move{At: 0.0, Source: srcN, Target: dstN, Ships: ships, Owner: ownerID})
+		}
+	} else if r.Kind == 2 && r.Src >= 0 && r.Src < len(ownFleetIdx) {
+		fi := ownFleetIdx[r.Src]
+		if fi >= 0 && fi < prevF && simFOwn[fi] == side && simFTgt[fi] != r.Dst {
+			moves = append(moves, galcon.Move{At: 0.0, Source: galcon.ID(simFID[fi]), Target: dstN, Owner: ownerID})
+		}
+	}
+	return moves
+}
+
+func extractApproxSimToSim(items map[galcon.ID]galcon.Item, checkTimeout bool) int {
+	P := snapP
+	simPOwn = growInt(simPOwn, P)
+	simPShips = grow(simPShips, P)
+	meAlive := false
+	oppAlive := false
+	for i := 0; i < P; i++ {
+		p := items[galcon.ID(snapSlotN[i])]
+		simPShips[i] = max(0.0, p.Ships)
+		if p.Owner == asMeID {
+			simPOwn[i] = 1
+			meAlive = true
+		} else if isNeutralInMap(items, p.Owner) {
+			simPOwn[i] = 0
+		} else {
+			simPOwn[i] = 2
+			oppAlive = true
+		}
+	}
+	asFleetIDs = asFleetIDs[0:0]
+	for _, o := range items {
+		if o.Type == galcon.TypeFleet && o.Ships > 0 {
+			asFleetIDs = append(asFleetIDs, int(o.N))
+		}
+	}
+	sortInt(asFleetIDs)
+	nF := len(asFleetIDs)
+	simFID = growInt(simFID, nF)
+	simFOwn = growInt(simFOwn, nF)
+	simFTgt = growInt(simFTgt, nF)
+	simFX = grow(simFX, nF)
+	simFY = grow(simFY, nF)
+	simFR = grow(simFR, nF)
+	simFShips = grow(simFShips, nF)
+	live := 0
+	for k := 0; k < nF; k++ {
+		o := items[galcon.ID(asFleetIDs[k])]
+		ts := snapSlotOf[int(o.Target)]
+		if ts == 0 {
+			continue
+		}
+		simFID[live] = asFleetIDs[k]
+		if o.Owner == asMeID {
+			simFOwn[live] = 1
+			meAlive = true
+		} else {
+			simFOwn[live] = 2
+			oppAlive = true
+		}
+		simFTgt[live] = ts - 1
+		simFX[live] = o.X
+		simFY[live] = o.Y
+		rad := o.Radius
+		if rad < SHIP_RADIUS {
+			rad = SHIP_RADIUS
+		}
+		simFR[live] = rad
+		simFShips[live] = max(0.0, o.Ships)
+		live++
+	}
+	simLiveF = live
+	if meAlive && !oppAlive {
+		return 1
+	}
+	if !meAlive && oppAlive {
+		return 2
+	}
+	if checkTimeout && simT >= MaxTimeS {
+		p1Prod, p2Prod, p1Sh, p2Sh := 0.0, 0.0, 0.0, 0.0
+		for i := 0; i < P; i++ {
+			if simPOwn[i] == 1 {
+				p1Prod += snapPProd[i]
+				p1Sh += simPShips[i]
+			} else if simPOwn[i] == 2 {
+				p2Prod += snapPProd[i]
+				p2Sh += simPShips[i]
+			}
+		}
+		for f := 0; f < live; f++ {
+			if simFOwn[f] == 1 {
+				p1Sh += simFShips[f]
+			} else if simFOwn[f] == 2 {
+				p2Sh += simFShips[f]
+			}
+		}
+		if p1Prod > p2Prod {
+			return 1
+		}
+		if p2Prod > p1Prod {
+			return 2
+		}
+		if p1Sh > p2Sh {
+			return 1
+		}
+		if p2Sh > p1Sh {
+			return 2
+		}
+		return 3
+	}
+	return 0
+}
+
 // resetSimFromSnap copies the root snapshot + shadow particles into reusable sim* buffers (0 per-tick heap allocs).
 func resetSimFromSnap(t float) {
 	P := snapP
@@ -2290,6 +2546,29 @@ func resetSimFromSnap(t float) {
 	for i := 0; i < P; i++ {
 		simPOwn[i] = snapPOwn[i]
 		simPShips[i] = snapPShips[i]
+	}
+	if UseApproxSim {
+		asCurBuf = 0
+		simFID = growInt(simFID, snapF)
+		simFOwn = growInt(simFOwn, snapF)
+		simFTgt = growInt(simFTgt, snapF)
+		simFX = grow(simFX, snapF)
+		simFY = grow(simFY, snapF)
+		simFR = grow(simFR, snapF)
+		simFShips = grow(simFShips, snapF)
+		for f := 0; f < snapF; f++ {
+			simFID[f] = snapFID[f]
+			simFOwn[f] = snapFOwn[f]
+			simFTgt[f] = snapFTgt[f]
+			simFX[f] = snapFX[f]
+			simFY[f] = snapFY[f]
+			simFR[f] = snapFR[f]
+			simFShips[f] = snapFShips[f]
+		}
+		simLiveF = snapF
+		simT = t
+		simNextFID = snapMaxFID + 1
+		return
 	}
 	initCap := snapF + P + 8
 	simFID = growInt(simFID, initCap)
@@ -2354,6 +2633,28 @@ func stepSimSimultaneous(
 	hasSide2 bool, side2 int, act2 Result, fleetIdx2 []int,
 	checkTimeout bool,
 ) int {
+	if UseApproxSim {
+		inMap := currentApproxMap()
+		outBuf := 1
+		outMap := asBufA
+		if asCurBuf == 1 {
+			outBuf = 2
+			outMap = asBufB
+		}
+		asMoves = asMoves[0:0]
+		asMoves = appendApproxMoves(asMoves, inMap, side1, act1, fleetIdx1, simLiveF)
+		if hasSide2 {
+			asMoves = appendApproxMoves(asMoves, inMap, side2, act2, fleetIdx2, simLiveF)
+		}
+		if len(asMoves) > 0 {
+			approxsim(outMap, inMap, SIM_TICK_DT, asMoves)
+		} else {
+			approxsim(outMap, inMap, SIM_TICK_DT)
+		}
+		asCurBuf = outBuf
+		simT += SIM_TICK_DT
+		return extractApproxSimToSim(outMap, checkTimeout)
+	}
 	prevF := simLiveF
 	curF := prevF
 	nextFID := simNextFID
@@ -3286,6 +3587,14 @@ func unloadBot() {
 	simFK, simFAlive, simNearP, simNearCnt, simArrHit = []int{}, []int{}, []int{}, []int{}, []int{}
 	simFSPU, simFUX, simFUY, simFHX, simFHY = []float{}, []float{}, []float{}, []float{}, []float{}
 	simArr0, simArr1, simArr2 = []float{}, []float{}, []float{}
+	asRootItems = map[galcon.ID]galcon.Item{}
+	asBufA = map[galcon.ID]galcon.Item{}
+	asBufB = map[galcon.ID]galcon.Item{}
+	asCurBuf = 0
+	asMoves = []galcon.Move{}
+	asFleetIDs = []int{}
+	asMeID = 0
+	asOppID = 0
 	obsSlotN = []int{}
 	obsOwnFleetN = []int{}
 	obsOwnFleetIdx = []int{}
@@ -3375,8 +3684,12 @@ func StartModelMode(me int, t float, modelSlot int, mode int) bool {
 			mctsRunCScale = MctsCScale
 		}
 		if mctsRunSims > 0 {
-			simShadowK = MctsShadowK
-			syncSnapShadow(t)
+			if UseApproxSim {
+				prepareApproxRoot(me, galcon.Items)
+			} else {
+				simShadowK = MctsShadowK
+				syncSnapShadow(t)
+			}
 			mctsAnytime = false
 			ponderActive = false
 			mctsResetRoot()
@@ -3391,8 +3704,12 @@ func StartModelMode(me int, t float, modelSlot int, mode int) bool {
 		}
 	}
 	if mode == ModeRerank && RerankK > 1 && VALH > 0 && MS == 1 {
-		simShadowK = RerankShadowK
-		syncSnapShadow(t)
+		if UseApproxSim {
+			prepareApproxRoot(me, galcon.Items)
+		} else {
+			simShadowK = RerankShadowK
+			syncSnapShadow(t)
+		}
 		rrPhase = 1
 		BeginTopK(RerankK, obsP, obsFown, obsFene, obsPx, obsPy, obsPr, obsPMine, obsPShips, obsPFeat,
 			obsFx, obsFy, obsFvx, obsFvy, obsFtgt, obsFFeat)
@@ -3702,17 +4019,32 @@ func StartPonder(me int, nowT float, targetT float, modelSlot int) bool {
 	}
 	Cancel()
 	recordPonderOpp(me)
-	snapshotBoard(me)
-	if snapP == 0 {
-		return false
-	}
-	simShadowK = MctsShadowK
-	syncSnapShadow(nowT)
 	dtRem := targetT - nowT
-	if dtRem > 0.005 {
-		resetSimFromSnap(nowT)
-		stepSimAdvanceDt(dtRem)
-		copySimToSnap()
+	if UseApproxSim {
+		ensureApproxMaps()
+		if dtRem > 0.005 {
+			copyItemsForApproxSim(asBufA, galcon.Items, me)
+			approxsim(asRootItems, asBufA, dtRem)
+		} else {
+			copyItemsForApproxSim(asRootItems, galcon.Items, me)
+		}
+		asCurBuf = 0
+		snapshotBoardFromMap(me, asRootItems)
+		if snapP == 0 {
+			return false
+		}
+	} else {
+		snapshotBoard(me)
+		if snapP == 0 {
+			return false
+		}
+		simShadowK = MctsShadowK
+		syncSnapShadow(nowT)
+		if dtRem > 0.005 {
+			resetSimFromSnap(nowT)
+			stepSimAdvanceDt(dtRem)
+			copySimToSnap()
+		}
 	}
 	encodeBoard(1, targetT, snapP, snapPOwn, snapPShips, snapF,
 		snapFID, snapFOwn, snapFTgt, snapFX, snapFY, snapFR, snapFShips)

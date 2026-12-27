@@ -505,3 +505,92 @@ func testAnytimePonder20p() {
 	}
 	Cancel()
 }
+
+func testApproxSimIntegration() {
+	if !UseApproxSim {
+		panic("expected UseApproxSim=true by default")
+	}
+	p1, p2 := buildTest20pBoard()
+	// Populate realistic v0.0.58 ellipse + velocity fields on existing fleets
+	for id, o := range galcon.Items {
+		if o.Type == galcon.TypeFleet {
+			tgt := galcon.Items[o.Target]
+			dx := tgt.X - o.X
+			dy := tgt.Y - o.Y
+			d := sqrt(dx*dx+dy*dy) + 1e-9
+			o.Units = float(galcon.FleetUnits(o.Ships))
+			o.Vx = (dx / d) * SPEED
+			o.Vy = (dy / d) * SPEED
+			o.XX = 64.0
+			o.XY = 12.0
+			o.YY = 36.0
+			galcon.Items[id] = o
+		}
+	}
+	origCount := len(galcon.Items)
+	snapshotBoard(p1)
+	prepareApproxRoot(p1, galcon.Items)
+	resetSimFromSnap(15.0)
+	if asCurBuf != 0 {
+		panic("expected asCurBuf=0 after resetSimFromSnap")
+	}
+	// Find a planet owned by p1 and a target planet not owned by p1
+	srcIdx := -1
+	dstIdx := -1
+	for i := 0; i < snapP; i++ {
+		if snapPOwn[i] == 1 && snapPShips[i] >= 10.0 && srcIdx < 0 {
+			srcIdx = i
+		} else if snapPOwn[i] != 1 && dstIdx < 0 {
+			dstIdx = i
+		}
+	}
+	if srcIdx < 0 || dstIdx < 0 {
+		panic("could not find valid send source/target in test board")
+	}
+	preSrcShips := snapPShips[srcIdx]
+	preF := simLiveF
+	// Step 1: send 50% from srcIdx -> dstIdx + redirect first own fleet (if any)
+	ownFIdx := []int{}
+	redirSlot := -1
+	for f := 0; f < simLiveF; f++ {
+		if simFOwn[f] == 1 {
+			if redirSlot < 0 && simFTgt[f] != dstIdx {
+				redirSlot = len(ownFIdx)
+			}
+			ownFIdx = append(ownFIdx, f)
+		}
+	}
+	act := Result{Kind: 3, Dst: dstIdx, Pct: 50, SrcPlanets: []int{srcIdx}}
+	if redirSlot >= 0 {
+		act.SrcFleets = []int{redirSlot}
+	}
+	term := stepSimSimultaneous(1, act, ownFIdx, false, 2, Result{}, []int{}, false)
+	if term != 0 {
+		panic("unexpected terminal on 1-tick step: " + str(term))
+	}
+	if asCurBuf != 1 {
+		panic("expected double-buffer swap to asBufA (1)")
+	}
+	if simPShips[srcIdx] >= preSrcShips*0.75 {
+		panic("expected approxsim send to subtract ships from source planet")
+	}
+	if simLiveF < preF {
+		panic("expected spawned fleet to appear in simLiveF")
+	}
+	// Step 2: verify double-buffer ping-pong (asBufA -> asBufB) and root immutability
+	stepSimSimultaneous(1, Result{}, ownFIdx, false, 2, Result{}, []int{}, false)
+	if asCurBuf != 2 {
+		panic("expected double-buffer swap to asBufB (2)")
+	}
+	if len(galcon.Items) != origCount {
+		panic("galcon.Items mutated by approxsim lookahead")
+	}
+	if abs(asRootItems[galcon.ID(snapSlotN[srcIdx])].Ships-preSrcShips) > 1e-6 {
+		panic("asRootItems mutated by approxsim lookahead")
+	}
+	// Verify opponent ID detected for simultaneous sends
+	if asOppID != galcon.ID(p2) {
+		panic("expected asOppID=" + str(p2) + ", got " + str(asOppID))
+	}
+	println("approxsim integration OK: send + redirect + double-buffer + immutability verified")
+}
