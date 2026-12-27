@@ -3,11 +3,11 @@ Galcon Bot Arena — Neural Net Arcade (Galcon Playtest / Galcon 3 mod)
 
 Standalone Pure-VEX Neural Nets (no external bridge required; needs Galcon Playtest v0.0.58+):
 - WAFFLENN CMB4   : (20p Elo: 2256) Waffle's neural net (cmb4): extremely aggressive float specialist that generalizes well to extreme map settings.
-- GZ 0.9 PURE     : (20p Elo: 2248) GalconZero 0.9 (pure self-play neural net): extremely defensive style, plays directly from its policy with no lookahead search.
-- GZ 0.9 PONDER   : (20p Elo: ~2450) GalconZero 0.9 with live tree search: extremely defensive style, thinks ahead between moves using Galcon 3's fast simulator.
-- GZ 0.8W PURE    : (20p Elo: 2278) GalconZero 0.8 (self-play neural net, bootstrapped from WaffleNN): plays directly from its policy with no lookahead search.
-- GZ 0.8W PONDER  : (20p Elo: ~2430) GalconZero 0.8 with live tree search: thinks ahead between moves using Galcon 3's fast simulator.
-- HYDRA 8.7D PURE : (20p Elo: 2230) AClaybrook's Hydra neural net (Gen 8.7d): tactical policy net (supports maps up to 32 planets).
+- GZ 0.9 PURE     : (20p Elo: 2248) GalconZero 0.9 (pure self-play): extremely defensive style. Follows raw argmax NN policy.
+- GZ 0.9 PONDER   : (20p Elo: ~2450) GalconZero 0.9 with live tree search: extremely defensive style, thinks ahead between moves using G3's fast simulator.
+- GZ 0.8W PURE    : (20p Elo: 2278) GalconZero 0.8 (self-play, bootstrapped from WaffleNN): follows raw argmax NN policy.
+- GZ 0.8W PONDER  : (20p Elo: ~2430) GalconZero 0.8 with live tree search: thinks ahead between moves using G3's fast simulator.
+- HYDRA 8.7D PURE : (20p Elo: 2230) AClaybrook's Hydra (Gen 8.7d): tactical policy net (supports maps up to 32 planets).
 
 Classic & Optional SQLite Bridge Bots (run g3_mod/start_bridge.ps1):
 - WAFFLE, SPARKY, SPARKY+ (classic heuristics)
