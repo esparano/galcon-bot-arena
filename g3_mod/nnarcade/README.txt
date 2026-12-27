@@ -3,13 +3,13 @@ Galcon Bot Arena — Neural Net Arcade (Galcon Playtest / Galcon 3 mod)
 
 Standalone Pure-VEX Neural Nets (no external bridge required; needs Galcon Playtest v0.0.58+):
 - WAFFLENN CMB4   : (20p Elo: 2256 | 322k params) Waffle's neural net (cmb4): aggressive float specialist that generalizes well to extreme map settings.
-- GZ 0.10 PURE    : (20p Elo: ~2250 | 1.30M params) GalconZero 0.10 (pure self-play): larger network with decisive endgames. Follows raw argmax NN policy.
+- GZ 0.10 RAW     : (20p Elo: ~2250 | 1.30M params) GalconZero 0.10 (pure self-play): larger network with decisive endgames. Follows raw argmax NN policy.
 - GZ 0.10 PONDER  : (20p Elo: ~2510 | 1.30M params) GalconZero 0.10 with live tree search: thinks ahead between moves using G3's fast simulator.
-- GZ 0.9 PURE     : (20p Elo: 2248 | 673k params) GalconZero 0.9 (pure self-play): defensive style. Follows raw argmax NN policy.
+- GZ 0.9 RAW      : (20p Elo: 2248 | 673k params) GalconZero 0.9 (pure self-play): defensive style. Follows raw argmax NN policy.
 - GZ 0.9 PONDER   : (20p Elo: ~2450 | 673k params) GalconZero 0.9 with live tree search: defensive style, thinks ahead between moves using G3's fast simulator.
-- GZ 0.8W PURE    : (20p Elo: 2278 | 673k params) GalconZero 0.8 (self-play, bootstrapped from WaffleNN): follows raw argmax NN policy.
+- GZ 0.8W RAW     : (20p Elo: 2278 | 673k params) GalconZero 0.8 (self-play, bootstrapped from WaffleNN): follows raw argmax NN policy.
 - GZ 0.8W PONDER  : (20p Elo: ~2430 | 673k params) GalconZero 0.8 with live tree search: thinks ahead between moves using G3's fast simulator.
-- HYDRA 8.7D PURE : (20p Elo: 2230 | 1.38M params) AClaybrook's Hydra (Gen 8.7d): tactical policy net (supports maps up to 32 planets).
+- HYDRA 8.7D RAW  : (20p Elo: 2230 | 1.38M params) AClaybrook's Hydra (Gen 8.7d): tactical policy net (supports maps up to 32 planets).
 
 Classic & Optional SQLite Bridge Bots (run g3_mod/start_bridge.ps1):
 - WAFFLE, SPARKY, SPARKY+ (classic heuristics)

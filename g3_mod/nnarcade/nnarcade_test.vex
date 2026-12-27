@@ -261,13 +261,13 @@ func testParseSeedAndFlows() {
 		if c.Type == grid.Input && c.Name == "seed" {
 			foundPlayersSeed = true
 		}
-		if c.Type == grid.RadioButton && c.Value == "mz0100pure" {
+		if c.Type == grid.RadioButton && c.Value == "mz0100raw" {
 			foundMz0100Pure = true
 		}
 		if c.Type == grid.RadioButton && c.Value == "mz0100ponder" {
 			foundMz0100Ponder = true
 		}
-		if c.Type == grid.RadioButton && c.Value == "mzpure" {
+		if c.Type == grid.RadioButton && c.Value == "mzraw" {
 			foundMzPure = true
 		}
 		if c.Type == grid.RadioButton && c.Value == "mzwaffleponder" {
@@ -276,7 +276,7 @@ func testParseSeedAndFlows() {
 		if c.Type == grid.RadioButton && c.Value == "mz50ms" {
 			foundMz50ms = true
 		}
-		if c.Type == grid.RadioButton && c.Value == "mzwafflepure" {
+		if c.Type == grid.RadioButton && c.Value == "mzwaffleraw" {
 			foundMzWafflePure = true
 		}
 		if c.Type == grid.RadioButton && c.Value == "hydra" {
@@ -894,14 +894,14 @@ func testBotSurrenderRedAndBlue() {
 	R.BotSurrender = true
 	R.NextSeed, R.HasNextSeed = 9005, true
 	startGalcon()
-	if R.LastCaption != "GZ 0.9 PURE EVAL: --" || valueCaption() != "GZ 0.9 PURE EVAL: --" {
+	if R.LastCaption != "GZ 0.9 RAW EVAL: --" || valueCaption() != "GZ 0.9 RAW EVAL: --" {
 		panic("expected placeholder eval caption at match start, got: " + R.LastCaption)
 	}
 	R.T = R.Start + 16.0
 	tickGalcon()
 	R.HasValRed = true
 	R.BotValRed = -0.85
-	if valueCaption() != "GZ 0.9 PURE EVAL: -0.85 (7%)" {
+	if valueCaption() != "GZ 0.9 RAW EVAL: -0.85 (7%)" {
 		panic("unexpected valueCaption: " + valueCaption())
 	}
 	for i := 0; i < 8; i++ {

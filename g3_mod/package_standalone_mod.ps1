@@ -63,11 +63,11 @@ try {
         Copy-Item -Path $src -Destination $dst -Force
     }
 
-    # Hide bridge-only UI options in the standalone zip
+    # Ensure bridge-only UI options are hidden in the standalone zip
     $nnarcadePath = Join-Path $stage "nnarcade\nnarcade.vex"
     $raw = Get-Content -Path $nnarcadePath -Raw
-    if ($raw -notmatch "EnableBridgeUI = true") {
-        throw "Could not find 'EnableBridgeUI = true' in nnarcade.vex"
+    if ($raw -notmatch "EnableBridgeUI = (true|false)") {
+        throw "Could not find 'EnableBridgeUI = true|false' in nnarcade.vex"
     }
     $patched = $raw -replace "EnableBridgeUI = true", "EnableBridgeUI = false"
     [System.IO.File]::WriteAllText($nnarcadePath, $patched, (New-Object System.Text.UTF8Encoding($false)))
