@@ -1136,15 +1136,16 @@ func panelTable(items []grid.Choice) grid.Table {
 	return grid.Table{Cols: []string{"auto", "*"}, Items: items}
 }
 
-// isRightColSide places classic bots and external bridge bots in the right
-// column of a side's panel so standalone pure-VEX nets stay on the left.
+// isRightColSide places WaffleNN, Hydra, classic bots, and external bridge bots
+// in the right column of a side's panel so GalconZero stays on the left and
+// both columns stay balanced in height.
 func isRightColSide(side int) bool {
-	return classicKind(side) != 0 || isBridgeSide(side)
+	return isNet(side) || isHydraSide(side) || classicKind(side) != 0 || isBridgeSide(side)
 }
 
 // sidePanel registers a side's panel as the table name: its choices of
-// player in two columns (you and the neural nets on the left, classic +
-// bridge bots on the right), then the side's own settings.
+// player in two columns (you and GalconZero on the left; WaffleNN, Hydra,
+// classic, and bridge bots on the right), then the side's own settings.
 // The radios are named name ("blue" or "red"), one group.
 func sidePanel(m *grid.Grid, name, title string, accent int, sides []int, chosen int, apmName string, apm int, homeName string, home int) {
 	who := grid.Table{Cols: []string{grid.ControlRow, "*", grid.ControlRow, "*"}}
