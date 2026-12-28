@@ -2647,9 +2647,9 @@ func stepSimSimultaneous(
 			asMoves = appendApproxMoves(asMoves, inMap, side2, act2, fleetIdx2, simLiveF)
 		}
 		if len(asMoves) > 0 {
-			approxsim(outMap, inMap, SIM_TICK_DT, asMoves)
+			approxsim(outMap, inMap, SIM_TICK_DT, galcon.ApproxOpts{Moves: asMoves})
 		} else {
-			approxsim(outMap, inMap, SIM_TICK_DT)
+			approxsim(outMap, inMap, SIM_TICK_DT, galcon.ApproxOpts{})
 		}
 		asCurBuf = outBuf
 		simT += SIM_TICK_DT
@@ -4074,7 +4074,7 @@ func StartPonder(me int, nowT float, targetT float, modelSlot int) bool {
 		ensureApproxMaps()
 		if dtRem > 0.005 {
 			copyItemsForApproxSim(asBufA, galcon.Items, me)
-			approxsim(asRootItems, asBufA, dtRem)
+			approxsim(asRootItems, asBufA, dtRem, galcon.ApproxOpts{})
 		} else {
 			copyItemsForApproxSim(asRootItems, galcon.Items, me)
 		}

@@ -75,7 +75,7 @@ try {
     # Scrub internal bridge/dev notes from staged nnarcade/README.txt
     $readmePath = Join-Path $stage "nnarcade\README.txt"
     $readmeRaw = Get-Content -Path $readmePath -Raw
-    $readmeRaw = $readmeRaw -replace "Standalone Pure-VEX Neural Nets \(no external bridge required; needs Galcon Playtest v0\.0\.58\+\):", "Included Neural Nets (needs Galcon Playtest v0.0.58+):"
+    $readmeRaw = $readmeRaw -replace "Standalone Pure-VEX Neural Nets \(no external bridge required; needs Galcon Playtest v0\.0\.59\+\):", "Included Neural Nets (needs Galcon Playtest v0.0.59+):"
     $readmeRaw = $readmeRaw -replace "(?ms)Classic & Optional SQLite Bridge Bots \(run g3_mod/start_bridge\.ps1\):\r?\n- WAFFLE, SPARKY, SPARKY\+ \(classic heuristics\)\r?\n- GZ BRIDGE[^\r\n]*", "Classic Bots:`n- WAFFLE, SPARKY, SPARKY+ (classic Galcon 2 heuristics)"
     [System.IO.File]::WriteAllText($readmePath, $readmeRaw, (New-Object System.Text.UTF8Encoding($false)))
 

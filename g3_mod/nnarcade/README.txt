@@ -1,7 +1,7 @@
 Galcon Bot Arena — Neural Net Arcade (Galcon Playtest / Galcon 3 mod)
 =====================================================================
 
-Standalone Pure-VEX Neural Nets (no external bridge required; needs Galcon Playtest v0.0.58+):
+Standalone Pure-VEX Neural Nets (no external bridge required; needs Galcon Playtest v0.0.59+):
 - WAFFLENN CMB4   : (20p Elo: 2256 | 322k params) Waffle's neural net (cmb4): aggressive float specialist that generalizes well to extreme map settings.
 - GZ 0.10 RAW     : (20p Elo: ~2250 | 1.30M params) GalconZero 0.10 (pure self-play): larger network with decisive endgames. Follows raw argmax NN policy.
 - GZ 0.10 PONDER  : (20p Elo: ~2510 | 1.30M params) GalconZero 0.10 with live tree search: thinks ahead between moves using G3's fast simulator.

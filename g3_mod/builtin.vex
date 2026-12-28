@@ -116,28 +116,28 @@ func recv(msg any) bool
 // land, and are gone once all of them has. in does not change, unless out is
 // the same map; what out had is wiped, so one map does for idea after idea.
 //
-// The moves are orders given on the way, only in the look ahead: a send or a
-// redirect, each At so many seconds from its start, in order of time. One that
-// the game would refuse is not given.
+// opts has the moves to try: orders given on the way, only in the look ahead, a
+// send or a redirect, each At so many seconds from its start, in order of time.
+// One that the game would refuse is not given. It also says which modes' rules
+// to play: fleets that crash, Empires, billiards. See galcon.ApproxOpts.
 //
 // Example:
 //
 //	soon := map[galcon.ID]galcon.Item{} // make it once
-//	approxsim(soon, galcon.Items, 4,
-//	    galcon.Move{Source: home, Target: target, Ships: 50},
-//	    galcon.Move{At: 1.5, Source: other, Target: home})
+//	approxsim(soon, galcon.Items, 4, galcon.ApproxOpts{Crash: true, Moves: []galcon.Move{
+//	    {Source: home, Target: target, Ships: 50},
+//	    {At: 1.5, Source: other, Target: home},
+//	}})
 //	won := soon[target].Owner == me
 //
-// A slice of moves does too: approxsim(soon, galcon.Items, 4, moves). To ask
-// what if a fleet or a planet were someone else's, change it in a clone of
-// galcon.Items and look ahead from that. out cannot be galcon.Items itself.
+// To ask what if a fleet or a planet were someone else's, change it in a clone
+// of galcon.Items and look ahead from that. out cannot be galcon.Items itself.
 //
 // Nothing is kept from one call to the next, and what the fields of a fleet
 // leave out is lost between them: one call with all the moves is nearer the
-// game than many short ones. It goes at most 60 seconds ahead, and does not
-// play billiards, crashing fleets or a mode's own rules. Only for scripts that
-// a server or a mod runs: clients in the field may not have it.
-func approxsim(out map[galcon.ID]galcon.Item, in map[galcon.ID]galcon.Item, seconds float, moves ...any)
+// game than many short ones. It goes at most 60 seconds ahead. Only for scripts
+// that a server or a mod runs: clients in the field may not have it.
+func approxsim(out map[galcon.ID]galcon.Item, in map[galcon.ID]galcon.Item, seconds float, opts galcon.ApproxOpts)
 
 // User effect embeds may implement:
 //

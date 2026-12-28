@@ -88,6 +88,29 @@ type Move struct {
 	Owner  ID
 }
 
+// ApproxOpts is what approxsim looks ahead by: the moves to try, and which
+// modes' rules it plays. ApproxOpts{} is none of either. Rules that a clock or
+// chance plays, such as Zap's and King's, it does not have.
+type ApproxOpts struct {
+	// Crash has every fleet crash into those of other teams that it touches,
+	// ships lost one for one, whoever has FlagCrash. The game's Empires has
+	// crashes on.
+	Crash bool
+	// Empires has planets make ships only as corners of a triangle that one
+	// team holds, and homes lock and unlock, as planets change hands. in must
+	// have the triangles. With Billiards too, what it does is undefined.
+	Empires bool
+	// Billiards rolls the planets that have FlagBilliards, at their Vx, Vy.
+	Billiards bool
+	// Bounds is the walls that planets roll in: x, y, width and height, as a
+	// mode's Bounds. With them planets are where the game's will be. Without,
+	// or while a Divide's lanes are apart, it takes them to be the space that
+	// the planets fill now.
+	Bounds vec4
+	// Moves are orders given on the way, in order of time.
+	Moves []Move
+}
+
 type Message struct {
 	XID    XID
 	Action string
