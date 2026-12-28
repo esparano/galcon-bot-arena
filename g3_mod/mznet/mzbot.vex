@@ -3548,6 +3548,16 @@ func Cancel() {
 	mctsDeadlineUs = 0
 	ponderActive = false
 	rrPhase = 0
+	fStage = 0
+	fSubStage = 0
+	mctsPhase = 0
+	mctsSimsLeft = 0
+	mctsSimsDone = 0
+	mctsCurOppNode = 0
+	mctsRetrySim = false
+	if len(ponderOppTgt) > 0 {
+		clear(ponderOppTgt)
+	}
 	mctsNodes = []mctsNode{}
 	mctsNodeBuf = []mctsNode{}
 	mctsActive = []int{}

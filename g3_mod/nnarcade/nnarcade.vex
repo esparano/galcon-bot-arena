@@ -805,8 +805,9 @@ func Handle(msg galcon.Message) {
 			startGalcon()
 		}
 	case "/newseed":
-		// Start a new match with a fresh random seed.
-		if R.State == StateResults || R.State == StateMenu || (R.State == StateGalcon && R.Ending == 0) {
+		// Start a new match with a fresh random seed (allow during R.Ending > 0 too so
+		// clicking \newseed from pause during the end-of-match banner never leaves R.Paused=true).
+		if R.State == StateResults || R.State == StateMenu || R.State == StateGalcon {
 			wasGalcon := R.State == StateGalcon
 			if wasGalcon {
 				setPaused(false)
@@ -858,8 +859,8 @@ func Handle(msg galcon.Message) {
 		}
 	case "/newmap":
 		// the pause menu's NEW MAP: a new match at once on a fresh map, with
-		// every setting as it is.
-		if R.State == StateGalcon && R.Ending == 0 {
+		// every setting as it is (allow during R.Ending > 0 too so R.Paused never sticks).
+		if R.State == StateGalcon {
 			setPaused(false)
 			R.SeedInput = ""
 			R.HasNextSeed = false
@@ -930,11 +931,14 @@ func Handle(msg galcon.Message) {
 				R.LastRecSaved = SaveReplay(Rec.Seconds, true)
 			}
 			send(galcon.Message{Action: "/grid", Value: jsonenc(GalconResultsGrid(R.LastResultTitle, R.LastResultBody, R.LastResultBest, R.LastSeed))})
-		} else if R.State == StateGalcon && HasRecording() {
-			elapsed := max(0, R.T-R.Start)
-			id := SaveReplay(elapsed, R.Ending > 0)
-			if id > 0 {
-				R.LastRecSaved = id
+		} else if R.State == StateGalcon {
+			id := 0
+			if HasRecording() {
+				elapsed := max(0, R.T-R.Start)
+				id = SaveReplay(elapsed, R.Ending > 0)
+				if id > 0 {
+					R.LastRecSaved = id
+				}
 			}
 			setPaused(false)
 			if id > 0 {

@@ -232,6 +232,26 @@ func testParseSeedAndFlows() {
 		panic("expected in-game /newseed to pick a fresh seed distinct from 777")
 	}
 
+	// Regression: pausing during the end-of-match banner (R.Ending > 0) and clicking
+	// /newseed or /newmap must unpause and deal a fresh match (never leave R.Paused=true).
+	prevSeed := R.LastSeed
+	R.Ending = R.T + 2.0
+	Handle(galcon.Message{Action: "/pause"})
+	if !R.Paused {
+		panic("expected R.Paused=true after /pause during R.Ending>0")
+	}
+	Handle(galcon.Message{Action: "/newseed"})
+	if R.Paused || R.Ending != 0 || R.LastSeed == prevSeed {
+		panic("expected /newseed during R.Ending>0 to unpause and start a fresh seed")
+	}
+	prevSeed = R.LastSeed
+	R.Ending = R.T + 2.0
+	Handle(galcon.Message{Action: "/pause"})
+	Handle(galcon.Message{Action: "/newmap"})
+	if R.Paused || R.Ending != 0 || R.LastSeed == prevSeed {
+		panic("expected /newmap during R.Ending>0 to unpause and start a fresh seed")
+	}
+
 	// Tab switch preserves seed & arena bot & side selections across PLAYERS <-> MAP
 	initTestRoom()
 	R.State = StateMenu
