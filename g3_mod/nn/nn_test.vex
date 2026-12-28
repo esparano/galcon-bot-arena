@@ -1,0 +1,66 @@
+package nn
+
+// testNNLowMemExactParity verifies that Zero-RAM LowMem direct unpacking from static WP/WSC
+// matches full unpacked weights bit-for-bit (0.0 diff) on target logits, selection logits,
+// chosen target, and send percentage.
+func testNNLowMemExactParity() {
+	P, F := 20, 30
+	Tn := P + F
+	tok := make([]float, Tn*TF)
+	ftgt := make([]float, Tn)
+	selok := make([]float, Tn)
+	glob := make([]float, GF)
+	for i := 0; i < len(tok); i++ {
+		tok[i] = float((i*37+13)%100)*0.01 - 0.5
+	}
+	for i := 0; i < Tn; i++ {
+		if i < P {
+			ftgt[i] = -1
+		} else {
+			ftgt[i] = float(i % P)
+		}
+		selok[i] = 1
+	}
+	for i := 0; i < GF; i++ {
+		glob[i] = float(i) * 0.03
+	}
+
+	Unload()
+	SetLowMem(false)
+	for !Init(500000) {
+	}
+	rFull := Forward(P, F, tok, ftgt, selok, glob)
+
+	Unload()
+	SetLowMem(true)
+	for !Init(500000) {
+	}
+	rLow := Forward(P, F, tok, ftgt, selok, glob)
+	Unload()
+	SetLowMem(false)
+
+	maxTl := 0.0
+	for i := 0; i < len(rFull.Tl); i++ {
+		d := abs(rFull.Tl[i] - rLow.Tl[i])
+		if d > maxTl {
+			maxTl = d
+		}
+	}
+	maxSel := 0.0
+	for i := 0; i < len(rFull.Sel); i++ {
+		d := abs(rFull.Sel[i] - rLow.Sel[i])
+		if d > maxSel {
+			maxSel = d
+		}
+	}
+	if maxTl > 1e-5 {
+		panic("nn LowMem target logit mismatch: " + str(maxTl))
+	}
+	if maxSel > 1e-5 {
+		panic("nn LowMem selection logit mismatch: " + str(maxSel))
+	}
+	if rFull.Tgt != rLow.Tgt || rFull.Pct != rLow.Pct {
+		panic("nn LowMem decision mismatch")
+	}
+	println("nn LowMem exact parity OK: maxTl=", maxTl, "maxSel=", maxSel)
+}

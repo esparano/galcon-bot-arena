@@ -164,10 +164,20 @@ func recCaptureSnap(t float) RecSnap {
 }
 
 // recTick logs new fleets (sends) and changed targets (redirects), and a
-// snapshot every RecEvery seconds.
+// snapshot every RecEvery seconds. In dual-net Watch mode, skip periodic
+// Rec.Snaps (which otherwise grow ~7 KB/s across 180s) and prune landed fleets
+// from recSeen so live heap stays flat under the 16 MiB VEX cap.
 func recTick(t float) {
 	if !recOn {
 		return
+	}
+	dualNet := NNWanted && (MZ0100Wanted || MZ090Wanted || MZ080WWanted || HydraWanted)
+	if len(recSeen) > 128 {
+		for id := range recSeen {
+			if _, alive := galcon.Items[id]; !alive {
+				delete(recSeen, id)
+			}
+		}
 	}
 	for id, o := range galcon.Items {
 		if o.Type != galcon.TypeFleet {
@@ -175,11 +185,18 @@ func recTick(t float) {
 		}
 		prev, seen := recSeen[id]
 		if !seen {
-			Rec.Events = append(Rec.Events, []float{t, recSide(o.Owner), 0, recPlanet(o.Source), recPlanet(o.Target), o.Ships, float(id)})
+			if !dualNet || len(Rec.Events) < 400 {
+				Rec.Events = append(Rec.Events, []float{t, recSide(o.Owner), 0, recPlanet(o.Source), recPlanet(o.Target), o.Ships, float(id)})
+			}
 		} else if prev != o.Target {
-			Rec.Events = append(Rec.Events, []float{t, recSide(o.Owner), 1, -1, recPlanet(o.Target), o.Ships, float(id)})
+			if !dualNet || len(Rec.Events) < 400 {
+				Rec.Events = append(Rec.Events, []float{t, recSide(o.Owner), 1, -1, recPlanet(o.Target), o.Ships, float(id)})
+			}
 		}
 		recSeen[id] = o.Target
+	}
+	if dualNet {
+		return
 	}
 	if t < recNext {
 		return

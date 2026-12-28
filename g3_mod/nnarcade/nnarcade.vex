@@ -116,16 +116,16 @@ const (
 	EnableBridgeUI = false
 )
 
-const NetTip = "(20p Elo: 2256 | 322k params)\nWaffle's neural net (cmb4): aggressive float specialist that generalizes well to extreme map settings."
+const NetTip = "(G2 20p Elo: 2256 | 322k params)\nWaffle's neural net (cmb4): aggressive G3 wide-map specialist that generalizes well to extreme map settings."
 const MzText = "NEURAL NETS: WAFFLENN CMB4, GZ 0.10.1 / 0.9 / 0.8W (RAW / PONDER), HYDRA 8.7D"
-const Mz0100PureTip = "(20p Elo: 2394 | 1.30M params)\nGalconZero 0.10.1 (pure self-play): larger 6-layer network. Follows raw argmax NN policy."
-const Mz0100PonderTip = "(20p Elo: ~2580 | 1.30M params)\nGalconZero 0.10.1 with live tree search: thinks ahead between moves using G3's fast simulator."
-const MzPureTip = "(20p Elo: 2248 | 673k params)\nGalconZero 0.9 (pure self-play): defensive style. Follows raw argmax NN policy."
-const MzRerankTip = "(20p Elo: ~2300 | 673k params)\nGalconZero 0.9 with 1-step lookahead."
-const Mz50msTip = "(20p Elo: ~2450 | 673k params)\nGalconZero 0.9 with live tree search: defensive style, thinks ahead between moves using G3's fast simulator."
-const MzWafflePureTip = "(20p Elo: 2278 | 673k params)\nGalconZero 0.8 (self-play, bootstrapped from WaffleNN): follows raw argmax NN policy."
-const MzWafflePonderTip = "(20p Elo: ~2430 | 673k params)\nGalconZero 0.8 with live tree search: thinks ahead between moves using G3's fast simulator."
-const HydraTip = "(20p Elo: 2230 | 1.38M params)\nAClaybrook's Hydra (Gen 8.7d): tactical policy net (supports maps up to 32 planets)."
+const Mz0100PureTip = "(G2 20p Elo: 2394 | 1.30M params)\nGalconZero 0.10.1 (pure self-play, G2-trained): larger 6-layer network. Follows raw argmax NN policy."
+const Mz0100PonderTip = "(G2 20p Elo: ~2580 | 1.30M params)\nGalconZero 0.10.1 (G2-trained) with live tree search: thinks ahead between moves using G3's fast simulator."
+const MzPureTip = "(G2 20p Elo: 2248 | 673k params)\nGalconZero 0.9 (pure self-play, G2-trained): defensive style. Follows raw argmax NN policy."
+const MzRerankTip = "(G2 20p Elo: ~2300 | 673k params)\nGalconZero 0.9 with 1-step lookahead."
+const Mz50msTip = "(G2 20p Elo: ~2450 | 673k params)\nGalconZero 0.9 (G2-trained) with live tree search: defensive style, thinks ahead between moves using G3's fast simulator."
+const MzWafflePureTip = "(G2 20p Elo: 2278 | 673k params)\nGalconZero 0.8 (self-play, bootstrapped from WaffleNN): follows raw argmax NN policy."
+const MzWafflePonderTip = "(G2 20p Elo: ~2430 | 673k params)\nGalconZero 0.8 with live tree search: thinks ahead between moves using G3's fast simulator."
+const HydraTip = "(G2 20p Elo: 2230 | 1.38M params)\nAClaybrook's Hydra (Gen 8.7d): tactical policy net (supports maps up to 32 planets)."
 const WaffleTip = "(20p Elo: 1341)\nClassic G2 heuristic bot by Waffle (1 command per 0.25 s)."
 const SparkyTip = "(20p Elo: 1078)\nClassic G2 heuristic bot by esparano (1 command per 0.25 s)."
 const SparkyPlusTip = "(20p Elo: 1223)\nOriginal G2 Sparky by esparano: sends multiple commands every 0.2 s."
@@ -1958,6 +1958,12 @@ func startGalcon() {
 		HydraWanted = false
 	}
 	if needsNet {
+		wantNNLowMem := needsMz0100 || needsMz090 || needsMz080w || needsHydra
+		if nn.LowMem != wantNNLowMem {
+			nn.Unload()
+			nn.SetLowMem(wantNNLowMem)
+			NNReady = false
+		}
 		NNWanted = true
 		for _, side := range []int{R.Blue, R.Red} {
 			if isNet(side) {
@@ -1966,12 +1972,10 @@ func startGalcon() {
 		}
 	}
 	if needsMz0100 {
-		// Stream Model0100's transformer FFN/out matrices on demand (~3.1 MB vs ~5.1 MB)
-		// whenever paired with another neural net in Watch mode or when VEX's VM heap is
-		// already elevated from earlier neural-net matches in the same session, keeping
-		// every matchup safely under VEX's 16 MiB live-heap limit. Fresh You vs GZ 0.10
-		// (Pure & Ponder) runs full-speed unpacked (28-32 sims/move).
-		wantMz0100LowMem := needsNet || needsMz090 || needsMz080w || needsHydra || ((!MZ0100Ready || mznet.LowMemModel(mznet.Model0100)) && memstat() > 9500000)
+		// Use fast vectorized 3-per-float LowMem (~2.7 MiB vs ~4.9 MiB full, ~3-5 ms/pass -> 15-25+ sims/move)
+		// whenever paired with any other neural net (WaffleNN, GZ 0.9, GZ 0.8W, Hydra), guaranteeing >=1.5 MiB
+		// live-heap headroom under Galcon Playtest's 16 MiB cap. Solo / mirror / vs Classic runs FULL (~1.5 ms/pass).
+		wantMz0100LowMem := needsNet || needsMz090 || needsMz080w || needsHydra
 		if mznet.LowMemModel(mznet.Model0100) != wantMz0100LowMem {
 			mznet.SetLowMemModel(mznet.Model0100, wantMz0100LowMem)
 			MZ0100Ready = false
@@ -1979,7 +1983,7 @@ func startGalcon() {
 		MZ0100Wanted = true
 	}
 	if needsMz090 {
-		wantMz090LowMem := (!MZ090Ready || mznet.LowMemModel(mznet.Model090)) && memstat() > 14000000
+		wantMz090LowMem := needsMz0100 || needsHydra
 		if mznet.LowMemModel(mznet.Model090) != wantMz090LowMem {
 			mznet.SetLowMemModel(mznet.Model090, wantMz090LowMem)
 			MZ090Ready = false
@@ -1987,7 +1991,7 @@ func startGalcon() {
 		MZ090Wanted = true
 	}
 	if needsMz080w {
-		wantMz080wLowMem := (!MZ080WReady || mznet.LowMemModel(mznet.Model080W)) && memstat() > 14000000
+		wantMz080wLowMem := needsMz0100 || needsHydra
 		if mznet.LowMemModel(mznet.Model080W) != wantMz080wLowMem {
 			mznet.SetLowMemModel(mznet.Model080W, wantMz080wLowMem)
 			MZ080WReady = false
@@ -2404,16 +2408,11 @@ func tickGalcon() {
 				R.Bot2T = R.T + blueInterval()
 				classic.Move(&BluePlayer)
 			} else if R.TakeOver == 0 && isMzVexSide(R.Blue) {
+				R.Bot2T = R.T + blueInterval()
 				if mzCanPonder(false) && mznet.Pondering() && mznet.PonderMe() == int(Player) {
-					if !(mznet.LowMemModel(mzModelForSide(R.Blue)) && mznet.PonderRootPending()) {
-						R.Bot2T = R.T + blueInterval()
-						commitPonderBlue = true
-					}
-				} else {
-					R.Bot2T = R.T + blueInterval()
-					if mznet.ReadyModel(mzModelForSide(R.Blue)) {
-						R.WantMzPlayer = R.T >= R.NetReadyPlayer
-					}
+					commitPonderBlue = true
+				} else if mznet.ReadyModel(mzModelForSide(R.Blue)) {
+					R.WantMzPlayer = R.T >= R.NetReadyPlayer
 				}
 			} else if R.TakeOver == 0 && R.Blue == SideHydra {
 				R.Bot2T = R.T + blueInterval()
@@ -2429,42 +2428,37 @@ func tickGalcon() {
 			}
 		}
 		if R.T >= R.BotT {
-			if isMzVexSide(R.Red) && mzCanPonder(true) && mznet.Pondering() && mznet.PonderMe() == int(Bot) && mznet.LowMemModel(mzModelForSide(R.Red)) && mznet.PonderRootPending() {
-				// LowMem root pass still finishing across frames: let AdvancePonderUs finish it
-				// cleanly in 1-2 frames instead of discarding progress or blocking the UI thread.
+			R.BotT = R.T + redInterval()
+			if classicKind(R.Red) != 0 {
+				classic.Move(&RedPlayer)
+			} else if isMzVexSide(R.Red) {
+				if mzCanPonder(true) && mznet.Pondering() && mznet.PonderMe() == int(Bot) {
+					commitPonderRed = true
+				} else if mznet.ReadyModel(mzModelForSide(R.Red)) {
+					R.WantMzBot = R.T >= R.NetReadyBot
+				}
+			} else if R.Red == SideHydra {
+				if HydraReady {
+					R.WantHydraBot = R.T >= R.NetReadyBot
+				}
+			} else if isBridgeSide(R.Red) {
+				R.WantBrBot = R.T >= R.NetReadyBot
+			} else if NNReady {
+				R.WantBot = R.T >= R.NetReadyBot
 			} else {
-				R.BotT = R.T + redInterval()
-				if classicKind(R.Red) != 0 {
-					classic.Move(&RedPlayer)
-				} else if isMzVexSide(R.Red) {
-					if mzCanPonder(true) && mznet.Pondering() && mznet.PonderMe() == int(Bot) {
-						commitPonderRed = true
-					} else if mznet.ReadyModel(mzModelForSide(R.Red)) {
-						R.WantMzBot = R.T >= R.NetReadyBot
-					}
-				} else if R.Red == SideHydra {
-					if HydraReady {
-						R.WantHydraBot = R.T >= R.NetReadyBot
-					}
-				} else if isBridgeSide(R.Red) {
-					R.WantBrBot = R.T >= R.NetReadyBot
-				} else if NNReady {
-					R.WantBot = R.T >= R.NetReadyBot
-				} else {
-					BotMove(Bot)
-				}
-				if Auto && R.T >= AutoS {
-					AutoS = R.T + 5
-					println("S", int(R.T-R.Start), "red", SideKey(R.Red), Planets(Bot), Ships(Bot), Prod(Bot), "blue", SideKey(R.Blue), Planets(Player), Ships(Player), Prod(Player), "neutral", Planets(Neutral))
-				}
-				if Auto && AutoTakeOverAt > 0 && R.TakeOver == 0 && elapsed >= AutoTakeOverAt {
-					Handle(galcon.Message{Action: "/takeover"})
-					println("nnarcade: take over at", R.TakeOver)
-				}
-				if Auto && !R.Watch && R.TakeOver == 0 && R.T >= AutoT {
-					AutoT = R.T + 1.5
-					BotMove(Player)
-				}
+				BotMove(Bot)
+			}
+			if Auto && R.T >= AutoS {
+				AutoS = R.T + 5
+				println("S", int(R.T-R.Start), "red", SideKey(R.Red), Planets(Bot), Ships(Bot), Prod(Bot), "blue", SideKey(R.Blue), Planets(Player), Ships(Player), Prod(Player), "neutral", Planets(Neutral))
+			}
+			if Auto && AutoTakeOverAt > 0 && R.TakeOver == 0 && elapsed >= AutoTakeOverAt {
+				Handle(galcon.Message{Action: "/takeover"})
+				println("nnarcade: take over at", R.TakeOver)
+			}
+			if Auto && !R.Watch && R.TakeOver == 0 && R.T >= AutoT {
+				AutoT = R.T + 1.5
+				BotMove(Player)
 			}
 		}
 		// Waffle's networks: snapshot BEFORE CommitPonder so both sides move truly simultaneously
@@ -2536,7 +2530,7 @@ func tickGalcon() {
 					}
 				}
 				if mznet.Pondering() && mznet.PonderMe() == int(Bot) && !ponderPause {
-					if !mzPonderUsedFrame && mznet.OppMoved(int(Bot)) && R.BotT-R.T >= 0.05 && !(mznet.LowMemModel(mzModelForSide(R.Red)) && mznet.PonderRootPending()) {
+					if !mzPonderUsedFrame && mznet.OppMoved(int(Bot)) && R.BotT-R.T >= 0.12 && !(mznet.LowMemModel(mzModelForSide(R.Red)) && mznet.PonderRootPending()) {
 						mznet.StartPonder(int(Bot), elapsed, R.BotT-R.Start, mzModelForSide(R.Red))
 					}
 					remUs := frameBudgetUs - (micros() - frameStartUs)
@@ -2552,7 +2546,7 @@ func tickGalcon() {
 					}
 				}
 				if mznet.Pondering() && mznet.PonderMe() == int(Player) && !ponderPause {
-					if !mzPonderUsedFrame && mznet.OppMoved(int(Player)) && R.Bot2T-R.T >= 0.05 && !(mznet.LowMemModel(mzModelForSide(R.Blue)) && mznet.PonderRootPending()) {
+					if !mzPonderUsedFrame && mznet.OppMoved(int(Player)) && R.Bot2T-R.T >= 0.12 && !(mznet.LowMemModel(mzModelForSide(R.Blue)) && mznet.PonderRootPending()) {
 						mznet.StartPonder(int(Player), elapsed, R.Bot2T-R.Start, mzModelForSide(R.Blue))
 					}
 					remUs := frameBudgetUs - (micros() - frameStartUs)

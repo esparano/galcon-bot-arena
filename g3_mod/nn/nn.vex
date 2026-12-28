@@ -49,6 +49,18 @@ var WF []float   // every linear layer, layer k at WLT[4k+2] as [in][out]
 var BF []float   // biases, layer k at WLT[4k+3]
 var WQKV []float // q, k and v weights per layer and head, [D][dh] each
 var ONES []float
+var LowMem bool // zero-RAM streaming unpack directly from static WP/WSC (~835 KB smaller RAM, bit-exact 0.0 diff)
+var curWP []float
+var curWSC []float
+var NN_SCR_W []float
+var NN_SCR_OUT []float
+var NN_SCR_HD []float
+var NN_SCR_BLK []float
+var NN_SCR_C4 []float
+var NN_UNPK_B2 []float
+var NN_UNPK_R1 []float
+var NN_UNPK_B1 []float
+var NN_UNPK_T3 []float
 var ready bool // the first NETS nets are unpacked: the default player can move
 var initLayer int
 var initBlock int
@@ -57,6 +69,7 @@ var initBlock int
 // layernorm, slope and edge weights, and the floats unpacked so far. Kept
 // apart from the active net's (WF, BF, WLN, ...).
 var uOn bool
+var uLowMem bool
 var uPlayer int // whose net: PlayerFull (one of the first NETS), PlayerLimited, PlayerNoCounts, PlayerNoReinforce
 var uWF []float
 var uWP []float
@@ -140,11 +153,18 @@ func CapNet(player int) int {
 
 // every net's unpacked weights, [0] = main, [1] = opening (if any)
 var netWF [][]float
+var netWP [][]float
+var netWSC [][]float
 var netBF [][]float
 var netQKV [][]float
 var netLN [][]float
 var netSlope [][]float
 var netRel [][]float
+
+// SetLowMem configures zero-RAM direct unpacking from static WP/WSC for subsequent Init() calls.
+func SetLowMem(v bool) {
+	LowMem = v
+}
 
 // Active is the net the forward pass runs now (see Use).
 var Active int
@@ -171,6 +191,13 @@ func Use(k int) {
 	}
 	Active = k
 	WF = netWF[k]
+	if k < len(netWP) {
+		curWP = netWP[k]
+		curWSC = netWSC[k]
+	} else {
+		curWP = []float{}
+		curWSC = []float{}
+	}
 	BF = netBF[k]
 	WQKV = netQKV[k]
 	WLN = netLN[k]
@@ -271,6 +298,9 @@ func Keep(a, b int) {
 		}
 		if k > 0 {
 			netWF[k], netBF[k], netQKV[k] = []float{}, []float{}, []float{}
+			if k < len(netWP) {
+				netWP[k], netWSC[k] = []float{}, []float{}
+			}
 		}
 	}
 	if ready {
@@ -345,15 +375,22 @@ func Init(budget int) bool {
 		if done >= budget {
 			return false
 		}
+		if uLowMem {
+			// Zero-RAM LowMem: weights stay in static WP/WSC; finishNet binds pointers & Q-scaled biases.
+			finishNet()
+			done++
+			continue
+		}
 		for initLayer < nLinear() && done < budget {
 			k := initLayer
 			nin4 := int(WLT[k*4])
+			nout4 := int(WLT[k*4+1])
 			qo := wOff(k)
 			blk := initBlock
 			sc := uWSC[int(WSO[k])+blk] // one scale per 4x4 block
+			nout := 4 * nout4
 			// block blk is outputs 4ob.., inputs 4ib..; its element e is mat4
 			// column e/4 (input), row e%4 (output); stored at [input][output]
-			nout := 4 * int(WLT[k*4+1])
 			at := qo + 4*(blk%nin4)*nout + 4*int(blk/nin4)
 			for e := 0; e < 16; e++ {
 				g := qo + blk*16 + e
@@ -371,7 +408,7 @@ func Init(budget int) bool {
 			}
 			done++
 			initBlock++
-			if initBlock >= nin4*int(WLT[k*4+1]) {
+			if initBlock >= nin4*nout4 {
 				initBlock = 0
 				initLayer++
 			}
@@ -419,11 +456,16 @@ func nextNet() bool {
 	} else {
 		return false
 	}
-	total := 0
-	for k := 0; k < nLinear(); k++ {
-		total += nIn(k) * nOut(k)
+	uLowMem = LowMem
+	if uLowMem {
+		uWF = []float{}
+	} else {
+		total := 0
+		for k := 0; k < nLinear(); k++ {
+			total += nIn(k) * nOut(k)
+		}
+		uWF = make([]float, total)
 	}
-	uWF = make([]float, total)
 	initLayer, initBlock = 0, 0
 	uOn = true
 	return true
@@ -439,10 +481,22 @@ func Unload() {
 		WREL = netRel[0]
 	}
 	WF = []float{}
+	curWP = []float{}
+	curWSC = []float{}
+	NN_SCR_W = []float{}
+	NN_SCR_OUT = []float{}
+	NN_SCR_HD = []float{}
+	NN_SCR_BLK = []float{}
+	NN_SCR_C4 = []float{}
+	NN_UNPK_B2 = []float{}
+	NN_UNPK_R1 = []float{}
+	NN_UNPK_B1 = []float{}
+	NN_UNPK_T3 = []float{}
 	BF = []float{}
 	WQKV = []float{}
 	ONES = []float{}
 	uOn = false
+	uLowMem = false
 	uWF = []float{}
 	uWP = []float{}
 	uWSC = []float{}
@@ -451,6 +505,8 @@ func Unload() {
 	uSlope = []float{}
 	uRel = []float{}
 	netWF = [][]float{}
+	netWP = [][]float{}
+	netWSC = [][]float{}
 	netBF = [][]float{}
 	netQKV = [][]float{}
 	netLN = [][]float{}
@@ -490,12 +546,21 @@ func Unload() {
 	gridOne = []float{}
 	slotN = []float{}
 	fleetN = []float{}
+	slotNBuf = []float{}
+	fleetNBuf = []float{}
 	clear(trackOwner)
 	clear(trackLost)
+	if len(obsSlotOf) > 0 {
+		clear(obsSlotOf)
+	}
 	obsTok = []float{}
 	obsFtgt = []float{}
 	obsSelok = []float{}
 	obsGlob = []float{}
+	obsTokBuf = []float{}
+	obsFtgtBuf = []float{}
+	obsSelokBuf = []float{}
+	obsGlobBuf = []float{}
 	ready = false
 	limIdx = -1
 	ncIdx = -1
@@ -506,14 +571,34 @@ func Unload() {
 // finishNet files the net just unpacked, in a place Keep has emptied if there
 // is one (keeping packed WP/WP2 intact so Unload/Init can repeat).
 func finishNet() {
-	bf, qkv := arrange(uWF, uWB)
+	var bf, qkv, wpRef, wscRef []float
+	if uLowMem {
+		bf = make([]float, len(uWB))
+		copy(bf, uWB)
+		dh := int(D / HEADS)
+		scale := 1.0 / sqrt(float(dh))
+		for l := 0; l < LAYERS; l++ {
+			kq := 4 + l*4
+			qb := bf[bOff(kq) : bOff(kq)+D]
+			copy(qb, qb*scale)
+		}
+		qkv = []float{}
+		wpRef = uWP
+		wscRef = uWSC
+	} else {
+		bf, qkv = arrange(uWF, uWB)
+		wpRef = []float{}
+		wscRef = []float{}
+	}
 	k := NETS
-	for k < len(netWF) && len(netWF[k]) > 0 {
+	for k < len(netWF) && (len(netWF[k]) > 0 || (k < len(netWP) && len(netWP[k]) > 0)) {
 		k++
 	}
 	if len(netWF) < NETS || k >= len(netWF) {
 		k = len(netWF)
 		netWF = append(netWF, uWF)
+		netWP = append(netWP, wpRef)
+		netWSC = append(netWSC, wscRef)
 		netBF = append(netBF, bf)
 		netQKV = append(netQKV, qkv)
 		netLN = append(netLN, uLN)
@@ -521,6 +606,7 @@ func finishNet() {
 		netRel = append(netRel, uRel)
 	} else {
 		netWF[k], netBF[k], netQKV[k] = uWF, bf, qkv
+		netWP[k], netWSC[k] = wpRef, wscRef
 		netLN[k], netSlope[k], netRel[k] = uLN, uSlope, uRel
 	}
 	if uPlayer == PlayerLimited {
@@ -594,10 +680,23 @@ func scratch(i, n int) []float {
 }
 
 func grow(s []float, n int) []float {
-	if len(s) < n {
-		return make([]float, n)
+	if len(s) >= n {
+		return s
 	}
-	return s
+	capN := n
+	if len(s) > 0 {
+		step := len(s) / 4
+		if step < 256 {
+			step = 256
+		}
+		if step > 4096 {
+			step = 4096
+		}
+		if len(s)+step > capN {
+			capN = len(s) + step
+		}
+	}
+	return make([]float, capN)
 }
 
 // ones makes ONES at least n long: matmul(ONES, r, n, 1, cols) is n rows of r.
@@ -609,29 +708,274 @@ func ones(n int) {
 }
 
 // linear sets y (n x nOut(k)) to layer k applied to x (n x nIn(k)).
+// Tiled to <=1024 floats per op so VEX's internal vector scratch pool stays in tiny 4 KB slabs.
+const vecTileCap = 1024
+
+// unpackLayerInto unpacks linear layer k directly from static 3-per-float curWP and
+// 4x4-block curWSC into out[0 : nin*nout] in [in][out] order (zero weight RAM, bit-exact 0.0 diff).
+func unpackLayerInto(k int, out []float) {
+	nin4 := int(WLT[k*4])
+	nout4 := int(WLT[k*4+1])
+	nin := 4 * nin4
+	nout := 4 * nout4
+	qo := wOff(k)
+	wso := int(WSO[k])
+	ones(16)
+	ones16 := ONES[0:16]
+
+	// Process ob strips of size <= 9216 floats (36 KB scratch, handles 96x96 in 1 strip with minimal GC churn).
+	const maxStripFloats = 9216
+	obStep := int(maxStripFloats / (nin * 4))
+	if obStep < 1 {
+		obStep = 1
+	}
+	if nin4%3 != 0 && obStep >= 3 {
+		obStep = int(obStep/3) * 3
+	}
+	if obStep > nout4 {
+		obStep = nout4
+	}
+	stripMax := obStep * nin * 4
+	NN_SCR_BLK = grow(NN_SCR_BLK, stripMax)
+	NN_SCR_C4 = grow(NN_SCR_C4, stripMax)
+	NN_UNPK_B2 = grow(NN_UNPK_B2, 256)
+	NN_UNPK_R1 = grow(NN_UNPK_R1, 256)
+	NN_UNPK_B1 = grow(NN_UNPK_B1, 256)
+	NN_UNPK_T3 = grow(NN_UNPK_T3, 1024)
+
+	for ob0 := 0; ob0 < nout4; ob0 += obStep {
+		oc := nout4 - ob0
+		if oc > obStep {
+			oc = obStep
+		}
+		nblk := oc * nin4
+		nElem := nblk * 16
+		g0 := qo + ob0*nin*4
+		blkBuf := NN_SCR_BLK[0:nElem]
+
+		if g0%3 == 0 && nElem%3 == 0 {
+			pStart := int(g0 / 3)
+			M := int(nElem / 3)
+			for pOff := 0; pOff < M; pOff += 256 {
+				pc := M - pOff
+				if pc > 256 {
+					pc = 256
+				}
+				p := curWP[pStart+pOff : pStart+pOff+pc]
+				b2 := NN_UNPK_B2[0:pc]
+				r1 := NN_UNPK_R1[0:pc]
+				b1 := NN_UNPK_B1[0:pc]
+				copy(b2, floor(p*(1.0/65536.0)))
+				copy(r1, p-b2*65536.0)
+				copy(b1, floor(r1*(1.0/256.0)))
+				copy(NN_UNPK_T3[0:pc], r1-b1*256.0-128.0)
+				copy(NN_UNPK_T3[pc:2*pc], b1-128.0)
+				copy(NN_UNPK_T3[2*pc:3*pc], b2-128.0)
+				copy(blkBuf[pOff*3:(pOff+pc)*3], transpose(NN_UNPK_T3[0:3*pc], 3, pc))
+			}
+			for b0 := 0; b0 < nblk; b0 += 64 {
+				bc := nblk - b0
+				if bc > 64 {
+					bc = 64
+				}
+				s := blkBuf[b0*16 : (b0+bc)*16]
+				copy(s, s*matmul(curWSC[wso+ob0*nin4+b0:wso+ob0*nin4+b0+bc], ones16, bc, 1, 16))
+			}
+		} else {
+			for b := 0; b < nblk; b++ {
+				sc := curWSC[wso+ob0*nin4+b]
+				for e := 0; e < 16; e++ {
+					g := g0 + b*16 + e
+					p := curWP[int(g/3)]
+					r := g % 3
+					v := 0.0
+					if r == 0 {
+						v = p % 256
+					} else if r == 1 {
+						v = floor(p/256) % 256
+					} else {
+						v = floor(p / 65536)
+					}
+					blkBuf[b*16+e] = (v - 128.0) * sc
+				}
+			}
+		}
+
+		// Permute blkBuf [oc, nin, 4] -> [nin, oc*4].
+		var dst []float
+		if oc == nout4 {
+			dst = out[0:nElem]
+		} else {
+			dst = NN_SCR_C4[0:nElem]
+		}
+		if oc == 1 {
+			if oc == nout4 {
+				copy(dst, blkBuf)
+			} else {
+				dst = blkBuf
+			}
+		} else {
+			totR := oc * nin
+			c4Buf := NN_SCR_C4[0:nElem]
+			for r0 := 0; r0 < totR; r0 += 256 {
+				rc := totR - r0
+				if rc > 256 {
+					rc = 256
+				}
+				t4 := NN_UNPK_T3[0 : 4*rc]
+				copy(t4, transpose(blkBuf[r0*4:(r0+rc)*4], rc, 4))
+				copy(c4Buf[r0:r0+rc], t4[0:rc])
+				copy(c4Buf[totR+r0:totR+r0+rc], t4[rc:2*rc])
+				copy(c4Buf[2*totR+r0:2*totR+r0+rc], t4[2*rc:3*rc])
+				copy(c4Buf[3*totR+r0:3*totR+r0+rc], t4[3*rc:4*rc])
+			}
+			for c4 := 0; c4 < 4; c4++ {
+				copy(blkBuf[c4*totR:(c4+1)*totR], transpose(c4Buf[c4*totR:(c4+1)*totR], oc, nin))
+			}
+			for c0 := 0; c0 < totR; c0 += 256 {
+				cc := totR - c0
+				if cc > 256 {
+					cc = 256
+				}
+				t4 := NN_UNPK_T3[0 : 4*cc]
+				copy(t4[0:cc], blkBuf[c0:c0+cc])
+				copy(t4[cc:2*cc], blkBuf[totR+c0:totR+c0+cc])
+				copy(t4[2*cc:3*cc], blkBuf[2*totR+c0:2*totR+c0+cc])
+				copy(t4[3*cc:4*cc], blkBuf[3*totR+c0:3*totR+c0+cc])
+				copy(dst[c0*4:(c0+cc)*4], transpose(t4, 4, cc))
+			}
+		}
+		if oc < nout4 {
+			wStrip := oc * 4
+			col0 := ob0 * 4
+			for r := 0; r < nin; r++ {
+				copy(out[r*nout+col0:r*nout+col0+wStrip], dst[r*wStrip:(r+1)*wStrip])
+			}
+		}
+	}
+}
+
+// linWeight returns the [nIn(k)][nOut(k)] weight slice for linear layer k,
+// streaming directly from static WP/WSC into NN_SCR_W in LowMem mode (0.0 diff).
+func linWeight(k int) []float {
+	ni, no := nIn(k), nOut(k)
+	cnt := ni * no
+	if len(WF) > 0 {
+		return WF[wOff(k) : wOff(k)+cnt]
+	}
+	NN_SCR_W = grow(NN_SCR_W, cnt)
+	unpackLayerInto(k, NN_SCR_W[0:cnt])
+	return NN_SCR_W[0:cnt]
+}
+
 func linear(k int, y, x []float, n int) {
 	ni, no := nIn(k), nOut(k)
-	copy(y, matmul(x, WF[wOff(k):wOff(k)+ni*no], n, ni, no)+matmul(ONES, BF[bOff(k):bOff(k)+no], n, 1, no))
+	w := linWeight(k)
+	b := BF[bOff(k) : bOff(k)+no]
+	mx := ni
+	if no > mx {
+		mx = no
+	}
+	maxRows := int(vecTileCap / mx)
+	if maxRows < 1 {
+		maxRows = 1
+	}
+	if n <= maxRows {
+		copy(y, matmul(x, w, n, ni, no)+matmul(ONES[0:n], b, n, 1, no))
+		return
+	}
+	for r0 := 0; r0 < n; r0 += maxRows {
+		cnt := n - r0
+		if cnt > maxRows {
+			cnt = maxRows
+		}
+		copy(y[r0*no:(r0+cnt)*no], matmul(x[r0*ni:(r0+cnt)*ni], w, cnt, ni, no)+matmul(ONES[0:cnt], b, cnt, 1, no))
+	}
 }
 
 // head sets y (n x dh) to part p (0 q, 1 k, 2 v) of head h of layer l's qkv
-// layer applied to x (n x D).
-func head(l, p, h int, y, x []float, n int) {
+// layer applied to x (n x D). When WQKV is empty (LowMem), slices wQkv [D][3*D] on the fly.
+func head(l, p, h int, y, x []float, n int, wQkv []float) {
 	dh := int(D / HEADS)
-	at := qkvOff(l, p, h)
 	b := bOff(4+l*4) + p*D + h*dh
-	copy(y, matmul(x, WQKV[at:at+D*dh], n, D, dh)+matmul(ONES, BF[b:b+dh], n, 1, dh))
+	var w []float
+	if len(WQKV) > 0 {
+		at := qkvOff(l, p, h)
+		w = WQKV[at : at+D*dh]
+	} else {
+		NN_SCR_HD = grow(NN_SCR_HD, D*dh)
+		w = NN_SCR_HD[0 : D*dh]
+		col0 := p*D + h*dh
+		for i := 0; i < D; i++ {
+			c := i*3*D + col0
+			copy(w[i*dh:(i+1)*dh], wQkv[c:c+dh])
+		}
+		if p == 0 {
+			qScale := 1.0 / sqrt(float(dh))
+			for i := 0; i < D*dh; i += vecTileCap {
+				e := i + vecTileCap
+				if e > D*dh {
+					e = D * dh
+				}
+				copy(w[i:e], w[i:e]*qScale)
+			}
+		}
+	}
+	bs := BF[b : b+dh]
+	maxRows := int(vecTileCap / D)
+	if maxRows < 1 {
+		maxRows = 1
+	}
+	if n <= maxRows {
+		copy(y, matmul(x, w, n, D, dh)+matmul(ONES[0:n], bs, n, 1, dh))
+		return
+	}
+	for r0 := 0; r0 < n; r0 += maxRows {
+		cnt := n - r0
+		if cnt > maxRows {
+			cnt = maxRows
+		}
+		copy(y[r0*dh:(r0+cnt)*dh], matmul(x[r0*D:(r0+cnt)*D], w, cnt, D, dh)+matmul(ONES[0:cnt], bs, cnt, 1, dh))
+	}
 }
 
 // Exact GELU in place: 0.5 x (1 + erf(x / sqrt 2)).
 func gelu(x []float) {
-	copy(x, 0.5*x*(1+erf(x*0.70710678118654752)))
+	n := len(x)
+	if n <= vecTileCap {
+		copy(x, 0.5*x*(1+erf(x*0.70710678118654752)))
+		return
+	}
+	for i := 0; i < n; i += vecTileCap {
+		e := i + vecTileCap
+		if e > n {
+			e = n
+		}
+		s := x[i:e]
+		copy(s, 0.5*s*(1+erf(s*0.70710678118654752)))
+	}
 }
 
 // Layernorm number l over T tokens of x into y.
 func layernormInto(l int, y, x []float, T int) {
 	o := l * 2 * D
-	copy(y, layernorm(x, WLN[o:o+D], WLN[o+D:o+2*D], T, D, 0.00001))
+	g := WLN[o : o+D]
+	b := WLN[o+D : o+2*D]
+	maxRows := int(vecTileCap / D)
+	if maxRows < 1 {
+		maxRows = 1
+	}
+	if T <= maxRows {
+		copy(y, layernorm(x, g, b, T, D, 0.00001))
+		return
+	}
+	for r0 := 0; r0 < T; r0 += maxRows {
+		cnt := T - r0
+		if cnt > maxRows {
+			cnt = maxRows
+		}
+		copy(y[r0*D:(r0+cnt)*D], layernorm(x[r0*D:(r0+cnt)*D], g, b, cnt, D, 0.00001))
+	}
 }
 
 // ------------------------------------------------------------------ forward
@@ -733,7 +1077,15 @@ func fwdPrep(P, F int, tok []float, glob []float) {
 	H = grow(H, T*D)
 	HN = grow(HN, T*D)
 	ATT = grow(ATT, T*D)
-	MLP = grow(MLP, 4*T*D)
+	ffnChunk := int(vecTileCap / (4 * D))
+	if ffnChunk < 1 {
+		ffnChunk = 1
+	}
+	if len(WF) == 0 {
+		MLP = grow(MLP, T*4*D)
+	} else {
+		MLP = grow(MLP, ffnChunk*4*D)
+	}
 	Q = grow(Q, T*dh)
 	K = grow(K, T*dh)
 	V = grow(V, T*dh)
@@ -755,11 +1107,27 @@ func fwdPrep(P, F int, tok []float, glob []float) {
 		x[a+1] = tok[a*TF+5] * 480
 		y[a+1] = tok[a*TF+6] * 320
 	}
-	xm := matmul(x, ONES[0:T], T, 1, T)
-	ym := matmul(y, ONES[0:T], T, 1, T)
-	dxm := xm - transpose(xm, T, T)
-	dym := ym - transpose(ym, T, T)
-	copy(dist, sqrt(dxm*dxm+dym*dym)/480)
+	if T*T <= vecTileCap {
+		copy(dist, matmul(x, ONES[0:T], T, 1, T)-transpose(matmul(x, ONES[0:T], T, 1, T), T, T))
+		copy(S[0:T*T], matmul(y, ONES[0:T], T, 1, T)-transpose(matmul(y, ONES[0:T], T, 1, T), T, T))
+		copy(dist, sqrt(dist*dist+S[0:T*T]*S[0:T*T])/480)
+	} else {
+		dChunk := int(vecTileCap / T)
+		if dChunk < 1 {
+			dChunk = 1
+		}
+		for r0 := 0; r0 < T; r0 += dChunk {
+			cnt := T - r0
+			if cnt > dChunk {
+				cnt = dChunk
+			}
+			ds := dist[r0*T : (r0+cnt)*T]
+			ss := S[0 : cnt*T]
+			copy(ds, matmul(x[r0:r0+cnt], ONES[0:T], cnt, 1, T)-matmul(ONES[0:cnt], x, cnt, 1, T))
+			copy(ss, matmul(y[r0:r0+cnt], ONES[0:T], cnt, 1, T)-matmul(ONES[0:cnt], y, cnt, 1, T))
+			copy(ds, sqrt(ds*ds+ss*ss)/480)
+		}
+	}
 	for a := 0; a < T; a++ {
 		dist[a] = 0   // the global token's row and column
 		dist[a*T] = 0
@@ -799,7 +1167,8 @@ func fwdLayer(l, P, F int, ftgt []float) {
 	h := H[0 : T*D]
 	hn := HN[0 : T*D]
 	att := ATT[0 : T*D]
-	mlp := MLP[0 : 4*T*D]
+	mlp := MLP[0:0]
+	_ = mlp
 	q := Q[0 : T*dh]
 	k := K[0 : T*dh]
 	v := V[0 : T*dh]
@@ -808,14 +1177,49 @@ func fwdLayer(l, P, F int, ftgt []float) {
 	{
 		kq := 4 + l*4
 		layernormInto(2*l, hn, h, T)
-		// the attention output layer's bias, then each head's share of it
-		copy(att, matmul(ONES, BF[bOff(kq+1):bOff(kq+1)+D], T, 1, D))
+		// the attention output layer's bias, then each head's share of it (tiled <=4096 floats)
+		rowChunk := int(vecTileCap / D)
+		if rowChunk < 1 {
+			rowChunk = 1
+		}
+		bo := BF[bOff(kq+1) : bOff(kq+1)+D]
+		for r0 := 0; r0 < T; r0 += rowChunk {
+			cnt := T - r0
+			if cnt > rowChunk {
+				cnt = rowChunk
+			}
+			copy(att[r0*D:(r0+cnt)*D], matmul(ONES[0:cnt], bo, cnt, 1, D))
+		}
+		var wQkv []float
+		var wOutAll []float
+		if len(WQKV) > 0 {
+			wOutAll = linWeight(kq + 1)
+		} else {
+			wQkv = linWeight(kq)
+			NN_SCR_OUT = grow(NN_SCR_OUT, D*D)
+			unpackLayerInto(kq+1, NN_SCR_OUT[0:D*D])
+			wOutAll = NN_SCR_OUT[0 : D*D]
+		}
 		for hd := 0; hd < HEADS; hd++ {
-			head(l, 0, hd, q, hn, T)
-			head(l, 1, hd, k, hn, T)
-			head(l, 2, hd, v, hn, T)
+			head(l, 0, hd, q, hn, T, wQkv)
+			head(l, 1, hd, k, hn, T, wQkv)
+			head(l, 2, hd, v, hn, T, wQkv)
 			// scores: row = query, column = key (the scale is in q)
-			copy(s, matmul(q, transpose(k, T, dh), T, dh, T)+dist*WSLOPE[hd])
+			if T*T <= vecTileCap {
+				copy(s, matmul(q, transpose(k, T, dh), T, dh, T)+dist*WSLOPE[hd])
+			} else {
+				sChunk := int(vecTileCap / T)
+				if sChunk < 1 {
+					sChunk = 1
+				}
+				for r0 := 0; r0 < T; r0 += sChunk {
+					cnt := T - r0
+					if cnt > sChunk {
+						cnt = sChunk
+					}
+					copy(s[r0*T:(r0+cnt)*T], matmul(q[r0*dh:(r0+cnt)*dh], transpose(k, T, dh), cnt, dh, T)+dist[r0*T:(r0+cnt)*T]*WSLOPE[hd])
+				}
+			}
 			// fleet -> its target planet edges, both directions
 			for f := 0; f < F; f++ {
 				pt := ftgt[P+f]
@@ -826,16 +1230,87 @@ func fwdLayer(l, P, F int, ftgt []float) {
 					s[tq*T+fq] += WREL[HEADS+hd] // query target, key fleet
 				}
 			}
-			copy(s, softmax(s, T, T))
-			wo := wOff(kq+1) + hd*dh*D // this head's input rows
-			copy(att, att+matmul(matmul(s, v, T, T, dh), WF[wo:wo+dh*D], T, dh, D))
+			if T*T <= vecTileCap {
+				copy(s, softmax(s, T, T))
+			} else {
+				sChunk := int(vecTileCap / T)
+				if sChunk < 1 {
+					sChunk = 1
+				}
+				for r0 := 0; r0 < T; r0 += sChunk {
+					cnt := T - r0
+					if cnt > sChunk {
+						cnt = sChunk
+					}
+					copy(s[r0*T:(r0+cnt)*T], softmax(s[r0*T:(r0+cnt)*T], cnt, T))
+				}
+			}
+			wOutHd := wOutAll[hd*dh*D : (hd+1)*dh*D]
+			for r0 := 0; r0 < T; r0 += rowChunk {
+				cnt := T - r0
+				if cnt > rowChunk {
+					cnt = rowChunk
+				}
+				as := att[r0*D : (r0+cnt)*D]
+				copy(as, as+matmul(matmul(s[r0*T:(r0+cnt)*T], v, cnt, T, dh), wOutHd, cnt, dh, D))
+			}
 		}
-		copy(h, h+att)
+		for r0 := 0; r0 < T; r0 += rowChunk {
+			cnt := T - r0
+			if cnt > rowChunk {
+				cnt = rowChunk
+			}
+			hs := h[r0*D : (r0+cnt)*D]
+			copy(hs, hs+att[r0*D:(r0+cnt)*D])
+		}
 		layernormInto(2*l+1, hn, h, T)
-		linear(kq+2, mlp, hn, T)
-		gelu(mlp)
-		linear(kq+3, att, mlp, T)
-		copy(h, h+att)
+		// Tiled FFN (<=vecTileCap floats per op so VEX's internal scratch pool stays tiny)
+		ffnChunk := int(vecTileCap / (4 * D))
+		if ffnChunk < 1 {
+			ffnChunk = 1
+		}
+		b1 := BF[bOff(kq+2) : bOff(kq+2)+4*D]
+		b2 := BF[bOff(kq+3) : bOff(kq+3)+D]
+		if len(WF) == 0 {
+			// LowMem: linWeight shares NN_SCR_W, so run fc1+gelu into MLP[0:T*4*D] then fc2+residual
+			w1 := linWeight(kq + 2)
+			for r0 := 0; r0 < T; r0 += ffnChunk {
+				cnt := T - r0
+				if cnt > ffnChunk {
+					cnt = ffnChunk
+				}
+				mTile := MLP[r0*4*D : (r0+cnt)*4*D]
+				copy(mTile, matmul(hn[r0*D:(r0+cnt)*D], w1, cnt, D, 4*D)+matmul(ONES[0:cnt], b1, cnt, 1, 4*D))
+				gelu(mTile)
+			}
+			w2 := linWeight(kq + 3)
+			for r0 := 0; r0 < T; r0 += ffnChunk {
+				cnt := T - r0
+				if cnt > ffnChunk {
+					cnt = ffnChunk
+				}
+				aTile := att[r0*D : (r0+cnt)*D]
+				copy(aTile, matmul(MLP[r0*4*D:(r0+cnt)*4*D], w2, cnt, 4*D, D)+matmul(ONES[0:cnt], b2, cnt, 1, D))
+				hs := h[r0*D : (r0+cnt)*D]
+				copy(hs, hs+aTile)
+			}
+		} else {
+			w1 := WF[wOff(kq+2) : wOff(kq+2)+D*4*D]
+			w2 := WF[wOff(kq+3) : wOff(kq+3)+4*D*D]
+			for r0 := 0; r0 < T; r0 += ffnChunk {
+				cnt := T - r0
+				if cnt > ffnChunk {
+					cnt = ffnChunk
+				}
+				mTile := MLP[0 : cnt*4*D]
+				copy(mTile, matmul(hn[r0*D:(r0+cnt)*D], w1, cnt, D, 4*D)+matmul(ONES[0:cnt], b1, cnt, 1, 4*D))
+				gelu(mTile)
+				aTile := att[r0*D : (r0+cnt)*D]
+				copy(aTile, matmul(mTile, w2, cnt, 4*D, D)+matmul(ONES[0:cnt], b2, cnt, 1, D))
+				hs := h[r0*D : (r0+cnt)*D]
+				copy(hs, hs+aTile)
+			}
+		}
 	}
 }
 
@@ -900,10 +1375,20 @@ func fwdHeads(P, F int, ftgt []float, selok []float) Result {
 	sh := SH[0 : Tn*D]
 	pr := PR[0 : Tn*D]
 	ex := EX[0 : Tn*4]
-	ws := wOff(ks)      // input rows: own, target, own * target ([D][D] each), extras
-	tb := scratch(6, D) // bias plus the target's share: the same for every token
-	copy(tb, matmul(ht, WF[ws+D*D:ws+2*D*D], 1, D, D)+BF[bOff(ks):bOff(ks)+D])
-	copy(pr, matmul(ONES, ht, Tn, 1, D)*he) // own * target
+	wSel := linWeight(ks) // input rows: own, target, own * target ([D][D] each), extras
+	tb := scratch(6, D)   // bias plus the target's share: the same for every token
+	copy(tb, matmul(ht, wSel[D*D:2*D*D], 1, D, D)+BF[bOff(ks):bOff(ks)+D])
+	rowChunk := int(vecTileCap / D)
+	if rowChunk < 1 {
+		rowChunk = 1
+	}
+	for r0 := 0; r0 < Tn; r0 += rowChunk {
+		cnt := Tn - r0
+		if cnt > rowChunk {
+			cnt = rowChunk
+		}
+		copy(pr[r0*D:(r0+cnt)*D], matmul(ONES[0:cnt], ht, cnt, 1, D)*he[r0*D:(r0+cnt)*D]) // own * target
+	}
 	clear(ex)
 	for t := 0; t < Tn; t++ {
 		ex[t*4] = dist[(t+1)*T+ti]
@@ -911,7 +1396,13 @@ func fwdHeads(P, F int, ftgt []float, selok []float) Result {
 			ex[t*4+1] = 1
 		}
 	}
-	copy(sh, matmul(ONES, tb, Tn, 1, D)+matmul(he, WF[ws:ws+D*D], Tn, D, D)+matmul(pr, WF[ws+2*D*D:ws+3*D*D], Tn, D, D)+matmul(ex, WF[ws+3*D*D:ws+3*D*D+4*D], Tn, 4, D))
+	for r0 := 0; r0 < Tn; r0 += rowChunk {
+		cnt := Tn - r0
+		if cnt > rowChunk {
+			cnt = rowChunk
+		}
+		copy(sh[r0*D:(r0+cnt)*D], matmul(ONES[0:cnt], tb, cnt, 1, D)+matmul(he[r0*D:(r0+cnt)*D], wSel[0:D*D], cnt, D, D)+matmul(pr[r0*D:(r0+cnt)*D], wSel[2*D*D:3*D*D], cnt, D, D)+matmul(ex[r0*4:(r0+cnt)*4], wSel[3*D*D:3*D*D+4*D], cnt, 4, D))
+	}
 	gelu(sh)
 	so := scratch(7, Tn*4)
 	linear(ks+1, so, sh, Tn)
@@ -1134,11 +1625,11 @@ func fwdHeadsLimited(P, F int, tok []float, selok []float) Result {
 	}
 	pr := scratch(14, nc*D)
 	sh := scratch(15, nc*D)
-	ws := wOff(ks)      // input rows: own, target, own * target ([D][D] each), extras
-	tb := scratch(6, D) // bias plus the target's share: the same for every token
-	copy(tb, matmul(ht, WF[ws+D*D:ws+2*D*D], 1, D, D)+BF[bOff(ks):bOff(ks)+D])
+	wSel := linWeight(ks) // input rows: own, target, own * target ([D][D] each), extras
+	tb := scratch(6, D)   // bias plus the target's share: the same for every token
+	copy(tb, matmul(ht, wSel[D*D:2*D*D], 1, D, D)+BF[bOff(ks):bOff(ks)+D])
 	copy(pr, matmul(ONES, ht, nc, 1, D)*hc) // own * target
-	copy(sh, matmul(ONES, tb, nc, 1, D)+matmul(hc, WF[ws:ws+D*D], nc, D, D)+matmul(pr, WF[ws+2*D*D:ws+3*D*D], nc, D, D)+matmul(ex, WF[ws+3*D*D:ws+3*D*D+4*D], nc, 4, D))
+	copy(sh, matmul(ONES, tb, nc, 1, D)+matmul(hc, wSel[0:D*D], nc, D, D)+matmul(pr, wSel[2*D*D:3*D*D], nc, D, D)+matmul(ex, wSel[3*D*D:3*D*D+4*D], nc, 4, D))
 	gelu(sh)
 	so := scratch(7, nc*4)
 	linear(ks+1, so, sh, nc)

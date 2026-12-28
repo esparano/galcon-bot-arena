@@ -1163,3 +1163,71 @@ func testReplaysTabAndPlayback() {
 	}
 	println("nnarcade replays tab & live playback tests OK")
 }
+
+// testWatchPonder0100VsWaffle verifies dual-net Watch mode (WaffleNN CMB4 vs GZ 0.10.1 Ponder)
+// activates LowMem on both nets, runs real MCTS ponder simulations on schedule, and keeps
+// frame times smooth without exceeding the 16 MiB VM heap.
+func testWatchPonder0100VsWaffle() {
+	initTestRoom()
+	R.Blue = SideNet
+	R.Red = SideMz0100Ponder
+	R.CostMax = 50
+	R.LimitMin = 3
+	R.Countdown = 1
+	R.NextSeed, R.HasNextSeed = 2884644, true
+	mznet.UseApproxSim = true
+	startGalcon()
+	if !mznet.LowMemModel(mznet.Model0100) {
+		panic("expected mznet Model0100 LowMem=true in dual-net Watch mode")
+	}
+	if !nn.LowMem {
+		panic("expected nn.LowMem=true in dual-net Watch mode")
+	}
+	for NNWanted && !NNReady {
+		NNReady = nn.Init(500000)
+	}
+	for MZ0100Wanted && !MZ0100Ready {
+		MZ0100Ready = mznet.InitModel(mznet.Model0100, 500000)
+	}
+	tmp := make(map[galcon.ID]galcon.Item, 64)
+	dt := 1.0 / 60.0
+	for R.T < R.Start {
+		R.T += dt
+		frameStartUs = micros()
+		frameStartSet = true
+		tickGalcon()
+	}
+	commits, totSims, maxMs := 0, 0, 0
+	// Run 6 seconds of 60 Hz Watch gameplay (24 bot ticks per side)
+	for f := 0; f < 360 && R.Ending == 0; f++ {
+		R.T += dt
+		clear(tmp)
+		approxsim(tmp, galcon.Items, dt, galcon.ApproxOpts{})
+		clear(galcon.Items)
+		for k, v := range tmp {
+			galcon.Items[k] = v
+		}
+		frameStartUs = micros()
+		frameStartSet = true
+		prevT := R.BotT
+		tickGalcon()
+		ms := (micros() - frameStartUs) / 1000
+		if ms > maxMs {
+			maxMs = ms
+		}
+		if R.BotT > prevT {
+			commits++
+			totSims += mznet.PonderLastSims()
+		}
+	}
+	if commits < 10 {
+		panic("expected >=10 GZ Ponder commits in 6s Watch test, got " + str(commits))
+	}
+	if totSims < commits {
+		panic("expected real MCTS ponder sims (>=1 avg), got totSims=" + str(totSims) + " commits=" + str(commits))
+	}
+	if maxMs > 30 {
+		panic("Watch Ponder frame time spike too high: " + str(maxMs) + "ms")
+	}
+	println("nnarcade Watch Ponder vs WaffleNN OK: commits=", commits, "avgSims=", float(totSims)/float(commits), "maxMs=", maxMs, "mem=", memstat())
+}

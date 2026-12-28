@@ -258,6 +258,13 @@ var obsSelok []float
 var obsGlob []float
 var slotN []float  // planet slot -> item N
 var fleetN []float // fleet token -> item N
+var obsTokBuf []float
+var obsFtgtBuf []float
+var obsSelokBuf []float
+var obsGlobBuf []float
+var slotNBuf []float
+var fleetNBuf []float
+var obsSlotOf map[int]int
 
 func ex(x float) float {
 	if Mirror {
@@ -413,7 +420,17 @@ func rbuf(k, n int) []float {
 		reachBuf = append(reachBuf, make([]float, 0))
 	}
 	if len(reachBuf[k]) < n {
-		reachBuf[k] = make([]float, n)
+		capN := n
+		if len(reachBuf[k]) > 0 {
+			step := len(reachBuf[k]) / 4
+			if step < 64 {
+				step = 64
+			}
+			if len(reachBuf[k])+step > capN {
+				capN = len(reachBuf[k]) + step
+			}
+		}
+		reachBuf[k] = make([]float, capN)
 	}
 	return reachBuf[k][:n]
 }
@@ -618,12 +635,24 @@ func gridAt(d float) int {
 // gridScan: per planet row of X (P x NGRID), cnt = the number of grid points before the row's
 // running maximum first reaches 0.5 (NGRID if it never does) and mx = the row's maximum.
 func gridScan(X []float, P int, cnt, mx []float) {
-	cm := rbuf(60, P*NGRID)
-	copy(cm, minplus(0-X, gridB, P, NGRID, NGRID)) // minus the running maximum
-	c := matmul(min(1, max(0, (cm+0.5)*1e30)), gridOne, P, NGRID, 1)
-	for i := 0; i < P; i++ {
-		cnt[i] = c[i]
-		mx[i] = 0 - cm[i*NGRID+NGRID-1]
+	// Tile by <=12 planets (12 * 81 = 972 <= 1024 floats) so VEX stays in the 4 KB vector pool bucket.
+	const pChunk = 12
+	cm := rbuf(60, pChunk*NGRID)
+	cBuf := rbuf(113, pChunk)
+	for p0 := 0; p0 < P; p0 += pChunk {
+		n := P - p0
+		if n > pChunk {
+			n = pChunk
+		}
+		xs := X[p0*NGRID : (p0+n)*NGRID]
+		cmS := cm[0 : n*NGRID]
+		cS := cBuf[0:n]
+		copy(cmS, minplus(0-xs, gridB, n, NGRID, NGRID)) // minus the running maximum
+		copy(cS, matmul(min(1, max(0, (cmS+0.5)*1e30)), gridOne, n, NGRID, 1))
+		for i := 0; i < n; i++ {
+			cnt[p0+i] = cS[i]
+			mx[p0+i] = 0 - cmS[i*NGRID+NGRID-1]
+		}
 	}
 }
 
@@ -650,8 +679,8 @@ func growCols(P, nf int, G, FG, rel, pShips, pProd, inc0, inc1, eta0, eta1, fShi
 	}
 	tg0 := micros()
 	// --- 47 payback, 48 / 49 capture times, 50 race, 51 / 52 garrisons within 10 s
-	sd_ := make([]float, P) // a side's other planets: distance and garrison, sorted
-	sv_ := make([]float, P)
+	sd_ := rbuf(96, P) // a side's other planets: distance and garrison, sorted
+	sv_ := rbuf(97, P)
 	neutProd, neutMine, neutTheirs := 0.0, 0.0, 0.0
 	for i := 0; i < P; i++ {
 		o := i * TF
@@ -752,24 +781,30 @@ func growCols(P, nf int, G, FG, rel, pShips, pProd, inc0, inc1, eta0, eta1, fShi
 	tg1 := micros()
 	gridInit()
 	n81 := P * NGRID
-	J0 := rbuf(40, n81)
-	J1 := rbuf(41, n81)
-	S0 := rbuf(42, n81)
-	S1 := rbuf(43, n81)
-	L0 := rbuf(44, n81)
-	L1 := rbuf(45, n81)
+	// Reuse rbuf(19..31) (disjoint from reach/fleet-grid phase which already finished before growCols)
+	J0 := rbuf(19, n81)
+	J1 := rbuf(20, n81)
+	S0 := rbuf(21, n81)
+	S1 := rbuf(22, n81)
+	L0 := rbuf(23, n81)
+	L1 := rbuf(24, n81)
 	clear(J0)
 	clear(J1)
 	clear(S0)
 	clear(S1)
 	clear(L0)
 	clear(L1)
-	lsl0 := make([]float, P)
-	lsl1 := make([]float, P)
-	Nv := make([]float, P)
-	kn0 := make([]float, P)
-	kn1 := make([]float, P)
-	onesP := make([]float, P)
+	lsl0 := rbuf(98, P)
+	lsl1 := rbuf(99, P)
+	Nv := rbuf(100, P)
+	kn0 := rbuf(101, P)
+	kn1 := rbuf(102, P)
+	onesP := rbuf(103, P)
+	clear(lsl0)
+	clear(lsl1)
+	clear(Nv)
+	clear(kn0)
+	clear(kn1)
 	for i := 0; i < P; i++ {
 		b := i * NGRID
 		onesP[i] = 1
@@ -838,34 +873,70 @@ func growCols(P, nf int, G, FG, rel, pShips, pProd, inc0, inc1, eta0, eta1, fShi
 		}
 	}
 	tg2 := micros()
-	TM := rbuf(46, n81)
-	copy(TM, matmul(onesP, gridT, P, 1, NGRID))
-	AV0 := rbuf(47, n81)
-	AV1 := rbuf(48, n81)
-	LO0 := rbuf(49, n81)
-	LO1 := rbuf(50, n81)
-	NM := rbuf(51, n81)
-	copy(AV0, matmul(J0, gridU, P, NGRID, NGRID)+matmul(S0, gridU, P, NGRID, NGRID)*TM)
-	copy(AV1, matmul(J1, gridU, P, NGRID, NGRID)+matmul(S1, gridU, P, NGRID, NGRID)*TM)
-	copy(LO0, matmul(L0, gridU, P, NGRID, NGRID)+matmul(lsl0, gridT, P, 1, NGRID))
-	copy(LO1, matmul(L1, gridU, P, NGRID, NGRID)+matmul(lsl1, gridT, P, 1, NGRID))
-	copy(NM, matmul(Nv, gridOne, P, 1, NGRID))
-	X := rbuf(52, n81)
-	capc0 := make([]float, P) // contested capture: first grid point, best margin
-	capc1 := make([]float, P)
-	best0 := make([]float, P)
-	best1 := make([]float, P)
-	frec0 := make([]float, P) // free capture: first grid point, peak margin
-	frec1 := make([]float, P)
-	peak0 := make([]float, P)
-	peak1 := make([]float, P)
-	copy(X, AV0-AV1-NM)
+	TM := rbuf(25, n81)
+	AV0 := rbuf(26, n81)
+	AV1 := rbuf(27, n81)
+	LO0 := rbuf(28, n81)
+	LO1 := rbuf(29, n81)
+	NM := rbuf(30, n81)
+	X := rbuf(31, n81)
+	const gChunk = 12 // 12 * 81 = 972 <= 1024 floats per vector op
+	for p0 := 0; p0 < P; p0 += gChunk {
+		n := P - p0
+		if n > gChunk {
+			n = gChunk
+		}
+		lo, hi := p0*NGRID, (p0+n)*NGRID
+		copy(TM[lo:hi], matmul(onesP[p0:p0+n], gridT, n, 1, NGRID))
+		copy(AV0[lo:hi], matmul(J0[lo:hi], gridU, n, NGRID, NGRID)+matmul(S0[lo:hi], gridU, n, NGRID, NGRID)*TM[lo:hi])
+		copy(AV1[lo:hi], matmul(J1[lo:hi], gridU, n, NGRID, NGRID)+matmul(S1[lo:hi], gridU, n, NGRID, NGRID)*TM[lo:hi])
+		copy(LO0[lo:hi], matmul(L0[lo:hi], gridU, n, NGRID, NGRID)+matmul(lsl0[p0:p0+n], gridT, n, 1, NGRID))
+		copy(LO1[lo:hi], matmul(L1[lo:hi], gridU, n, NGRID, NGRID)+matmul(lsl1[p0:p0+n], gridT, n, 1, NGRID))
+		copy(NM[lo:hi], matmul(Nv[p0:p0+n], gridOne, n, 1, NGRID))
+	}
+	capc0 := rbuf(104, P) // contested capture: first grid point, best margin
+	capc1 := rbuf(105, P)
+	best0 := rbuf(106, P)
+	best1 := rbuf(107, P)
+	frec0 := rbuf(108, P) // free capture: first grid point, peak margin
+	frec1 := rbuf(109, P)
+	peak0 := rbuf(110, P)
+	peak1 := rbuf(111, P)
+	for p0 := 0; p0 < P; p0 += gChunk {
+		n := P - p0
+		if n > gChunk {
+			n = gChunk
+		}
+		lo, hi := p0*NGRID, (p0+n)*NGRID
+		copy(X[lo:hi], AV0[lo:hi]-AV1[lo:hi]-NM[lo:hi])
+	}
 	gridScan(X, P, capc0, best0)
-	copy(X, AV1-AV0-NM)
+	for p0 := 0; p0 < P; p0 += gChunk {
+		n := P - p0
+		if n > gChunk {
+			n = gChunk
+		}
+		lo, hi := p0*NGRID, (p0+n)*NGRID
+		copy(X[lo:hi], AV1[lo:hi]-AV0[lo:hi]-NM[lo:hi])
+	}
 	gridScan(X, P, capc1, best1)
-	copy(X, AV0-NM-LO1)
+	for p0 := 0; p0 < P; p0 += gChunk {
+		n := P - p0
+		if n > gChunk {
+			n = gChunk
+		}
+		lo, hi := p0*NGRID, (p0+n)*NGRID
+		copy(X[lo:hi], AV0[lo:hi]-NM[lo:hi]-LO1[lo:hi])
+	}
 	gridScan(X, P, frec0, peak0)
-	copy(X, AV1-NM-LO0)
+	for p0 := 0; p0 < P; p0 += gChunk {
+		n := P - p0
+		if n > gChunk {
+			n = gChunk
+		}
+		lo, hi := p0*NGRID, (p0+n)*NGRID
+		copy(X[lo:hi], AV1[lo:hi]-NM[lo:hi]-LO0[lo:hi])
+	}
 	gridScan(X, P, frec1, peak1)
 	thr0, thr1 := 0.0, 0.0
 	for i := 0; i < P; i++ {
@@ -935,15 +1006,25 @@ func Observe(me int, t float) {
 	if P > MAXP {
 		P = MAXP // TODO: rank planets and drop the least valuable neutrals
 	}
-	slotN = make([]float, P)
-	slotOf := make(map[int]int, P)
-	pX := make([]float, P) // item coordinates (sim x = X + OX)
-	pY := make([]float, P)
-	pShips := make([]float, P)
-	pProd := make([]float, P)
-	pRad := make([]float, P)
-	pMine := make([]float, P)
-	pNeut := make([]float, P)
+	slotNBuf = grow(slotNBuf, P)
+	slotN = slotNBuf[0:P]
+	clear(slotN)
+	// Reuse persistent slotOf map + rbuf(60..85) scratch slices to eliminate ~85 KB/s GC churn
+	if len(obsSlotOf) == 0 {
+		obsSlotOf = make(map[int]int, 64)
+	} else {
+		clear(obsSlotOf)
+	}
+	slotOf := obsSlotOf
+	pX := rbuf(112, P) // item coordinates (sim x = X + OX)
+	pY := rbuf(61, P)
+	pShips := rbuf(62, P)
+	pProd := rbuf(63, P)
+	pRad := rbuf(64, P)
+	pMine := rbuf(65, P)
+	pNeut := rbuf(66, P)
+	clear(pMine)
+	clear(pNeut)
 	for i := 0; i < P; i++ {
 		slotN[i] = pl[i]
 		slotOf[int(pl[i])] = i + 1 // 0 = not a slot
@@ -963,13 +1044,13 @@ func Observe(me int, t float) {
 
 	// aggregate fleets: owner, target slot, ships, position, remaining distance
 	nfa := len(fl)
-	fMine := make([]float, nfa)
-	fTgt := make([]float, nfa)
-	fShips := make([]float, nfa)
-	fX := make([]float, nfa)
-	fY := make([]float, nfa)
-	fD := make([]float, nfa)
-	fR := make([]float, nfa)
+	fMine := rbuf(67, nfa)
+	fTgt := rbuf(68, nfa)
+	fShips := rbuf(69, nfa)
+	fX := rbuf(70, nfa)
+	fY := rbuf(71, nfa)
+	fD := rbuf(72, nfa)
+	fR := rbuf(73, nfa)
 	nf := 0
 	for k := 0; k < nfa; k++ {
 		o := galcon.Items[galcon.ID(fl[k])]
@@ -997,10 +1078,12 @@ func Observe(me int, t float) {
 		nf++
 	}
 
-	inc0 := make([]float, P)
-	inc1 := make([]float, P)
-	eta0 := make([]float, P)
-	eta1 := make([]float, P)
+	inc0 := rbuf(74, P)
+	inc1 := rbuf(75, P)
+	eta0 := rbuf(76, P)
+	eta1 := rbuf(77, P)
+	clear(inc0)
+	clear(inc1)
 	for i := 0; i < P; i++ {
 		eta0[i] = 1e9
 		eta1[i] = 1e9
@@ -1008,9 +1091,10 @@ func Observe(me int, t float) {
 	// arrival timeline: ships assumed to land uniformly over the window
 	// [d - 1.75 r, d + 1.75 r] / speed; arr[i*6 + side*3 + h] = ships landed
 	// by 1, 3, 8 s (side 0 mine, 1 enemy)
-	arr := make([]float, P*6)
-	fE0 := make([]float, nf)
-	fE1 := make([]float, nf)
+	arr := rbuf(78, P*6)
+	clear(arr)
+	fE0 := rbuf(79, nf)
+	fE1 := rbuf(80, nf)
 	for k := 0; k < nf; k++ {
 		fE0[k] = max(0, fD[k]-SHAPEK*fR[k]) / SPEED
 		fE1[k] = max(0, fD[k]+SHAPEK*fR[k]) / SPEED
@@ -1078,8 +1162,8 @@ func Observe(me int, t float) {
 
 	// nearest own and nearest enemy planet: each pair's distance once (and the
 	// largest of them all, global 27)
-	dmy := make([]float, P)
-	den := make([]float, P)
+	dmy := rbuf(81, P)
+	den := rbuf(82, P)
 	for i := 0; i < P; i++ {
 		dmy[i] = 1e9
 		den[i] = 1e9
@@ -1108,10 +1192,18 @@ func Observe(me int, t float) {
 	n := P + F
 	obsP = P
 	obsF = F
-	obsTok = make([]float, n*TF)
-	obsFtgt = make([]float, n)
-	obsSelok = make([]float, n)
-	fleetN = make([]float, F)
+	obsTokBuf = grow(obsTokBuf, n*TF)
+	obsTok = obsTokBuf[0 : n*TF]
+	clear(obsTok)
+	obsFtgtBuf = grow(obsFtgtBuf, n)
+	obsFtgt = obsFtgtBuf[0:n]
+	clear(obsFtgt)
+	obsSelokBuf = grow(obsSelokBuf, n)
+	obsSelok = obsSelokBuf[0:n]
+	clear(obsSelok)
+	fleetNBuf = grow(fleetNBuf, F)
+	fleetN = fleetNBuf[0:F]
+	clear(fleetN)
 	for i := 0; i < P; i++ {
 		obsFtgt[i] = -1
 		mine := pMine[i] != 0
@@ -1332,8 +1424,9 @@ func Observe(me int, t float) {
 			// The same numbers from the min-plus builtins (Playtest v0.0.53-126 on), for every
 			// target at once: column c of each matrix is the c-th target planet, in the order the
 			// fleet tokens first aim at it.
-			tAt := make([]float, P) // target slot -> 1 + its column, 0 = not a target
-			tgs := make([]float, P)
+			tAt := rbuf(83, P) // target slot -> 1 + its column, 0 = not a target
+			clear(tAt)
+			tgs := rbuf(84, P)
 			nT := 0
 			for k := 0; k < F; k++ {
 				j := int(fTgt[int(pick[k])])
@@ -1352,11 +1445,13 @@ func Observe(me int, t float) {
 			for x := 0; x < P*nT; x++ {
 				colP[x] = float(x % nT)
 			}
-			onesP := make([]float, P)
-			pen0 := make([]float, P) // relay delay into a planet of side 0 / side 1, else no relay
-			pen1 := make([]float, P)
-			add0 := make([]float, P) // garrison side 0 / side 1 pays to relay through the planet
-			add1 := make([]float, P)
+			onesP := rbuf(85, P)
+			pen0 := rbuf(86, P) // relay delay into a planet of side 0 / side 1, else no relay
+			pen1 := rbuf(87, P)
+			add0 := rbuf(88, P) // garrison side 0 / side 1 pays to relay through the planet
+			add1 := rbuf(89, P)
+			clear(add0)
+			clear(add1)
 			for u := 0; u < P; u++ {
 				onesP[u] = 1
 				pen0[u] = 1e9
@@ -1384,7 +1479,7 @@ func Observe(me int, t float) {
 			CA1 := CA[P*nT:]
 			anyRoutes(P, nT, G, Gc, add0, add1, colP, TA, CA0, CA1)
 			// every fleet's best entry into its own side's routes
-			onesF := make([]float, nf)
+			onesF := rbuf(90, nf)
 			fm := rbuf(19, nf*nT) // 1 = my fleet
 			colF := rbuf(20, nf*nT)
 			for q := 0; q < nf; q++ {
@@ -1417,19 +1512,34 @@ func Observe(me int, t float) {
 			QTA := rbuf(28, nf*nT)
 			copy(QTA, min(FGc, mA))
 			// each fleet reads its own side's costs: side 1's sit P*nT (P) further on
-			add01 := make([]float, 2*P)
+			add01 := rbuf(91, 2*P)
 			for u := 0; u < P; u++ {
 				add01[u] = add0[u]
 				add01[P+u] = add1[u]
 			}
-			idxA := rbuf(29, nf*nT)
-			copy(idxA, argA*float(nT)+colF+(1-fm)*float(P*nT))
-			idxB := rbuf(30, nf*nT)
-			copy(idxB, argA+(1-fm)*float(P))
 			QCA := rbuf(32, nf*nT)
-			copy(QCA, min(1, max(0, (FGc-mA)*1e30))*(CA[idxA]+add01[idxB]))
-			sideP := make([]float, 2*P) // each side's planets, then its fleets, in slot order
-			sidePn := make([]float, 2)
+			pnT := P * nT
+			for q := 0; q < nf; q++ {
+				sideOffC := 0
+				sideOffA := 0
+				if fMine[q] == 0 {
+					sideOffC = pnT
+					sideOffA = P
+				}
+				row := q * nT
+				for c := 0; c < nT; c++ {
+					idx := row + c
+					if mA[idx] < FGc[idx] {
+						u := int(argA[idx])
+						QCA[idx] = CA[sideOffC+u*nT+c] + add01[sideOffA+u]
+					} else {
+						QCA[idx] = 0
+					}
+				}
+			}
+			sideP := rbuf(92, 2*P) // each side's planets, then its fleets, in slot order
+			sidePn := rbuf(93, 2)
+			clear(sidePn)
 			for i := 0; i < P; i++ {
 				if rel[i] < 2 {
 					sd := int(rel[i])
@@ -1437,8 +1547,9 @@ func Observe(me int, t float) {
 					sidePn[sd]++
 				}
 			}
-			sideF := make([]float, 2*nf)
-			sideFn := make([]float, 2)
+			sideF := rbuf(94, 2*nf)
+			sideFn := rbuf(95, 2)
+			clear(sideFn)
 			for q := 0; q < nf; q++ {
 				sd := 1
 				if fMine[q] != 0 {
@@ -1551,7 +1662,9 @@ func Observe(me int, t float) {
 		if GF > ng {
 			ng = GF
 		}
-		obsGlob = make([]float, ng)
+		obsGlobBuf = grow(obsGlobBuf, ng)
+		obsGlob = obsGlobBuf[0:ng]
+		clear(obsGlob)
 		if ng >= 33 {
 			// globals 21..32 (observe_one in data/bots/rl/galcon_env.cpp: the c33, c34 and c37
 			// globals; read by the nets with GF 33, zero weights in the others):
@@ -1605,7 +1718,9 @@ func Observe(me int, t float) {
 			obsGlob[18] = 1
 		}
 	} else {
-		obsGlob = make([]float, 10)
+		obsGlobBuf = grow(obsGlobBuf, 10)
+		obsGlob = obsGlobBuf[0:10]
+		clear(obsGlob)
 	}
 	obsGlob[0] = t / 300
 	obsGlob[1] = myShips / 500

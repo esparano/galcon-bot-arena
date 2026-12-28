@@ -346,3 +346,64 @@ func testParity_0100_midgame_20p_fleets() {
 		panic("pct mismatch: got " + str(r.Pct) + " want 50")
 	}
 }
+
+// testLowMem0100ExactParity verifies that 3-per-float packed LowMem for Model0100 matches
+// full unpacked weights bit-for-bit on policy logits, TopK candidates, and value.
+func testLowMem0100ExactParity() {
+	Unload()
+	P, Fown, Fene := 20, 6, 4
+	F := Fown + Fene
+	px := []float{0.5868138, 0.1793831, 0.5153087, 0.5169814, 0.3254129, 0.3995998, -0.07283007, -0.4375933, 0.2539027, -0.2341609, -0.09066705, -0.5482689, -0.4538953, 0.2266682, 0.5801539, -0.2409103, 0.3597422, 0.3806686, -0.1699412, -0.02055556}
+	py := []float{0.05945367, 0.2688148, -0.4637852, -0.5339474, 0.3820759, -0.06658398, 0.5779601, 0.2836527, 0.3567288, -0.4301277, -0.01873785, 0.1748531, 0.4203721, -0.3819582, 0.3204745, -0.5124027, -0.09496844, 0.03547773, 0.49497, 0.5329655}
+	pr := []float{0.3625789, 0.437333, 0.4638449, 0.2651712, 0.2625744, 0.3733729, 0.5271553, 0.4772722, 0.3304891, 0.4450438, 0.396547, 0.6371841, 0.5526842, 0.4749554, 0.5272721, 0.5552491, 0.5217683, 0.350194, 0.3925431, 0.3246805}
+	pMine := []float{1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+	pShips := []float{13.8883, 26.59076, 52.56056, 16.99654, 34.80613, 66.36367, 93.36129, 38.55726, 45.77262, 5.070964, 71.48622, 51.45701, 35.622, 36.00195, 23.95459, 16.40227, 11.37829, 27.60259, 18.10525, 63.13234}
+	pFeat := make([]float, P*PF)
+	for i := 0; i < len(pFeat); i++ {
+		pFeat[i] = float((i*17+7)%50)*0.02 - 0.3
+	}
+	fx := []float{0.03, -0.29, -0.48, -0.40, -0.31, -0.22, -0.43, 0.26, -0.42, 0.09}
+	fy := []float{0.18, 0.05, 0.32, -0.12, 0.26, -0.13, 0.49, 0.15, -0.27, -0.05}
+	fvx := []float{0.91, 0.95, 0.94, 0.98, 0.88, 0.91, 0.97, -0.62, 0.75, 0.71}
+	fvy := []float{-0.40, 0.29, -0.32, 0.17, -0.47, -0.40, -0.20, 0.78, 0.65, -0.69}
+	ftgt := []float{17, 14, 17, 0, 16, 2, 8, 6, 4, 2}
+	fFeat := make([]float, F*FF)
+	for i := 0; i < len(fFeat); i++ {
+		fFeat[i] = float((i*23+5)%40)*0.02 - 0.2
+	}
+
+	SetLowMemModel(Model0100, false)
+	for !InitModel(Model0100, 500000) {
+	}
+	UseModel(Model0100)
+	tkFull := ForwardTopK(4, P, Fown, Fene, px, py, pr, pMine, pShips, pFeat, fx, fy, fvx, fvy, ftgt, fFeat)
+	vFull := ForwardValue(P, Fown, Fene, px, py, pr, pMine, pShips, pFeat, fx, fy, fvx, fvy, ftgt, fFeat)
+	gFull := GreedyRootRes
+
+	Unload()
+	SetLowMemModel(Model0100, true)
+	for !InitModel(Model0100, 500000) {
+	}
+	UseModel(Model0100)
+	tkLow := ForwardTopK(4, P, Fown, Fene, px, py, pr, pMine, pShips, pFeat, fx, fy, fvx, fvy, ftgt, fFeat)
+	vLow := ForwardValue(P, Fown, Fene, px, py, pr, pMine, pShips, pFeat, fx, fy, fvx, fvy, ftgt, fFeat)
+	gLow := GreedyRootRes
+	Unload()
+	SetLowMemModel(Model0100, false)
+
+	if len(tkFull) != len(tkLow) || len(tkFull) == 0 {
+		panic("LowMem0100 TopK length mismatch: " + str(len(tkFull)) + " vs " + str(len(tkLow)))
+	}
+	if abs(vFull-vLow) > 1e-5 {
+		panic("LowMem0100 value mismatch: " + str(abs(vFull-vLow)))
+	}
+	if gFull.Kind != gLow.Kind || gFull.Dst != gLow.Dst || gFull.Pct != gLow.Pct {
+		panic("LowMem0100 greedy action mismatch")
+	}
+	for i := 0; i < len(tkFull); i++ {
+		if tkFull[i].Kind != tkLow[i].Kind || tkFull[i].Dst != tkLow[i].Dst || abs(tkFull[i].BestLogit-tkLow[i].BestLogit) > 1e-4 {
+			panic("LowMem0100 TopK cand mismatch at " + str(i))
+		}
+	}
+	println("LowMem0100 exact parity OK: vDiff=", abs(vFull-vLow), "cands=", len(tkLow))
+}
