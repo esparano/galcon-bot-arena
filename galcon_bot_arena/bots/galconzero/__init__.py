@@ -21,6 +21,10 @@ from galcon_bot_arena.bots.galconzero.bot import (
     GZ_0_9_0_MCTS50_VERSION,
     GZ_0_9_0_PURE_VERSION,
     GZ_0_9_0_WEIGHTS_PATH,
+    GZ_0_10_1_50MS_VERSION,
+    GZ_0_10_1_MCTS50_VERSION,
+    GZ_0_10_1_PURE_VERSION,
+    GZ_0_10_1_WEIGHTS_PATH,
     GalconZeroBot,
 )
 
@@ -45,5 +49,9 @@ __all__ = [
     "GZ_0_9_0_MCTS50_VERSION",
     "GZ_0_9_0_PURE_VERSION",
     "GZ_0_9_0_WEIGHTS_PATH",
+    "GZ_0_10_1_50MS_VERSION",
+    "GZ_0_10_1_MCTS50_VERSION",
+    "GZ_0_10_1_PURE_VERSION",
+    "GZ_0_10_1_WEIGHTS_PATH",
     "GalconZeroBot",
 ]

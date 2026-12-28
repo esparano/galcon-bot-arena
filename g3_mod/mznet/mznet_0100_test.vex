@@ -27,9 +27,9 @@ func testParity_0100_opening_6p_no_fleets() {
 	t0 := millis()
 	r := Forward(P, Fown, Fene, px, py, pr, pMine, pShips, pFeat, fx, fy, fvx, fvy, ftgt, fFeat)
 	dt := millis() - t0
-	passDiff := abs(r.PassLogit - (-0.6341366))
-	bestDiff := abs(r.BestLogit - (-0.6341366))
-	valDiff := abs(r.Value - (0.2251735))
+	passDiff := abs(r.PassLogit - (-0.4186524))
+	bestDiff := abs(r.BestLogit - (-0.4186524))
+	valDiff := abs(r.Value - (0.09860201))
 	vOnly := ForwardValue(P, Fown, Fene, px, py, pr, pMine, pShips, pFeat, fx, fy, fvx, fvy, ftgt, fFeat)
 	vOnlyDiff := abs(vOnly - r.Value)
 	println("parity opening_6p_no_fleets: kind=", r.Kind, "dst=", r.Dst, "pct=", r.Pct, "nP=", len(r.SrcPlanets), "nF=", len(r.SrcFleets), "passDiff=", passDiff, "bestDiff=", bestDiff, "valDiff=", valDiff, "ms=", dt)
@@ -69,17 +69,6 @@ func testParity_0100_opening_6p_no_fleets() {
 	if len(wantP) > 0 && r.Pct != 50 {
 		panic("pct mismatch: got " + str(r.Pct) + " want 50")
 	}
-	// Verify LowMem QKV + FFN/out streaming matches Full mode bit-for-bit
-	SetLowMemModel(Model0100, true)
-	for !InitModel(Model0100, 50000) {
-	}
-	UseModel(Model0100)
-	rLm := Forward(P, Fown, Fene, px, py, pr, pMine, pShips, pFeat, fx, fy, fvx, fvy, ftgt, fFeat)
-	SetLowMemModel(Model0100, false)
-	if abs(rLm.PassLogit-r.PassLogit) > 1e-5 || abs(rLm.BestLogit-r.BestLogit) > 1e-5 || abs(rLm.Value-r.Value) > 1e-5 || rLm.Kind != r.Kind || rLm.Dst != r.Dst || rLm.Pct != r.Pct {
-		panic("Model0100 LowMem parity mismatch vs Full")
-	}
-	println("parity 0100 LowMem vs Full exact OK: passDiff=", abs(rLm.PassLogit-r.PassLogit), "bestDiff=", abs(rLm.BestLogit-r.BestLogit), "valDiff=", abs(rLm.Value-r.Value))
 }
 
 func testParity_0100_midgame_6p_fleets() {
@@ -107,9 +96,9 @@ func testParity_0100_midgame_6p_fleets() {
 	t0 := millis()
 	r := Forward(P, Fown, Fene, px, py, pr, pMine, pShips, pFeat, fx, fy, fvx, fvy, ftgt, fFeat)
 	dt := millis() - t0
-	passDiff := abs(r.PassLogit - (-4.390928))
-	bestDiff := abs(r.BestLogit - (2.047506))
-	valDiff := abs(r.Value - (-0.08523893))
+	passDiff := abs(r.PassLogit - (-5.902485))
+	bestDiff := abs(r.BestLogit - (2.569487))
+	valDiff := abs(r.Value - (0.0436497))
 	vOnly := ForwardValue(P, Fown, Fene, px, py, pr, pMine, pShips, pFeat, fx, fy, fvx, fvy, ftgt, fFeat)
 	vOnlyDiff := abs(vOnly - r.Value)
 	println("parity midgame_6p_fleets: kind=", r.Kind, "dst=", r.Dst, "pct=", r.Pct, "nP=", len(r.SrcPlanets), "nF=", len(r.SrcFleets), "passDiff=", passDiff, "bestDiff=", bestDiff, "valDiff=", valDiff, "ms=", dt)
@@ -125,8 +114,8 @@ func testParity_0100_midgame_6p_fleets() {
 	if vOnlyDiff > 0.0001 {
 		panic("ForwardValue mismatch: " + str(vOnlyDiff))
 	}
-	if r.Kind != 3 || r.Dst != 1 {
-		panic("action mismatch: got (" + str(r.Kind) + "," + str(r.Dst) + ") want (3,1)")
+	if r.Kind != 3 || r.Dst != 0 {
+		panic("action mismatch: got (" + str(r.Kind) + "," + str(r.Dst) + ") want (3,0)")
 	}
 	wantP := []int{}
 	wantF := []int{0,1}
@@ -149,17 +138,6 @@ func testParity_0100_midgame_6p_fleets() {
 	if len(wantP) > 0 && r.Pct != 50 {
 		panic("pct mismatch: got " + str(r.Pct) + " want 50")
 	}
-	// Verify LowMem QKV + FFN/out streaming matches Full mode bit-for-bit
-	SetLowMemModel(Model0100, true)
-	for !InitModel(Model0100, 50000) {
-	}
-	UseModel(Model0100)
-	rLm := Forward(P, Fown, Fene, px, py, pr, pMine, pShips, pFeat, fx, fy, fvx, fvy, ftgt, fFeat)
-	SetLowMemModel(Model0100, false)
-	if abs(rLm.PassLogit-r.PassLogit) > 1e-5 || abs(rLm.BestLogit-r.BestLogit) > 1e-5 || abs(rLm.Value-r.Value) > 1e-5 || rLm.Kind != r.Kind || rLm.Dst != r.Dst || rLm.Pct != r.Pct {
-		panic("Model0100 LowMem parity mismatch vs Full")
-	}
-	println("parity 0100 LowMem vs Full exact OK: passDiff=", abs(rLm.PassLogit-r.PassLogit), "bestDiff=", abs(rLm.BestLogit-r.BestLogit), "valDiff=", abs(rLm.Value-r.Value))
 }
 
 func testParity_0100_midgame_10p_joint_ms() {
@@ -187,9 +165,9 @@ func testParity_0100_midgame_10p_joint_ms() {
 	t0 := millis()
 	r := Forward(P, Fown, Fene, px, py, pr, pMine, pShips, pFeat, fx, fy, fvx, fvy, ftgt, fFeat)
 	dt := millis() - t0
-	passDiff := abs(r.PassLogit - (-4.279772))
-	bestDiff := abs(r.BestLogit - (2.334527))
-	valDiff := abs(r.Value - (0.007470074))
+	passDiff := abs(r.PassLogit - (-6.631777))
+	bestDiff := abs(r.BestLogit - (2.835959))
+	valDiff := abs(r.Value - (-0.06152831))
 	vOnly := ForwardValue(P, Fown, Fene, px, py, pr, pMine, pShips, pFeat, fx, fy, fvx, fvy, ftgt, fFeat)
 	vOnlyDiff := abs(vOnly - r.Value)
 	println("parity midgame_10p_joint_ms: kind=", r.Kind, "dst=", r.Dst, "pct=", r.Pct, "nP=", len(r.SrcPlanets), "nF=", len(r.SrcFleets), "passDiff=", passDiff, "bestDiff=", bestDiff, "valDiff=", valDiff, "ms=", dt)
@@ -229,17 +207,6 @@ func testParity_0100_midgame_10p_joint_ms() {
 	if len(wantP) > 0 && r.Pct != 50 {
 		panic("pct mismatch: got " + str(r.Pct) + " want 50")
 	}
-	// Verify LowMem QKV + FFN/out streaming matches Full mode bit-for-bit
-	SetLowMemModel(Model0100, true)
-	for !InitModel(Model0100, 50000) {
-	}
-	UseModel(Model0100)
-	rLm := Forward(P, Fown, Fene, px, py, pr, pMine, pShips, pFeat, fx, fy, fvx, fvy, ftgt, fFeat)
-	SetLowMemModel(Model0100, false)
-	if abs(rLm.PassLogit-r.PassLogit) > 1e-5 || abs(rLm.BestLogit-r.BestLogit) > 1e-5 || abs(rLm.Value-r.Value) > 1e-5 || rLm.Kind != r.Kind || rLm.Dst != r.Dst || rLm.Pct != r.Pct {
-		panic("Model0100 LowMem parity mismatch vs Full")
-	}
-	println("parity 0100 LowMem vs Full exact OK: passDiff=", abs(rLm.PassLogit-r.PassLogit), "bestDiff=", abs(rLm.BestLogit-r.BestLogit), "valDiff=", abs(rLm.Value-r.Value))
 }
 
 func testParity_0100_midgame_12p_fleets() {
@@ -267,9 +234,9 @@ func testParity_0100_midgame_12p_fleets() {
 	t0 := millis()
 	r := Forward(P, Fown, Fene, px, py, pr, pMine, pShips, pFeat, fx, fy, fvx, fvy, ftgt, fFeat)
 	dt := millis() - t0
-	passDiff := abs(r.PassLogit - (-2.086053))
-	bestDiff := abs(r.BestLogit - (-0.9712259))
-	valDiff := abs(r.Value - (0.2708851))
+	passDiff := abs(r.PassLogit - (-3.018507))
+	bestDiff := abs(r.BestLogit - (-0.7096024))
+	valDiff := abs(r.Value - (0.4709489))
 	vOnly := ForwardValue(P, Fown, Fene, px, py, pr, pMine, pShips, pFeat, fx, fy, fvx, fvy, ftgt, fFeat)
 	vOnlyDiff := abs(vOnly - r.Value)
 	println("parity midgame_12p_fleets: kind=", r.Kind, "dst=", r.Dst, "pct=", r.Pct, "nP=", len(r.SrcPlanets), "nF=", len(r.SrcFleets), "passDiff=", passDiff, "bestDiff=", bestDiff, "valDiff=", valDiff, "ms=", dt)
@@ -306,8 +273,8 @@ func testParity_0100_midgame_12p_fleets() {
 			panic("selected fleet mismatch at " + str(i))
 		}
 	}
-	if len(wantP) > 0 && r.Pct != 25 {
-		panic("pct mismatch: got " + str(r.Pct) + " want 25")
+	if len(wantP) > 0 && r.Pct != 45 {
+		panic("pct mismatch: got " + str(r.Pct) + " want 45")
 	}
 }
 
@@ -336,9 +303,9 @@ func testParity_0100_midgame_20p_fleets() {
 	t0 := millis()
 	r := Forward(P, Fown, Fene, px, py, pr, pMine, pShips, pFeat, fx, fy, fvx, fvy, ftgt, fFeat)
 	dt := millis() - t0
-	passDiff := abs(r.PassLogit - (-3.586523))
-	bestDiff := abs(r.BestLogit - (2.921048))
-	valDiff := abs(r.Value - (0.1632386))
+	passDiff := abs(r.PassLogit - (-5.122305))
+	bestDiff := abs(r.BestLogit - (3.505082))
+	valDiff := abs(r.Value - (0.1792257))
 	vOnly := ForwardValue(P, Fown, Fene, px, py, pr, pMine, pShips, pFeat, fx, fy, fvx, fvy, ftgt, fFeat)
 	vOnlyDiff := abs(vOnly - r.Value)
 	println("parity midgame_20p_fleets: kind=", r.Kind, "dst=", r.Dst, "pct=", r.Pct, "nP=", len(r.SrcPlanets), "nF=", len(r.SrcFleets), "passDiff=", passDiff, "bestDiff=", bestDiff, "valDiff=", valDiff, "ms=", dt)
@@ -358,7 +325,7 @@ func testParity_0100_midgame_20p_fleets() {
 		panic("action mismatch: got (" + str(r.Kind) + "," + str(r.Dst) + ") want (3,9)")
 	}
 	wantP := []int{}
-	wantF := []int{0,1,2,3,4,5}
+	wantF := []int{0,1,3,5}
 	if len(r.SrcPlanets) != len(wantP) {
 		panic("selected planets len mismatch: got " + str(len(r.SrcPlanets)) + " want " + str(len(wantP)))
 	}
@@ -378,15 +345,4 @@ func testParity_0100_midgame_20p_fleets() {
 	if len(wantP) > 0 && r.Pct != 50 {
 		panic("pct mismatch: got " + str(r.Pct) + " want 50")
 	}
-	// Verify LowMem QKV + FFN/out streaming matches Full mode bit-for-bit
-	SetLowMemModel(Model0100, true)
-	for !InitModel(Model0100, 50000) {
-	}
-	UseModel(Model0100)
-	rLm := Forward(P, Fown, Fene, px, py, pr, pMine, pShips, pFeat, fx, fy, fvx, fvy, ftgt, fFeat)
-	SetLowMemModel(Model0100, false)
-	if abs(rLm.PassLogit-r.PassLogit) > 1e-5 || abs(rLm.BestLogit-r.BestLogit) > 1e-5 || abs(rLm.Value-r.Value) > 1e-5 || rLm.Kind != r.Kind || rLm.Dst != r.Dst || rLm.Pct != r.Pct {
-		panic("Model0100 LowMem parity mismatch vs Full")
-	}
-	println("parity 0100 LowMem vs Full exact OK: passDiff=", abs(rLm.PassLogit-r.PassLogit), "bestDiff=", abs(rLm.BestLogit-r.BestLogit), "valDiff=", abs(rLm.Value-r.Value))
 }

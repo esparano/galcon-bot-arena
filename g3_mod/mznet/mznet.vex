@@ -9,7 +9,7 @@ package mznet
 const (
 	Model090  = 0 // Primary model (mzw.vex: GalconZero 0.9.0, 4L80)
 	Model080W = 1 // Secondary model (mzw_080w.vex: GalconZero 0.8.0-waffle, 4L80)
-	Model0100 = 2 // Tertiary model (mzw_0100.vex: GalconZero 0.10.0, 6L96 cat21)
+	Model0100 = 2 // Tertiary model (mzw_0100.vex: GalconZero 0.10.1, 6L96 cat21)
 )
 
 // Active model pointers & architecture dims bound by UseModel(slot) (zero-copy switches)

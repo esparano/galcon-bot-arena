@@ -37,6 +37,9 @@ from galcon_bot_arena.bots.galconzero import (
     GZ_0_9_0_50MS_VERSION,
     GZ_0_9_0_MCTS50_VERSION,
     GZ_0_9_0_PURE_VERSION,
+    GZ_0_10_1_50MS_VERSION,
+    GZ_0_10_1_MCTS50_VERSION,
+    GZ_0_10_1_PURE_VERSION,
     GalconZeroBot,
 )
 from galcon_bot_arena.bots.hivemind import HiveMindBot
@@ -79,6 +82,9 @@ __all__ = [
     "GZ_0_9_0_50MS_VERSION",
     "GZ_0_9_0_MCTS50_VERSION",
     "GZ_0_9_0_PURE_VERSION",
+    "GZ_0_10_1_50MS_VERSION",
+    "GZ_0_10_1_MCTS50_VERSION",
+    "GZ_0_10_1_PURE_VERSION",
     "GalconBot",
     "GalconCppBot",
     "GalconMCTSSearch",

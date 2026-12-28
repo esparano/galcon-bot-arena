@@ -114,9 +114,12 @@ def test_simultaneous_mcts_half_ply_discount_is_exact() -> None:
 
 
 def test_galconzero_0_7_4_50ms_and_mcts50_smoke() -> None:
-    """Real GalconZero v0.9.0 / v0.8.0-waffle / v0.7.x simultaneous MCTS bots produce valid orders."""
+    """Real GalconZero v0.10.1 / v0.9.0 / v0.8.0-waffle / v0.7.x simultaneous MCTS bots produce valid orders."""
     sim = _make_20p_sim(seed=42)
     for name in (
+        "gz_0.10.1_pure",
+        "gz_0.10.1_50ms",
+        "gz_0.10.1_mcts50",
         "gz_0.9.0_pure",
         "gz_0.9.0_50ms",
         "gz_0.9.0_mcts50",

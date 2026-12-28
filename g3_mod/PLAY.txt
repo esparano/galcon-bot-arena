@@ -3,8 +3,8 @@ Needs Galcon Playtest v0.0.59 (December 2026) or later (uses native approxsim).
 
 Included neural net bots (runs natively inside Galcon Playtest):
 - WAFFLENN CMB4   : (20p Elo: 2256 | 322k params) Waffle's neural net (cmb4): aggressive float specialist that generalizes well to extreme map settings.
-- GZ 0.10 RAW     : (20p Elo: ~2250 | 1.30M params) GalconZero 0.10 (pure self-play): larger network with decisive endgames. Follows raw argmax NN policy.
-- GZ 0.10 PONDER  : (20p Elo: ~2510 | 1.30M params) GalconZero 0.10 with live tree search: thinks ahead between moves using G3's fast simulator.
+- GZ 0.10 RAW     : (20p Elo: 2394 | 1.30M params) GalconZero 0.10.1 (pure self-play): larger network with decisive endgames. Follows raw argmax NN policy.
+- GZ 0.10 PONDER  : (20p Elo: ~2580 | 1.30M params) GalconZero 0.10.1 with live tree search: thinks ahead between moves using G3's fast simulator.
 - GZ 0.9 RAW      : (20p Elo: 2248 | 673k params) GalconZero 0.9 (pure self-play): defensive style. Follows raw argmax NN policy.
 - GZ 0.9 PONDER   : (20p Elo: ~2450 | 673k params) GalconZero 0.9 with live tree search: defensive style, thinks ahead between moves using G3's fast simulator.
 - GZ 0.8W RAW     : (20p Elo: 2278 | 673k params) GalconZero 0.8 (self-play, bootstrapped from WaffleNN): follows raw argmax NN policy.
