@@ -2362,12 +2362,13 @@ func fwdHeadsMSTopK(maxK int) []Result {
 		maxK = 1
 	}
 
-	// Deterministic proportional apportionment (D'Hondt highest-averages: argmax pi_tgt[j] / (cnt[j] + 1))
-	// with exact target prior log(pi_tgt[j]):
-	// - Draw 0 is ALWAYS the greedy argmax target (with greedy mask & pct).
-	// - Subsequent draws allocate strictly in proportion to pi_tgt (e.g. [52%, 25%, 23%] -> 1, 1, 2, 3...)
-	//   so high-prior targets also explore alternative source masks & send percentages while never
-	//   dropping the #1 move at small K=4 (+79.5 Elo vs random K=4 in 80g paired H2H).
+	// Target draw allocation:
+	// - Low-K (maxK <= 4: ModeMcts50ms, Ponder, ModeRerank): deterministic D'Hondt highest-averages
+	//   (argmax pi_tgt[j] / (cnt[j] + 1)) with exact target prior log(pi_tgt[j]), never dropping the #1 move
+	//   (+48.1 Elo stacked w/ Eq. 14 at K=4 in 400g paired H2H).
+	// - High-K (maxK > 4: ModeMcts50 K=8): Hubert et al. i.i.d. multinomial draws with empirical target prior
+	//   log(cntT / nDrawn) (D'Hondt loses -17.4 Elo at K=8).
+	usePropDhondt := maxK <= 4
 	MSDRAWN = growInt(MSDRAWN, maxK)
 	drawnPos := MSDRAWN
 	nDrawn := maxK
@@ -2384,25 +2385,20 @@ func fwdHeadsMSTopK(maxK int) []Result {
 
 	MSPROPP = grow(MSPROPP, max(nTgt, 1))
 	piTgt := MSPROPP
-	if maxK == 1 || nTgt <= 1 {
-		bi := 0
-		bv := tvals[0]
-		for j := 1; j < nTgt; j++ {
-			if tvals[j] > bv {
-				bv = tvals[j]
-				bi = j
-			}
+	bestTgtPos := 0
+	bestTgtVal := tvals[0]
+	for j := 1; j < nTgt; j++ {
+		if tvals[j] > bestTgtVal {
+			bestTgtVal = tvals[j]
+			bestTgtPos = j
 		}
-		piTgt[bi] = 1.0
-		drawnPos[0] = bi
+	}
+	if maxK == 1 || nTgt <= 1 {
+		piTgt[bestTgtPos] = 1.0
+		drawnPos[0] = bestTgtPos
 		nDrawn = 1
 	} else {
-		maxTV := tvals[0]
-		for j := 1; j < nTgt; j++ {
-			if tvals[j] > maxTV {
-				maxTV = tvals[j]
-			}
-		}
+		maxTV := bestTgtVal
 		sumE := 0.0
 		for j := 0; j < nTgt; j++ {
 			e := exp(tvals[j] - maxTV)
@@ -2416,25 +2412,42 @@ func fwdHeadsMSTopK(maxK int) []Result {
 		for j := 0; j < nTgt; j++ {
 			piTgt[j] *= invSumE
 		}
-		MSPROPCNT = growInt(MSPROPCNT, nTgt)
-		for j := 0; j < nTgt; j++ {
-			MSPROPCNT[j] = 0
-		}
-		for k := 0; k < maxK; k++ {
-			pick := -1
-			bestSc := -1.0
+		if usePropDhondt {
+			MSPROPCNT = growInt(MSPROPCNT, nTgt)
 			for j := 0; j < nTgt; j++ {
-				sc := piTgt[j] / float(MSPROPCNT[j]+1)
-				if sc > bestSc {
-					bestSc = sc
-					pick = j
+				MSPROPCNT[j] = 0
+			}
+			for k := 0; k < maxK; k++ {
+				pick := -1
+				bestSc := -1.0
+				for j := 0; j < nTgt; j++ {
+					sc := piTgt[j] / float(MSPROPCNT[j]+1)
+					if sc > bestSc {
+						bestSc = sc
+						pick = j
+					}
 				}
+				if pick < 0 {
+					pick = 0
+				}
+				MSPROPCNT[pick]++
+				drawnPos[k] = pick
 			}
-			if pick < 0 {
-				pick = 0
+		} else {
+			for k := 0; k < maxK; k++ {
+				rngSeed = (rngSeed*1103515245 + 12345) & 0x7fffffff
+				u := float(rngSeed) / 2147483648.0
+				cum := 0.0
+				pick := nTgt - 1
+				for j := 0; j < nTgt; j++ {
+					cum += piTgt[j]
+					if u < cum {
+						pick = j
+						break
+					}
+				}
+				drawnPos[k] = pick
 			}
-			MSPROPCNT[pick]++
-			drawnPos[k] = pick
 		}
 	}
 
@@ -2519,15 +2532,21 @@ func fwdHeadsMSTopK(maxK int) []Result {
 		MSSUBRES = make([]Result, nDrawn)
 	}
 
+	greedySet := false
 	for u := 0; u < nUniq; u++ {
 		tp := uniqPos[u]
 		cntT := uniqDrawCnt[u]
 		tid := tids[tp]
-		pTgt := piTgt[tp]
-		if pTgt < 1e-12 {
-			pTgt = 1e-12
+		logWt := 0.0
+		if usePropDhondt {
+			pTgt := piTgt[tp]
+			if pTgt < 1e-12 {
+				pTgt = 1e-12
+			}
+			logWt = log(pTgt)
+		} else {
+			logWt = log(float(cntT) / float(nDrawn))
 		}
-		logWt := log(pTgt)
 
 		if tid == 0 {
 			passRes := Result{
@@ -2539,8 +2558,9 @@ func fwdHeadsMSTopK(maxK int) []Result {
 				BestLogit: passLogit,
 				Value:     stateVal,
 			}
-			if u == 0 {
+			if tp == bestTgtPos {
 				GreedyRootRes = passRes
+				greedySet = true
 			}
 			outRes[nOut] = passRes
 			outLW[nOut] = logWt
@@ -2898,8 +2918,9 @@ func fwdHeadsMSTopK(maxK int) []Result {
 			}
 		}
 
-		if u == 0 && nSub > 0 {
+		if tp == bestTgtPos && nSub > 0 {
 			GreedyRootRes = subRes[0]
+			greedySet = true
 		}
 		// Compute normalized IS log-weights for unique actions within target tp
 		sVals := MSSVALS
@@ -2965,6 +2986,9 @@ func fwdHeadsMSTopK(maxK int) []Result {
 			j--
 		}
 		outRes[j+1] = curR
+	}
+	if !greedySet && nOut > 0 {
+		GreedyRootRes = outRes[0]
 	}
 	return outRes
 }

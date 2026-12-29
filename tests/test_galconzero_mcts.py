@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import List, Optional, Tuple
 from unittest.mock import patch
 
@@ -243,4 +244,81 @@ def test_v7_feature_symmetry_and_v6_compat() -> None:
     assert abs(t1_v6[73, p2_idx]) < 1e-6
     assert abs(t1[73, p2_idx]) > 1e-3
     assert np.allclose(t1_v6[:63], t1[:63], atol=1e-6)
+
+
+def test_prop_dhondt_low_k_only() -> None:
+    """D'Hondt proportional target apportionment is default for K<=4 (50ms) and off for K>=8 (mcts50)."""
+    bot_50ms = make_bot("gz_0.10.1_50ms", device="cpu")
+    bot_mcts50 = make_bot("gz_0.10.1_mcts50", device="cpu")
+    assert bot_50ms._player.sample_k == 4
+    assert bot_50ms._player.prop_draw_mode == "dhondt"
+    assert bot_mcts50._player.sample_k == 8
+    assert bot_mcts50._player.prop_draw_mode == "random"
+
+    # Verify exact D'Hondt apportionment & exact target prior mass on [52%, 25%, 23%] at K=4:
+    # Expected draw sequence: [target 0, target 0, target 1, target 2] (3 distinct targets,
+    # target 0 gets 2 draws, targets 1 & 2 get 1 draw each; target prior mass stays exact [0.52, 0.25, 0.23]).
+    import torch
+
+    sim = _make_20p_sim(seed=909)
+    pids = sorted(sim.planets.keys())
+    p1_idx = next(i for i, pid in enumerate(pids) if sim.planets[pid].owner == 1)
+    # Pick 2 non-home targets so legal target indices include PASS (0) and those two planets
+    other = [i for i in range(len(pids)) if i != p1_idx][:2]
+    t1, t2 = other[0], other[1]
+
+    class _FakeMSModel:
+        def __call__(self, state_t):
+            logits = torch.full((1, 65), -40.0, dtype=torch.float32)
+            logits[0, 0] = math.log(0.52)          # PASS -> 52%
+            logits[0, 1 + t1] = math.log(0.25)     # planet t1 -> 25%
+            logits[0, 1 + t2] = math.log(0.23)     # planet t2 -> 23%
+            return {
+                "policy_logit": logits,
+                "value": torch.zeros((1, 1), dtype=torch.float32),
+                "ms_feat": torch.zeros((1, 1, 1), dtype=torch.float32),
+            }
+
+        def score_multiselect_sel(self, ms_feat, tgt_t, P, F_own):
+            # Strong positive logit for P1 home so mask is deterministic across draws
+            n_t = int(tgt_t.shape[1])
+            sel = torch.full((1, n_t, P + F_own), -20.0, dtype=torch.float32)
+            sel[0, :, p1_idx] = 20.0
+            return sel
+
+        def score_multiselect_pct(self, ms_feat, ptgt_t, pm_t):
+            n_t = int(ptgt_t.shape[1])
+            pl = torch.full((1, n_t, 20), -20.0, dtype=torch.float32)
+            pl[0, :, 9] = 20.0  # 50%
+            return pl
+
+    player = MiniZeroEntityMCTSPlayer.__new__(MiniZeroEntityMCTSPlayer)
+    player.simulations = 14
+    player.sample_k = 4
+    player.gumbel_m = 4
+    player.gamma = 0.998
+    player.c_visit = 50.0
+    player.c_scale = 0.5
+    player.root_use_eq14 = True
+    player.prop_draw_mode = "dhondt"
+    player.sampled_with_replacement = True
+    player.mask_prior_weight = 0.35
+    player.pct_prior_weight = 0.35
+    player.device = torch.device("cpu")
+    player.model = _FakeMSModel()
+    player.num_input_channels = 76
+    player.feature_version = 7
+    player.max_planets = 64
+    player.max_fleets_per_side = 50
+    player.num_send_pcts = 20
+    player.is_multiselect = True
+    player.has_redirect = True
+
+    cands, _, _, _ = player._evaluate(sim, 1, None)
+    assert len(cands) == 3, f"Expected 3 unique targets (PASS, t1, t2), got {len(cands)}: {cands}"
+    by_dst = {act[2]: math.exp(lg) for act, lg in cands}
+    assert by_dst[-1] == pytest.approx(0.52, abs=1e-3)
+    assert by_dst[t1] == pytest.approx(0.25, abs=1e-3)
+    assert by_dst[t2] == pytest.approx(0.23, abs=1e-3)
+
 

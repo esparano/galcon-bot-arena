@@ -74,6 +74,7 @@ class GalconZeroBot:
         sample_k: Optional[int] = None,
         gumbel_m: Optional[int] = None,
         c_scale: Optional[float] = None,
+        prop_draw_mode: Optional[str] = None,
         feature_version: Optional[int] = None,
         device: str = "cpu",
     ) -> None:
@@ -104,6 +105,7 @@ class GalconZeroBot:
             sample_k=self.sample_k,
             gumbel_m=self.gumbel_m,
             c_scale=self.c_scale,
+            prop_draw_mode=prop_draw_mode,
             feature_version=feature_version,
             device=self.device,
         )

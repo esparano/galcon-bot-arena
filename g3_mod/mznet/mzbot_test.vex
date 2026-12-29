@@ -711,3 +711,49 @@ func testV7FeatureSymmetry() {
 	}
 	println("VEX v7 feature symmetry OK (tlDiff=", maxTlMinDiff, "hostDiff=", maxHostileDiff, "surDiff=", maxSurplusDiff, "oppPlanets=", nonZeroOppSurplus, ")")
 }
+
+func testPropDhondtLowKOnly() {
+	UseModel(Model0100)
+	for !Init(50000) {
+	}
+	p1, _ := buildTest20pBoard()
+	NewMatch()
+	snapshotBoard(p1)
+	encodeBoard(1, 15.0, snapP, snapPOwn, snapPShips, snapF, snapFID, snapFOwn, snapFTgt, snapFX, snapFY, snapFR, snapFShips)
+
+	// Low-K (K=4, ModeMcts50ms / Ponder): D'Hondt guarantees GreedyRootRes is always drawn and top-ranked
+	c4 := ForwardTopK(4, obsP, obsFown, obsFene, obsPx, obsPy, obsPr, obsPMine, obsPShips, obsPFeat,
+		obsFx, obsFy, obsFvx, obsFvy, obsFtgt, obsFFeat)
+	if len(c4) == 0 {
+		panic("ForwardTopK(4) returned no candidates")
+	}
+	g4 := GreedyRootRes
+	foundGreedy := false
+	for i := 0; i < len(c4); i++ {
+		if c4[i].Kind == g4.Kind && c4[i].Dst == g4.Dst && c4[i].Pct == g4.Pct {
+			foundGreedy = true
+			break
+		}
+	}
+	if !foundGreedy {
+		panic("ForwardTopK(4) D'Hondt dropped the greedy target action")
+	}
+
+	// High-K (K=8, ModeMcts50): Hubert i.i.d. multinomial draws return valid sorted log-priors
+	c8 := ForwardTopK(8, obsP, obsFown, obsFene, obsPx, obsPy, obsPr, obsPMine, obsPShips, obsPFeat,
+		obsFx, obsFy, obsFvx, obsFvy, obsFtgt, obsFFeat)
+	if len(c8) == 0 {
+		panic("ForwardTopK(8) returned no candidates")
+	}
+	sumP := 0.0
+	for i := 0; i < len(c8); i++ {
+		if i > 0 && c8[i].BestLogit > c8[i-1].BestLogit+1e-6 {
+			panic("ForwardTopK(8) candidates not sorted descending by BestLogit")
+		}
+		sumP += exp(c8[i].BestLogit)
+	}
+	if abs(sumP-1.0) > 1e-3 {
+		panic("ForwardTopK(8) candidate priors do not sum to 1: " + str(sumP))
+	}
+	println("VEX prop_dhondt low-K (K=4) & Hubert i.i.d. (K=8) OK: n4=", len(c4), "n8=", len(c8), "sumP8=", sumP)
+}

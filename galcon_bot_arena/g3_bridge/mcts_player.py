@@ -558,6 +558,7 @@ class MiniZeroEntityMCTSPlayer:
         c_visit: float = 50.0,
         c_scale: float = 0.5,
         root_use_eq14: Optional[bool] = None,
+        prop_draw_mode: Optional[str] = None,
         sampled_with_replacement: bool = True,
         mask_prior_weight: float = 0.35,
         pct_prior_weight: float = 0.35,
@@ -572,6 +573,13 @@ class MiniZeroEntityMCTSPlayer:
         self.c_visit = float(c_visit)
         self.c_scale = float(c_scale)
         self.root_use_eq14 = (0 < self.simulations <= 50) if root_use_eq14 is None else bool(root_use_eq14)
+        if prop_draw_mode is None:
+            self.prop_draw_mode = "dhondt" if self.sample_k <= 4 else "random"
+        else:
+            mode_norm = str(prop_draw_mode).strip().lower()
+            if mode_norm not in ("dhondt", "random"):
+                raise ValueError(f"Unsupported prop_draw_mode={prop_draw_mode!r} (expected 'dhondt' or 'random')")
+            self.prop_draw_mode = mode_norm
         self.sampled_with_replacement = bool(sampled_with_replacement)
         self.mask_prior_weight = float(mask_prior_weight)
         self.pct_prior_weight = float(pct_prior_weight)
@@ -688,7 +696,24 @@ class MiniZeroEntityMCTSPlayer:
                 ) & 0xFFFFFFFF
                 rng = np.random.default_rng(seed_val)
                 K = self.sample_k
-                drawn_tpos = rng.choice(len(tgt_cands), size=K, replace=True, p=pi_tgt).tolist()
+                use_prop_dhondt = (self.prop_draw_mode == "dhondt")
+                if use_prop_dhondt:
+                    # Deterministic D'Hondt highest-averages target apportionment (argmax pi_tgt[j] / (cnt[j] + 1)):
+                    # guarantees the #1 target is never dropped at low K<=4 (+29 Elo standalone, +48 Elo stacked w/ Eq. 14).
+                    alloc_cnt = [0] * len(tgt_cands)
+                    drawn_tpos: List[int] = []
+                    for _ in range(K):
+                        best_j = 0
+                        best_sc = -1.0
+                        for j in range(len(tgt_cands)):
+                            sc = float(pi_tgt[j]) / float(alloc_cnt[j] + 1)
+                            if sc > best_sc:
+                                best_sc = sc
+                                best_j = j
+                        alloc_cnt[best_j] += 1
+                        drawn_tpos.append(best_j)
+                else:
+                    drawn_tpos = rng.choice(len(tgt_cands), size=K, replace=True, p=pi_tgt).tolist()
 
                 uniq_nonpass_tpos: List[int] = []
                 tpos_to_sel_idx: Dict[int, int] = {}
@@ -829,7 +854,11 @@ class MiniZeroEntityMCTSPlayer:
                 uniques: List[Tuple[Tuple[int, ...], float]] = []
                 max_lw = -1e30
                 for tp, items in by_tpos.items():
-                    log_W_t = math.log(float(len(items)) / float(K))
+                    log_W_t = (
+                        math.log(max(float(pi_tgt[tp]), 1e-12))
+                        if use_prop_dhondt
+                        else math.log(float(len(items)) / float(K))
+                    )
                     sub_cnt: Dict[Tuple[int, ...], int] = {}
                     sub_ws: Dict[Tuple[int, ...], float] = {}
                     for act_t, ws in items:
