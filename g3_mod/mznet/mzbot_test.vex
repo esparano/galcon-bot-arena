@@ -622,8 +622,8 @@ func testPonderMultiTickFleetRedirectNoAlias() {
 	_ = galcon.Insert(galcon.Item{Type: galcon.TypeFleet, Owner: galcon.ID(p2), Team: 2, Ships: 30, Source: oppP.N, Target: myP.N, X: oppP.X - 30, Y: oppP.Y})
 	_ = galcon.Insert(galcon.Item{Type: galcon.TypeFleet, Owner: galcon.ID(p2), Team: 2, Ships: 22, Source: oppP.N, Target: myP.N, X: oppP.X - 20, Y: oppP.Y - 10})
 
-	// Run 2 consecutive Ponder cycles (Move 1 triggers restoreRootFleets; Move 2 runs encodeBoard(2,...)!)
-	for tick := 0; tick < 2; tick++ {
+	// Run 3 consecutive Ponder cycles (ensures non-growing obsFown alias path is hit even if tick 0 launches new fleets)
+	for tick := 0; tick < 3; tick++ {
 		tNow := 10.0 + float(tick)*0.25
 		if !StartPonder(p1, tNow, tNow+0.25, Model090) {
 			panic("StartPonder failed on tick " + str(tick))
