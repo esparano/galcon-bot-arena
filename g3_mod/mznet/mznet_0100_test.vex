@@ -407,3 +407,59 @@ func testLowMem0100ExactParity() {
 	}
 	println("LowMem0100 exact parity OK: vDiff=", abs(vFull-vLow), "cands=", len(tkLow))
 }
+
+// testLowMem090ExactParity verifies 3-per-float LowMem parity on Model090 (4L80, LOWMEM_QKV_4L=1,
+// including layers where group counts are not divisible by 3).
+func testLowMem090ExactParity() {
+	Unload()
+	P, Fown, Fene := 6, 3, 2
+	F := Fown + Fene
+	px := []float{-0.46, -0.25, 0.56, -0.39, -0.06, 0.24}
+	py := []float{0.13, 0.18, 0.24, 0.12, -0.08, 0.26}
+	pr := []float{0.30, 0.36, 0.41, 0.31, 0.36, 0.51}
+	pMine := []float{1, 1, 0, 0, 0, 0}
+	pShips := []float{32.6, 21.6, 18.8, 100.0, 113.6, 12.5}
+	pFeat := make([]float, P*PF)
+	for i := 0; i < len(pFeat); i++ {
+		pFeat[i] = float((i*19+3)%50)*0.02 - 0.3
+	}
+	fx := []float{-0.35, 0.44, -0.15, 0.40, 0.06}
+	fy := []float{0.13, -0.07, -0.31, 0.48, 0.39}
+	fvx := []float{-0.94, -0.99, -0.19, -0.63, 0.80}
+	fvy := []float{-0.33, -0.03, 0.98, -0.77, -0.59}
+	ftgt := []float{3, 4, 1, 4, 5}
+	fFeat := make([]float, F*FF)
+	for i := 0; i < len(fFeat); i++ {
+		fFeat[i] = float((i*13+9)%40)*0.02 - 0.2
+	}
+
+	SetLowMemModel(Model090, false)
+	for !InitModel(Model090, 500000) {
+	}
+	UseModel(Model090)
+	tkFull := ForwardTopK(4, P, Fown, Fene, px, py, pr, pMine, pShips, pFeat, fx, fy, fvx, fvy, ftgt, fFeat)
+	vFull := ForwardValue(P, Fown, Fene, px, py, pr, pMine, pShips, pFeat, fx, fy, fvx, fvy, ftgt, fFeat)
+
+	Unload()
+	SetLowMemModel(Model090, true)
+	for !InitModel(Model090, 500000) {
+	}
+	UseModel(Model090)
+	tkLow := ForwardTopK(4, P, Fown, Fene, px, py, pr, pMine, pShips, pFeat, fx, fy, fvx, fvy, ftgt, fFeat)
+	vLow := ForwardValue(P, Fown, Fene, px, py, pr, pMine, pShips, pFeat, fx, fy, fvx, fvy, ftgt, fFeat)
+	Unload()
+	SetLowMemModel(Model090, false)
+
+	if len(tkFull) != len(tkLow) || len(tkFull) == 0 {
+		panic("LowMem090 TopK len mismatch")
+	}
+	if abs(vFull-vLow) > 1e-5 {
+		panic("LowMem090 value mismatch: " + str(abs(vFull-vLow)))
+	}
+	for i := 0; i < len(tkFull); i++ {
+		if tkFull[i].Kind != tkLow[i].Kind || tkFull[i].Dst != tkLow[i].Dst || abs(tkFull[i].BestLogit-tkLow[i].BestLogit) > 1e-4 {
+			panic("LowMem090 TopK mismatch at " + str(i))
+		}
+	}
+	println("LowMem090 exact parity OK: vDiff=", abs(vFull-vLow), "cands=", len(tkLow))
+}

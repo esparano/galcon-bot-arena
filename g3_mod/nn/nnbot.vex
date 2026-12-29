@@ -1481,7 +1481,6 @@ func Observe(me int, t float) {
 			// every fleet's best entry into its own side's routes
 			onesF := rbuf(90, nf)
 			fm := rbuf(19, nf*nT) // 1 = my fleet
-			colF := rbuf(20, nf*nT)
 			for q := 0; q < nf; q++ {
 				onesF[q] = 1
 				mine := 0.0
@@ -1490,7 +1489,6 @@ func Observe(me int, t float) {
 				}
 				for c := 0; c < nT; c++ {
 					fm[q*nT+c] = mine
-					colF[q*nT+c] = float(c)
 				}
 			}
 			FGc := rbuf(21, nf*nT)

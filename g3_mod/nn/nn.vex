@@ -562,6 +562,10 @@ func Unload() {
 	obsSelokBuf = []float{}
 	obsGlobBuf = []float{}
 	ready = false
+	wantLimited = false
+	wantNoCounts = false
+	wantNoReinforce = false
+	wantCap = make([]bool, 2)
 	limIdx = -1
 	ncIdx = -1
 	nrIdx = -1

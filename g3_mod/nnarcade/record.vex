@@ -171,7 +171,23 @@ func recTick(t float) {
 	if !recOn {
 		return
 	}
-	dualNet := NNWanted && (MZ0100Wanted || MZ090Wanted || MZ080WWanted || HydraWanted)
+	nNets := 0
+	if NNWanted {
+		nNets++
+	}
+	if MZ0100Wanted {
+		nNets++
+	}
+	if MZ090Wanted {
+		nNets++
+	}
+	if MZ080WWanted {
+		nNets++
+	}
+	if HydraWanted {
+		nNets++
+	}
+	dualNet := nNets >= 2
 	if len(recSeen) > 128 {
 		for id := range recSeen {
 			if _, alive := galcon.Items[id]; !alive {

@@ -594,3 +594,68 @@ func testApproxSimIntegration() {
 	}
 	println("approxsim integration OK: send + redirect + double-buffer + immutability verified")
 }
+
+// testPonderMultiTickFleetRedirectNoAlias guards against obsOwnFleetN aliasing rootOwnFleetN
+// across consecutive Ponder moves (where encodeBoard(2,...) for opponent policy would otherwise
+// overwrite rootOwnFleetN with opponent fleet IDs and break all Move 2+ fleet redirects).
+func testPonderMultiTickFleetRedirectNoAlias() {
+	for !Init(50000) {
+	}
+	p1, p2 := buildTest20pBoard()
+	NewMatch()
+	UseApproxSim = true
+	// Collect two existing planets for p1 and p2
+	var myP, oppP galcon.Item
+	for _, it := range galcon.Items {
+		if it.Type == galcon.TypePlanet {
+			if it.Owner == galcon.ID(p1) && myP.N == 0 {
+				myP = it
+			}
+			if it.Owner == galcon.ID(p2) && oppP.N == 0 {
+				oppP = it
+			}
+		}
+	}
+	// Spawn 2 distinct own fleets and 2 distinct opponent fleets in flight
+	ownF1 := galcon.Insert(galcon.Item{Type: galcon.TypeFleet, Owner: galcon.ID(p1), Team: 1, Ships: 25, Source: myP.N, Target: oppP.N, X: myP.X + 30, Y: myP.Y})
+	ownF2 := galcon.Insert(galcon.Item{Type: galcon.TypeFleet, Owner: galcon.ID(p1), Team: 1, Ships: 18, Source: myP.N, Target: oppP.N, X: myP.X + 20, Y: myP.Y + 10})
+	_ = galcon.Insert(galcon.Item{Type: galcon.TypeFleet, Owner: galcon.ID(p2), Team: 2, Ships: 30, Source: oppP.N, Target: myP.N, X: oppP.X - 30, Y: oppP.Y})
+	_ = galcon.Insert(galcon.Item{Type: galcon.TypeFleet, Owner: galcon.ID(p2), Team: 2, Ships: 22, Source: oppP.N, Target: myP.N, X: oppP.X - 20, Y: oppP.Y - 10})
+
+	// Run 2 consecutive Ponder cycles (Move 1 triggers restoreRootFleets; Move 2 runs encodeBoard(2,...)!)
+	for tick := 0; tick < 2; tick++ {
+		tNow := 10.0 + float(tick)*0.25
+		if !StartPonder(p1, tNow, tNow+0.25, Model090) {
+			panic("StartPonder failed on tick " + str(tick))
+		}
+		for f := 0; f < 8; f++ {
+			AdvancePonder(10)
+		}
+		CommitPonder()
+		// After CommitPonder + restoreRootFleets, EVERY entry in obsOwnFleetN[0:obsFown] MUST belong to p1!
+		if obsFown < 2 {
+			panic("expected >=2 own fleets on tick " + str(tick) + ", got " + str(obsFown))
+		}
+		for i := 0; i < obsFown; i++ {
+			fid := galcon.ID(obsOwnFleetN[i])
+			it, ok := galcon.Items[fid]
+			if !ok || it.Type != galcon.TypeFleet || it.Owner != galcon.ID(p1) {
+				panic("obsOwnFleetN corrupted on tick " + str(tick) + " slot " + str(i) + " id=" + str(fid) + " owner=" + str(it.Owner))
+			}
+		}
+		// Verify applying a redirect on slot 0 actually redirects one of our own fleets
+		otherDst := 0
+		if snapSlotN[otherDst] == int(oppP.N) {
+			otherDst = 1
+		}
+		redirID := galcon.ID(obsOwnFleetN[0])
+		if galcon.Items[redirID].Target != galcon.ID(snapSlotN[otherDst]) {
+			nApp := apply(p1, Result{Kind: 3, Dst: otherDst, Pct: 50, SrcFleets: []int{0}})
+			if nApp != 1 || galcon.Items[redirID].Target != galcon.ID(snapSlotN[otherDst]) {
+				panic("Move " + str(tick) + " fleet redirect failed to update own fleet " + str(redirID))
+			}
+		}
+	}
+	_, _ = ownF1, ownF2
+	println("Ponder multi-tick fleet redirect no-alias OK")
+}

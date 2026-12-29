@@ -498,6 +498,7 @@ func Unload() {
 	PP_BIAS_MODEL = -1
 	TopKRes = []Result{}
 	Res = Result{}
+	GreedyRootRes = Result{}
 	fPx, fPy, fPr, fPMine, fPShips, fPFeat = []float{}, []float{}, []float{}, []float{}, []float{}, []float{}
 	fFx, fFy, fFvx, fFvy, fFtgt, fFFeat = []float{}, []float{}, []float{}, []float{}, []float{}, []float{}
 	unloadBot()

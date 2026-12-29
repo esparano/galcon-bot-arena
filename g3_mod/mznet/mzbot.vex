@@ -169,7 +169,7 @@ func rankFleetsInto(buf []int, ids []int, ships, eta []float) []int {
 	}
 	if n > maxSide {
 		nKeep := 35
-		if maxSide <= nKeep {
+		if nKeep > maxSide-8 {
 			nKeep = maxSide - 8
 		}
 		for i := nKeep + 1; i < n; i++ {
@@ -3462,9 +3462,7 @@ func mctsFinish() bool {
 			}
 		}
 	}
-	obsP = snapP
-	obsFown = rootOwnFleetLen
-	obsOwnFleetN = rootOwnFleetN[0:rootOwnFleetLen]
+	restoreRootFleets()
 	Res = mctsNodes[bestIdx].Act
 	ResValue = rootVal
 	mctsLastNodes = len(mctsNodes)
@@ -3718,6 +3716,19 @@ func saveRootFleets() {
 	}
 }
 
+// restoreRootFleets copies saved root fleet IDs back into obsOwnFleetN without aliasing
+// rootOwnFleetN's backing slice (so subsequent encodeBoard(2,...) calls never clobber rootOwnFleetN).
+func restoreRootFleets() {
+	obsP = snapP
+	obsFown = rootOwnFleetLen
+	if rootOwnFleetLen > 0 {
+		obsOwnFleetN = growInt(obsOwnFleetN, rootOwnFleetLen)
+		for i := 0; i < rootOwnFleetLen; i++ {
+			obsOwnFleetN[i] = rootOwnFleetN[i]
+		}
+	}
+}
+
 func Busy() bool           { return moving }
 func ActiveMode() int      { return moveMode }
 func Pondering() bool      { return ponderActive }
@@ -3785,6 +3796,7 @@ func unloadBot() {
 	rrCands = []Result{}
 	rrCandVal = []float{}
 	rrOppRes = Result{}
+	mctsRootGreedyAct = Result{}
 	rootOwnFleetN = []int{}
 	rootOwnFleetLen = 0
 	rootMyFleetIdx = []int{}
@@ -3906,9 +3918,6 @@ func StartModelMode(me int, t float, modelSlot int, mode int) bool {
 			mctsRunCScale = Mcts50CScale
 		} else {
 			mctsRunSims = MctsSims
-			if LowMemModel(modelSlot) {
-				mctsRunSims = 0
-			}
 			mctsRunK = MctsK
 			mctsRunCScale = MctsCScale
 		}
@@ -3975,9 +3984,7 @@ func startNextChild() bool {
 		}
 	}
 	// Restore root slot/fleet ID mappings before applying to live galcon.Items
-	obsP = snapP
-	obsFown = rootOwnFleetLen
-	obsOwnFleetN = rootOwnFleetN[0:rootOwnFleetLen]
+	restoreRootFleets()
 	Res = rrCands[bestIdx]
 	ResValue = rrCandVal[bestIdx]
 	rrCands = []Result{}
@@ -4007,9 +4014,7 @@ func finishPhase() bool {
 				moving = false
 				return false
 			}
-			obsP = snapP
-			obsFown = rootOwnFleetLen
-			obsOwnFleetN = rootOwnFleetN[0:rootOwnFleetLen]
+			restoreRootFleets()
 			mctsLastNodes = len(mctsNodes)
 			if len(children) == 1 {
 				Res = mctsNodes[children[0]].Act
@@ -4387,31 +4392,14 @@ func CommitPonder() int {
 	if activeModel != ponderModel {
 		UseModel(ponderModel)
 	}
-	// If root top-K expansion didn't finish yet (e.g. opponent moved 1 frame ago):
-	// in Full mode finish just the root (~1-2 ms); in LowMem streaming mode never
-	// block synchronously for ~200 ms — spend at most PonderFrameMs (11 ms) trying to finish.
+	// If root top-K expansion didn't finish yet (e.g. opponent moved or frame paused),
+	// finish just the remaining root stages (~2-5 ms even in vectorized LowMem) so we
+	// never silently drop a turn or publish a stale LastValue().
 	if moving && rrPhase == 4 {
-		if LowMemModel(ponderModel) {
-			t0 := micros()
-			capUs := PonderFrameMs*1000 - 3500
-			if capUs < 1000 {
-				capUs = 1000
-			}
-			for moving && rrPhase == 4 {
-				if Step() {
-					finishPhase()
-					break
-				}
-				if micros()-t0 >= capUs {
-					break
-				}
-			}
-		} else {
-			for moving && rrPhase == 4 {
-				if Step() {
-					finishPhase()
-					break
-				}
+		for moving && rrPhase == 4 {
+			if Step() {
+				finishPhase()
+				break
 			}
 		}
 	}
@@ -4461,9 +4449,7 @@ func CommitPonder() int {
 	me := ponderMe
 	sims := mctsSimsDone
 	nNodes := len(mctsNodes)
-	obsP = snapP
-	obsFown = rootOwnFleetLen
-	obsOwnFleetN = rootOwnFleetN[0:rootOwnFleetLen]
+	restoreRootFleets()
 	Cancel()
 	ponderLastSims = sims
 	mctsLastNodes = nNodes
