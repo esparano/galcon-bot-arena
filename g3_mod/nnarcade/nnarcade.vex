@@ -560,11 +560,13 @@ type Room struct {
 	ProdMin, ProdMax, CostMin, CostMax, HomeShips int
 	// RedHome is red's home garrison (HomeShips is blue's): a handicap.
 	RedHome int
-	// Map shape, as percentages of the training maps (100 = as trained):
-	// SpacingPct scales Gap, the clear space between planet edges (symmetric
-	// maps; classic maps use galcon.Settle's own spacing); SizePct scales
-	// both sides of the field (distances); WidePct stretches it sideways at
-	// the same area (width x sqrt(WidePct/100), height / sqrt(WidePct/100)).
+	// Map shape percentages relative to the base sqrt(n) * (120 x 57.5) wide
+	// field: SpacingPct scales Gap, the clear space between planet edges
+	// (symmetric maps; classic maps use galcon.Settle's own spacing); SizePct
+	// scales both sides of the field (distances); WidePct stretches it sideways
+	// at the same area (width x sqrt(WidePct/100), height / sqrt(WidePct/100)).
+	// Defaults 100, 120, 75 (~558 x 356 at 20p) match GalconZero's 542 x 361
+	// training maps; 100, 100, 100 matches WaffleNN's 2.09:1 wide maps.
 	SpacingPct, SizePct, WidePct int
 	// CostByProd scales each neutral's garrison by its production relative
 	// to the middle of PROD MIN-MAX, so big planets cost more (the cost range
@@ -762,7 +764,7 @@ func Handle(msg galcon.Message) {
 			R.ProdMin, R.ProdMax, R.CostMin, R.CostMax, R.HomeShips = 15, 100, 0, 35, 100
 			R.RedHome = 100
 			R.BlueAPM, R.RedAPM = 240, 240
-			R.SpacingPct, R.SizePct, R.WidePct = 100, 100, 100
+			R.SpacingPct, R.SizePct, R.WidePct = 100, 120, 75
 			R.BotSurrender = true
 			R.Tab = TabPlayers
 			R.ArenaBot = "waffleopt"
@@ -1021,7 +1023,7 @@ const (
 	BotSurrenderTip = "Allows bots to surrender once a match is clearly lost."
 	SymTip       = "On: the mirrored maps the nets trained on. Off: Galcon 2's classic maps."
 	CostProdTip  = "Scales each neutral's cost by its production, so big planets cost more."
-	ShapeTip     = "Percent of the training maps: 100 is as trained."
+	ShapeTip     = "Map shape % (100/120/75 matches GalconZero's 542x361 maps; 100/100/100 is WaffleNN's wide maps)."
 	SeedTip      = "Fixed integer map seed. Leave blank for a fresh random map each match."
 	ArenaBotTip  = "Bot name for ARENA BOT seats (e.g. waffleopt, counter, pressure, expand, mz_raw, mz_mcts:100)."
 )

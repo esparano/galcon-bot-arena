@@ -1231,3 +1231,14 @@ func testWatchPonder0100VsWaffle() {
 	}
 	println("nnarcade Watch Ponder vs WaffleNN OK: commits=", commits, "avgSims=", float(totSims)/float(commits), "maxMs=", maxMs, "mem=", memstat())
 }
+
+func testJoinDefaults() {
+	R = Room{}
+	Handle(galcon.Message{Action: "_join", XID: 1, Value: "tester"})
+	if R.SpacingPct != 100 || R.SizePct != 120 || R.WidePct != 75 {
+		panic("unexpected default map shape: " + str(R.SpacingPct) + "/" + str(R.SizePct) + "/" + str(R.WidePct))
+	}
+	if R.CostMin != 0 || R.CostMax != 35 || R.NPlanets != 20 {
+		panic("unexpected default planets/cost: " + str(R.NPlanets) + " " + str(R.CostMin) + "-" + str(R.CostMax))
+	}
+}
