@@ -119,10 +119,11 @@ func recStart() {
 			ns[j], ns[j-1] = ns[j-1], ns[j]
 		}
 	}
-	maps := "sym"
+	gen := R.MapGen
 	if R.Classic {
-		maps = "classic"
+		gen = MapGenClassic
 	}
+	maps := MapGenKey(gen)
 	blueName := SideLabel(R.Blue)
 	if !R.Watch && len(R.Name) > 0 {
 		blueName = R.Name

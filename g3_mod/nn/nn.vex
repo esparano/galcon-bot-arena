@@ -1694,6 +1694,11 @@ func Stages() int { return LAYERS + 2 }
 // many stages run in one frame.
 func StageCost(k int) int {
 	T := 1 + fP + fF
+	if LowMem {
+		// Streaming 3-per-float unpack adds ~1-4.5 ms/stage at 20p+50f; scale
+		// StageCost so MoveBudget=150 spreads stages across frames cleanly.
+		return 60 + T*T/50 + 0*k
+	}
 	return 1 + T*T/400 + 0*k
 }
 

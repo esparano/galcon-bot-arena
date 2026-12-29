@@ -10,8 +10,6 @@ Included neural net bots (runs natively inside Galcon Playtest):
 - GZ 0.8W RAW     : (20p Elo: 2278 | 673k params) GalconZero 0.8 (self-play, bootstrapped from WaffleNN): follows raw argmax NN policy.
 - GZ 0.8W PONDER  : (20p Elo: ~2430 | 673k params) GalconZero 0.8 with live tree search: thinks ahead between moves using G3's fast simulator.
 - HYDRA 8.7D RAW  : (20p Elo: 2230 | 1.38M params) AClaybrook's Hydra (Gen 8.7d): tactical policy net (supports maps up to 32 planets).
-                    Tip: Hydra Raw was trained on standard 1.5:1 maps with 0-35 neutral ships; it plays
-                    strongest if you lower COST MAX to 35 (or toggle SYMMETRIC MAPS off / WIDE % to 75).
 
 Included classic bots:
 - WAFFLE, SPARKY, SPARKY+
@@ -27,8 +25,8 @@ How to play:
      and HOME starting ships slider, plus MINUTES, SPEED %, SEED, COUNTDOWN, FRENZY, and
      SHOW ENEMY SHIPS.
    - MAP: set PLANETS (4-100; note HYDRA 8.7D RAW supports <=32 planets), neutral PROD/COST
-     ranges, COST BY PRODUCTION, SYMMETRIC MAPS vs Classic, SPACING %, MAP SIZE %, WIDE %,
-     and optional fixed SEED.
+     ranges, COST BY PRODUCTION, MAP GENERATOR (ARENA SYM default, GZ SYM, PHILGEN3 SYM,
+     WAFFLE SYM, or G2 CLASSIC), SPACING %, MAP SIZE %, WIDE % overrides, and optional SEED.
    - Press Esc in-game for RESUME, NEW MAP, NET PLAYS (hand over to a bot), SURRENDER, or MENU.
 
 Keep the whole folder together: nnarcade imports the sibling folders next to it.

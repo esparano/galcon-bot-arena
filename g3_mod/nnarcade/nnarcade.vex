@@ -560,13 +560,11 @@ type Room struct {
 	ProdMin, ProdMax, CostMin, CostMax, HomeShips int
 	// RedHome is red's home garrison (HomeShips is blue's): a handicap.
 	RedHome int
-	// Map shape percentages relative to the base sqrt(n) * (120 x 57.5) wide
-	// field: SpacingPct scales Gap, the clear space between planet edges
-	// (symmetric maps; classic maps use galcon.Settle's own spacing); SizePct
-	// scales both sides of the field (distances); WidePct stretches it sideways
-	// at the same area (width x sqrt(WidePct/100), height / sqrt(WidePct/100)).
-	// Defaults 100, 120, 75 (~558 x 356 at 20p) match GalconZero's 542 x 361
-	// training maps; 100, 100, 100 matches WaffleNN's 2.09:1 wide maps.
+	// Map shape percentages relative to the selected map generator's base
+	// dimensions (100 = generator default): SpacingPct scales Gap, the clear
+	// space between planet edges; SizePct scales both sides of the field
+	// (distances); WidePct stretches it sideways at the same area
+	// (width x sqrt(WidePct/100), height / sqrt(WidePct/100)).
 	SpacingPct, SizePct, WidePct int
 	// CostByProd scales each neutral's garrison by its production relative
 	// to the middle of PROD MIN-MAX, so big planets cost more (the cost range
@@ -606,11 +604,12 @@ type Room struct {
 	WantHydraBot, WantHydraPlayer bool
 	// WantBrBot / WantBrPlayer are external SQLite bridge moves due.
 	WantBrBot, WantBrPlayer bool
-	// Menu options: Classic maps (Galcon 2's generator, not symmetric)
-	// instead of the symmetric ones; NPlanets planets per map (4-32);
-	// LimitMin is the time limit in minutes, 0 = play to elimination. Set
-	// says the defaults are in place.
+	// Menu options: MapGen selects the map generator (MapGen*); Classic stays
+	// synced with MapGen == MapGenClassic for backwards compatibility;
+	// NPlanets planets per map (4-100); LimitMin is the time limit in minutes,
+	// 0 = play to elimination. Set says the defaults are in place.
 	Classic, Set       bool
+	MapGen             int
 	NPlanets, LimitMin int
 	// ShowShips shows the net's planet ship counts to the player (as the net
 	// always sees the player's); watching shows both sides' regardless.
@@ -764,7 +763,9 @@ func Handle(msg galcon.Message) {
 			R.ProdMin, R.ProdMax, R.CostMin, R.CostMax, R.HomeShips = 15, 100, 0, 35, 100
 			R.RedHome = 100
 			R.BlueAPM, R.RedAPM = 240, 240
-			R.SpacingPct, R.SizePct, R.WidePct = 100, 120, 75
+			R.MapGen = MapGenArena
+			R.Classic = false
+			R.SpacingPct, R.SizePct, R.WidePct = 100, 100, 100
 			R.BotSurrender = true
 			R.Tab = TabPlayers
 			R.ArenaBot = "waffleopt"
@@ -1021,9 +1022,9 @@ const (
 	FrenzyTip       = "No neutrals and no homes: every planet starts owned, half each."
 	ShipsTip        = "Shows the ship counts on red's planets. Watching always shows both sides' counts."
 	BotSurrenderTip = "Allows bots to surrender once a match is clearly lost."
-	SymTip       = "On: the mirrored maps the nets trained on. Off: Galcon 2's classic maps."
+	SymTip       = "Selects the map generator (MAP SIZE %, WIDE %, and SPACING % scale whichever generator is chosen)."
 	CostProdTip  = "Scales each neutral's cost by its production, so big planets cost more."
-	ShapeTip     = "Map shape % (100/120/75 matches GalconZero's 542x361 maps; 100/100/100 is WaffleNN's wide maps)."
+	ShapeTip     = "Overrides relative to the selected map generator's default dimensions (100 = generator default)."
 	SeedTip      = "Fixed integer map seed. Leave blank for a fresh random map each match."
 	ArenaBotTip  = "Bot name for ARENA BOT seats (e.g. waffleopt, counter, pressure, expand, mz_raw, mz_mcts:100)."
 )
@@ -1239,8 +1240,92 @@ func sideChoice(name string, side, x, y int, checked bool, accent int) []grid.Ch
 	}
 }
 
+// Map generator choices (R.MapGen). All generators honor MAP SIZE %, WIDE %,
+// SPACING %, PLANETS, PROD/COST, HOME, and FRENZY overrides.
+const (
+	MapGenArena    = 0 // Arena Sym: galcon-bot-arena / Galcon AI (542x361 @ 20p, 1.5:1, inset 0.70-0.90 homes, reject+settle)
+	MapGenGZ       = 1 // GZ Sym: MiniZero GalconZero training maps (542x361 @ 20p, 1.5:1, 0.80 homes, drop+settle)
+	MapGenPhilgen3 = 2 // Philgen3 Sym: official Galcon 3 grid-stratified symmetric maps (530x298 @ 20p, 16:9, corner homes + Settle)
+	MapGenWaffle   = 3 // Waffle Sym: WaffleNN's wide w3z_map generator (537x257 @ 20p, 2.09:1, outer homes)
+	MapGenClassic  = 4 // G2 Classic: asymmetric Galcon 2 classic maps (4:3 + Settle)
+)
+
+func MapGenKey(g int) string {
+	switch g {
+	case MapGenGZ:
+		return "gz"
+	case MapGenPhilgen3:
+		return "philgen3"
+	case MapGenWaffle:
+		return "waffle"
+	case MapGenClassic:
+		return "classic"
+	}
+	return "arena"
+}
+
+func MapGenLabel(g int) string {
+	switch g {
+	case MapGenGZ:
+		return "GZ SYM"
+	case MapGenPhilgen3:
+		return "PHILGEN3 SYM"
+	case MapGenWaffle:
+		return "WAFFLE SYM"
+	case MapGenClassic:
+		return "G2 CLASSIC"
+	}
+	return "ARENA SYM"
+}
+
+func mapGenOf(key string, fallback int) int {
+	switch key {
+	case "arena", "sym":
+		return MapGenArena
+	case "gz", "minizero":
+		return MapGenGZ
+	case "philgen3", "philgen":
+		return MapGenPhilgen3
+	case "waffle", "w3z":
+		return MapGenWaffle
+	case "classic":
+		return MapGenClassic
+	}
+	return fallback
+}
+
+func mapGenTip(g int) string {
+	switch g {
+	case MapGenGZ:
+		return "MiniZero GalconZero training generator: 542x361 (1.5:1 @ 20p), fixed 0.80 homes, drop + symmetric settle."
+	case MapGenPhilgen3:
+		return "Official Galcon 3 Philgen3 symmetric generator: 530x298 (16:9 @ 20p), grid-stratified spacing, corner homes + Settle."
+	case MapGenWaffle:
+		return "WaffleNN's original wide symmetric generator (w3z_map): 537x257 (2.09:1 @ 20p), perimeter homes."
+	case MapGenClassic:
+		return "Galcon 2 asymmetric classic generator: 4:3 field scaled by sqrt(n/25) + galcon.Settle."
+	}
+	return "Galcon Bot Arena / Galcon AI symmetric generator: 542x361 (1.5:1 @ 20p), inset 0.70-0.90 homes, rejection + symmetric settle."
+}
+
+func mapGenChoice(g, x, y int, checked bool) []grid.Choice {
+	grp := "mapgen-" + MapGenKey(g)
+	tip := mapGenTip(g)
+	return []grid.Choice{
+		{
+			Type: grid.RadioButton, Name: "mapgen", Value: MapGenKey(g), Group: grp, X: x, Y: y * ChoiceStep, Rows: ChoiceSpan, Checked: checked,
+			Width: grid.ToggleCellSize, Height: grid.ToggleCellSize, Color: MenuAccent, Active: MenuAccent, Tooltip: tip,
+		},
+		{
+			Type: grid.Label, Body: MapGenLabel(g), Group: grp, X: x + 1, Y: y*ChoiceStep + (ChoiceSpan-ChoiceStep)/2, Rows: ChoiceStep, Align: -1,
+			Size: grid.CaptionSize, Bold: true, Color: grid.InkColor, Tooltip: tip,
+		},
+	}
+}
+
 // mapTab is the map generator: how many planets and what they yield and
-// cost, and the map's layout (including optional fixed map seed).
+// cost, and the map's layout (including generator selector, shape overrides,
+// and optional fixed map seed).
 func mapTab(m *grid.Grid) {
 	planets := []grid.Choice{panelTitle("PLANETS", MenuAccent)}
 	planets = append(planets, sliderRow("PLANETS", "planets", R.NPlanets, 4, MaxPlanets, 2, 1, MenuAccent, "")...)
@@ -1250,8 +1335,22 @@ func mapTab(m *grid.Grid) {
 	planets = append(planets, sliderRow("COST MAX", "costmax", R.CostMax, 0, 100, 5, 5, MenuAccent, "")...)
 	planets = append(planets, toggleRow("COST BY PRODUCTION", "costprod", R.CostByProd, 6, MenuAccent, CostProdTip)...)
 	grid.AddTable(m, "planets", panelTable(planets))
-	layout := []grid.Choice{panelTitle("LAYOUT", MenuAccent)}
-	layout = append(layout, toggleRow("SYMMETRIC MAPS", "sym", !R.Classic, 1, MenuAccent, SymTip)...)
+	activeGen := R.MapGen
+	if R.Classic {
+		activeGen = MapGenClassic
+	}
+	mg := grid.Table{Cols: []string{grid.ControlRow, "*", grid.ControlRow, "*"}}
+	mg.Items = append(mg.Items, mapGenChoice(MapGenArena, 0, 0, activeGen == MapGenArena)...)
+	mg.Items = append(mg.Items, mapGenChoice(MapGenGZ, 0, 1, activeGen == MapGenGZ)...)
+	mg.Items = append(mg.Items, mapGenChoice(MapGenPhilgen3, 0, 2, activeGen == MapGenPhilgen3)...)
+	mg.Items = append(mg.Items, mapGenChoice(MapGenWaffle, 2, 0, activeGen == MapGenWaffle)...)
+	mg.Items = append(mg.Items, mapGenChoice(MapGenClassic, 2, 1, activeGen == MapGenClassic)...)
+	mg.Rows = grid.Sizes(3*ChoiceStep+ChoiceSpan-ChoiceStep, ChoiceUnit)
+	grid.AddTable(m, "mapgen-who", mg)
+	layout := []grid.Choice{
+		panelTitle("LAYOUT", MenuAccent),
+		{Type: grid.TableRef, Name: "mapgen-who", Y: 1, Cols: 2},
+	}
 	layout = append(layout, sliderRow("SPACING %", "spacing", R.SpacingPct, 0, 300, 25, 2, MenuAccent, ShapeTip)...)
 	layout = append(layout, sliderRow("MAP SIZE %", "size", R.SizePct, 50, 200, 10, 3, MenuAccent, ShapeTip)...)
 	layout = append(layout, sliderRow("WIDE %", "wide", R.WidePct, 25, 400, 25, 4, MenuAccent, ShapeTip)...)
@@ -1488,8 +1587,18 @@ func readOptions(form string) {
 	R.SpacingPct = formInt(f, "spacing", R.SpacingPct, 0, 300)
 	R.SizePct = formInt(f, "size", R.SizePct, 50, 200)
 	R.WidePct = formInt(f, "wide", R.WidePct, 25, 400)
-	if f["planets"] != "" {
+	if f["mapgen"] != "" {
+		R.MapGen = mapGenOf(f["mapgen"], R.MapGen)
+		R.Classic = R.MapGen == MapGenClassic
+	} else if f["planets"] != "" {
 		R.Classic = f["sym"] == ""
+		if R.Classic {
+			R.MapGen = MapGenClassic
+		} else if R.MapGen == MapGenClassic {
+			R.MapGen = MapGenArena
+		}
+	}
+	if f["planets"] != "" {
 		R.CostByProd = f["costprod"] != ""
 	}
 	// each pair is the two ends of a range: a MIN above its MAX swaps (the
@@ -1960,7 +2069,11 @@ func startGalcon() {
 		HydraWanted = false
 	}
 	if needsNet {
-		wantNNLowMem := needsMz0100 || needsMz090 || needsMz080w || needsHydra
+		// Only stream nn weights in LowMem mode when paired with the large 6-layer
+		// models (GZ 0.10.1 or Hydra). Small 4L models (GZ 0.9 / GZ 0.8W) fit comfortably
+		// alongside full WaffleNN weights (~4.7 MiB combined vs 16 MiB cap), keeping
+		// WaffleNN's forward pass 6x faster (~1.5 ms vs ~9 ms) with zero frame-0 hitches.
+		wantNNLowMem := needsMz0100 || needsHydra
 		if nn.LowMem != wantNNLowMem {
 			nn.Unload()
 			nn.SetLowMem(wantNNLowMem)
@@ -2088,10 +2201,415 @@ func Deal(xid galcon.XID, name string) {
 	}
 
 	n := clampi(R.NPlanets, 4, MaxPlanets)
+	gen := R.MapGen
 	if R.Classic {
+		gen = MapGenClassic
+	}
+	switch gen {
+	case MapGenClassic:
 		dealClassic(n)
+	case MapGenWaffle:
+		dealWaffleSym(n)
+	case MapGenGZ:
+		dealGZSym(n)
+	case MapGenPhilgen3:
+		dealPhilgen3Sym(n)
+	default:
+		dealArenaSym(n)
+	}
+}
+
+const (
+	ArenaSettlePad = 8.707106781186548 // 8 + sqrt(0.5)
+	GZShipMargin   = 6.0
+	MapTwoPi       = 6.283185307179586
+)
+
+func evenPlanets(n int) int {
+	n = clampi(n, 4, MaxPlanets)
+	if n%2 != 0 {
+		if n+1 <= MaxPlanets {
+			n++
+		} else {
+			n--
+		}
+	}
+	return n
+}
+
+func setAllMapBounds(w, h, sx, sy float) {
+	nn.SetMap(w, h)
+	nn.SetMapScale(sx, sy)
+	mznet.SetMap(w, h, LimitSecs())
+	gen87dsoup3.SetMap(w, h, 40.0, int(LimitSecs()/0.25+0.5), true)
+	recW, recH = w, h
+}
+
+// settleSymCentered pushes overlapping planets apart while preserving exact
+// 180-degree rotational symmetry across pairs (2k, 2k+1) and keeping centers
+// within [-halfX + (r+pad), +halfX - (r+pad)] x [-halfY + (r+pad), +halfY - (r+pad)].
+func settleSymCentered(px, py, pr []float, halfX, halfY, minGap, pad float, maxIters int) {
+	n := len(px)
+	for i := 0; i < n; i += 2 {
+		m := pr[i] + pad
+		limX := max(0.0, halfX-m)
+		limY := max(0.0, halfY-m)
+		px[i] = max(-limX, min(limX, px[i]))
+		py[i] = max(-limY, min(limY, py[i]))
+		px[i+1] = -px[i]
+		py[i+1] = -py[i]
+	}
+	maxStep := max(minGap, 0.25*min(2*halfX, 2*halfY))
+	dispX := make([]float, n)
+	dispY := make([]float, n)
+	for it := 0; it < maxIters; it++ {
+		moved := false
+		for i := 0; i < n; i += 2 {
+			dxTot, dyTot := 0.0, 0.0
+			for j := 0; j < n; j++ {
+				if j == i {
+					continue
+				}
+				dx := px[i] - px[j]
+				dy := py[i] - py[j]
+				dist := sqrt(dx*dx + dy*dy)
+				minDist := pr[i] + pr[j] + minGap
+				if dist < minDist-1e-7 {
+					overlap := minDist - dist
+					ux, uy := 1.0, 0.0
+					if dist < 1e-4 {
+						ang := float(i)*2.399963229728653 + float(j)*0.7319 + float(it)*1.13
+						ux, uy = cos(ang), sin(ang)
+					} else {
+						ux, uy = dx/dist, dy/dist
+					}
+					step := 0.5*overlap + 0.01
+					dxTot += ux * step
+					dyTot += uy * step
+					moved = true
+				}
+			}
+			mag := sqrt(dxTot*dxTot + dyTot*dyTot)
+			if mag > maxStep && mag > 1e-9 {
+				sc := maxStep / mag
+				dxTot *= sc
+				dyTot *= sc
+			}
+			dispX[i] = dxTot
+			dispY[i] = dyTot
+		}
+		if !moved {
+			break
+		}
+		for i := 0; i < n; i += 2 {
+			m := pr[i] + pad
+			limX := max(0.0, halfX-m)
+			limY := max(0.0, halfY-m)
+			px[i] = max(-limX, min(limX, px[i]+dispX[i]))
+			py[i] = max(-limY, min(limY, py[i]+dispY[i]))
+			px[i+1] = -px[i]
+			py[i+1] = -py[i]
+		}
+	}
+}
+
+func emitCenteredSymPlanets(px, py, pProd, pShips []float, hasHomes bool) {
+	n := len(px)
+	if R.Frenzy || !hasHomes {
+		for i := 0; i < n; i += 2 {
+			o1, o2 := Player, Bot
+			if rand() < 0.5 {
+				o1, o2 = Bot, Player
+			}
+			addPlanet(o1, vec2(px[i], py[i]), pProd[i], pShips[i])
+			addPlanet(o2, vec2(px[i+1], py[i+1]), pProd[i+1], pShips[i+1])
+		}
+		frenzyMirror()
 		return
 	}
+	// Neutrals first, then homes last (preserving WaffleNN's training slot order).
+	for i := 2; i < n; i += 2 {
+		addPlanet(Neutral, vec2(px[i], py[i]), pProd[i], pShips[i])
+		addPlanet(Neutral, vec2(px[i+1], py[i+1]), pProd[i+1], pShips[i+1])
+	}
+	bi := 0
+	if rand() < 0.5 {
+		bi = 1
+	}
+	ui := 1 - bi
+	MirrorBot = px[bi] > 0
+	MirrorPlayer = px[ui] > 0
+	if bi == 0 {
+		addPlanet(Bot, vec2(px[bi], py[bi]), 100, float(R.RedHome))
+		addPlanet(Player, vec2(px[ui], py[ui]), 100, float(R.HomeShips))
+	} else {
+		addPlanet(Player, vec2(px[ui], py[ui]), 100, float(R.HomeShips))
+		addPlanet(Bot, vec2(px[bi], py[bi]), 100, float(R.RedHome))
+	}
+}
+
+// dealArenaSym matches galcon-bot-arena / Galcon AI generate_galcon_map:
+// 9,800 u^2/planet at 1.5:1 (542x361 at 20p), r + 8.707 wall margin, homes on
+// a random 0.70-0.90 inner ellipse, 160-attempt symmetric rejection sampling
+// with settle fallback, and a final 30-iteration symmetric settle.
+func dealArenaSym(n int) {
+	n = evenPlanets(n)
+	totalArea := 9800.0 * float(n)
+	baseW := max(300.0, floor(sqrt(totalArea*1.5)+0.5))
+	baseH := max(200.0, floor(sqrt(totalArea/1.5)+0.5))
+	sx, sy := mapScale()
+	w := baseW * sx
+	h := baseH * sy
+	setAllMapBounds(w, h, sx, sy)
+
+	halfX, halfY := w*0.5, h*0.5
+	minGap := gap()
+	pad := ArenaSettlePad
+	var px, py, pr, pProd, pShips []float
+
+	pairs := n / 2
+	if !R.Frenzy {
+		pairs = (n - 2) / 2
+		homeR := netRadius(100)
+		rxMax := max(0.0, halfX-(homeR+pad))
+		ryMax := max(0.0, halfY-(homeR+pad))
+		minHomeDist := homeR + 0.5*minGap
+		hx, hy := rxMax, 0.0
+		if ryMax > rxMax {
+			hx, hy = 0.0, ryMax
+		}
+		for tries := 0; tries < 64; tries++ {
+			ang := rand() * MapTwoPi
+			rx := rxMax * (0.70 + 0.20*rand())
+			ry := ryMax * (0.70 + 0.20*rand())
+			dx := rx * cos(ang)
+			dy := ry * sin(ang)
+			dc := sqrt(dx*dx + dy*dy)
+			if dc > 1e-6 && dc < minHomeDist {
+				sc := minHomeDist / dc
+				cdx, cdy := dx*sc, dy*sc
+				if abs(cdx) <= rxMax+1e-9 && abs(cdy) <= ryMax+1e-9 {
+					dx, dy = cdx, cdy
+					dc = sqrt(dx*dx + dy*dy)
+				}
+			}
+			if dc >= minHomeDist-1e-9 {
+				hx = max(-rxMax, min(rxMax, dx))
+				hy = max(-ryMax, min(ryMax, dy))
+				break
+			}
+		}
+		px = append(px, hx, -hx)
+		py = append(py, hy, -hy)
+		pr = append(pr, homeR, homeR)
+		pProd = append(pProd, 100, 100)
+		pShips = append(pShips, float(R.HomeShips), float(R.RedHome))
+	}
+
+	for k := 0; k < pairs; k++ {
+		prod := NeutralProd()
+		ships := NeutralCost(prod)
+		r := netRadius(prod)
+		limX := max(0.0, halfX-(r+pad))
+		limY := max(0.0, halfY-(r+pad))
+		placed := false
+		bestClear := -1e18
+		bestX, bestY := 0.0, 0.0
+		for tries := 0; tries < 160; tries++ {
+			x := (rand()*2.0 - 1.0) * limX
+			y := (rand()*2.0 - 1.0) * limY
+			minClear := 2.0*sqrt(x*x+y*y) - (2.0*r + minGap)
+			if minClear > bestClear || minClear >= 0.0 {
+				for j := 0; j < len(px); j++ {
+					c1 := sqrt((x-px[j])*(x-px[j])+(y-py[j])*(y-py[j])) - (r + pr[j] + minGap)
+					if c1 < minClear {
+						minClear = c1
+						if minClear < bestClear && minClear < 0.0 {
+							break
+						}
+					}
+					c2 := sqrt((-x-px[j])*(-x-px[j])+(-y-py[j])*(-y-py[j])) - (r + pr[j] + minGap)
+					if c2 < minClear {
+						minClear = c2
+						if minClear < bestClear && minClear < 0.0 {
+							break
+						}
+					}
+				}
+				if minClear >= 0.0 {
+					px = append(px, x, -x)
+					py = append(py, y, -y)
+					pr = append(pr, r, r)
+					pProd = append(pProd, prod, prod)
+					pShips = append(pShips, ships, ships)
+					placed = true
+					break
+				}
+				if minClear > bestClear {
+					bestClear = minClear
+					bestX, bestY = x, y
+				}
+			}
+		}
+		if !placed {
+			px = append(px, bestX, -bestX)
+			py = append(py, bestY, -bestY)
+			pr = append(pr, r, r)
+			pProd = append(pProd, prod, prod)
+			pShips = append(pShips, ships, ships)
+			settleSymCentered(px, py, pr, halfX, halfY, minGap, pad, 30)
+		}
+	}
+	settleSymCentered(px, py, pr, halfX, halfY, minGap, pad, 30)
+	emitCenteredSymPlanets(px, py, pProd, pShips, !R.Frenzy)
+}
+
+// dealGZSym matches MiniZero's GalconEnv::generateAndSettleMap: 9,800 u^2/p
+// at 1.5:1 (542x361 at 20p), homes at fixed 0.80 * half_x / half_y, uniform
+// neutral pairs, and 100-iteration symmetric settling with r + 6.0 wall margin.
+func dealGZSym(n int) {
+	n = evenPlanets(n)
+	totalArea := 9800.0 * float(n)
+	baseW := max(200.0, floor(sqrt(totalArea*1.5)+0.5))
+	baseH := max(200.0, floor(sqrt(totalArea/1.5)+0.5))
+	sx, sy := mapScale()
+	w := baseW * sx
+	h := baseH * sy
+	setAllMapBounds(w, h, sx, sy)
+
+	halfX, halfY := w*0.5, h*0.5
+	var px, py, pr, pProd, pShips []float
+	pairs := n / 2
+	if !R.Frenzy {
+		pairs = (n - 2) / 2
+		ang := rand() * MapTwoPi
+		hx := halfX * 0.8 * cos(ang)
+		hy := halfY * 0.8 * sin(ang)
+		homeR := netRadius(100)
+		px = append(px, hx, -hx)
+		py = append(py, hy, -hy)
+		pr = append(pr, homeR, homeR)
+		pProd = append(pProd, 100, 100)
+		pShips = append(pShips, float(R.HomeShips), float(R.RedHome))
+	}
+	for k := 0; k < pairs; k++ {
+		x := (rand()*2.0 - 1.0) * halfX
+		y := (rand()*2.0 - 1.0) * halfY
+		prod := NeutralProd()
+		ships := NeutralCost(prod)
+		r := netRadius(prod)
+		px = append(px, x, -x)
+		py = append(py, y, -y)
+		pr = append(pr, r, r)
+		pProd = append(pProd, prod, prod)
+		pShips = append(pShips, ships, ships)
+	}
+	settleSymCentered(px, py, pr, halfX, halfY, gap(), GZShipMargin, 100)
+	emitCenteredSymPlanets(px, py, pProd, pShips, !R.Frenzy)
+}
+
+// dealPhilgen3Sym ports Phil Hassey's official Galcon 3 philgen3 symmetric
+// generator: 16:9 field scaled by sqrt(n/23) (530.5x298.4 at 20p), stratified
+// grid cells with marginFactor=0.5, corner symmetric home selection, and
+// galcon.Settle (or symmetric settle when SPACING % != 100).
+func dealPhilgen3Sym(n int) {
+	n = evenPlanets(n)
+	scale := sqrt(float(n) / 23.0)
+	baseH := 320.0 * scale
+	baseW := baseH * (16.0 / 9.0)
+	sx, sy := mapScale()
+	w := baseW * sx
+	h := baseH * sy
+	setAllMapBounds(w, h, sx, sy)
+
+	rows := int(floor(sqrt(float(n)*h/w) + 0.5))
+	if rows < 1 {
+		rows = 1
+	}
+	cols := int(floor((float(n) + float(rows) - 1.0) / float(rows)))
+	if cols < 1 {
+		cols = 1
+	}
+	if cols%2 != 0 {
+		cols++
+	}
+	cw := w / float(cols)
+	ch := h / float(rows)
+	halfCols := cols / 2
+
+	var px, py, pr, pProd, pShips []float
+	for row := 0; row < rows && len(px) < n; row++ {
+		for col := 0; col < halfCols && len(px) < n; col++ {
+			prod := NeutralProd()
+			ships := NeutralCost(prod)
+			r := netRadius(prod)
+			margin := r * 0.5
+			inX := min(margin, cw*0.5)
+			inY := min(margin, ch*0.5)
+			x := -w*0.5 + float(col)*cw + inX + rand()*(cw-2.0*inX)
+			y := -h*0.5 + float(row)*ch + inY + rand()*(ch-2.0*inY)
+			px = append(px, x, -x)
+			py = append(py, y, -y)
+			pr = append(pr, r, r)
+			pProd = append(pProd, prod, prod)
+			pShips = append(pShips, ships, ships)
+		}
+	}
+
+	homePair := -1
+	if !R.Frenzy && len(px) >= 2 {
+		// Corner home target matching philgen3 (corner_homes=true, 2 players)
+		ang := MapTwoPi/8.0 + float(int(rand()*4.0))*MapTwoPi/4.0
+		tx := cos(ang) * h * 4.0
+		ty := sin(ang) * w * 4.0
+		bestSlot := 0
+		bestD2 := 1e30
+		for i := 0; i < len(px); i++ {
+			dx := px[i] - tx
+			dy := py[i] - ty
+			d2 := dx*dx + dy*dy
+			if d2 < bestD2 {
+				bestD2 = d2
+				bestSlot = i
+			}
+		}
+		homePair = (bestSlot / 2) * 2
+		// Swap chosen home pair to indices 0, 1 so emitCenteredSymPlanets emits neutrals first, homes last
+		if homePair > 0 {
+			px[0], px[homePair] = px[homePair], px[0]
+			py[0], py[homePair] = py[homePair], py[0]
+			pr[0], pr[homePair] = pr[homePair], pr[0]
+			pProd[0], pProd[homePair] = pProd[homePair], pProd[0]
+			pShips[0], pShips[homePair] = pShips[homePair], pShips[0]
+			px[1], px[homePair+1] = px[homePair+1], px[1]
+			py[1], py[homePair+1] = py[homePair+1], py[1]
+			pr[1], pr[homePair+1] = pr[homePair+1], pr[1]
+			pProd[1], pProd[homePair+1] = pProd[homePair+1], pProd[1]
+			pShips[1], pShips[homePair+1] = pShips[homePair+1], pShips[1]
+		}
+		homeR := netRadius(100)
+		pr[0], pr[1] = homeR, homeR
+		pProd[0], pProd[1] = 100, 100
+		pShips[0], pShips[1] = float(R.HomeShips), float(R.RedHome)
+	}
+
+	if R.SpacingPct != 100 {
+		settleSymCentered(px, py, pr, w*0.5, h*0.5, gap(), ArenaSettlePad, 30)
+		emitCenteredSymPlanets(px, py, pProd, pShips, !R.Frenzy)
+		return
+	}
+	emitCenteredSymPlanets(px, py, pProd, pShips, !R.Frenzy)
+	galcon.Settle(galcon.Items, vec4{-w / 2, -h / 2, w, h})
+	if R.Frenzy {
+		frenzyMirror()
+	} else {
+		MirrorBot = homeX(Bot) > 0
+		MirrorPlayer = homeX(Player) > 0
+	}
+}
+
+// dealWaffleSym deals WaffleNN's original wide w3z_map symmetric board.
+func dealWaffleSym(n int) {
 	neutrals := n - 2
 	neutrals += neutrals % 2
 	n = neutrals + 2
@@ -2105,11 +2623,7 @@ func Deal(xid galcon.XID, name string) {
 	sx, sy := mapScale()
 	w := sqrt(float(n)) * 120 * sx
 	h := sqrt(float(n)) * 57.5 * sy
-	nn.SetMap(w, h)
-	nn.SetMapScale(sx, sy)
-	mznet.SetMap(w, h, LimitSecs())
-	gen87dsoup3.SetMap(w, h, 40.0, int(LimitSecs()/0.25+0.5), true)
-	recW, recH = w, h
+	setAllMapBounds(w, h, sx, sy)
 	var px []float
 	var py []float
 	var pr []float
@@ -2520,11 +3034,15 @@ func tickGalcon() {
 		// GalconZero 0.9.0 & 0.8.0-waffle Entity Transformer (pure VEX: Pure 0-sim, Shadow 1-Ply, or Anytime Ponder MCTS)
 		mzHeavyFrame := false
 		if MZ0100Ready || MZ090Ready || MZ080WReady {
-			// Unified frame-deadline pondering: share a single PonderFrameMs (11 ms) total VEX budget
-			// across Commit/Start/WaffleNN/AdvancePonder so no frame is wasted AND total VEX time stays <= 11 ms.
-			// Yield completely only if Hydra is mid-pass or previous frame hitched (>25 ms).
-			ponderPause := (HydraReady && (gen87dsoup3.Busy() || (heavyTurnHydra && (R.WantHydraBot || R.WantHydraPlayer)))) || lastFrameDt > 0.025
+			// Unified adaptive frame-deadline pondering: share a single PonderFrameMs (8 ms) total VEX
+			// budget across Commit/Start/WaffleNN/AdvancePonder so live Galcon 3 keeps >=8 ms/frame for
+			// rendering + real multi-ship physics at 60 FPS. Trim to 5 ms if FPS dips below ~52 FPS,
+			// and yield completely if Hydra is mid-pass or previous frame hitched (>23 ms).
+			ponderPause := (HydraReady && (gen87dsoup3.Busy() || (heavyTurnHydra && (R.WantHydraBot || R.WantHydraPlayer)))) || lastFrameDt > 0.023
 			frameBudgetUs := mznet.PonderFrameMs * 1000
+			if lastFrameDt > 0.019 && frameBudgetUs > 5000 {
+				frameBudgetUs = 5000
+			}
 			if mzCanPonder(true) && !R.WantMzBot {
 				if !mznet.Pondering() && !mznet.Busy() && R.BotT > R.T && R.BotT >= R.NetReadyBot {
 					if !ponderPause {
@@ -2536,7 +3054,7 @@ func tickGalcon() {
 						mznet.StartPonder(int(Bot), elapsed, R.BotT-R.Start, mzModelForSide(R.Red))
 					}
 					remUs := frameBudgetUs - (micros() - frameStartUs)
-					if mznet.Busy() && remUs >= 4500 {
+					if mznet.Busy() && remUs >= 2500 {
 						mzHeavyFrame = true
 						mznet.AdvancePonderUs(remUs)
 					}
@@ -2552,7 +3070,7 @@ func tickGalcon() {
 						mznet.StartPonder(int(Player), elapsed, R.Bot2T-R.Start, mzModelForSide(R.Blue))
 					}
 					remUs := frameBudgetUs - (micros() - frameStartUs)
-					if mznet.Busy() && remUs >= 4500 {
+					if mznet.Busy() && remUs >= 2500 {
 						mzHeavyFrame = true
 						mznet.AdvancePonderUs(remUs)
 					}
@@ -2581,7 +3099,22 @@ func tickGalcon() {
 				if mznet.Busy() && mznet.ActiveMode() != mznet.ModePure {
 					mzHeavyFrame = true
 				}
-				if mznet.Advance(mzBudget) {
+				mzDone := false
+				if mznet.Busy() {
+					usedFrameUs := micros() - frameStartUs
+					// De-collide dual-net frame 0 (e.g. GZ RAW vs WaffleNN): after both snapshot
+					// simultaneously on frame 0, cap remaining frame-0 work to 8 ms so we finish on
+					// frame 1 instead of stacking two full forward passes into a 25-35 ms hitch.
+					if mznet.ActiveMode() == mznet.ModePure && NNReady && usedFrameUs >= 4000 {
+						remPureUs := 8000 - usedFrameUs
+						if remPureUs >= 2000 {
+							mzDone = mznet.AdvanceTimedUs(remPureUs)
+						}
+					} else {
+						mzDone = mznet.Advance(mzBudget)
+					}
+				}
+				if mzDone {
 					if mznet.ActiveMode() != mznet.ModePure {
 						heavyTurnHydra = true
 					}

@@ -109,7 +109,7 @@ func log2(x float) float {
 // planet of the other player), the lower fleet first among equals. keep[q] =
 // 1 for those. Positions are sim coordinates (planets pX + OX).
 func fleetsByRelevance(P, nf int, pX, pY, pRad, pMine, pNeut, fX, fY, fShips, fMine []float, keep []float) {
-	sc := make([]float, nf)
+	sc := rbuf(114, nf)
 	for q := 0; q < nf; q++ {
 		best := 1e9
 		for i := 0; i < P; i++ {
@@ -990,9 +990,12 @@ func growCols(P, nf int, G, FG, rel, pShips, pProd, inc0, inc1, eta0, eta1, fShi
 	growG[6] = thr1 / 500
 }
 
+var obsPlBuf []float
+var obsFlBuf []float
+
 func Observe(me int, t float) {
-	var pl []float
-	var fl []float
+	pl := obsPlBuf[:0]
+	fl := obsFlBuf[:0]
 	for _, o := range galcon.Items {
 		if o.Type == galcon.TypePlanet {
 			pl = append(pl, float(o.N))
@@ -1000,6 +1003,8 @@ func Observe(me int, t float) {
 			fl = append(fl, float(o.N))
 		}
 	}
+	obsPlBuf = pl
+	obsFlBuf = fl
 	sortN(pl)
 	sortN(fl)
 	P := len(pl)
@@ -1137,11 +1142,11 @@ func Observe(me int, t float) {
 	// more fleets than slots, the first MAXF of that order, or (FleetRel) the
 	// MAXF most relevant in that order
 	F := 0
-	pick := make([]float, 0, MAXF)
+	pick := rbuf(115, MAXF)
 	byRel := FleetRel && nf > MAXF
 	var keepF []float
 	if byRel {
-		keepF = make([]float, nf)
+		keepF = rbuf(116, nf)
 		fleetsByRelevance(P, nf, pX, pY, pRad, pMine, pNeut, fX, fY, fShips, fMine, keepF)
 	}
 	for pass := 0; pass < 2; pass++ {
@@ -1153,12 +1158,12 @@ func Observe(me int, t float) {
 			if byRel && keepF[k] == 0 {
 				continue
 			}
-			if len(pick) < MAXF {
-				pick = append(pick, float(k))
+			if F < MAXF {
+				pick[F] = float(k)
+				F++
 			}
 		}
 	}
-	F = len(pick)
 
 	// nearest own and nearest enemy planet: each pair's distance once (and the
 	// largest of them all, global 27)
@@ -1280,9 +1285,9 @@ func Observe(me int, t float) {
 		}
 	}
 	if TF >= 38 && F > 0 {
-		rel := make([]float, P) // 0 mine, 1 enemy, 2 neutral
-		px := make([]float, P)
-		py := make([]float, P)
+		rel := rbuf(117, P) // 0 mine, 1 enemy, 2 neutral
+		px := rbuf(118, P)
+		py := rbuf(119, P)
 		for i := 0; i < P; i++ {
 			px[i] = pX[i] + OX
 			py[i] = pY[i] + OY
@@ -1640,7 +1645,7 @@ func Observe(me int, t float) {
 	if TF >= 73 {
 		// the nets with the expansion and growth inputs (data/bots/rl galcon_env_c30.dll on): 21 globals
 		Track(t)
-		rel := make([]float, P) // 0 mine, 1 enemy, 2 neutral
+		rel := rbuf(117, P) // 0 mine, 1 enemy, 2 neutral
 		anyn := false
 		for i := 0; i < P; i++ {
 			if pMine[i] != 0 {

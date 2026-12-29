@@ -1235,10 +1235,195 @@ func testWatchPonder0100VsWaffle() {
 func testJoinDefaults() {
 	R = Room{}
 	Handle(galcon.Message{Action: "_join", XID: 1, Value: "tester"})
-	if R.SpacingPct != 100 || R.SizePct != 120 || R.WidePct != 75 {
+	if R.MapGen != MapGenArena || R.Classic {
+		panic("unexpected default MapGen: " + str(R.MapGen))
+	}
+	if R.SpacingPct != 100 || R.SizePct != 100 || R.WidePct != 100 {
 		panic("unexpected default map shape: " + str(R.SpacingPct) + "/" + str(R.SizePct) + "/" + str(R.WidePct))
 	}
 	if R.CostMin != 0 || R.CostMax != 35 || R.NPlanets != 20 {
 		panic("unexpected default planets/cost: " + str(R.NPlanets) + " " + str(R.CostMin) + "-" + str(R.CostMax))
 	}
+}
+
+func assertBoardSymmetric(label string, tol float) {
+	ns := sortedPlanetNs()
+	if len(ns) < 4 || len(ns)%2 != 0 {
+		panic(label + ": expected even planet count >= 4, got " + str(len(ns)))
+	}
+	used := make([]bool, len(ns))
+	for i := 0; i < len(ns); i++ {
+		if used[i] {
+			continue
+		}
+		a := galcon.Items[galcon.ID(ns[i])]
+		found := -1
+		for j := i + 1; j < len(ns); j++ {
+			if used[j] {
+				continue
+			}
+			b := galcon.Items[galcon.ID(ns[j])]
+			if abs(a.X+b.X) <= tol && abs(a.Y+b.Y) <= tol && abs(a.Production-b.Production) < 1e-3 {
+				found = j
+				break
+			}
+		}
+		if found < 0 {
+			panic(label + ": missing symmetric partner for planet at (" + str(a.X) + "," + str(a.Y) + ")")
+		}
+		used[i], used[found] = true, true
+	}
+}
+
+func testMapGeneratorsAndOverrides() {
+	gens := []int{MapGenArena, MapGenGZ, MapGenPhilgen3, MapGenWaffle, MapGenClassic}
+	for _, g := range gens {
+		initTestRoom()
+		R.MapGen = g
+		R.Classic = g == MapGenClassic
+		R.CostMax = 35
+		R.NextSeed, R.HasNextSeed = 15909551, true
+		startGalcon()
+		nPl := Planets(Neutral) + Planets(Player) + Planets(Bot)
+		if nPl != 20 || Planets(Player) != 1 || Planets(Bot) != 1 {
+			panic("MapGen " + MapGenKey(g) + ": expected 20p (1+1+18), got " + str(nPl))
+		}
+		baseW, baseH := recW, recH
+		snap1 := snapshotPlanets()
+
+		// Seed determinism
+		R.NextSeed, R.HasNextSeed = 15909551, true
+		startGalcon()
+		assertSnapshotsEqual(snap1, snapshotPlanets(), "determinism "+MapGenKey(g))
+
+		// Symmetry check on symmetric generators (Philgen3 uses galcon.Settle integer rounding -> tol 2.0)
+		if g != MapGenClassic {
+			tol := 0.05
+			if g == MapGenPhilgen3 {
+				tol = 2.0
+			}
+			assertBoardSymmetric("sym "+MapGenKey(g), tol)
+		}
+
+		// Verify MAP SIZE % and WIDE % overrides scale recW and recH cleanly
+		R.SizePct = 120
+		R.WidePct = 75
+		R.SpacingPct = 125
+		R.NextSeed, R.HasNextSeed = 15909551, true
+		startGalcon()
+		expW := baseW * 1.2 * sqrt(0.75)
+		expH := baseH * 1.2 / sqrt(0.75)
+		if abs(recW-expW) > 0.5 || abs(recH-expH) > 0.5 {
+			panic("MapGen " + MapGenKey(g) + ": size/wide override mismatch got " + str(recW) + "x" + str(recH) + " want " + str(expW) + "x" + str(expH))
+		}
+		if g != MapGenClassic {
+			assertBoardSymmetric("sym-override "+MapGenKey(g), 0.05)
+		}
+
+		// Verify Frenzy mode on every generator
+		R.SizePct, R.WidePct, R.SpacingPct = 100, 100, 100
+		R.Frenzy = true
+		R.NextSeed, R.HasNextSeed = 15909551, true
+		startGalcon()
+		if Planets(Neutral) != 0 || Planets(Player) != 10 || Planets(Bot) != 10 {
+			panic("MapGen " + MapGenKey(g) + " frenzy: expected 10/10/0, got " + str(Planets(Player)) + "/" + str(Planets(Bot)) + "/" + str(Planets(Neutral)))
+		}
+	}
+
+	// Verify MAP tab renders all 5 generator radios + size/wide/spacing sliders, and form parsing works
+	initTestRoom()
+	R.Tab = TabMap
+	R.MapGen = MapGenArena
+	g := MenuGrid(0)
+	choices := collectChoices(g)
+	foundGens := 0
+	foundSize, foundWide, foundSpacing := false, false, false
+	for _, c := range choices {
+		if c.Type == grid.RadioButton && c.Name == "mapgen" {
+			foundGens++
+		}
+		if c.Type == grid.Slider && c.Name == "size" {
+			foundSize = true
+		}
+		if c.Type == grid.Slider && c.Name == "wide" {
+			foundWide = true
+		}
+		if c.Type == grid.Slider && c.Name == "spacing" {
+			foundSpacing = true
+		}
+	}
+	if foundGens != 5 || !foundSize || !foundWide || !foundSpacing {
+		panic("MAP tab missing generator radios or shape sliders: gens=" + str(foundGens))
+	}
+	readOptions("planets=20&prodmin=15&prodmax=100&costmin=0&costmax=35&mapgen=philgen3&spacing=125&size=110&wide=75&seed=42")
+	if R.MapGen != MapGenPhilgen3 || R.Classic || R.SpacingPct != 125 || R.SizePct != 110 || R.WidePct != 75 {
+		panic("readOptions failed for mapgen=philgen3 + overrides")
+	}
+	readOptions("planets=20&prodmin=15&prodmax=100&costmin=0&costmax=35&mapgen=classic&spacing=100&size=100&wide=100")
+	if R.MapGen != MapGenClassic || !R.Classic {
+		panic("readOptions failed for mapgen=classic")
+	}
+	println("nnarcade map generators & overrides tests OK")
+}
+
+// testWatch080WVsWaffleSmooth verifies 4L GZ 0.8W Ponder vs WaffleNN keeps WaffleNN out
+// of LowMem (6x faster forward pass), avoids frame-0 spikes, and runs real ponder sims.
+func testWatch080WVsWaffleSmooth() {
+	initTestRoom()
+	R.Blue = SideMzWafflePonder
+	R.Red = SideNet
+	R.MapGen = MapGenArena
+	R.CostMax = 35
+	R.LimitMin = 3
+	R.Countdown = 1
+	R.NextSeed, R.HasNextSeed = 15909551, true
+	mznet.UseApproxSim = true
+	startGalcon()
+	if nn.LowMem {
+		panic("expected nn.LowMem=false when WaffleNN faces small 4L GZ 0.8W")
+	}
+	for NNWanted && !NNReady {
+		NNReady = nn.Init(500000)
+	}
+	for MZ080WWanted && !MZ080WReady {
+		MZ080WReady = mznet.InitModel(mznet.Model080W, 500000)
+	}
+	tmp := make(map[galcon.ID]galcon.Item, 64)
+	dt := 1.0 / 60.0
+	for R.T < R.Start {
+		R.T += dt
+		frameStartUs = micros()
+		frameStartSet = true
+		tickGalcon()
+	}
+	commits, totSims, maxMs := 0, 0, 0
+	for f := 0; f < 360 && R.Ending == 0; f++ {
+		R.T += dt
+		clear(tmp)
+		approxsim(tmp, galcon.Items, dt, galcon.ApproxOpts{})
+		clear(galcon.Items)
+		for k, v := range tmp {
+			galcon.Items[k] = v
+		}
+		frameStartUs = micros()
+		frameStartSet = true
+		prevT := R.Bot2T
+		tickGalcon()
+		ms := (micros() - frameStartUs) / 1000
+		frameStartSet = false
+		if ms > maxMs {
+			maxMs = ms
+		}
+		if R.Bot2T > prevT {
+			commits++
+			totSims += mznet.PonderLastSims()
+		}
+	}
+	if commits < 10 || totSims < commits*4 {
+		panic("expected >=10 commits and >=4 avgSims for GZ 0.8W Ponder vs WaffleNN, got commits=" + str(commits) + " totSims=" + str(totSims))
+	}
+	if maxMs > 25 {
+		panic("Watch 0.8W Ponder frame time spike too high: " + str(maxMs) + "ms")
+	}
+	println("nnarcade Watch 0.8W Ponder vs WaffleNN smooth OK: commits=", commits, "avgSims=", float(totSims)/float(commits), "maxMs=", maxMs)
 }

@@ -75,9 +75,9 @@ var Mcts50K = 8
 var Mcts50CScale = 1.0
 
 // Real-clock frame-budgeted anytime pondering defaults (used by StartPonder / AdvancePonder / CommitPonder):
-var PonderFrameMs = 11 // total VEX main() wall-clock ms cap per 60 Hz frame (~16.7 ms) via micros()
+var PonderFrameMs = 8  // total VEX main() wall-clock ms cap per 60 Hz frame (~16.7 ms) via micros(), leaving >=8 ms for G3 render+physics
 var PonderK = 4        // root candidates (lean on VEX 16 MB heap, optimal for 10-32 sims)
-var PonderMaxSims = 32 // max sims per 0.25s window (~20-32 on 20p, ~14-24 on 28p @ 11 ms/frame)
+var PonderMaxSims = 32 // max sims per 0.25s window (~12-28 on 20p @ 8 ms/frame)
 var PonderCScale = 0.5 // sigma scale for anytime Gumbel final selection (calibrated <=50ms sweep)
 
 // Native Galcon 3 approxsim (v0.0.58+) toggle: when true, 1-Ply, MCTS, and Ponder
@@ -4200,11 +4200,16 @@ func AdvanceTimedUs(maxUs int) bool {
 		UseModel(moveModel)
 	}
 	t0 := micros()
-	earlyUs := maxUs - 1600
+	earlyPad := 1600
+	if obsFown+obsFene >= 32 {
+		// Dense fleet maps (~50-84 fleets) take longer per stage; yield earlier so frames stay <= maxUs.
+		earlyPad = 2500
+	}
+	earlyUs := maxUs - earlyPad
 	if earlyUs < 1000 {
 		earlyUs = 1000
 	}
-	lowMemEarlyUs := maxUs - 1600
+	lowMemEarlyUs := maxUs - earlyPad
 	if lowMemEarlyUs < 1000 {
 		lowMemEarlyUs = 1000
 	}
