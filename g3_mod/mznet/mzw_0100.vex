@@ -3,6 +3,7 @@ package mznet
 // Auto-generated secondary weight pack by export_minizero_vex.py from GalconZero v0.10.1 (distilled_mcts200_lr3e5.pt). Do not edit.
 const HAS_0100 = true
 const MODEL_LABEL_0100 = "GalconZero v0.10.1"
+const FEAT_VER_0100 = 6
 const D_0100 = 96
 const HEADS_0100 = 4
 const LAYERS_0100 = 6

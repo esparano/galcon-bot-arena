@@ -74,6 +74,7 @@ class GalconZeroBot:
         sample_k: Optional[int] = None,
         gumbel_m: Optional[int] = None,
         c_scale: Optional[float] = None,
+        feature_version: Optional[int] = None,
         device: str = "cpu",
     ) -> None:
         ver = str(version).strip().lstrip("v")
@@ -103,6 +104,7 @@ class GalconZeroBot:
             sample_k=self.sample_k,
             gumbel_m=self.gumbel_m,
             c_scale=self.c_scale,
+            feature_version=feature_version,
             device=self.device,
         )
 

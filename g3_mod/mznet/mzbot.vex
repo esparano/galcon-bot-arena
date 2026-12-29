@@ -379,7 +379,7 @@ func snapshotBoardFromMap(me int, items map[galcon.ID]galcon.Item) {
 		if rad < 0 {
 			rad = 0.0
 		}
-		if FEAT_VER <= 1 && rad <= 0 {
+		if aFEAT_VER <= 1 && rad <= 0 {
 			rad = SHIP_RADIUS
 		}
 		snapFID[cnt] = fl[k]
@@ -451,7 +451,7 @@ func encodeBoard(
 		bHi = BKT_HI_10
 	}
 	var incFr, incEn []float
-	if FEAT_VER <= 1 && BUCKETS > 0 {
+	if aFEAT_VER <= 1 && BUCKETS > 0 {
 		obsIncFr = grow(obsIncFr, P*BUCKETS)
 		obsIncEn = grow(obsIncEn, P*BUCKETS)
 		incFr = obsIncFr[0 : P*BUCKETS]
@@ -514,7 +514,7 @@ func encodeBoard(
 			encEnTgt[nEnE] = ti
 			nEnE++
 		}
-		if FEAT_VER <= 1 && BUCKETS > 0 {
+		if aFEAT_VER <= 1 && BUCKETS > 0 {
 			for b := 0; b < BUCKETS; b++ {
 				if eta >= bLo[b] && eta < bHi[b] {
 					if isFr {
@@ -565,7 +565,7 @@ func encodeBoard(
 		obsPFeat[o+3] = shipsLog
 		obsPFeat[o+4] = obsPShips[i] * invAllShips
 		obsPFeat[o+5] = obsPr[i]
-		if FEAT_VER >= 2 {
+		if aFEAT_VER >= 2 {
 			obsPFeat[o+6] = totalPlayerShipsLog
 		} else {
 			obsPFeat[o+6] = stepFrac
@@ -576,7 +576,7 @@ func encodeBoard(
 		obsPFeat[o+10] = myProdShare
 		obsPFeat[o+11] = numPlanetsLog
 		obsPFeat[o+12] = log(1.0+wallClear) / 3.0
-		if FEAT_VER <= 1 {
+		if aFEAT_VER <= 1 {
 			for b := 0; b < BUCKETS; b++ {
 				obsPFeat[o+13+b] = log(1.0+incFr[i*BUCKETS+b]/25.0) / 3.0
 				obsPFeat[o+13+BUCKETS+b] = log(1.0+incEn[i*BUCKETS+b]/25.0) / 3.0
@@ -596,7 +596,7 @@ func encodeBoard(
 		}
 	}
 
-	if FEAT_VER >= 2 {
+	if aFEAT_VER >= 2 {
 		encodeV2Plus(P, frX, frY, frShips, frR, frTgt, enX, enY, enShips, enR, enTgt)
 	}
 
@@ -624,7 +624,7 @@ func encodeBoard(
 
 	flCh5 := 0.0
 	flCh9 := stepFrac
-	if FEAT_VER >= 2 {
+	if aFEAT_VER >= 2 {
 		flCh5 = totalPlayerProdLog
 		flCh9 = totalPlayerShipsLog
 	}
@@ -867,7 +867,7 @@ func ensureCalibGeom(P int) {
 			cc := sqrt(dx*dx + dy*dy)
 			cgRawDV2[ij] = max(0.0, cc-cgR[i]-cgR[j])
 			cgRawDCalib[ij] = max(0.0, cc-cgR[i]-cgR[j]-2.0*SHIP_RADIUS)
-			if FEAT_VER >= 3 && FEAT_VER <= 5 && cc > 1e-3 {
+			if aFEAT_VER >= 3 && aFEAT_VER <= 5 && cc > 1e-3 {
 				invCC := 1.0 / cc
 				minProj := cgR[i] * 0.5
 				maxProj := cc - cgR[j]*0.5
@@ -918,8 +918,8 @@ func depositFA(arr []float, base int, exactTick, amount float) {
 	}
 }
 
-// Reusable v2..v5 scratch buffers
-var v2IncFr, v2IncEn, v2NearFFr, v2NearFEn, v2NearPFr, v2NearPEn, v2En2s []float
+// Reusable v2..v7 scratch buffers
+var v2IncFr, v2IncEn, v2NearFFr, v2NearFEn, v2NearPFr, v2NearPEn, v2En2s, v2Fr2s []float
 var faDistMy, faDistEn []float
 var faNhMy, faNhEn []int
 var faArrP, faArrTMy, faArrTEn []float
@@ -940,6 +940,7 @@ func encodeV2Plus(
 	v2NearPFr = grow(v2NearPFr, P*6)
 	v2NearPEn = grow(v2NearPEn, P*6)
 	v2En2s = grow(v2En2s, P)
+	v2Fr2s = grow(v2Fr2s, P)
 	clear(v2IncFr[0 : P*7])
 	clear(v2IncEn[0 : P*7])
 	clear(v2NearFFr[0 : P*7])
@@ -947,6 +948,7 @@ func encodeV2Plus(
 	clear(v2NearPFr[0 : P*6])
 	clear(v2NearPEn[0 : P*6])
 	clear(v2En2s[0:P])
+	clear(v2Fr2s[0:P])
 
 	// Nearby planet ships (6 buckets)
 	for i := 0; i < P; i++ {
@@ -1013,8 +1015,12 @@ func encodeV2Plus(
 				}
 				rawMid := max(0.0, d-snapPRawR[j]-SHIP_RADIUS) / SPEED
 				effMid := rawMid + turnDt*min(1.0, rawMid/0.5)
-				if !isFr && effMid < 2.0 && (FEAT_VER != 6 || ft != j) {
-					v2En2s[j] += sh
+				if effMid < 2.0 && ((aFEAT_VER != 6 && aFEAT_VER != 7) || ft != j) {
+					if isFr {
+						v2Fr2s[j] += sh
+					} else {
+						v2En2s[j] += sh
+					}
 				}
 				if multi {
 					for s := 0; s < 4; s++ {
@@ -1068,7 +1074,7 @@ func encodeV2Plus(
 	}
 
 	// DiscreteFlow FullAttack (v3/v4/v5)
-	if FEAT_VER >= 3 && FEAT_VER <= 5 {
+	if aFEAT_VER >= 3 && aFEAT_VER <= 5 {
 		invTickDist := 1.0 / (SPEED * SIM_TICK_DT)
 		prodPerTick := SIM_TICK_DT / PROD_DIVISOR
 		relayDist := FA_RELAY_COST_SEC * SPEED
@@ -1427,10 +1433,10 @@ func encodeV2Plus(
 			ot := t * PF
 			obsPFeat[ot+60] = 0.25 * asinhVal(finalMinNet/25.0) / 3.0
 			obsPFeat[ot+61] = 0.25 * asinhVal(endNet/25.0) / 3.0
-			if FEAT_VER == 4 {
+			if aFEAT_VER == 4 {
 				obsPFeat[ot+72] = 0.25 * asinhVal(fa05s[5]/25.0) / 3.0
 				obsPFeat[ot+73] = 0.25 * asinhVal(fa05s[11]/25.0) / 3.0
-			} else if FEAT_VER == 5 {
+			} else if aFEAT_VER == 5 {
 				for b := 0; b < 12; b++ {
 					lo := FA_BKT_LO[b]
 					hi := FA_BKT_HI[b]
@@ -1444,15 +1450,15 @@ func encodeV2Plus(
 		}
 	}
 
-	// Exact do-nothing PlanetTimeline + safe sendable surplus (v4/v5/v6)
-	if FEAT_VER >= 4 && FEAT_VER <= 6 {
+	// Exact do-nothing PlanetTimeline + safe sendable surplus (v4/v5/v6/v7)
+	if aFEAT_VER >= 4 && aFEAT_VER <= 7 {
 		prodPsScale := 1.0 / PROD_DIVISOR
 		tlOff := 62
 		tlScale := 0.25
 		surplusOff := 74
-		if FEAT_VER == 5 {
+		if aFEAT_VER == 5 {
 			surplusOff = 72
-		} else if FEAT_VER == 6 {
+		} else if aFEAT_VER == 6 || aFEAT_VER == 7 {
 			tlOff = 60
 			tlScale = 1.0
 			surplusOff = 70
@@ -1516,12 +1522,13 @@ func encodeV2Plus(
 				arrOwn[j+1] = vo
 			}
 
-			curOwner := 0
+			initOwner := 0
 			if obsPOwn[t] == 1 {
-				curOwner = 1
+				initOwner = 1
 			} else if obsPOwn[t] == 2 {
-				curOwner = -1
+				initOwner = -1
 			}
+			curOwner := initOwner
 			curShips := obsPShips[t]
 			prodPs := snapPProd[t] * prodPsScale
 			curT := 0.0
@@ -1530,7 +1537,14 @@ func encodeV2Plus(
 			if everMy {
 				minNet = curShips
 			}
+			everEn := curOwner == -1
+			minNetEn := 1e30
+			if everEn {
+				minNetEn = curShips
+			}
+			firstCapOwner := initOwner
 			firstEn := 1e9
+			firstFr := 1e9
 			traj := encTraj[0:6]
 			clear(traj)
 			nextK := 0
@@ -1541,6 +1555,9 @@ func encodeV2Plus(
 				aOwn := arrOwn[ai]
 				if aOwn == -1 && aEta < firstEn {
 					firstEn = aEta
+				}
+				if aOwn == 1 && aEta < firstFr {
+					firstFr = aEta
 				}
 				for nextK < 6 && TRAJ_T[nextK] <= aEta {
 					dt := TRAJ_T[nextK] - curT
@@ -1591,6 +1608,20 @@ func encodeV2Plus(
 						minNet = neg
 					}
 				}
+				if curOwner == -1 {
+					everEn = true
+					if curShips < minNetEn {
+						minNetEn = curShips
+					}
+				} else if everEn {
+					neg := -curShips
+					if neg < minNetEn {
+						minNetEn = neg
+					}
+				}
+				if firstCapOwner == 0 && curOwner != 0 {
+					firstCapOwner = curOwner
+				}
 			}
 
 			endTSim := curT
@@ -1605,6 +1636,25 @@ func encodeV2Plus(
 			tlMin := endNet
 			if everMy {
 				tlMin = minNet
+			}
+			firstHostile := firstEn
+			if aFEAT_VER == 7 {
+				if initOwner == 1 {
+					tlMin = minNet
+					firstHostile = firstEn
+				} else if initOwner == -1 {
+					tlMin = -minNetEn
+					firstHostile = firstFr
+				} else {
+					if firstCapOwner == 1 {
+						tlMin = minNet
+					} else if firstCapOwner == -1 {
+						tlMin = -minNetEn
+					} else {
+						tlMin = 0.0
+					}
+					firstHostile = min(firstEn, firstFr)
+				}
 			}
 			if nextK < 6 {
 				targetT := max(endTSim, TRAJ_T[5])
@@ -1639,8 +1689,8 @@ func encodeV2Plus(
 			obsPFeat[ot+tlOff+0] = tlScale * asinhVal(tlMin/25.0) / 3.0
 			obsPFeat[ot+tlOff+1] = tlScale * asinhVal(endNet/25.0) / 3.0
 			obsPFeat[ot+tlOff+2] = tlScale * log(1.0+neuRem/25.0) / 3.0
-			if firstEn < 1e8 {
-				obsPFeat[ot+tlOff+3] = tlScale * exp(-firstEn/4.0)
+			if firstHostile < 1e8 {
+				obsPFeat[ot+tlOff+3] = tlScale * exp(-firstHostile/4.0)
 			} else {
 				obsPFeat[ot+tlOff+3] = 0.0
 			}
@@ -1649,8 +1699,11 @@ func encodeV2Plus(
 			}
 			surplus := 0.0
 			if obsPOwn[t] == 1 {
-				baseSafe := min(obsPShips[t], max(0.0, tlMin))
+				baseSafe := min(obsPShips[t], max(0.0, minNet))
 				surplus = tlScale * asinhVal((baseSafe-v2En2s[t])/25.0) / 3.0
+			} else if aFEAT_VER == 7 && obsPOwn[t] == 2 {
+				baseSafe := min(obsPShips[t], max(0.0, minNetEn))
+				surplus = tlScale * asinhVal((baseSafe-v2Fr2s[t])/25.0) / 3.0
 			}
 			obsPFeat[ot+surplusOff] = surplus
 		}

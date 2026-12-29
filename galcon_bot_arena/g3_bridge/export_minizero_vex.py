@@ -369,11 +369,18 @@ def export_model_to_vex(
     model_label: str = "exp_6p_entity_tf_64d_redir_pct5",
     slot_suffix: str = "",
     out_filename: Optional[str] = None,
+    feature_version: Optional[int] = None,
 ) -> Path:
     m = torch.jit.load(str(model_path), map_location="cpu")
     m.eval()
     sd = m.state_dict()
     meta, linears, lns, slopes = _extract_layers(sd)
+    if feature_version is not None and int(feature_version) > 0:
+        meta["FEAT_VER"] = int(feature_version)
+    elif hasattr(m, "get_feature_version"):
+        fv = int(m.get_feature_version())
+        if fv > 0:
+            meta["FEAT_VER"] = fv
 
     wlt: List[int] = []  # [in, out, wOff, bOff]
     wso: List[int] = []  # scale offset per layer
@@ -429,6 +436,7 @@ def export_model_to_vex(
             f"// Auto-generated secondary weight pack by export_minizero_vex.py from {model_label} ({model_path.name}). Do not edit.",
             f"const HAS{sfx} = true",
             f'const MODEL_LABEL{sfx} = "{model_label}"',
+            f"const FEAT_VER{sfx} = {meta['FEAT_VER']}",
             f"const D{sfx} = {meta['D']}",
             f"const HEADS{sfx} = {meta['HEADS']}",
             f"const LAYERS{sfx} = {meta['LAYERS']}",
@@ -936,6 +944,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--parity", action="store_true", help="Also generate mznet_test.vex with PyTorch golden fixtures")
     parser.add_argument("--slot-suffix", default="", help="Optional secondary model suffix (e.g. '_080W') for multi-model mznet")
     parser.add_argument("--out-file", default=None, help="Optional explicit output filename inside --out")
+    parser.add_argument("--feature-version", type=int, default=None, help="Override FEAT_VER (auto-detected from .pt get_feature_version() when present)")
     args = parser.parse_args(argv)
 
     model_path = args.model
@@ -958,6 +967,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         model_label=model_label,
         slot_suffix=args.slot_suffix,
         out_filename=args.out_file,
+        feature_version=args.feature_version,
     )
     size_kb = out_path.stat().st_size / 1024.0
     print(f"Exported {model_path} ({model_label}) -> {out_path} ({size_kb:.1f} KiB)")

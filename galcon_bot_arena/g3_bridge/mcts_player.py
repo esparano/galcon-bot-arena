@@ -86,15 +86,21 @@ def encode_entity_features(
     max_fleets_per_side: int = 50,
     num_input_channels: int = 32,
     horizon_s: Optional[float] = None,
+    feature_version: Optional[int] = None,
 ) -> Tuple[torch.Tensor, List[int], List[int]]:
     """Build exact MiniZero ``(1, C, P_max + 2*F_side, 1)`` entity tensor from a ``GalconSim``.
 
     Returns ``(state_tensor, planet_ids_in_slot_order, own_fleet_ids_in_slot_order)``.
     """
     ent_ch = num_input_channels - 2
-    feat_ver = {63: 2, 65: 3, 78: 4, 88: 5, 74: 6}.get(ent_ch, 1)
+    if feature_version is not None and int(feature_version) > 0:
+        feat_ver = int(feature_version)
+    else:
+        feat_ver = {63: 2, 65: 3, 78: 4, 88: 5, 74: 6}.get(ent_ch, 1)
     is_v2_plus = feat_ver >= 2
     is_v6 = feat_ver == 6
+    is_v7 = feat_ver == 7
+    is_v6_or_7 = is_v6 or is_v7
     n_buckets = 0 if is_v2_plus else (ent_ch - 16) // 2
     b_lo = BKT_LO_10 if n_buckets == 10 else BKT_LO_7
     b_hi = BKT_HI_10 if n_buckets == 10 else BKT_HI_7
@@ -233,6 +239,7 @@ def encode_entity_features(
         near_p_fr = np.zeros((np_cnt, 6), dtype=np.float64)
         near_p_en = np.zeros((np_cnt, 6), dtype=np.float64)
         en_2s_threat = np.zeros(np_cnt, dtype=np.float64)
+        fr_2s_threat = np.zeros(np_cnt, dtype=np.float64)
 
         p_idx_arr = np.arange(np_cnt, dtype=np.int32)
         if np_cnt > 1:
@@ -287,10 +294,12 @@ def encode_entity_features(
             raw_eta_mid = np.maximum(0.0, d - pr[None, :] - SHIP_RADIUS) * inv_speed
             eff_mid_eta = raw_eta_mid + turn_dt * np.minimum(1.0, raw_eta_mid * 2.0)
 
-            if not is_fr:
-                th_mask = eff_mid_eta < 2.0
-                if is_v6:
-                    th_mask &= not_tgt
+            th_mask = eff_mid_eta < 2.0
+            if is_v6_or_7:
+                th_mask &= not_tgt
+            if is_fr:
+                fr_2s_threat += f_sh @ th_mask
+            else:
                 en_2s_threat += f_sh @ th_mask
 
             near_arr = near_f_fr if is_fr else near_f_en
@@ -342,7 +351,7 @@ def encode_entity_features(
         feat[51:57, :np_cnt] = np.where(near_p_fr > 0.0, np.log1p(near_p_fr * 0.04) / 3.0, 0.0).T
         feat[57:63, :np_cnt] = np.where(near_p_en > 0.0, np.log1p(near_p_en * 0.04) / 3.0, 0.0).T
 
-        if is_v6:
+        if is_v6_or_7:
             tl_by_planet: List[List[Tuple[float, float, int]]] = [[] for _ in range(np_cnt)]
             for fls, own_s in ((fr_list, 1), (en_list, -1)):
                 for _fid, sh, cx, cy, rad, ti, eta_mid in fls:
@@ -360,13 +369,18 @@ def encode_entity_features(
                 arr = tl_by_planet[t]
                 arr.sort(key=lambda x: x[0])
                 t_own_raw = int(pown[t])
-                cur_owner = 1 if t_own_raw == cur_player else (-1 if t_own_raw == opp_player else 0)
+                init_owner = 1 if t_own_raw == cur_player else (-1 if t_own_raw == opp_player else 0)
+                cur_owner = init_owner
                 cur_ships = float(pships[t])
                 prod_ps = float(pprod[t]) / 50.0
                 cur_t = 0.0
                 ever_my = cur_owner == 1
                 min_net = cur_ships if ever_my else float("inf")
+                ever_en = cur_owner == -1
+                min_net_en = cur_ships if ever_en else float("inf")
+                first_cap_owner = init_owner
                 first_en = 1e9
+                first_fr = 1e9
                 traj = [0.0] * 6
                 next_k = 0
 
@@ -390,6 +404,8 @@ def encode_entity_features(
                 for a_eta, a_sh, a_own in arr:
                     if a_own == -1 and a_eta < first_en:
                         first_en = a_eta
+                    if a_own == 1 and a_eta < first_fr:
+                        first_fr = a_eta
                     _adv_to(a_eta)
                     if cur_owner == 0:
                         if a_sh >= cur_ships:
@@ -413,11 +429,32 @@ def encode_entity_features(
                         neg = -cur_ships
                         if neg < min_net:
                             min_net = neg
+                    if cur_owner == -1:
+                        ever_en = True
+                        if cur_ships < min_net_en:
+                            min_net_en = cur_ships
+                    elif ever_en:
+                        neg = -cur_ships
+                        if neg < min_net_en:
+                            min_net_en = neg
+                    if first_cap_owner == 0 and cur_owner != 0:
+                        first_cap_owner = cur_owner
 
                 end_t_sim = cur_t
                 neu_rem = cur_ships if cur_owner == 0 else 0.0
                 end_net = cur_ships if cur_owner == 1 else -cur_ships
                 tl_min = min_net if ever_my else end_net
+                first_hostile = first_en
+                if is_v7:
+                    if init_owner == 1:
+                        tl_min = min_net
+                        first_hostile = first_en
+                    elif init_owner == -1:
+                        tl_min = -min_net_en
+                        first_hostile = first_fr
+                    else:
+                        tl_min = min_net if first_cap_owner == 1 else (-min_net_en if first_cap_owner == -1 else 0.0)
+                        first_hostile = min(first_en, first_fr)
                 if next_k < 6:
                     _adv_to(max(end_t_sim, _TL_TRAJ_T[5]))
                     while next_k < 6:
@@ -427,12 +464,15 @@ def encode_entity_features(
                 feat[63, t] = math.asinh(tl_min / 25.0) / 3.0
                 feat[64, t] = math.asinh(end_net / 25.0) / 3.0
                 feat[65, t] = math.log1p(neu_rem / 25.0) / 3.0
-                feat[66, t] = math.exp(-first_en / 4.0) if first_en < 1e8 else 0.0
+                feat[66, t] = math.exp(-first_hostile / 4.0) if first_hostile < 1e8 else 0.0
                 for k_i in range(6):
                     feat[67 + k_i, t] = math.asinh(traj[k_i] / 25.0) / 3.0
                 if t_own_raw == cur_player:
-                    base_safe = min(float(pships[t]), max(0.0, tl_min))
+                    base_safe = min(float(pships[t]), max(0.0, min_net))
                     feat[73, t] = math.asinh((base_safe - float(en_2s_threat[t])) / 25.0) / 3.0
+                elif is_v7 and t_own_raw == opp_player:
+                    base_safe = min(float(pships[t]), max(0.0, min_net_en))
+                    feat[73, t] = math.asinh((base_safe - float(fr_2s_threat[t])) / 25.0) / 3.0
 
     def _write_fleets(ranked: List[Tuple[int, float, float, float, float, int, float]], offset: int, is_fr: bool) -> None:
         for s, (_fid, sh, cx, cy, rad, ti, eta) in enumerate(ranked):
@@ -521,6 +561,7 @@ class MiniZeroEntityMCTSPlayer:
         sampled_with_replacement: bool = True,
         mask_prior_weight: float = 0.35,
         pct_prior_weight: float = 0.35,
+        feature_version: Optional[int] = None,
         device: str = "cpu",
     ) -> None:
         self.model_path = Path(model_path)
@@ -540,6 +581,12 @@ class MiniZeroEntityMCTSPlayer:
         self.model.eval()
 
         self.num_input_channels = int(self.model.get_num_input_channels())
+        if feature_version is not None and int(feature_version) > 0:
+            self.feature_version: Optional[int] = int(feature_version)
+        elif hasattr(self.model, "get_feature_version"):
+            self.feature_version = int(self.model.get_feature_version())
+        else:
+            self.feature_version = None
         n_tok = int(self.model.get_input_channel_height())
         self.max_planets = 64
         self.max_fleets_per_side = (n_tok - self.max_planets) // 2
@@ -561,6 +608,7 @@ class MiniZeroEntityMCTSPlayer:
             max_fleets_per_side=self.max_fleets_per_side,
             num_input_channels=self.num_input_channels,
             horizon_s=horizon_s,
+            feature_version=self.feature_version,
         )
         state_t = state_t.to(self.device)
         with torch.no_grad():
@@ -591,6 +639,7 @@ class MiniZeroEntityMCTSPlayer:
             max_fleets_per_side=self.max_fleets_per_side,
             num_input_channels=self.num_input_channels,
             horizon_s=horizon_s,
+            feature_version=self.feature_version,
         )
         state_t = state_t.to(self.device)
         with torch.no_grad():

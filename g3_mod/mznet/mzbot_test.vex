@@ -659,3 +659,55 @@ func testPonderMultiTickFleetRedirectNoAlias() {
 	_, _ = ownF1, ownF2
 	println("Ponder multi-tick fleet redirect no-alias OK")
 }
+
+func testV7FeatureSymmetry() {
+	for !Init(50000) {
+	}
+	p1, _ := buildTest20pBoard()
+	NewMatch()
+	prevFV := aFEAT_VER
+	aFEAT_VER = 7
+	snapshotBoard(p1)
+	encodeBoard(1, 15.0, snapP, snapPOwn, snapPShips, snapF, snapFID, snapFOwn, snapFTgt, snapFX, snapFY, snapFR, snapFShips)
+	f1 := make([]float, snapP*PF)
+	for i := 0; i < snapP*PF; i++ {
+		f1[i] = obsPFeat[i]
+	}
+	encodeBoard(2, 15.0, snapP, snapPOwn, snapPShips, snapF, snapFID, snapFOwn, snapFTgt, snapFX, snapFY, snapFR, snapFShips)
+	f2 := make([]float, snapP*PF)
+	for i := 0; i < snapP*PF; i++ {
+		f2[i] = obsPFeat[i]
+	}
+	aFEAT_VER = prevFV
+
+	// Verify exact P1<->P2 symmetry on ch 63 (offset 60: tlMin), ch 66 (offset 63: firstHostile), ch 73 (offset 70: surplus)
+	maxTlMinDiff := 0.0
+	maxHostileDiff := 0.0
+	maxSurplusDiff := 0.0
+	nonZeroOppSurplus := 0
+	for t := 0; t < snapP; t++ {
+		o := t * PF
+		dTl := abs(f1[o+60] + f2[o+60])
+		if dTl > maxTlMinDiff {
+			maxTlMinDiff = dTl
+		}
+		dHost := abs(f1[o+63] - f2[o+63])
+		if dHost > maxHostileDiff {
+			maxHostileDiff = dHost
+		}
+		dSur := abs(f1[o+70] - f2[o+70])
+		if dSur > maxSurplusDiff {
+			maxSurplusDiff = dSur
+		}
+		if snapPOwn[t] == 2 && abs(f1[o+70]) > 1e-3 {
+			nonZeroOppSurplus++
+		}
+	}
+	if maxTlMinDiff > 1e-5 || maxHostileDiff > 1e-5 || maxSurplusDiff > 1e-5 {
+		panic("v7 symmetry diff too large: tl=" + str(maxTlMinDiff) + " host=" + str(maxHostileDiff) + " sur=" + str(maxSurplusDiff))
+	}
+	if nonZeroOppSurplus == 0 {
+		panic("expected non-zero owner-relative surplus on opponent planets under v7")
+	}
+	println("VEX v7 feature symmetry OK (tlDiff=", maxTlMinDiff, "hostDiff=", maxHostileDiff, "surDiff=", maxSurplusDiff, "oppPlanets=", nonZeroOppSurplus, ")")
+}

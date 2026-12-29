@@ -36,6 +36,7 @@ var aVAL_LIN = VAL_LIN
 var aVAL_LN = VAL_LN
 var aWLT = WLT
 var aLNT = LNT
+var aFEAT_VER = FEAT_VER
 var activeModel = -1
 
 // Per-model unpacked weight storage (loaded strictly on demand, unloaded when unseated)
@@ -200,6 +201,8 @@ func SetLowMemModel(slot int, v bool) {
 
 func ActiveModel() int { return activeModel }
 
+func ActiveFeatVer() int { return aFEAT_VER }
+
 func UseModel(slot int) bool {
 	if slot == Model0100 {
 		if !ready2 {
@@ -228,6 +231,7 @@ func UseModel(slot int) bool {
 		aVAL_LN = VAL_LN_0100
 		aWLT = WLT_0100
 		aLNT = LNT_0100
+		aFEAT_VER = FEAT_VER_0100
 		activeModel = Model0100
 		return true
 	}
@@ -258,6 +262,7 @@ func UseModel(slot int) bool {
 		aVAL_LN = VAL_LN
 		aWLT = WLT
 		aLNT = LNT
+		aFEAT_VER = FEAT_VER_080W
 		activeModel = Model080W
 		return true
 	}
@@ -287,6 +292,7 @@ func UseModel(slot int) bool {
 	aVAL_LN = VAL_LN
 	aWLT = WLT
 	aLNT = LNT
+	aFEAT_VER = FEAT_VER
 	activeModel = Model090
 	return true
 }
@@ -1218,7 +1224,7 @@ func buildObsEdgeCache(P int, px, py, pr, distP []float) {
 	OBS_EDGE_CACHE = grow(OBS_EDGE_CACHE, totP)
 	savePPGeomKey(P, px, py, pr)
 	obsScale := 0.25 / 3.0
-	if FEAT_VER == 6 {
+	if aFEAT_VER == 6 || aFEAT_VER == 7 {
 		obsScale = 1.0
 	}
 	for i := 0; i < P; i++ {

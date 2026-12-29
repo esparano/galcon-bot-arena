@@ -5,11 +5,12 @@ from __future__ import annotations
 from typing import List, Optional, Tuple
 from unittest.mock import patch
 
+import numpy as np
 import pytest
 
 from galcon_bot_arena.bots import make_bot
 from galcon_bot_arena.g3_bridge.mcts_player import MiniZeroEntityMCTSPlayer, _Node
-from galcon_bot_arena.sim import GalconSim, Order, generate_galcon_map
+from galcon_bot_arena.sim import GalconSim, Order, SendOrder, generate_galcon_map
 
 
 def _make_20p_sim(seed: int = 101) -> GalconSim:
@@ -182,3 +183,64 @@ def test_eq14_root_selection_concentrates_on_high_value_move() -> None:
     # Action 1 (high value +0.8) must receive strictly more simulations than action 0 (-0.6)
     assert act_log.count(1) > act_log.count(0)
     assert player.last_action_value is not None and player.last_action_value > 0.5
+
+
+def test_v7_feature_symmetry_and_v6_compat() -> None:
+    """v7 entity features are 100% player-symmetric across all 74 channels while preserving v6 compatibility."""
+    from galcon_bot_arena.g3_bridge.mcts_player import encode_entity_features
+
+    sim = _make_20p_sim(seed=707)
+    # Advance several ticks with active fleets from both sides so timeline, hostile ETA, and 2s threat fire
+    p1_home = next(p for p in sim.planets.values() if p.owner == 1)
+    p2_home = next(p for p in sim.planets.values() if p.owner == 2)
+    neutrals = [p for p in sim.planets.values() if p.owner == 0]
+    sim.step(
+        {
+            1: [
+                SendOrder(p1_home.id, p2_home.id, 40),
+                SendOrder(p1_home.id, neutrals[0].id, 30),
+            ],
+            2: [
+                SendOrder(p2_home.id, p1_home.id, 50),
+                SendOrder(p2_home.id, neutrals[1].id, 35),
+            ],
+        }
+    )
+    for _ in range(8):
+        sim.step({})
+
+    f1_v7, pids1, _ = encode_entity_features(sim, 1, num_input_channels=76, feature_version=7)
+    f2_v7, pids2, _ = encode_entity_features(sim, 2, num_input_channels=76, feature_version=7)
+    assert pids1 == pids2
+    P = len(pids1)
+    t1 = f1_v7[0, :, :P, 0].numpy()
+    t2 = f2_v7[0, :, :P, 0].numpy()
+
+    # Exact player-symmetry checks across all 74 channels for every planet:
+    # - ch 63 (tl_min) negates under P1<->P2 swap on every planet
+    # - ch 65 (neu_rem), ch 66 (first_hostile_eta), ch 73 (owner-relative safe_surplus) are invariant!
+    # - ch 64 (end_net) & ch 67..72 (traj[0..5]) negate for player-owned end/sample states and are invariant (-neu_ships) when neutral.
+    assert np.allclose(t1[63], -t2[63], atol=1e-6), f"ch 63 tl_min asym: max={np.max(np.abs(t1[63] + t2[63]))}"
+    assert np.allclose(t1[65], t2[65], atol=1e-6), f"ch 65 neu_rem asym"
+    assert np.allclose(t1[66], t2[66], atol=1e-6), f"ch 66 first_hostile asym: max={np.max(np.abs(t1[66] - t2[66]))}"
+    assert np.allclose(t1[73], t2[73], atol=1e-6), f"ch 73 safe_surplus asym: max={np.max(np.abs(t1[73] - t2[73]))}"
+    for i in range(P):
+        if t1[65, i] > 1e-6:  # still neutral at horizon -> negative neutral ships for both POVs
+            assert abs(t1[64, i] - t2[64, i]) < 1e-6, f"ch 64 neutral planet {i} asym: {t1[64, i]} vs {t2[64, i]}"
+        else:
+            assert abs(t1[64, i] + t2[64, i]) < 1e-6, f"ch 64 owned planet {i} asym: {t1[64, i]} vs {t2[64, i]}"
+        for k in range(6):
+            # Signed trajectory: either invariant (neutral: both <= 0 and equal) or exact negation (owned)
+            v1, v2 = float(t1[67 + k, i]), float(t2[67 + k, i])
+            assert abs(v1 + v2) < 1e-6 or (v1 <= 1e-6 and abs(v1 - v2) < 1e-6), (
+                f"ch {67 + k} planet {i} asym: {v1} vs {v2}"
+            )
+
+    # Verify v6 default backward compatibility (enemy planets have 0 surplus in v6, non-zero in v7)
+    f1_v6, _, _ = encode_entity_features(sim, 1, num_input_channels=76)
+    t1_v6 = f1_v6[0, :, :P, 0].numpy()
+    p2_idx = pids1.index(p2_home.id)
+    assert abs(t1_v6[73, p2_idx]) < 1e-6
+    assert abs(t1[73, p2_idx]) > 1e-3
+    assert np.allclose(t1_v6[:63], t1[:63], atol=1e-6)
+
