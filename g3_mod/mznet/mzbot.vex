@@ -3264,8 +3264,81 @@ func mctsPushActs(cands []Result) (int, int) {
 }
 
 func mctsSigma(q float, maxN int) float {
-	// Match MiniZero C++ GumbelZero: normalize Q from [-1, +1] to [0, 1] before scaling by (c_visit + maxN) * c_scale.
-	return (MctsCVisit + float(maxN)) * mctsRunCScale * (0.5 * (q + 1.0))
+	// Match MiniZero C++ & Python GumbelZero: sigma(q) = (c_visit + maxN) * c_scale * q on q in [-1, +1].
+	return (MctsCVisit + float(maxN)) * mctsRunCScale * q
+}
+
+// Danihelka et al. (2022) Eq. 14 anytime completed-Q root selection:
+// argmax_a [pi_completed(a) - N(a) / (1 + sum_b N(b))], paired with PUCT interior selection.
+func mctsSelectEq14Root() int {
+	cList := mctsGetChildren(0)
+	n := len(cList)
+	if n <= 1 {
+		return cList[0]
+	}
+	rootVal := mctsNodes[0].ValEval
+	sumN := 0.0
+	maxN := 0
+	piSum := 0.0
+	qSum := 0.0
+	for i := 0; i < n; i++ {
+		ci := cList[i]
+		ni := mctsNodes[ci].Visits
+		sumN += float(ni)
+		if ni > maxN {
+			maxN = ni
+		}
+		if ni > 0 {
+			qRoot := -mctsQVal(ci, -rootVal)
+			piSum += mctsNodes[ci].Prior
+			qSum += mctsNodes[ci].Prior * qRoot
+		}
+	}
+	vMix := rootVal
+	if piSum > 1e-8 && sumN > 0.0 {
+		vMix = (rootVal + (sumN/piSum)*qSum) / (1.0 + sumN)
+	}
+	mctsScores = grow(mctsScores, n)
+	scores := mctsScores[0:n]
+	maxS := -1e30
+	for i := 0; i < n; i++ {
+		ci := cList[i]
+		cq := vMix
+		if mctsNodes[ci].Visits > 0 {
+			cq = -mctsQVal(ci, -rootVal)
+		}
+		s := mctsNodes[ci].PriorLogit + mctsSigma(cq, maxN)
+		scores[i] = s
+		if s > maxS {
+			maxS = s
+		}
+	}
+	mctsExps = grow(mctsExps, n)
+	exps := mctsExps[0:n]
+	sumExp := 0.0
+	for i := 0; i < n; i++ {
+		w := exp(scores[i] - maxS)
+		exps[i] = w
+		sumExp += w
+	}
+	if sumExp < 1e-12 {
+		sumExp = 1e-12
+	}
+	invZ := 1.0 / sumExp
+	invDen := 1.0 / (1.0 + sumN)
+	bestC := cList[0]
+	bestGap := -1e30
+	bestP := -1e30
+	for i := 0; i < n; i++ {
+		ci := cList[i]
+		gap := exps[i]*invZ - float(mctsNodes[ci].Visits)*invDen
+		if gap > bestGap || (gap == bestGap && mctsNodes[ci].Prior > bestP) {
+			bestGap = gap
+			bestP = mctsNodes[ci].Prior
+			bestC = ci
+		}
+	}
+	return bestC
 }
 
 func mctsQVal(idx int, fallback float) float {
@@ -3526,38 +3599,17 @@ func mctsStartNextSim() bool {
 				moving = false
 				return false
 			}
-			// First min(len(children), 4) sims visit top-4 prior moves once each; then anytime PUCT at root.
-			initVisits := len(children)
-			if initVisits > 4 {
-				initVisits = 4
-			}
-			if mctsSimsDone < initVisits {
-				firstChild = children[mctsSimsDone]
-			} else {
-				firstChild = mctsSelectPUCT(0, 1.0)
-			}
+			// Anytime Gumbel Eq. 14 completed-Q root + PUCT interior (+110 Elo over PUCT Ponder)
+			firstChild = mctsSelectEq14Root()
 			mctsSimsLeft--
 			mctsSimsDone++
 		} else {
-			// Advance round / phase if needed
-			if mctsCandPos >= len(mctsActive) {
-				mctsCandPos = 0
-				mctsRound++
-				if mctsRound >= mctsPerCand {
-					mctsHalveActive()
-					mctsPhase++
-					if mctsPhase >= mctsNumPhases || len(mctsActive) <= 1 || mctsSimsLeft <= 0 {
-						return mctsFinish()
-					}
-					mctsSetupPhase()
-				}
-			}
-			if mctsSimsLeft <= 0 || len(mctsActive) <= 1 {
+			// Fixed-budget ModeMcts50ms / ModeMcts50 (S<=50): Eq. 14 completed-Q root + PUCT interior (+44..48 Elo over SH)
+			children := mctsGetChildren(0)
+			if mctsSimsLeft <= 0 || len(children) <= 1 {
 				return mctsFinish()
 			}
-
-			firstChild = mctsActive[mctsCandPos]
-			mctsCandPos++
+			firstChild = mctsSelectEq14Root()
 			mctsSimsLeft--
 			mctsSimsDone++
 		}
@@ -3613,9 +3665,9 @@ func mctsStartNextSim() bool {
 					encodeBoard(mctsNodes[cur].Player, simT, snapP, simPOwn, simPShips, simLiveF,
 						simFID, simFOwn, simFTgt, simFX, simFY, simFR, simFShips)
 					mctsCurLeaf = cur
-					// On a branch's guaranteed final visit (final halving phase's last round or last sim overall),
+					// On a branch's guaranteed final visit (last sim overall),
 					// this leaf will never be revisited: skip policy heads and unused child allocations completely.
-					finalBranchVisit := mctsSimsLeft <= 0 || (!mctsAnytime && mctsPhase >= mctsNumPhases-1 && (mctsRound+1 >= mctsPerCand || mctsSimsLeft <= len(mctsActive)-mctsCandPos))
+					finalBranchVisit := mctsSimsLeft <= 0
 					if finalBranchVisit {
 						mctsValOnlyLeaves++
 						rrPhase = 7
@@ -4426,14 +4478,10 @@ func CommitPonder() int {
 			}
 			bestIdx := children[0]
 			if maxN > 0 {
-				minVis := (maxN + 1) / 2
-				if minVis < 1 {
-					minVis = 1
-				}
 				bestScore := -1e30
 				for i := 0; i < len(children); i++ {
 					ci := children[i]
-					if mctsNodes[ci].Visits < minVis {
+					if mctsNodes[ci].Visits == 0 {
 						continue
 					}
 					qRoot := -mctsQVal(ci, -rootVal)

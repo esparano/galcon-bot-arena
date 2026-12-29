@@ -141,3 +141,44 @@ def test_galconzero_0_7_4_50ms_and_mcts50_smoke() -> None:
     assert bot_200._player.simulations == 200
     assert bot_200._player.sample_k == 16
     assert bot_200._player.c_scale == pytest.approx(1.0)
+    assert bot_200._player.root_use_eq14 is False
+
+
+def test_eq14_root_selection_concentrates_on_high_value_move() -> None:
+    """Default Eq. 14 root selection for S<=50 concentrates visits on a high-value move and picks it."""
+    sim = _make_20p_sim(seed=303)
+    player = MiniZeroEntityMCTSPlayer.__new__(MiniZeroEntityMCTSPlayer)
+    player.simulations = 14
+    player.sample_k = 4
+    player.gamma = 0.998
+    player.c_visit = 50.0
+    player.c_scale = 0.5
+    player.root_use_eq14 = True
+
+    # 4 actions: action 0 has slightly higher prior (+0.4) but poor leaf value (-0.6),
+    # while action 1 has strong leaf value (+0.8). Eq. 14 should discover action 1 and pick it.
+    act_vals = {0: -0.6, 1: 0.8, 2: -0.4, 3: -0.5}
+    act_log: List[int] = []
+
+    def fake_eval(s: GalconSim, pl: int, horizon_s: Optional[float]):
+        if s.tick == 0:
+            cands = [((0, 0, -1, 50, i), 0.4 - 0.1 * i) for i in range(4)]
+            return cands, 0.0, sorted(s.planets.keys()), []
+        # Use most recently chosen root child index recorded by spy
+        v = act_vals[act_log[-1]]
+        return [((0, 0, -1, 50, 0), 0.0)], v, sorted(s.planets.keys()), []
+
+    orig_run = MiniZeroEntityMCTSPlayer._run_one_sim
+
+    def spy_run(self_p, root_sim, root, first_act, p_cache, horizon_s):
+        act_log.append(int(first_act[4]))
+        return orig_run(self_p, root_sim, root, first_act, p_cache, horizon_s)
+
+    player._evaluate = fake_eval  # type: ignore[method-assign]
+    with patch.object(MiniZeroEntityMCTSPlayer, "_run_one_sim", spy_run):
+        player.act(sim, 1)
+
+    assert len(act_log) == 14
+    # Action 1 (high value +0.8) must receive strictly more simulations than action 0 (-0.6)
+    assert act_log.count(1) > act_log.count(0)
+    assert player.last_action_value is not None and player.last_action_value > 0.5

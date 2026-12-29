@@ -517,6 +517,7 @@ class MiniZeroEntityMCTSPlayer:
         gamma: float = 0.998,
         c_visit: float = 50.0,
         c_scale: float = 0.5,
+        root_use_eq14: Optional[bool] = None,
         sampled_with_replacement: bool = True,
         mask_prior_weight: float = 0.35,
         pct_prior_weight: float = 0.35,
@@ -529,6 +530,7 @@ class MiniZeroEntityMCTSPlayer:
         self.gamma = float(gamma)
         self.c_visit = float(c_visit)
         self.c_scale = float(c_scale)
+        self.root_use_eq14 = (0 < self.simulations <= 50) if root_use_eq14 is None else bool(root_use_eq14)
         self.sampled_with_replacement = bool(sampled_with_replacement)
         self.mask_prior_weight = float(mask_prior_weight)
         self.pct_prior_weight = float(pct_prior_weight)
@@ -1041,6 +1043,51 @@ class MiniZeroEntityMCTSPlayer:
     def _sigma(self, q: float, max_visit: int) -> float:
         return (self.c_visit + float(max_visit)) * self.c_scale * q
 
+    def _select_eq14_root_child(self, root: _Node) -> Tuple[int, ...]:
+        """Danihelka et al. (2022) Eq. 14 anytime completed-Q root selection (matches C++ selectChildByGumbelCompletedQ)."""
+        items = list(root.children.items())
+        if len(items) == 1:
+            return items[0][0]
+        sum_n = 0.0
+        max_n = 0
+        pi_sum = 0.0
+        q_sum = 0.0
+        for _a, ch in items:
+            n_i = ch.visit_count
+            sum_n += float(n_i)
+            if n_i > max_n:
+                max_n = n_i
+            if n_i > 0:
+                q_i = -ch.q_value(-root.value_eval)
+                pi_sum += ch.prior
+                q_sum += ch.prior * q_i
+        v_mix = (
+            (root.value_eval + (sum_n / pi_sum) * q_sum) / (1.0 + sum_n)
+            if (pi_sum > 1e-8 and sum_n > 0.0)
+            else root.value_eval
+        )
+        scores: List[float] = []
+        max_s = -1e30
+        for _a, ch in items:
+            cq = -ch.q_value(-root.value_eval) if ch.visit_count > 0 else v_mix
+            s = ch.prior_logit + self._sigma(cq, max_n)
+            scores.append(s)
+            if s > max_s:
+                max_s = s
+        exps = [math.exp(s - max_s) for s in scores]
+        inv_z = 1.0 / max(sum(exps), 1e-12)
+        inv_denom = 1.0 / (1.0 + sum_n)
+        best_a = items[0][0]
+        best_gap = -1e30
+        best_p = -1e30
+        for (a, ch), w in zip(items, exps):
+            gap = w * inv_z - float(ch.visit_count) * inv_denom
+            if gap > best_gap or (gap == best_gap and ch.prior > best_p):
+                best_gap = gap
+                best_p = ch.prior
+                best_a = a
+        return best_a
+
     def act(self, sim: GalconSim, player: int, *, horizon_s: Optional[float] = None) -> List[Order]:
         if sim.done:
             tv = float(self._terminal_value(sim, player))
@@ -1076,24 +1123,9 @@ class MiniZeroEntityMCTSPlayer:
         # Cache opponent policy ONCE on the exact pre-tick root board (shared across all K half-ply children)
         self._ensure_opp_cache(root, sim, horizon_s)
 
-        # Exact C++ GumbelZero::sequentialHalving + selection schedule:
-        # - Clamp gumbel_m to largest power of 2 <= gumbel_m
-        # - Keep top gumbel_m root children by prior_logit
-        # - Run max_sim tree descents after visit #1 = root.value_eval (matches MCTS::reachMaximumSimulation: count >= max_sim + 1)
-        # - Always pick candidate with lowest (visit_count, -prior_logit)
-        # - Halve sample_size down to 2 (never 1 mid-search) whenever all candidates reach budget
         max_sim = max(1, int(self.simulations))
-        raw_m = getattr(self, "gumbel_m", self.sample_k)
-        gumbel_m = self._clamp_power_of_two(max(1, int(raw_m)))
-        log2_m = math.log2(max(2, gumbel_m))
-        active_acts = sorted(
-            root.children.keys(),
-            key=lambda a: root.children[a].prior_logit,
-            reverse=True,
-        )[:gumbel_m]
-        sample_size = gumbel_m
-        sim_budget = max(1, int(math.floor(max_sim / (log2_m * float(sample_size)))))
         p_cache: Dict[int, Tuple[List[int], List[int]]] = {id(root): (root_pids, root_fids)}
+        use_eq14_root = getattr(self, "root_use_eq14", 0 < max_sim <= 50)
 
         def _sort_by_gumbel_score(acts: List[Tuple[int, ...]]) -> List[Tuple[int, ...]]:
             max_n = max((ch.visit_count for ch in root.children.values()), default=0)
@@ -1107,19 +1139,38 @@ class MiniZeroEntityMCTSPlayer:
 
             return sorted(acts, key=_key, reverse=True)
 
-        for _ in range(max_sim):
-            # Pick candidate with smallest visit_count (tie-break highest prior_logit), matching GumbelZero::selection
-            active_acts.sort(key=lambda a: (root.children[a].visit_count, -root.children[a].prior_logit))
-            self._run_one_sim(sim, root, active_acts[0], p_cache, horizon_s)
+        if use_eq14_root:
+            # Anytime Gumbel Eq. 14 completed-Q root + PUCT interior (beats fixed-budget SH at S<=50 & Ponder)
+            active_acts = list(root.children.keys())
+            for _ in range(max_sim):
+                chosen = self._select_eq14_root_child(root)
+                self._run_one_sim(sim, root, chosen, p_cache, horizon_s)
+        else:
+            # Exact C++ GumbelZero::sequentialHalving + selection schedule:
+            raw_m = getattr(self, "gumbel_m", self.sample_k)
+            gumbel_m = self._clamp_power_of_two(max(1, int(raw_m)))
+            log2_m = math.log2(max(2, gumbel_m))
+            active_acts = sorted(
+                root.children.keys(),
+                key=lambda a: root.children[a].prior_logit,
+                reverse=True,
+            )[:gumbel_m]
+            sample_size = gumbel_m
+            sim_budget = max(1, int(math.floor(max_sim / (log2_m * float(sample_size)))))
 
-            if all(root.children[a].visit_count >= sim_budget for a in active_acts):
-                next_budget = int(math.floor(max_sim / (log2_m * float(sample_size) / 2.0)))
-                if next_budget > 0 and sample_size > 2:
-                    sample_size = max(2, sample_size // 2)
-                    active_acts = _sort_by_gumbel_score(active_acts)[:sample_size]
-                    sim_budget = root.children[active_acts[0]].visit_count + next_budget
+            for _ in range(max_sim):
+                # Pick candidate with smallest visit_count (tie-break highest prior_logit), matching GumbelZero::selection
+                active_acts.sort(key=lambda a: (root.children[a].visit_count, -root.children[a].prior_logit))
+                self._run_one_sim(sim, root, active_acts[0], p_cache, horizon_s)
 
-        # Final selection among surviving Sequential Halving finalists (matching C++ GumbelZero::decideActionNode)
+                if all(root.children[a].visit_count >= sim_budget for a in active_acts):
+                    next_budget = int(math.floor(max_sim / (log2_m * float(sample_size) / 2.0)))
+                    if next_budget > 0 and sample_size > 2:
+                        sample_size = max(2, sample_size // 2)
+                        active_acts = _sort_by_gumbel_score(active_acts)[:sample_size]
+                        sim_budget = root.children[active_acts[0]].visit_count + next_budget
+
+        # Final selection by completed-Q Gumbel score (matching C++ GumbelZero::decideActionNode)
         ranked_final = _sort_by_gumbel_score(active_acts)
         best_act = ranked_final[0]
         best_ch = root.children[best_act]
