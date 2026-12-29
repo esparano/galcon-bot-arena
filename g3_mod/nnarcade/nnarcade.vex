@@ -1243,17 +1243,14 @@ func sideChoice(name string, side, x, y int, checked bool, accent int) []grid.Ch
 // Map generator choices (R.MapGen). All generators honor MAP SIZE %, WIDE %,
 // SPACING %, PLANETS, PROD/COST, HOME, and FRENZY overrides.
 const (
-	MapGenArena    = 0 // Arena Sym: galcon-bot-arena / Galcon AI (542x361 @ 20p, 1.5:1, inset 0.70-0.90 homes, reject+settle)
-	MapGenGZ       = 1 // GZ Sym: MiniZero GalconZero training maps (542x361 @ 20p, 1.5:1, 0.80 homes, drop+settle)
-	MapGenPhilgen3 = 2 // Philgen3 Sym: official Galcon 3 grid-stratified symmetric maps (530x298 @ 20p, 16:9, corner homes + Settle)
-	MapGenWaffle   = 3 // Waffle Sym: WaffleNN's wide w3z_map generator (537x257 @ 20p, 2.09:1, outer homes)
-	MapGenClassic  = 4 // G2 Classic: asymmetric Galcon 2 classic maps (4:3 + Settle)
+	MapGenArena    = 0 // G2 Arena: galcon-bot-arena / Galcon AI symmetric (542x361 @ 20p, 1.5:1, inset 0.70-0.90 homes, reject+settle)
+	MapGenPhilgen3 = 1 // Philgen3: official Galcon 3 grid-stratified symmetric (530x298 @ 20p, 16:9, corner homes + Settle)
+	MapGenWaffle   = 2 // Waffle Sym: WaffleNN's wide w3z_map symmetric (537x257 @ 20p, 2.09:1, outer homes)
+	MapGenClassic  = 3 // G2 Classic: asymmetric Galcon 2 classic (4:3 + Settle)
 )
 
 func MapGenKey(g int) string {
 	switch g {
-	case MapGenGZ:
-		return "gz"
 	case MapGenPhilgen3:
 		return "philgen3"
 	case MapGenWaffle:
@@ -1266,29 +1263,25 @@ func MapGenKey(g int) string {
 
 func MapGenLabel(g int) string {
 	switch g {
-	case MapGenGZ:
-		return "GZ SYM"
 	case MapGenPhilgen3:
-		return "PHILGEN3 SYM"
+		return "PHILGEN3"
 	case MapGenWaffle:
 		return "WAFFLE SYM"
 	case MapGenClassic:
 		return "G2 CLASSIC"
 	}
-	return "ARENA SYM"
+	return "G2 ARENA"
 }
 
 func mapGenOf(key string, fallback int) int {
 	switch key {
-	case "arena", "sym":
+	case "arena", "g2arena", "sym", "gz", "minizero":
 		return MapGenArena
-	case "gz", "minizero":
-		return MapGenGZ
 	case "philgen3", "philgen":
 		return MapGenPhilgen3
 	case "waffle", "w3z":
 		return MapGenWaffle
-	case "classic":
+	case "classic", "g2classic":
 		return MapGenClassic
 	}
 	return fallback
@@ -1296,8 +1289,6 @@ func mapGenOf(key string, fallback int) int {
 
 func mapGenTip(g int) string {
 	switch g {
-	case MapGenGZ:
-		return "MiniZero GalconZero training generator: 542x361 (1.5:1 @ 20p), fixed 0.80 homes, drop + symmetric settle."
 	case MapGenPhilgen3:
 		return "Official Galcon 3 Philgen3 symmetric generator: 530x298 (16:9 @ 20p), grid-stratified spacing, corner homes + Settle."
 	case MapGenWaffle:
@@ -1341,11 +1332,10 @@ func mapTab(m *grid.Grid) {
 	}
 	mg := grid.Table{Cols: []string{grid.ControlRow, "*", grid.ControlRow, "*"}}
 	mg.Items = append(mg.Items, mapGenChoice(MapGenArena, 0, 0, activeGen == MapGenArena)...)
-	mg.Items = append(mg.Items, mapGenChoice(MapGenGZ, 0, 1, activeGen == MapGenGZ)...)
-	mg.Items = append(mg.Items, mapGenChoice(MapGenPhilgen3, 0, 2, activeGen == MapGenPhilgen3)...)
+	mg.Items = append(mg.Items, mapGenChoice(MapGenPhilgen3, 0, 1, activeGen == MapGenPhilgen3)...)
 	mg.Items = append(mg.Items, mapGenChoice(MapGenWaffle, 2, 0, activeGen == MapGenWaffle)...)
 	mg.Items = append(mg.Items, mapGenChoice(MapGenClassic, 2, 1, activeGen == MapGenClassic)...)
-	mg.Rows = grid.Sizes(3*ChoiceStep+ChoiceSpan-ChoiceStep, ChoiceUnit)
+	mg.Rows = grid.Sizes(2*ChoiceStep+ChoiceSpan-ChoiceStep, ChoiceUnit)
 	grid.AddTable(m, "mapgen-who", mg)
 	layout := []grid.Choice{
 		panelTitle("LAYOUT", MenuAccent),
@@ -2210,8 +2200,6 @@ func Deal(xid galcon.XID, name string) {
 		dealClassic(n)
 	case MapGenWaffle:
 		dealWaffleSym(n)
-	case MapGenGZ:
-		dealGZSym(n)
 	case MapGenPhilgen3:
 		dealPhilgen3Sym(n)
 	default:
@@ -2221,7 +2209,6 @@ func Deal(xid galcon.XID, name string) {
 
 const (
 	ArenaSettlePad = 8.707106781186548 // 8 + sqrt(0.5)
-	GZShipMargin   = 6.0
 	MapTwoPi       = 6.283185307179586
 )
 
@@ -2461,50 +2448,6 @@ func dealArenaSym(n int) {
 		}
 	}
 	settleSymCentered(px, py, pr, halfX, halfY, minGap, pad, 30)
-	emitCenteredSymPlanets(px, py, pProd, pShips, !R.Frenzy)
-}
-
-// dealGZSym matches MiniZero's GalconEnv::generateAndSettleMap: 9,800 u^2/p
-// at 1.5:1 (542x361 at 20p), homes at fixed 0.80 * half_x / half_y, uniform
-// neutral pairs, and 100-iteration symmetric settling with r + 6.0 wall margin.
-func dealGZSym(n int) {
-	n = evenPlanets(n)
-	totalArea := 9800.0 * float(n)
-	baseW := max(200.0, floor(sqrt(totalArea*1.5)+0.5))
-	baseH := max(200.0, floor(sqrt(totalArea/1.5)+0.5))
-	sx, sy := mapScale()
-	w := baseW * sx
-	h := baseH * sy
-	setAllMapBounds(w, h, sx, sy)
-
-	halfX, halfY := w*0.5, h*0.5
-	var px, py, pr, pProd, pShips []float
-	pairs := n / 2
-	if !R.Frenzy {
-		pairs = (n - 2) / 2
-		ang := rand() * MapTwoPi
-		hx := halfX * 0.8 * cos(ang)
-		hy := halfY * 0.8 * sin(ang)
-		homeR := netRadius(100)
-		px = append(px, hx, -hx)
-		py = append(py, hy, -hy)
-		pr = append(pr, homeR, homeR)
-		pProd = append(pProd, 100, 100)
-		pShips = append(pShips, float(R.HomeShips), float(R.RedHome))
-	}
-	for k := 0; k < pairs; k++ {
-		x := (rand()*2.0 - 1.0) * halfX
-		y := (rand()*2.0 - 1.0) * halfY
-		prod := NeutralProd()
-		ships := NeutralCost(prod)
-		r := netRadius(prod)
-		px = append(px, x, -x)
-		py = append(py, y, -y)
-		pr = append(pr, r, r)
-		pProd = append(pProd, prod, prod)
-		pShips = append(pShips, ships, ships)
-	}
-	settleSymCentered(px, py, pr, halfX, halfY, gap(), GZShipMargin, 100)
 	emitCenteredSymPlanets(px, py, pProd, pShips, !R.Frenzy)
 }
 

@@ -1276,7 +1276,7 @@ func assertBoardSymmetric(label string, tol float) {
 }
 
 func testMapGeneratorsAndOverrides() {
-	gens := []int{MapGenArena, MapGenGZ, MapGenPhilgen3, MapGenWaffle, MapGenClassic}
+	gens := []int{MapGenArena, MapGenPhilgen3, MapGenWaffle, MapGenClassic}
 	for _, g := range gens {
 		initTestRoom()
 		R.MapGen = g
@@ -1352,7 +1352,7 @@ func testMapGeneratorsAndOverrides() {
 			foundSpacing = true
 		}
 	}
-	if foundGens != 5 || !foundSize || !foundWide || !foundSpacing {
+	if foundGens != 4 || !foundSize || !foundWide || !foundSpacing {
 		panic("MAP tab missing generator radios or shape sliders: gens=" + str(foundGens))
 	}
 	readOptions("planets=20&prodmin=15&prodmax=100&costmin=0&costmax=35&mapgen=philgen3&spacing=125&size=110&wide=75&seed=42")

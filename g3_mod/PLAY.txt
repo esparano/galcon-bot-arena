@@ -25,8 +25,8 @@ How to play:
      and HOME starting ships slider, plus MINUTES, SPEED %, SEED, COUNTDOWN, FRENZY, and
      SHOW ENEMY SHIPS.
    - MAP: set PLANETS (4-100; note HYDRA 8.7D RAW supports <=32 planets), neutral PROD/COST
-     ranges, COST BY PRODUCTION, MAP GENERATOR (ARENA SYM default, GZ SYM, PHILGEN3 SYM,
-     WAFFLE SYM, or G2 CLASSIC), SPACING %, MAP SIZE %, WIDE % overrides, and optional SEED.
+     ranges, COST BY PRODUCTION, MAP GENERATOR (G2 ARENA default, PHILGEN3, WAFFLE SYM,
+     or G2 CLASSIC), SPACING %, MAP SIZE %, WIDE % overrides, and optional SEED.
    - Press Esc in-game for RESUME, NEW MAP, NET PLAYS (hand over to a bot), SURRENDER, or MENU.
 
 Keep the whole folder together: nnarcade imports the sibling folders next to it.
