@@ -147,7 +147,7 @@ static inline int64_t div_away64_cpp(int64_t a, int64_t b) {
     return (a + b - 1) / b;
 }
 
-static void spawn_fleet_units_g3_cpp(
+static void spawn_fleet_units_g3_core_cpp(
     int32_t parts,
     int32_t owner,
     int32_t fid,
@@ -160,6 +160,9 @@ static void spawn_fleet_units_g3_cpp(
     double ty,
     double ship_radius,
     double fleet_speed,
+    int64_t* __restrict__ pos_x,
+    int64_t* __restrict__ pos_y,
+    int32_t* __restrict__ order,
     double* out_ux,
     double* out_uy,
     double* out_uhx,
@@ -200,44 +203,65 @@ static void spawn_fleet_units_g3_cpp(
     const int64_t cx_i = ux_v * edge / fx;
     const int64_t cy_i = uy_v * edge / fx;
     const int64_t blast = static_cast<int64_t>(ship_radius * std::sqrt(static_cast<double>(parts)) * fx);
+    const int64_t blast2 = blast * blast;
 
-    std::vector<int64_t> pos_x(parts);
-    std::vector<int64_t> pos_y(parts);
     for (int32_t i = 0; i < parts; ++i) {
         while (true) {
             const int64_t ix = (next_intn(2000) - 1000) * blast / 1000;
             const int64_t iy = (next_intn(2000) - 1000) * blast / 1000;
-            if (ix * ix + iy * iy <= blast * blast) {
+            if (ix * ix + iy * iy <= blast2) {
                 pos_x[i] = cx_i + ix;
                 pos_y[i] = cy_i + iy;
                 break;
             }
         }
+        order[i] = i;
     }
 
     const int64_t min_d = static_cast<int64_t>((2.0 * ship_radius + spawn_gap) * fx);
     const int64_t clear = r + static_cast<int64_t>((ship_radius + spawn_gap) * fx);
+    const int64_t clear2 = clear * clear;
+    const int64_t clear_p2 = clear + 2;
     const int64_t slack = static_cast<int64_t>(spawn_gap * fx / 2.0);
     const int64_t near_d = min_d - slack;
     const int64_t near_d2 = near_d * near_d;
     const int64_t inside_d2 = (clear - slack) * (clear - slack);
 
-    std::vector<int32_t> order(parts);
-    for (int32_t i = 0; i < parts; ++i) order[i] = i;
-
     for (int32_t pass = 0; pass < settle_passes; ++pass) {
         bool moved = false;
-        std::sort(order.begin(), order.end(), [&](int32_t a, int32_t b) {
-            if (pos_x[a] != pos_x[b]) return pos_x[a] < pos_x[b];
-            return a < b;
-        });
+        if (pass == 0 && parts > 24) {
+            std::sort(order, order + parts, [&](int32_t a, int32_t b) {
+                const int64_t xa = pos_x[a];
+                const int64_t xb = pos_x[b];
+                if (xa != xb) return xa < xb;
+                return a < b;
+            });
+        } else {
+            // 4-byte insertion sort on order[]: exploits near-sorted order on pass >= 1
+            // while preserving exact strict total order (pos_x[idx], idx).
+            for (int32_t a = 1; a < parts; ++a) {
+                const int32_t key = order[a];
+                const int64_t kx = pos_x[key];
+                int32_t b = a - 1;
+                while (b >= 0) {
+                    const int32_t ob = order[b];
+                    const int64_t xb = pos_x[ob];
+                    if (xb < kx || (xb == kx && ob < key)) break;
+                    order[b + 1] = ob;
+                    --b;
+                }
+                order[b + 1] = key;
+            }
+        }
         for (int32_t oi = 0; oi < parts; ++oi) {
             const int32_t i = order[oi];
+            int64_t xi = pos_x[i];
+            int64_t yi = pos_y[i];
             for (int32_t oj = oi + 1; oj < parts; ++oj) {
                 const int32_t j = order[oj];
-                int64_t ddx = pos_x[j] - pos_x[i];
+                int64_t ddx = pos_x[j] - xi;
                 if (ddx >= min_d) break;
-                int64_t ddy = pos_y[j] - pos_y[i];
+                int64_t ddy = pos_y[j] - yi;
                 const int64_t dd = ddx * ddx + ddy * ddy;
                 if (dd >= near_d2) continue;
                 int64_t d = isqrt64_cpp(dd);
@@ -249,12 +273,14 @@ static void spawn_fleet_units_g3_cpp(
                 const int64_t push = (min_d - d) / 2 + 1;
                 const int64_t px_d = div_away64_cpp(ddx * push, d);
                 const int64_t py_d = div_away64_cpp(ddy * push, d);
-                pos_x[i] -= px_d;
-                pos_y[i] -= py_d;
+                xi -= px_d;
+                yi -= py_d;
                 pos_x[j] += px_d;
                 pos_y[j] += py_d;
                 moved = true;
             }
+            pos_x[i] = xi;
+            pos_y[i] = yi;
         }
 
         for (int32_t i = 0; i < parts; ++i) {
@@ -264,7 +290,7 @@ static void spawn_fleet_units_g3_cpp(
             moved = true;
             const int64_t along = (pxi * ux_v + pyi * uy_v) / fx;
             if (along < 0) {
-                int64_t side = isqrt64_cpp(clear * clear - along * along);
+                int64_t side = isqrt64_cpp(clear2 - along * along);
                 if (pyi * ux_v - pxi * uy_v < 0) side = -side;
                 const int64_t npx = (along * ux_v - side * uy_v) / fx;
                 const int64_t npy = (along * uy_v + side * ux_v) / fx;
@@ -277,14 +303,14 @@ static void spawn_fleet_units_g3_cpp(
                 pyi = uy_v;
                 d = fx;
             }
-            pos_x[i] = pxi * (clear + 2) / d;
-            pos_y[i] = pyi * (clear + 2) / d;
+            pos_x[i] = pxi * clear_p2 / d;
+            pos_y[i] = pyi * clear_p2 / d;
         }
         if (!moved) break;
     }
 
     for (int32_t i = 0; i < parts; ++i) order[i] = i;
-    std::sort(order.begin(), order.end(), [&](int32_t a, int32_t b) {
+    std::sort(order, order + parts, [&](int32_t a, int32_t b) {
         const int64_t aa = pos_x[a] * ux_v + pos_y[a] * uy_v;
         const int64_t ab = pos_x[b] * ux_v + pos_y[b] * uy_v;
         if (aa != ab) return aa > ab;
@@ -334,6 +360,129 @@ static void spawn_fleet_units_g3_cpp(
     out_cy = sum_y / static_cast<double>(parts);
     out_radius = G3_FLEET_RADIUS_BASE + (((max_x - min_x) + (max_y - min_y)) / 5.0);
 }
+
+#if defined(__GNUC__) || defined(__clang__)
+#define SIM_NOINLINE __attribute__((noinline))
+#else
+#define SIM_NOINLINE
+#endif
+
+static SIM_NOINLINE void spawn_fleet_units_g3_med_cpp(
+    int32_t parts,
+    int32_t owner,
+    int32_t fid,
+    int32_t src_id,
+    int32_t dst_id,
+    double sx,
+    double sy,
+    double sr,
+    double tx,
+    double ty,
+    double ship_radius,
+    double fleet_speed,
+    double* out_ux,
+    double* out_uy,
+    double* out_uhx,
+    double* out_uhy,
+    double* out_upx,
+    double* out_upy,
+    double& out_cx,
+    double& out_cy,
+    double& out_radius
+) {
+    constexpr int32_t kMaxStackParts = 512;
+    int64_t pos_x[kMaxStackParts];
+    int64_t pos_y[kMaxStackParts];
+    int32_t order[kMaxStackParts];
+    spawn_fleet_units_g3_core_cpp(
+        parts, owner, fid, src_id, dst_id, sx, sy, sr, tx, ty, ship_radius, fleet_speed,
+        pos_x, pos_y, order,
+        out_ux, out_uy, out_uhx, out_uhy, out_upx, out_upy, out_cx, out_cy, out_radius
+    );
+}
+
+static SIM_NOINLINE void spawn_fleet_units_g3_heap_cpp(
+    int32_t parts,
+    int32_t owner,
+    int32_t fid,
+    int32_t src_id,
+    int32_t dst_id,
+    double sx,
+    double sy,
+    double sr,
+    double tx,
+    double ty,
+    double ship_radius,
+    double fleet_speed,
+    double* out_ux,
+    double* out_uy,
+    double* out_uhx,
+    double* out_uhy,
+    double* out_upx,
+    double* out_upy,
+    double& out_cx,
+    double& out_cy,
+    double& out_radius
+) {
+    std::vector<int64_t> pos_x(static_cast<size_t>(parts));
+    std::vector<int64_t> pos_y(static_cast<size_t>(parts));
+    std::vector<int32_t> order(static_cast<size_t>(parts));
+    spawn_fleet_units_g3_core_cpp(
+        parts, owner, fid, src_id, dst_id, sx, sy, sr, tx, ty, ship_radius, fleet_speed,
+        pos_x.data(), pos_y.data(), order.data(),
+        out_ux, out_uy, out_uhx, out_uhy, out_upx, out_upy, out_cx, out_cy, out_radius
+    );
+}
+
+static void spawn_fleet_units_g3_cpp(
+    int32_t parts,
+    int32_t owner,
+    int32_t fid,
+    int32_t src_id,
+    int32_t dst_id,
+    double sx,
+    double sy,
+    double sr,
+    double tx,
+    double ty,
+    double ship_radius,
+    double fleet_speed,
+    double* out_ux,
+    double* out_uy,
+    double* out_uhx,
+    double* out_uhy,
+    double* out_upx,
+    double* out_upy,
+    double& out_cx,
+    double& out_cy,
+    double& out_radius
+) {
+    if (parts <= 0) return;
+    constexpr int32_t kSmallStackParts = 64;
+    constexpr int32_t kMaxStackParts = 512;
+    if (parts <= kSmallStackParts) {
+        int64_t pos_x[kSmallStackParts];
+        int64_t pos_y[kSmallStackParts];
+        int32_t order[kSmallStackParts];
+        spawn_fleet_units_g3_core_cpp(
+            parts, owner, fid, src_id, dst_id, sx, sy, sr, tx, ty, ship_radius, fleet_speed,
+            pos_x, pos_y, order,
+            out_ux, out_uy, out_uhx, out_uhy, out_upx, out_upy, out_cx, out_cy, out_radius
+        );
+    } else if (parts <= kMaxStackParts) {
+        spawn_fleet_units_g3_med_cpp(
+            parts, owner, fid, src_id, dst_id, sx, sy, sr, tx, ty, ship_radius, fleet_speed,
+            out_ux, out_uy, out_uhx, out_uhy, out_upx, out_upy, out_cx, out_cy, out_radius
+        );
+    } else {
+        spawn_fleet_units_g3_heap_cpp(
+            parts, owner, fid, src_id, dst_id, sx, sy, sr, tx, ty, ship_radius, fleet_speed,
+            out_ux, out_uy, out_uhx, out_uhy, out_upx, out_upy, out_cx, out_cy, out_radius
+        );
+    }
+}
+
+#undef SIM_NOINLINE
 
 static inline PhysicsScratch& get_physics_scratch() {
     static thread_local PhysicsScratch s;
@@ -2588,6 +2737,145 @@ static inline void copy_sim_state_fast(const SimState* src, SimState* dst) {
 }
 
 // ============================================================================
+// Compact Active-Slice SimState Snapshot (for MCTS internal-node caching)
+// ============================================================================
+
+namespace {
+
+constexpr uint32_t SIM_COMPACT_MAGIC = 0x53434D50u; // "SCMP"
+constexpr uint8_t SIM_COMPACT_VERSION = 1u;
+constexpr uint8_t SIM_COMPACT_FLAG_SLIDE_STATE = (1u << 0);
+constexpr uint8_t SIM_COMPACT_FLAG_PLANET_EXTRA = (1u << 1);
+constexpr uint8_t SIM_COMPACT_FLAG_MODE_TIMERS = (1u << 2);
+constexpr uint8_t SIM_COMPACT_FLAG_MODE_FULL = (1u << 3);
+
+struct SimCompactHeader {
+    uint32_t magic;
+    uint8_t version;
+    uint8_t flags;
+    uint16_t reserved;
+    int32_t tick;
+    int32_t next_fleet_id;
+    int32_t next_uid;
+    int32_t done;
+    int32_t winner;
+    int32_t n_planets;
+    int32_t n_fleets;
+    int32_t n_units;
+    double single_owner_seconds;
+};
+static_assert(sizeof(SimCompactHeader) == 48, "SimCompactHeader must be 48 bytes");
+
+struct SimCompactModeTimers {
+    int32_t game_mode;
+    int32_t reserved;
+    double mode_elapsed;
+    double mode_timer;
+};
+static_assert(sizeof(SimCompactModeTimers) == 24, "SimCompactModeTimers must be 24 bytes");
+
+struct SimCompactModeFullHeader {
+    int32_t game_mode;
+    int32_t standoff_count;
+    int32_t zap_owner;
+    int32_t zap_nuked_fleets;
+    int32_t king_owner;
+    int32_t king_nuked;
+    int32_t empires_prod_ready;
+    int32_t divide_enabled;
+    int32_t n_triangles;
+    int32_t mode_subflags; // bit 0: standoff_enabled, bit 1: empires_enabled
+    double mode_elapsed;
+    double mode_timer;
+    uint64_t rng_hi;
+    uint64_t rng_lo;
+    double standoff_t;
+    double zap_t;
+    double zap_line_t;
+    double king_t;
+    double divide_clock;
+};
+static_assert(sizeof(SimCompactModeFullHeader) == 112, "SimCompactModeFullHeader must be 112 bytes");
+
+static inline uint8_t compute_sim_compact_flags(const SimState* st) {
+    uint8_t flags = 0u;
+    if (st->use_tangent_slide != 0) {
+        flags |= SIM_COMPACT_FLAG_SLIDE_STATE;
+    }
+    const g3_modes::ModeState& ms = st->mode_state;
+    if (ms.game_mode != g3_modes::MODE_CLASSIC) {
+        if (ms.empires_enabled != 0 || ms.game_mode == g3_modes::MODE_DIVIDE) {
+            flags |= SIM_COMPACT_FLAG_PLANET_EXTRA;
+        }
+        if (ms.standoff_enabled == 0 && ms.zap_enabled == 0 && ms.king_enabled == 0 &&
+            ms.empires_enabled == 0 && ms.game_mode != g3_modes::MODE_DIVIDE) {
+            flags |= SIM_COMPACT_FLAG_MODE_TIMERS;
+        } else {
+            flags |= SIM_COMPACT_FLAG_MODE_FULL;
+        }
+    }
+    return flags;
+}
+
+static inline int32_t sim_compact_size_impl(const SimState* st, uint8_t flags) {
+    if (!st) return -1;
+    const int32_t np = st->n_planets;
+    const int32_t nf = st->n_fleets;
+    const int32_t nu = st->n_units;
+    if (np < 0 || np > SIM_MAX_PLANETS || nf < 0 || nf > SIM_MAX_FLEETS || nu < 0 || nu > SIM_MAX_UNITS) {
+        return -1;
+    }
+    size_t total = sizeof(SimCompactHeader);
+    total += static_cast<size_t>(np) * (sizeof(int32_t) + sizeof(double));
+    if (flags & SIM_COMPACT_FLAG_PLANET_EXTRA) {
+        total += static_cast<size_t>(np) * (sizeof(double) + sizeof(int32_t) + sizeof(double));
+    }
+    if (nf > 0) {
+        total += static_cast<size_t>(nf) * (6u * sizeof(int32_t) + 6u * sizeof(double));
+    }
+    if (nu > 0) {
+        const size_t u_per = 8u * sizeof(double) + ((flags & SIM_COMPACT_FLAG_SLIDE_STATE) ? 4u : 2u) * sizeof(int32_t);
+        total += static_cast<size_t>(nu) * u_per;
+    }
+    if (flags & SIM_COMPACT_FLAG_MODE_TIMERS) {
+        total += sizeof(SimCompactModeTimers);
+    } else if (flags & SIM_COMPACT_FLAG_MODE_FULL) {
+        const g3_modes::ModeState& ms = st->mode_state;
+        if (ms.standoff_count < 0 || ms.standoff_count > g3_modes::STANDOFF_BUF ||
+            ms.n_triangles < 0 || ms.n_triangles > g3_modes::MAX_TRIANGLES) {
+            return -1;
+        }
+        total += sizeof(SimCompactModeFullHeader);
+        if (ms.standoff_enabled != 0 && ms.standoff_count > 0) {
+            total += static_cast<size_t>(ms.standoff_count) * (static_cast<size_t>(np) * sizeof(int32_t) + sizeof(double));
+        }
+        if (ms.empires_enabled != 0) {
+            total += static_cast<size_t>(np) * sizeof(int32_t);
+            total += static_cast<size_t>(ms.n_triangles) * sizeof(int32_t);
+            total += static_cast<size_t>(g3_modes::MAX_PLAYERS) * sizeof(double);
+        }
+    }
+    return static_cast<int32_t>(total);
+}
+
+static inline void compact_write(uint8_t*& cur, const void* src, size_t nbytes) {
+    if (nbytes > 0) {
+        std::memcpy(cur, src, nbytes);
+        cur += nbytes;
+    }
+}
+
+static inline bool compact_read(const uint8_t*& cur, const uint8_t* end, void* dst, size_t nbytes) {
+    if (nbytes == 0) return true;
+    if (static_cast<size_t>(end - cur) < nbytes) return false;
+    std::memcpy(dst, cur, nbytes);
+    cur += nbytes;
+    return true;
+}
+
+} // namespace
+
+// ============================================================================
 // C ABI Exports
 // ============================================================================
 
@@ -2901,6 +3189,324 @@ SimState* sim_clone(const SimState* src) {
 void sim_copy_into(const SimState* src, SimState* dst) {
     if (!src || !dst) return;
     copy_sim_state_fast(src, dst);
+}
+
+int32_t sim_compact_size(const SimState* st) {
+    if (!st) return -1;
+    const uint8_t flags = compute_sim_compact_flags(st);
+    return sim_compact_size_impl(st, flags);
+}
+
+int32_t sim_save_compact(const SimState* st, void* dst_buf, int32_t buf_cap) {
+    if (!st || !dst_buf || buf_cap <= 0) return -1;
+    const uint8_t flags = compute_sim_compact_flags(st);
+    const int32_t needed = sim_compact_size_impl(st, flags);
+    if (needed <= 0 || buf_cap < needed) return -1;
+
+    uint8_t* const base = static_cast<uint8_t*>(dst_buf);
+    uint8_t* cur = base;
+
+    const int32_t np = st->n_planets;
+    const int32_t nf = st->n_fleets;
+    const int32_t nu = st->n_units;
+
+    SimCompactHeader hdr;
+    hdr.magic = SIM_COMPACT_MAGIC;
+    hdr.version = SIM_COMPACT_VERSION;
+    hdr.flags = flags;
+    hdr.reserved = 0u;
+    hdr.tick = st->tick;
+    hdr.next_fleet_id = st->next_fleet_id;
+    hdr.next_uid = st->next_uid;
+    hdr.done = st->done;
+    hdr.winner = st->winner;
+    hdr.n_planets = np;
+    hdr.n_fleets = nf;
+    hdr.n_units = nu;
+    hdr.single_owner_seconds = st->single_owner_seconds;
+    compact_write(cur, &hdr, sizeof(hdr));
+
+    if (np > 0) {
+        compact_write(cur, st->p_owner, static_cast<size_t>(np) * sizeof(int32_t));
+        compact_write(cur, st->p_ships, static_cast<size_t>(np) * sizeof(double));
+        if (flags & SIM_COMPACT_FLAG_PLANET_EXTRA) {
+            compact_write(cur, st->p_prod, static_cast<size_t>(np) * sizeof(double));
+            compact_write(cur, st->p_flags, static_cast<size_t>(np) * sizeof(int32_t));
+            compact_write(cur, st->p_region, static_cast<size_t>(np) * sizeof(double));
+        }
+    }
+
+    if (nf > 0) {
+        const size_t nf_i = static_cast<size_t>(nf) * sizeof(int32_t);
+        const size_t nf_d = static_cast<size_t>(nf) * sizeof(double);
+        compact_write(cur, st->fl_id, nf_i);
+        compact_write(cur, st->fl_owner, nf_i);
+        compact_write(cur, st->fl_source_id, nf_i);
+        compact_write(cur, st->fl_target_idx, nf_i);
+        compact_write(cur, st->fl_unit_start, nf_i);
+        compact_write(cur, st->fl_unit_count, nf_i);
+        compact_write(cur, st->fl_spu, nf_d);
+        compact_write(cur, st->fl_ships, nf_d);
+        compact_write(cur, st->fl_cx, nf_d);
+        compact_write(cur, st->fl_cy, nf_d);
+        compact_write(cur, st->fl_radius, nf_d);
+        compact_write(cur, st->fl_region, nf_d);
+    }
+
+    if (nu > 0) {
+        const size_t nu_i = static_cast<size_t>(nu) * sizeof(int32_t);
+        const size_t nu_d = static_cast<size_t>(nu) * sizeof(double);
+        compact_write(cur, st->ux, nu_d);
+        compact_write(cur, st->uy, nu_d);
+        compact_write(cur, st->uhx, nu_d);
+        compact_write(cur, st->uhy, nu_d);
+        compact_write(cur, st->u_px, nu_d);
+        compact_write(cur, st->u_py, nu_d);
+        compact_write(cur, st->u_age, nu_i);
+        compact_write(cur, st->u_uid, nu_i);
+        compact_write(cur, st->u_turn_rate, nu_d);
+        compact_write(cur, st->u_turn_clock, nu_d);
+        if (flags & SIM_COMPACT_FLAG_SLIDE_STATE) {
+            compact_write(cur, st->u_slide_planet, nu_i);
+            compact_write(cur, st->u_collide_planet, nu_i);
+        }
+    }
+
+    if (flags & SIM_COMPACT_FLAG_MODE_TIMERS) {
+        SimCompactModeTimers mt;
+        mt.game_mode = st->mode_state.game_mode;
+        mt.reserved = 0;
+        mt.mode_elapsed = st->mode_state.mode_elapsed;
+        mt.mode_timer = st->mode_state.mode_timer;
+        compact_write(cur, &mt, sizeof(mt));
+    } else if (flags & SIM_COMPACT_FLAG_MODE_FULL) {
+        const g3_modes::ModeState& ms = st->mode_state;
+        SimCompactModeFullHeader mf;
+        mf.game_mode = ms.game_mode;
+        mf.standoff_count = ms.standoff_count;
+        mf.zap_owner = ms.zap_owner;
+        mf.zap_nuked_fleets = ms.zap_nuked_fleets;
+        mf.king_owner = ms.king_owner;
+        mf.king_nuked = ms.king_nuked;
+        mf.empires_prod_ready = ms.empires_prod_ready;
+        mf.divide_enabled = ms.divide_enabled;
+        mf.n_triangles = ms.n_triangles;
+        mf.mode_subflags = ((ms.standoff_enabled != 0) ? 1 : 0) | ((ms.empires_enabled != 0) ? 2 : 0);
+        mf.mode_elapsed = ms.mode_elapsed;
+        mf.mode_timer = ms.mode_timer;
+        mf.rng_hi = ms.rng_hi;
+        mf.rng_lo = ms.rng_lo;
+        mf.standoff_t = ms.standoff_t;
+        mf.zap_t = ms.zap_t;
+        mf.zap_line_t = ms.zap_line_t;
+        mf.king_t = ms.king_t;
+        mf.divide_clock = ms.divide_clock;
+        compact_write(cur, &mf, sizeof(mf));
+        if (ms.standoff_enabled != 0 && ms.standoff_count > 0) {
+            const size_t row_bytes = static_cast<size_t>(np) * sizeof(int32_t);
+            for (int32_t k = 0; k < ms.standoff_count; ++k) {
+                compact_write(cur, ms.shot_p_owner[k], row_bytes);
+            }
+            compact_write(cur, ms.shot_total_ships, static_cast<size_t>(ms.standoff_count) * sizeof(double));
+        }
+        if (ms.empires_enabled != 0) {
+            compact_write(cur, ms.empires_track_owner, static_cast<size_t>(np) * sizeof(int32_t));
+            compact_write(cur, ms.tri_team, static_cast<size_t>(ms.n_triangles) * sizeof(int32_t));
+            compact_write(cur, ms.empires_area_scores, static_cast<size_t>(g3_modes::MAX_PLAYERS) * sizeof(double));
+        }
+    }
+
+    const int32_t written = static_cast<int32_t>(cur - base);
+    return (written == needed) ? written : -1;
+}
+
+int32_t sim_load_compact(SimState* dst, const void* src_buf, int32_t src_len) {
+    if (!dst || !src_buf || src_len < static_cast<int32_t>(sizeof(SimCompactHeader))) return -1;
+    const uint8_t* const base = static_cast<const uint8_t*>(src_buf);
+    const size_t total_len = static_cast<size_t>(src_len);
+    const uint8_t* const end = base + total_len;
+    const uint8_t* cur = base;
+
+    SimCompactHeader hdr;
+    if (!compact_read(cur, end, &hdr, sizeof(hdr))) return -1;
+    if (hdr.magic != SIM_COMPACT_MAGIC || hdr.version != SIM_COMPACT_VERSION) return -1;
+    const uint8_t flags = hdr.flags;
+    if (flags != compute_sim_compact_flags(dst)) return -1;
+    if (hdr.n_planets != dst->n_planets) return -1;
+    const int32_t np = hdr.n_planets;
+    const int32_t nf = hdr.n_fleets;
+    const int32_t nu = hdr.n_units;
+    if (np < 0 || np > SIM_MAX_PLANETS || nf < 0 || nf > SIM_MAX_FLEETS || nu < 0 || nu > SIM_MAX_UNITS) {
+        return -1;
+    }
+
+    // Atomic pre-validation: verify exact buffer length, mode header compatibility, and fleet unit
+    // slice bounds before mutating a single byte of dst.
+    size_t expected_len = sizeof(SimCompactHeader);
+    expected_len += static_cast<size_t>(np) * (sizeof(int32_t) + sizeof(double));
+    if (flags & SIM_COMPACT_FLAG_PLANET_EXTRA) {
+        expected_len += static_cast<size_t>(np) * (sizeof(double) + sizeof(int32_t) + sizeof(double));
+    }
+    const size_t fleets_off = expected_len;
+    if (nf > 0) {
+        expected_len += static_cast<size_t>(nf) * (6u * sizeof(int32_t) + 6u * sizeof(double));
+    }
+    if (nu > 0) {
+        const size_t u_per = 8u * sizeof(double) + ((flags & SIM_COMPACT_FLAG_SLIDE_STATE) ? 4u : 2u) * sizeof(int32_t);
+        expected_len += static_cast<size_t>(nu) * u_per;
+    }
+    const size_t mode_off = expected_len;
+    if (flags & SIM_COMPACT_FLAG_MODE_TIMERS) {
+        if (total_len < mode_off + sizeof(SimCompactModeTimers)) return -1;
+        SimCompactModeTimers mt_peek;
+        std::memcpy(&mt_peek, base + mode_off, sizeof(mt_peek));
+        if (mt_peek.game_mode != dst->mode_state.game_mode) return -1;
+        expected_len += sizeof(SimCompactModeTimers);
+    } else if (flags & SIM_COMPACT_FLAG_MODE_FULL) {
+        if (total_len < mode_off + sizeof(SimCompactModeFullHeader)) return -1;
+        SimCompactModeFullHeader mf_peek;
+        std::memcpy(&mf_peek, base + mode_off, sizeof(mf_peek));
+        const g3_modes::ModeState& ms = dst->mode_state;
+        if (mf_peek.game_mode != ms.game_mode) return -1;
+        if (mf_peek.n_triangles < 0 || mf_peek.n_triangles > g3_modes::MAX_TRIANGLES || mf_peek.n_triangles != ms.n_triangles) {
+            return -1;
+        }
+        if (mf_peek.standoff_count < 0 || mf_peek.standoff_count > g3_modes::STANDOFF_BUF) return -1;
+        if ((mf_peek.mode_subflags & ~3) != 0) return -1;
+        const bool has_standoff = (mf_peek.mode_subflags & 1) != 0;
+        const bool has_empires = (mf_peek.mode_subflags & 2) != 0;
+        if (has_standoff != (ms.standoff_enabled != 0)) return -1;
+        if (has_empires != (ms.empires_enabled != 0)) return -1;
+        expected_len += sizeof(SimCompactModeFullHeader);
+        if (has_standoff && mf_peek.standoff_count > 0) {
+            expected_len += static_cast<size_t>(mf_peek.standoff_count) * (static_cast<size_t>(np) * sizeof(int32_t) + sizeof(double));
+        }
+        if (has_empires) {
+            expected_len += static_cast<size_t>(np) * sizeof(int32_t);
+            expected_len += static_cast<size_t>(ms.n_triangles) * sizeof(int32_t);
+            expected_len += static_cast<size_t>(g3_modes::MAX_PLAYERS) * sizeof(double);
+        }
+    }
+    if (total_len != expected_len) return -1;
+
+    if (nf > 0) {
+        const size_t nf_i = static_cast<size_t>(nf) * sizeof(int32_t);
+        const uint8_t* const p_ustart = base + fleets_off + 4u * nf_i;
+        const uint8_t* const p_ucount = base + fleets_off + 5u * nf_i;
+        for (int32_t f = 0; f < nf; ++f) {
+            int32_t u_start = 0;
+            int32_t u_count = 0;
+            std::memcpy(&u_start, p_ustart + static_cast<size_t>(f) * sizeof(int32_t), sizeof(int32_t));
+            std::memcpy(&u_count, p_ucount + static_cast<size_t>(f) * sizeof(int32_t), sizeof(int32_t));
+            if (u_start < 0 || u_count < 0 ||
+                static_cast<int64_t>(u_start) + static_cast<int64_t>(u_count) > static_cast<int64_t>(nu)) {
+                return -1;
+            }
+        }
+    }
+
+    dst->tick = hdr.tick;
+    dst->next_fleet_id = hdr.next_fleet_id;
+    dst->next_uid = hdr.next_uid;
+    dst->done = hdr.done;
+    dst->winner = hdr.winner;
+    dst->single_owner_seconds = hdr.single_owner_seconds;
+
+    if (np > 0) {
+        if (!compact_read(cur, end, dst->p_owner, static_cast<size_t>(np) * sizeof(int32_t))) return -1;
+        if (!compact_read(cur, end, dst->p_ships, static_cast<size_t>(np) * sizeof(double))) return -1;
+        if (flags & SIM_COMPACT_FLAG_PLANET_EXTRA) {
+            if (!compact_read(cur, end, dst->p_prod, static_cast<size_t>(np) * sizeof(double))) return -1;
+            if (!compact_read(cur, end, dst->p_flags, static_cast<size_t>(np) * sizeof(int32_t))) return -1;
+            if (!compact_read(cur, end, dst->p_region, static_cast<size_t>(np) * sizeof(double))) return -1;
+        }
+    }
+
+    dst->n_fleets = nf;
+    if (nf > 0) {
+        const size_t nf_i = static_cast<size_t>(nf) * sizeof(int32_t);
+        const size_t nf_d = static_cast<size_t>(nf) * sizeof(double);
+        if (!compact_read(cur, end, dst->fl_id, nf_i)) return -1;
+        if (!compact_read(cur, end, dst->fl_owner, nf_i)) return -1;
+        if (!compact_read(cur, end, dst->fl_source_id, nf_i)) return -1;
+        if (!compact_read(cur, end, dst->fl_target_idx, nf_i)) return -1;
+        if (!compact_read(cur, end, dst->fl_unit_start, nf_i)) return -1;
+        if (!compact_read(cur, end, dst->fl_unit_count, nf_i)) return -1;
+        if (!compact_read(cur, end, dst->fl_spu, nf_d)) return -1;
+        if (!compact_read(cur, end, dst->fl_ships, nf_d)) return -1;
+        if (!compact_read(cur, end, dst->fl_cx, nf_d)) return -1;
+        if (!compact_read(cur, end, dst->fl_cy, nf_d)) return -1;
+        if (!compact_read(cur, end, dst->fl_radius, nf_d)) return -1;
+        if (!compact_read(cur, end, dst->fl_region, nf_d)) return -1;
+    }
+
+    dst->n_units = nu;
+    if (nu > 0) {
+        const size_t nu_i = static_cast<size_t>(nu) * sizeof(int32_t);
+        const size_t nu_d = static_cast<size_t>(nu) * sizeof(double);
+        if (!compact_read(cur, end, dst->ux, nu_d)) return -1;
+        if (!compact_read(cur, end, dst->uy, nu_d)) return -1;
+        if (!compact_read(cur, end, dst->uhx, nu_d)) return -1;
+        if (!compact_read(cur, end, dst->uhy, nu_d)) return -1;
+        if (!compact_read(cur, end, dst->u_px, nu_d)) return -1;
+        if (!compact_read(cur, end, dst->u_py, nu_d)) return -1;
+        if (!compact_read(cur, end, dst->u_age, nu_i)) return -1;
+        if (!compact_read(cur, end, dst->u_uid, nu_i)) return -1;
+        if (!compact_read(cur, end, dst->u_turn_rate, nu_d)) return -1;
+        if (!compact_read(cur, end, dst->u_turn_clock, nu_d)) return -1;
+        if (flags & SIM_COMPACT_FLAG_SLIDE_STATE) {
+            if (!compact_read(cur, end, dst->u_slide_planet, nu_i)) return -1;
+            if (!compact_read(cur, end, dst->u_collide_planet, nu_i)) return -1;
+        } else {
+            std::fill_n(dst->u_slide_planet, nu, -1);
+            std::fill_n(dst->u_collide_planet, nu, -1);
+        }
+    }
+
+    if (flags & SIM_COMPACT_FLAG_MODE_TIMERS) {
+        SimCompactModeTimers mt;
+        if (!compact_read(cur, end, &mt, sizeof(mt))) return -1;
+        dst->mode_state.mode_elapsed = mt.mode_elapsed;
+        dst->mode_state.mode_timer = mt.mode_timer;
+    } else if (flags & SIM_COMPACT_FLAG_MODE_FULL) {
+        SimCompactModeFullHeader mf;
+        if (!compact_read(cur, end, &mf, sizeof(mf))) return -1;
+        g3_modes::ModeState& ms = dst->mode_state;
+        const bool has_standoff = (mf.mode_subflags & 1) != 0;
+        const bool has_empires = (mf.mode_subflags & 2) != 0;
+
+        ms.standoff_count = mf.standoff_count;
+        ms.zap_owner = mf.zap_owner;
+        ms.zap_nuked_fleets = mf.zap_nuked_fleets;
+        ms.king_owner = mf.king_owner;
+        ms.king_nuked = mf.king_nuked;
+        ms.empires_prod_ready = mf.empires_prod_ready;
+        ms.divide_enabled = mf.divide_enabled;
+        ms.mode_elapsed = mf.mode_elapsed;
+        ms.mode_timer = mf.mode_timer;
+        ms.rng_hi = mf.rng_hi;
+        ms.rng_lo = mf.rng_lo;
+        ms.standoff_t = mf.standoff_t;
+        ms.zap_t = mf.zap_t;
+        ms.zap_line_t = mf.zap_line_t;
+        ms.king_t = mf.king_t;
+        ms.divide_clock = mf.divide_clock;
+
+        if (has_standoff && mf.standoff_count > 0) {
+            const size_t row_bytes = static_cast<size_t>(np) * sizeof(int32_t);
+            for (int32_t k = 0; k < mf.standoff_count; ++k) {
+                if (!compact_read(cur, end, ms.shot_p_owner[k], row_bytes)) return -1;
+            }
+            if (!compact_read(cur, end, ms.shot_total_ships, static_cast<size_t>(mf.standoff_count) * sizeof(double))) return -1;
+        }
+        if (has_empires) {
+            if (!compact_read(cur, end, ms.empires_track_owner, static_cast<size_t>(np) * sizeof(int32_t))) return -1;
+            if (!compact_read(cur, end, ms.tri_team, static_cast<size_t>(ms.n_triangles) * sizeof(int32_t))) return -1;
+            if (!compact_read(cur, end, ms.empires_area_scores, static_cast<size_t>(g3_modes::MAX_PLAYERS) * sizeof(double))) return -1;
+        }
+    }
+
+    return (cur == end) ? src_len : -1;
 }
 
 int32_t sim_send_order(SimState* st, int32_t player, int32_t src_id, int32_t dst_id, int32_t percent) {
@@ -4335,6 +4941,16 @@ void sim_set_rules_flags(
     st->fleet_radius_base = fleet_radius_base;
     st->stuck_jitter_seconds = stuck_jitter_seconds;
     st->ship_sep_dist = ship_sep_dist;
+}
+
+void sim_set_use_g3_fleet_spawn(SimState* st, int32_t use_g3_fleet_spawn) {
+    if (!st) return;
+    st->use_g3_fleet_spawn = use_g3_fleet_spawn ? 1 : 0;
+}
+
+int32_t sim_get_use_g3_fleet_spawn(const SimState* st) {
+    if (!st) return 0;
+    return st->use_g3_fleet_spawn;
 }
 
 void sim_set_single_owner_end_seconds(SimState* st, double seconds) {
