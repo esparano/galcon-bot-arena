@@ -683,8 +683,90 @@ func main() {
 	frameStartSet = false
 }
 
+const InitFrameBudgetUs = 5000
+
+func seatedModelsReady() bool {
+	if NNWanted && !NNReady {
+		return false
+	}
+	if MZ0100Wanted && !MZ0100Ready {
+		return false
+	}
+	if MZ090Wanted && !MZ090Ready {
+		return false
+	}
+	if MZ080WWanted && !MZ080WReady {
+		return false
+	}
+	if HydraWanted && !HydraReady {
+		return false
+	}
+	return true
+}
+
+// advanceModelInit unpacks wanted neural networks sequentially in small chunks
+// within a single 5 ms frame budget so model loading stays smooth at 60 FPS
+// instead of stacking multiple full-weight unpacks on the same tick.
+func advanceModelInit() {
+	initStartUs := frameStartUs
+	if !frameStartSet {
+		initStartUs = micros()
+	}
+	didWork := false
+	for {
+		if didWork && micros()-initStartUs >= InitFrameBudgetUs {
+			return
+		}
+		if NNWanted {
+			if !nn.Init(400) {
+				didWork = true
+				continue
+			}
+			if !NNReady && nn.Ready() {
+				NNReady = true
+				println("nnarcade: wafflenn cmb4 ready")
+				didWork = true
+			}
+		}
+		if !MZ0100Ready && MZ0100Wanted {
+			MZ0100Ready = mznet.InitModel(mznet.Model0100, 300)
+			if MZ0100Ready {
+				println("nnarcade: mznet 0.10.1 ready (" + mznet.ModelLabel(mznet.Model0100) + ")")
+			}
+			didWork = true
+			continue
+		}
+		if !MZ090Ready && MZ090Wanted {
+			MZ090Ready = mznet.InitModel(mznet.Model090, 300)
+			if MZ090Ready {
+				println("nnarcade: mznet 0.9.0 ready (" + mznet.ModelLabel(mznet.Model090) + ")")
+			}
+			didWork = true
+			continue
+		}
+		if !MZ080WReady && MZ080WWanted {
+			MZ080WReady = mznet.InitModel(mznet.Model080W, 300)
+			if MZ080WReady {
+				println("nnarcade: mznet 0.8.0-waffle ready (" + mznet.ModelLabel(mznet.Model080W) + ")")
+			}
+			didWork = true
+			continue
+		}
+		if !HydraReady && HydraWanted {
+			HydraReady = gen87dsoup3.Init(400)
+			if HydraReady {
+				println("nnarcade: gen87dsoup3 ready (" + gen87dsoup3.MODEL_LABEL + ")")
+			}
+			didWork = true
+			continue
+		}
+		return
+	}
+}
+
 // Tick advances the room by dt seconds and answers every message waiting.
 func Tick(dt float) {
+	prevT := R.T
 	if !R.Paused {
 		R.T += dt
 		if R.State == StateReplay {
@@ -695,43 +777,17 @@ func Tick(dt float) {
 			R.ReplayClock += dt * spd
 		}
 	}
-	// unpack the networks' weights a few blocks per tick: the default net when
-	// the room starts (49 ticks, about 0.8 s), the limited and the no-counts
-	// net when a match first seats them (startGalcon asks; 49 ticks each).
-	// With nothing left to unpack the call returns at once.
-	if NNWanted {
-		nn.Init(800)
-		if !NNReady && nn.Ready() {
-			NNReady = true
-			println("nnarcade: wafflenn cmb4 ready")
-		}
+	wasLoading := !seatedModelsReady()
+	advanceModelInit()
+	// Hold the match countdown clock while seated neural networks are still
+	// unpacking so loading never consumes the countdown or starts play early.
+	if R.State == StateGalcon && !R.Paused && prevT < R.Start && (wasLoading || !seatedModelsReady()) {
+		R.Start += dt
+		R.BotT += dt
+		R.Bot2T += dt
 	}
 	if R.State == StateGalcon && !R.Paused {
 		nn.TrackOwners()
-	}
-	if !MZ0100Ready && MZ0100Wanted {
-		MZ0100Ready = mznet.InitModel(mznet.Model0100, 2000)
-		if MZ0100Ready {
-			println("nnarcade: mznet 0.10.1 ready (" + mznet.ModelLabel(mznet.Model0100) + ")")
-		}
-	}
-	if !MZ090Ready && MZ090Wanted {
-		MZ090Ready = mznet.InitModel(mznet.Model090, 2000)
-		if MZ090Ready {
-			println("nnarcade: mznet 0.9.0 ready (" + mznet.ModelLabel(mznet.Model090) + ")")
-		}
-	}
-	if !MZ080WReady && MZ080WWanted {
-		MZ080WReady = mznet.InitModel(mznet.Model080W, 2000)
-		if MZ080WReady {
-			println("nnarcade: mznet 0.8.0-waffle ready (" + mznet.ModelLabel(mznet.Model080W) + ")")
-		}
-	}
-	if !HydraReady && HydraWanted {
-		HydraReady = gen87dsoup3.Init(2000)
-		if HydraReady {
-			println("nnarcade: gen87dsoup3 ready (" + gen87dsoup3.MODEL_LABEL + ")")
-		}
 	}
 	var msg galcon.Message
 	for galcon.Recv(&msg) {
@@ -1015,18 +1071,18 @@ const (
 
 // The longer texts shown when the pointer rests on a control.
 const (
-	APMTip       = "The most moves a minute a neural net on this side makes. 240 is as trained (4 a second). Lower is a handicap: about 120 is still strong, 60 is roughly Waffle. Above 240 it also looks more often, which it never trained for. Waffle, Sparky and you are not limited."
-	HomeTip      = "The ships this side's home planet starts with. Unequal homes are a handicap. Frenzy has no homes."
-	LimitTip     = "The time limit in minutes. At 0:00 the side with more production wins. 0 = no limit: play until one side is out."
-	CountdownTip = "Seconds the map shows before the clock starts."
+	APMTip          = "The most moves a minute a neural net on this side makes. 240 is as trained (4 a second). Lower is a handicap: about 120 is still strong, 60 is roughly Waffle. Above 240 it also looks more often, which it never trained for. Waffle, Sparky and you are not limited."
+	HomeTip         = "The ships this side's home planet starts with. Unequal homes are a handicap. Frenzy has no homes."
+	LimitTip        = "The time limit in minutes. At 0:00 the side with more production wins. 0 = no limit: play until one side is out."
+	CountdownTip    = "Seconds the map shows before the clock starts."
 	FrenzyTip       = "No neutrals and no homes: every planet starts owned, half each."
 	ShipsTip        = "Shows the ship counts on red's planets. Watching always shows both sides' counts."
 	BotSurrenderTip = "Allows bots to surrender once a match is clearly lost."
-	SymTip       = "Selects the map generator (MAP SIZE %, WIDE %, and SPACING % scale whichever generator is chosen)."
-	CostProdTip  = "Scales each neutral's cost by its production, so big planets cost more."
-	ShapeTip     = "Overrides relative to the selected map generator's default dimensions (100 = generator default)."
-	SeedTip      = "Fixed integer map seed. Leave blank for a fresh random map each match."
-	ArenaBotTip  = "Bot name for ARENA BOT seats (e.g. waffleopt, counter, pressure, expand, mz_raw, mz_mcts:100)."
+	SymTip          = "Selects the map generator (MAP SIZE %, WIDE %, and SPACING % scale whichever generator is chosen)."
+	CostProdTip     = "Scales each neutral's cost by its production, so big planets cost more."
+	ShapeTip        = "Overrides relative to the selected map generator's default dimensions (100 = generator default)."
+	SeedTip         = "Fixed integer map seed. Leave blank for a fresh random map each match."
+	ArenaBotTip     = "Bot name for ARENA BOT seats (e.g. waffleopt, counter, pressure, expand, mz_raw, mz_mcts:100)."
 )
 
 // MenuGrid is the room's front screen: one of two tabs (R.Tab) between
@@ -2025,8 +2081,9 @@ func startGalcon() {
 		}
 	}
 	// Unload any unseated large networks BEFORE enabling newly seated ones so
-	// every 1v1 pairing (including Watch matches like GZ 0.10 PURE vs Hydra Pure)
-	// stays comfortably within VEX's 16 MB live-heap allowance.
+	// switching between different bot matchups keeps live memory clean while
+	// every active 1v1 Watch pairing runs in full-speed mode (Galcon Playtest
+	// v0.0.60+ removed the 16 MiB VEX heap cap).
 	if !needsNet && (needsMz0100 || needsMz090 || needsMz080w || needsHydra) && (NNReady || NNWanted) {
 		nn.Unload()
 		NNReady = false
@@ -2059,16 +2116,6 @@ func startGalcon() {
 		HydraWanted = false
 	}
 	if needsNet {
-		// Only stream nn weights in LowMem mode when paired with the large 6-layer
-		// models (GZ 0.10.1 or Hydra). Small 4L models (GZ 0.9 / GZ 0.8W) fit comfortably
-		// alongside full WaffleNN weights (~4.7 MiB combined vs 16 MiB cap), keeping
-		// WaffleNN's forward pass 6x faster (~1.5 ms vs ~9 ms) with zero frame-0 hitches.
-		wantNNLowMem := needsMz0100 || needsHydra
-		if nn.LowMem != wantNNLowMem {
-			nn.Unload()
-			nn.SetLowMem(wantNNLowMem)
-			NNReady = false
-		}
 		NNWanted = true
 		for _, side := range []int{R.Blue, R.Red} {
 			if isNet(side) {
@@ -2077,42 +2124,15 @@ func startGalcon() {
 		}
 	}
 	if needsMz0100 {
-		// Use fast vectorized 3-per-float LowMem (~2.7 MiB vs ~4.9 MiB full, ~3-5 ms/pass -> 15-25+ sims/move)
-		// whenever paired with any other neural net (WaffleNN, GZ 0.9, GZ 0.8W, Hydra), guaranteeing >=1.5 MiB
-		// live-heap headroom under Galcon Playtest's 16 MiB cap. Solo / mirror / vs Classic runs FULL (~1.5 ms/pass).
-		wantMz0100LowMem := needsNet || needsMz090 || needsMz080w || needsHydra
-		if mznet.LowMemModel(mznet.Model0100) != wantMz0100LowMem {
-			mznet.SetLowMemModel(mznet.Model0100, wantMz0100LowMem)
-			MZ0100Ready = false
-		}
 		MZ0100Wanted = true
 	}
 	if needsMz090 {
-		wantMz090LowMem := needsMz0100 || needsHydra
-		if mznet.LowMemModel(mznet.Model090) != wantMz090LowMem {
-			mznet.SetLowMemModel(mznet.Model090, wantMz090LowMem)
-			MZ090Ready = false
-		}
 		MZ090Wanted = true
 	}
 	if needsMz080w {
-		wantMz080wLowMem := needsMz0100 || needsHydra
-		if mznet.LowMemModel(mznet.Model080W) != wantMz080wLowMem {
-			mznet.SetLowMemModel(mznet.Model080W, wantMz080wLowMem)
-			MZ080WReady = false
-		}
 		MZ080WWanted = true
 	}
 	if needsHydra {
-		// Stream Hydra's 6 transformer layers on demand (~3.1 MB resident vs ~5.5 MB full)
-		// whenever paired with another neural net or when VEX's VM heap is already elevated
-		// from earlier neural-net matches in the same session, keeping every matchup safely
-		// under VEX's 16 MB heap limit. Fresh You vs HYDRA / Hydra vs Hydra runs full-speed.
-		wantLowMem := needsNet || needsMz0100 || needsMz090 || needsMz080w || (!HydraReady && memstat() > 24000000)
-		if gen87dsoup3.LowMem() != wantLowMem {
-			gen87dsoup3.SetLowMem(wantLowMem)
-			HydraReady = false
-		}
 		HydraWanted = true
 	}
 	recOn, recPending = false, true
@@ -2833,7 +2853,15 @@ func tickGalcon() {
 			if Auto && int(R.T*60)%30 == 0 {
 				println("preview", elapsed)
 			}
-			send(galcon.Message{Action: "/title", Value: "GET READY " + str(int(-elapsed)+1)})
+			if !seatedModelsReady() {
+				send(galcon.Message{Action: "/title", Value: "LOADING..."})
+			} else {
+				rem := int(-elapsed-0.0001) + 1
+				if rem < 1 {
+					rem = 1
+				}
+				send(galcon.Message{Action: "/title", Value: "GET READY " + str(rem)})
+			}
 			if elapsed >= -ProdReleaseLead {
 				releaseProduction()
 			}
@@ -2993,7 +3021,7 @@ func tickGalcon() {
 					}
 				}
 				if mznet.Pondering() && mznet.PonderMe() == int(Bot) && !ponderPause {
-					if !mzPonderUsedFrame && mznet.OppMoved(int(Bot)) && R.BotT-R.T >= 0.12 && !(mznet.LowMemModel(mzModelForSide(R.Red)) && mznet.PonderRootPending()) {
+					if !mzPonderUsedFrame && mznet.OppMoved(int(Bot)) && R.BotT-R.T >= 0.12 {
 						mznet.StartPonder(int(Bot), elapsed, R.BotT-R.Start, mzModelForSide(R.Red))
 					}
 					remUs := frameBudgetUs - (micros() - frameStartUs)
@@ -3009,7 +3037,7 @@ func tickGalcon() {
 					}
 				}
 				if mznet.Pondering() && mznet.PonderMe() == int(Player) && !ponderPause {
-					if !mzPonderUsedFrame && mznet.OppMoved(int(Player)) && R.Bot2T-R.T >= 0.12 && !(mznet.LowMemModel(mzModelForSide(R.Blue)) && mznet.PonderRootPending()) {
+					if !mzPonderUsedFrame && mznet.OppMoved(int(Player)) && R.Bot2T-R.T >= 0.12 {
 						mznet.StartPonder(int(Player), elapsed, R.Bot2T-R.Start, mzModelForSide(R.Blue))
 					}
 					remUs := frameBudgetUs - (micros() - frameStartUs)
@@ -3091,11 +3119,7 @@ func tickGalcon() {
 				gen87dsoup3.Start(int(Player), int(elapsed/BotInterval+0.5))
 				hydraForBot = false
 			}
-			hydraBudget := HydraBudget
-			if gen87dsoup3.LowMem() {
-				hydraBudget = HydraLowMemBudget
-			}
-			if gen87dsoup3.Advance(hydraBudget) {
+			if gen87dsoup3.Advance(HydraBudget) {
 				heavyTurnHydra = false
 				if v, ok := gen87dsoup3.LastValue(); ok {
 					if hydraForBot {
@@ -3925,12 +3949,11 @@ const (
 	// ~1 us each): a move's ~40 ms forward pass then runs as ~5 frames of
 	// ~8 ms instead of stalling one frame, and its command lands ~5 frames
 	// (~80 ms) after the board it saw, checked against the board then.
-	MoveBudget        = 150
-	MzRerankBudget    = 260
-	MzMctsBudget      = 160
-	MzMcts50Budget    = 450
-	HydraBudget       = 300
-	HydraLowMemBudget = 160
+	MoveBudget     = 150
+	MzRerankBudget = 260
+	MzMctsBudget   = 160
+	MzMcts50Budget = 450
+	HydraBudget    = 300
 )
 
 // BotMove makes one move for user: from its planet with the most ships it

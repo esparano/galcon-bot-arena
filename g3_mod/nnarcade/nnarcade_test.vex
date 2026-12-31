@@ -649,7 +649,7 @@ func runWatchPairing(blueSide, redSide int) {
 func testGz090VsGz080wLive() {
 	// Both GalconZero 0.9.0 and 0.8.0-waffle unpacked simultaneously in Watch mode!
 	runWatchPairing(SideMzPure, SideMzWafflePure)
-	// Shadow 1-Ply and Shadow MCTS14 live Watch mode vs WaffleNN CE1B (verifies 16 MB heap & staged frames!)
+	// Shadow 1-Ply and Shadow MCTS14 live Watch mode vs WaffleNN CE1B (verifies full-speed dual-net & staged frames!)
 	runWatchPairing(SideMzRerank, SideNet)
 	runWatchPairing(SideMz50ms, SideNet)
 	runWatchPairing(SideMzWafflePonder, SideNet)
@@ -677,8 +677,11 @@ func testGz090VsGz080wLive() {
 
 func testHydraVsWaffleNNLive() {
 	runWatchPairing(SideNet, SideHydra)
-	if !gen87dsoup3.LowMem() {
-		panic("expected Hydra LowMem=true when paired with WaffleNN")
+	if gen87dsoup3.LowMem() {
+		panic("expected Hydra LowMem=false (full-speed) when paired with WaffleNN")
+	}
+	if nn.LowMem {
+		panic("expected nn.LowMem=false (full-speed) when WaffleNN is paired with Hydra")
 	}
 }
 
@@ -710,23 +713,35 @@ func testGz0100Live() {
 
 func testGz0100VsHydraLive() {
 	runWatchPairing(SideMz0100Pure, SideHydra)
-	if !gen87dsoup3.LowMem() {
-		panic("expected Hydra LowMem=true when paired with GalconZero 0.10.0 Pure")
+	if gen87dsoup3.LowMem() {
+		panic("expected Hydra LowMem=false (full-speed) when paired with GalconZero 0.10.0 Pure")
+	}
+	if mznet.LowMemModel(mznet.Model0100) {
+		panic("expected mznet Model0100 LowMem=false (full-speed) when paired with Hydra")
 	}
 	runWatchPairing(SideMz0100Ponder, SideHydra)
-	if !gen87dsoup3.LowMem() {
-		panic("expected Hydra LowMem=true when paired with GalconZero 0.10.0 Ponder")
+	if gen87dsoup3.LowMem() {
+		panic("expected Hydra LowMem=false (full-speed) when paired with GalconZero 0.10.0 Ponder")
+	}
+	if mznet.LowMemModel(mznet.Model0100) {
+		panic("expected mznet Model0100 LowMem=false (full-speed) when Ponder paired with Hydra")
 	}
 }
 
 func testHydraVsGz090Live() {
 	runWatchPairing(SideMzPure, SideHydra)
-	if !gen87dsoup3.LowMem() {
-		panic("expected Hydra LowMem=true when paired with GalconZero 0.9.0")
+	if gen87dsoup3.LowMem() {
+		panic("expected Hydra LowMem=false (full-speed) when paired with GalconZero 0.9.0")
+	}
+	if mznet.LowMemModel(mznet.Model090) {
+		panic("expected mznet Model090 LowMem=false (full-speed) when paired with Hydra")
 	}
 	runWatchPairing(SideMz50ms, SideHydra)
-	if !gen87dsoup3.LowMem() {
-		panic("expected Hydra LowMem=true when paired with GZ 0.9 MCTS14")
+	if gen87dsoup3.LowMem() {
+		panic("expected Hydra LowMem=false (full-speed) when paired with GZ 0.9 MCTS14")
+	}
+	if mznet.LowMemModel(mznet.Model090) {
+		panic("expected mznet Model090 LowMem=false (full-speed) when MCTS14 paired with Hydra")
 	}
 }
 
@@ -1165,8 +1180,8 @@ func testReplaysTabAndPlayback() {
 }
 
 // testWatchPonder0100VsWaffle verifies dual-net Watch mode (WaffleNN CMB4 vs GZ 0.10.1 Ponder)
-// activates LowMem on both nets, runs real MCTS ponder simulations on schedule, and keeps
-// frame times smooth without exceeding the 16 MiB VM heap.
+// keeps both nets in full-speed mode (LowMem=false), runs real MCTS ponder simulations on
+// schedule, and keeps frame times smooth.
 func testWatchPonder0100VsWaffle() {
 	initTestRoom()
 	R.Blue = SideNet
@@ -1177,11 +1192,11 @@ func testWatchPonder0100VsWaffle() {
 	R.NextSeed, R.HasNextSeed = 2884644, true
 	mznet.UseApproxSim = true
 	startGalcon()
-	if !mznet.LowMemModel(mznet.Model0100) {
-		panic("expected mznet Model0100 LowMem=true in dual-net Watch mode")
+	if mznet.LowMemModel(mznet.Model0100) {
+		panic("expected mznet Model0100 LowMem=false (full-speed) in dual-net Watch mode")
 	}
-	if !nn.LowMem {
-		panic("expected nn.LowMem=true in dual-net Watch mode")
+	if nn.LowMem {
+		panic("expected nn.LowMem=false (full-speed) in dual-net Watch mode")
 	}
 	for NNWanted && !NNReady {
 		NNReady = nn.Init(500000)
@@ -1426,4 +1441,61 @@ func testWatch080WVsWaffleSmooth() {
 		panic("Watch 0.8W Ponder frame time spike too high: " + str(maxMs) + "ms")
 	}
 	println("nnarcade Watch 0.8W Ponder vs WaffleNN smooth OK: commits=", commits, "avgSims=", float(totSims)/float(commits), "maxMs=", maxMs)
+}
+
+// testCountdownHeldWhileModelsLoading verifies that unpacking full-speed dual-net
+// weights runs smoothly within the per-frame budget and holds the match countdown
+// until both seated models finish loading.
+func testCountdownHeldWhileModelsLoading() {
+	initTestRoom()
+	R.Blue = SideMz0100Ponder
+	R.Red = SideHydra
+	R.Countdown = 3
+	R.NextSeed, R.HasNextSeed = 77777, true
+	mznet.Unload()
+	MZ0100Ready, MZ0100Wanted = false, false
+	MZ090Ready, MZ090Wanted = false, false
+	MZ080WReady, MZ080WWanted = false, false
+	gen87dsoup3.Unload()
+	HydraReady, HydraWanted = false, false
+	startGalcon()
+	if seatedModelsReady() {
+		panic("expected seatedModelsReady()=false immediately after unloading and starting dual-6L match")
+	}
+	ticks := 0
+	maxTickMs := 0
+	dt := 1.0 / 60.0
+	for !seatedModelsReady() && ticks < 400 {
+		frameStartUs = micros()
+		frameStartSet = true
+		Tick(dt)
+		ms := (micros() - frameStartUs) / 1000
+		frameStartSet = false
+		if ms > maxTickMs {
+			maxTickMs = ms
+		}
+		ticks++
+	}
+	if !seatedModelsReady() {
+		panic("expected dual-6L models to finish unpacking within 400 ticks")
+	}
+	// Countdown must still have its full ~1.0s Watch window intact after loading finishes
+	rem := R.Start - R.T
+	if abs(rem-1.0) > 1e-4 {
+		panic("expected full 1.0s Watch countdown preserved after loading, got " + str(rem))
+	}
+	if galcon.Items[Player].Production != 0 || galcon.Items[Bot].Production != 0 {
+		panic("expected production still frozen while countdown remains after loading")
+	}
+	if maxTickMs > 25 {
+		panic("expected smooth frame-budgeted model unpacking (<=25ms), got maxTickMs=" + str(maxTickMs))
+	}
+	// Now advance past the 1s countdown and confirm production unlocks
+	for f := 0; f < 65; f++ {
+		Tick(dt)
+	}
+	if galcon.Items[Player].Production != 1 || galcon.Items[Bot].Production != 1 {
+		panic("expected production to unlock once post-load countdown finishes")
+	}
+	println("nnarcade smooth load + held countdown OK: ticks=", ticks, "maxTickMs=", maxTickMs)
 }
